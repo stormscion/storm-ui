@@ -1,0 +1,19 @@
+{
+  "url": "https://github.com/endless-addons/AtlasLoot",
+  "commit": "f8fe26a095121a87a1aca8a97750d0daf8411d52",
+  "files": {
+    "AtlasLoot_OriginalWoW/originalwow.lua": "6e268b5d1fd2cc33f59ebab88ac073683f146b194d0819bae867dcbf6c014610",
+    "AtlasLoot_BurningCrusade/burningcrusade.lua": "cb105e42f1dc41a1940f1b7dd097d80699c4664f4f61e081295a29623a9bb7d2",
+    "AtlasLoot_WrathoftheLichKing/wrathofthelichking.lua": "53e46247e8d3e3ddbf93c37361fa3875e5d438605f579abc89bf97b526f172f1",
+    "AtlasLoot/TableRegister/loottables.en.lua": "ecee5dd6086a6b0f33028cd916b5a90a0a21dde812e1d7bd70f6ae93be6f865d",
+    "AtlasLoot/AtlasLayout/instances.en.lua": "d1a97a7cb41f9386254c5b8f8df9684a5412766cab28660d48c88baf3123f27e"
+  },
+  "client_dbc_sha256": {
+    "AreaTable": "eb4bcfa77b03aed853c4783ac260a4259970effaad5b8a74d868783b4dbdc44e",
+    "Map": "261bd7c2c9dbdba1f2966ca21106673ed722c2e3681d227f1eed261b6ce870d5",
+    "WorldMapArea": "90e1ec678c8226c76f4dd9f7904f05a4cb0a58c8b4d386719b24949bd55925bb",
+    "WorldMapTransforms": "ba3f2a65c35ba0ab158f4a336c6195b0dcf4754d2e4f53fea5dbe5acf1ad479c",
+    "Item": "d455bc30b59bc368b2a972a913864dd092d50695140b9513582100dc56ed777d",
+    "ItemDisplayInfo": "42d2c67fb12cb79e1e62fee2839f5f8f8239abe4ecfd45ed6fee1021642d19bc"
+  }
+}

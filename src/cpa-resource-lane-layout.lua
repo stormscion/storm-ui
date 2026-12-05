@@ -1,0 +1,330 @@
+-- Stable nearest-free slots and pooled timing references on actual ribbon geometry.
+do
+local E=EpochModsStormscion;local R=E and E.Resources;local L=R and R.TimerLanes
+if not L then return end
+local API=R.LaneAPI;local keys=L.keys
+local groups, swingGroups
+local function buildGroups()
+ groups={};swingGroups={};local c,db=L.config,L.db;local cfg=db.shield
+ local merged=cfg.enabled and db.health.enabled and cfg.displayMode==2
+ for _,key in ipairs(keys)do
+  local slot=L.slots[key]
+  if slot and slot.meter then
+   slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil
+   if slot.available and slot.source~=1 then
+    local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
+    local owner=slot.physicalOwner or(slot.ownerCenter and slot.owner or slot.meter.kind)
+    if merged and owner=='shield'then owner='health'end
+    local groupKey=owner..side
+    local edge=slot.ownerCenter and(slot.ownerCenter-slot.meter.geometry.offset+side*db[slot.physicalOwner or slot.owner].width/2)or side*db[slot.meter.kind].width/2
+    local width=L.WidthFor(slot.source,slot.items,c)
+    if not slot.ownerCenter and key=='shieldFree'and not merged and R.Shield.IsActive()then
+     groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
+    elseif not slot.ownerCenter and key=='shared'and not merged and R.Shield.IsActive()and db[slot.meter.kind].enabled==false then
+     -- With its attached HP/mana hidden, the shield owns the inner boundary.
+     side=-side;groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
+    end
+    local g=groups[groupKey]
+    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter};groups[groupKey]=g else g.width=math.max(g.width,width)end
+    g.slots[#g.slots+1]=slot
+    slot.compactGroup=g;slot.compactWidth=width
+    if slot.source==9 then g.swing=slot elseif slot.source==2 then g.cast=slot end
+    for _,item in ipairs(slot.items or{})do
+     if item.type=='timer'then
+      if item.source==9 then g.swing=slot elseif item.source==2 then g.cast=slot end
+     end
+    end
+   end
+  end
+ end
+ for _,g in pairs(groups)do
+  if g.swing and g.cast and g.side*(g.cast.baseOffset-g.swing.baseOffset)>0 then
+   swingGroups[#swingGroups+1]=g
+  end
+ end
+end
+local function move(slot,offset)
+ if slot.offset==offset then return false end
+ slot.offset=offset
+ if slot.fill then for _,stroke in ipairs({slot.fill,slot.back})do
+  local value=stroke.gate:GetValue();stroke.laneOffset=L.ContentOffset(slot,stroke.width);API.Layout(slot.proxy,stroke,1);stroke.gate:SetReverseFill(false);stroke.gate:SetValue(value)
+ end end
+ return true
+end
+local function closeSwingGaps()
+ for _,g in ipairs(swingGroups)do
+  local swing=g.swing
+  local visible=swing.host and swing.host:IsShown()
+  local shift=visible and 0 or g.side*(swing.compactWidth+L.config.gap)
+  for _,slot in ipairs(g.slots)do
+   if g.side*(slot.baseOffset-swing.baseOffset)>0 then
+    slot.wantedOffset=slot.baseOffset-shift
+   end
+  end
+ end
+end
+local function statusSize(slot,now,scale)
+ if slot.castFadeOffset then return slot.castFadeReadout end
+ if not L.db[slot.meter.kind].textEnabled then return 0 end
+ local source,state=slot.playingSource or slot.source,slot.selected
+ if (source==2 and not (R.CastFX and R.CastFX.result))or ((source==9 or source==10)and state and not state.ready and state.expires>now)then
+  return R.ReadoutCrossSize(slot.meter,true)
+ end
+ if L.DurationIconWanted and L.DurationIconWanted(slot,now,API.Preview())then
+  local width=slot.activeWidth
+  return R.ResourceIconSize(width,scale)+(slot.iconRing and 2*width or 0),true
+ end
+ return 0
+end
+local function outward(a,b)return a.outward<b.outward or(a.outward==b.outward and a.key<b.key)end
+local function spaceReadouts(g,now)
+ local side,ordered=g.side,g.ordered
+ local n,changed=0,false
+ for _,slot in ipairs(g.slots)do
+  if slot.compactActive then
+   local source=slot.playingSource or slot.source
+   local width=L.CurrentWidth(source)
+   slot.activeWidth=width
+   slot.contentShift=L.ContentOffset(slot,width)-slot.offset
+   slot.outward=side*((slot.castFadeOffset or slot.wantedOffset)+slot.contentShift)
+   n=n+1;ordered[n]=slot
+  else
+   slot.readoutCross=0
+   if move(slot,slot.wantedOffset)then changed=true end
+  end
+ end
+ for i=#ordered,n+1,-1 do ordered[i]=nil end
+ if n==0 then return changed end
+ if n>1 then table.sort(ordered,outward)end
+ local m=g.meter
+ local scale=m.root.GetEffectiveScale and m.root:GetEffectiveScale()or m.root:GetScale()
+ local gap=3/math.max(.01,scale)
+ local barEdge=side*g.edge
+ local labelEdge
+ if g.owner==m.kind then
+  local size=R.ReadoutCrossSize(m,false)
+  if size>0 then
+   labelEdge=side*R.MeterLabelOffset(m,size)+size/2
+  end
+ end
+ for i=1,n do
+  local slot=ordered[i]
+  local half=slot.activeWidth/2
+  local position=slot.castFadeOffset and slot.outward or math.max(slot.outward,barEdge+L.config.gap+half)
+  local size,icon=statusSize(slot,now,scale)
+  slot.readoutCross=size
+  if size>0 then
+   local edge=labelEdge
+   local row=g.owner==m.kind and m.statusIcons
+   if icon and row and row:IsVisible() and R.VisibleResourceMeter(m) and not m.geometry.horizontal then
+    edge=math.max(edge or -math.huge,side*R.MeterLabelOffset(m,0)+row:GetWidth()/2)
+   end
+   if edge and not slot.castFadeOffset then position=math.max(position,edge+gap+size/2)end
+   labelEdge=math.max(labelEdge or -math.huge,position+size/2)
+  end
+  barEdge=math.max(barEdge,position+half)
+  if move(slot,side*position-slot.contentShift)then changed=true end
+ end
+ return changed
+end
+local function innerEdge(m,side)
+ local geo=m.geometry
+ local curve=math.max(0,side*16*geo.curvature*geo.mirror)
+ local body,label=-math.huge,-math.huge
+ if R.VisibleResourceMeter(m)then body=L.db[m.kind].width/2+curve end
+ local size=R.ReadoutCrossSize(m,false)
+ if size>0 then label=side*R.MeterLabelOffset(m,size)+size/2 end
+ for _,slot in pairs(L.slots)do
+  if slot.meter==m and slot.compactGroup and slot.available and slot.compactActive then
+   local cross=side*(slot.offset+slot.contentShift)
+   body=math.max(body,cross+slot.activeWidth/2+curve)
+   if slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
+  end
+ end
+ return side*geo.offset+body,side*geo.offset+label
+end
+local function moveMeter(m,shift)
+ if shift==m.readoutBankShift then return end
+ m.readoutBankShift=shift
+ local scale=m.root:GetScale()
+ local x,y=L.db.parallelX/scale,L.db.parallelY/scale
+ if m.geometry.horizontal then y=y-shift else x=x+shift end
+ m.root:ClearAllPoints();m.root:SetPoint('CENTER',UIParent,'CENTER',x,y)
+end
+local function spaceBanks()
+ if R.IsUnlocked()then return end -- The user owns the drag anchor while arranging the group.
+ local health,mana=R.meters.health,R.meters.mana
+ local side=health.geometry.offset<mana.geometry.offset and 1 or -1
+ local healthBody,healthLabel=innerEdge(health,side)
+ local manaBody,manaLabel=innerEdge(mana,-side)
+ local scale=health.root.GetEffectiveScale and health.root:GetEffectiveScale()or health.root:GetScale()
+ local overlap=math.max(healthBody+manaBody,healthLabel+manaLabel)+3/math.max(.01,scale)
+ local shift=math.max(0,overlap/2)
+ moveMeter(health,-side*shift);moveMeter(mana,side*shift)
+end
+function L.HoldCastLayout(result)
+ if not L.enabled then return end
+ for _,m in pairs(R.meters)do
+  local cast=m.cast
+  local slot=L.slots[cast.timerKey]
+  if cast.laneOffset~=nil and cast.gate:IsShown()and slot and slot.meter==m then
+   result.laneSlot=slot
+   slot.castFadeOffset,slot.castFadeReadout=slot.offset,slot.readoutCross or 0
+   return
+  end
+ end
+end
+local function compact(now)
+ if not groups then buildGroups()end
+ now=now or GetTime()
+ local castSlot
+ local fading=R.CastFX and R.CastFX.result
+ local heldSlot=fading and fading.laneSlot
+ -- Release first, so simultaneous starts see every available hole.
+ for _,key in ipairs(keys)do local slot=L.slots[key]
+  if slot and slot.compactGroup then
+   local source=slot.playingSource or slot.source
+   slot.compactActive=slot==heldSlot or source==2 and(API.Preview()or API.CastRunning())or(source~=2 and slot.host and slot.host:IsShown())or false
+   if slot~=heldSlot then slot.castFadeOffset,slot.castFadeReadout=nil,nil end
+   slot.wantedOffset=slot.baseOffset
+   if not slot.compactActive and slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
+  end
+ end
+ for _,key in ipairs(keys)do local slot=L.slots[key]
+  if L.config.compact and slot and slot.compactGroup and slot.compactActive then
+   local g=slot.compactGroup
+   if not slot.lease then local n=1;while g.leases[n]do n=n+1 end;g.leases[n]=slot;slot.lease=n end
+   local width=L.CurrentWidth(slot.playingSource or slot.source)
+   slot.wantedOffset=g.edge+g.side*(L.config.gap+width/2+(slot.lease-1)*(g.width+L.config.gap))
+  end
+  if slot and slot.available and(slot.playingSource or slot.source)==2 and not castSlot then castSlot=slot end
+ end
+ if not L.config.compact then closeSwingGaps()end
+ local priorCastOffset=castSlot and castSlot.offset
+ for _,g in pairs(groups)do spaceReadouts(g,now)end
+ -- Moving either bank would also move the cast anchored to that bank.
+ if not heldSlot then
+  spaceBanks()
+  if castSlot and castSlot.offset~=priorCastOffset then L.routeDirty=true;L.RouteListCast(castSlot)end
+ end
+end
+L.UpdateCompaction=compact
+local function hideMarker(stroke,key)
+ local marker=stroke and stroke[key];if marker and marker.shown then marker.host:Hide();marker.shown=false end
+end
+-- The optional paladin twist reference retains its original presentation.
+local function marker(stroke,key,f,parent,wanted)
+ if not wanted or not stroke or not stroke.bounds then hideMarker(stroke,key);return end
+ local m=stroke[key]
+ if not m then
+  m={};stroke[key]=m
+  m.host=CreateFrame('Frame',nil,parent);m.host:SetAllPoints(parent);m.host:EnableMouse(false)
+  m.line=m.host:CreateTexture(nil,'OVERLAY');m.line:SetTexture('Interface\\AddOns\\EpochModsStormscion\\Media\\Shield\\Segment.tga')
+  m.line:SetBlendMode('BLEND') -- Feathered mask blends into the underlying fill.
+  m.line:SetVertexColor(1,.72,.15,1)
+ end
+ local level=math.max(parent:GetFrameLevel(),stroke.clip:GetFrameLevel())+1
+ if m.level~=level then m.host:SetFrameLevel(level);m.level=level end
+ local scale=parent.GetEffectiveScale and parent:GetEffectiveScale()or 1;local px=1/math.max(.01,scale)
+ local alpha=L.FillOpacity(stroke.timerKey)*.8
+ if m.alpha~=alpha then m.line:SetAlpha(alpha);m.alpha=alpha end
+ local width=stroke.width or 4
+ if m.bounds~=stroke.bounds or m.f~=f or m.width~=width or m.scale~=scale then
+  local half=.7*px
+  local ax,ay,bx,by,tx,ty=API.CrossSection(stroke,f,2*half)
+  if not ax then hideMarker(stroke,key);return end
+  local dx,dy=bx-ax,by-ay;local length2=dx*dx+dy*dy
+  local left=math.min(ax-tx*half,ax+tx*half,bx-tx*half,bx+tx*half)
+  local right=math.max(ax-tx*half,ax+tx*half,bx-tx*half,bx+tx*half)
+  local bottom=math.min(ay-ty*half,ay+ty*half,by-ty*half,by+ty*half)
+  local top=math.max(ay-ty*half,ay+ty*half,by-ty*half,by+ty*half)
+  -- Inverse affine UVs on a bounding region render the thin angled line
+  -- on original335. Reuse the existing rounded mask and transparent margins.
+  local function uv(x,y)
+   local vx,vy=x-ax,y-ay
+   return 6/128+116/128*(vx*dx+vy*dy)/length2,4/32+24/32*(.5+(vx*tx+vy*ty)/(2*half))
+  end
+  local a,b=uv(left,top);local c,d=uv(left,bottom);local e,g=uv(right,top);local h,i=uv(right,bottom)
+  m.line:ClearAllPoints();m.line:SetPoint('BOTTOMLEFT',stroke.root,'CENTER',left,bottom)
+  m.line:SetSize(right-left,top-bottom);m.line:SetTexCoord(a,b,c,d,e,g,h,i)
+  m.bounds,m.f,m.width,m.scale=stroke.bounds,f,width,scale
+  m.ax,m.ay,m.bx,m.by,m.tx,m.ty=ax,ay,bx,by,tx,ty;m.halfThickness=half
+  m.x,m.y=(ax+bx)/2,(ay+by)/2
+ end
+ if not m.shown then m.host:Show();m.shown=true end
+end
+local function band(stroke,key,from,to,reverse,parent,wanted,opacity)
+ if not wanted or not stroke or not stroke.bounds then hideMarker(stroke,key);return end
+ local b=stroke[key]
+ if not b then
+  b={textures={}};stroke[key]=b;b.host=CreateFrame('Frame',nil,parent)
+  b.host:SetAllPoints(parent);b.host:EnableMouse(false)
+ end
+ local level=math.max(parent:GetFrameLevel(),stroke.clip:GetFrameLevel())+1
+ if b.level~=level then b.host:SetFrameLevel(level);b.level=level end
+ local alpha=L.FillOpacity(stroke.timerKey)
+ if b.alpha~=alpha then b.host:SetAlpha(alpha);b.alpha=alpha end
+ API.Band(stroke,b,from,to,reverse,opacity)
+ if not b.shown then b.host:Show();b.shown=true end
+end
+local function timing(stroke,length,reverse,parent,wanted)
+ if not wanted or not stroke or not stroke.bounds then
+  hideMarker(stroke,'timingZone');hideMarker(stroke,'endGlow');return
+ end
+ local span=math.min(1,.3/math.max(.00001,length))
+ band(stroke,'timingZone',reverse and 0 or 1-span,reverse and span or 1,reverse,parent,true,.16)
+ local g=stroke.bounds;local total=g.horizontal and g.right-g.left or g.top-g.bottom
+ local scale=parent.GetEffectiveScale and parent:GetEffectiveScale()or 1
+ local cap=math.min(1,3/math.max(.01,total*scale)) -- Three physical pixels, softly feathered.
+ band(stroke,'endGlow',reverse and 0 or 1-cap,reverse and cap or 1,reverse,parent,true,.30)
+end
+local function readout(slot,now)
+ local text=slot.swingText;local state=slot.selected;local s=L.db[slot.meter.kind]
+ local wanted=slot.host and slot.host:IsShown()and state and state.duration>0 and not state.ready and state.expires>now and s.textEnabled
+ if not wanted then if text and text:IsShown()then text:Hide()end;return end
+ if not text then text=slot.host:CreateFontString(nil,'OVERLAY');text:SetJustifyH('CENTER');slot.swingText=text end
+ local r,g,b=slot.fill.laneColorR,slot.fill.laneColorG,slot.fill.laneColorB
+ local alpha=L.FillOpacity(slot.key)
+ if text.swingR~=r or text.swingG~=g or text.swingB~=b or text.swingA~=alpha then text:SetTextColor(r,g,b,alpha);text.swingR,text.swingG,text.swingB,text.swingA=r,g,b,alpha end
+ if text.swingBounds~=slot.fill.bounds then
+  text.swingX,text.swingY=API.EdgePoint(slot.fill,0)
+  text.swingBounds=slot.fill.bounds
+ end
+ R.PlaceTimerReadout(text,slot.meter,slot.host,text.swingX,text.swingY,state.expires-now,true)
+ if not text:IsShown()then text:Show()end
+end
+local function guides(now)
+ local c=L.config;local on=c and c.timingGuides==true
+ for _,m in pairs(R.meters)do
+  local cast=m.cast;local duration=cast and cast.gate.resourceDuration
+  local length=duration and duration.length or(API.Preview()and 2)
+  local active=on and L.db.castEnabled and cast and cast.gate:IsShown()and(cast.active or API.Preview())and not(R.CastFX and R.CastFX.result)and length and length>0
+  timing(cast,length,cast and cast.gate.resourceDirection==1,m.castLayer,active)
+ end
+ for _,slot in pairs(L.slots)do if slot.fill then
+  local source=slot.playingSource or slot.source;local state=slot.selected
+  local swing=L.enabled and(source==9 or source==10)and slot.host:IsShown()and(state or API.Preview())
+  local length=state and state.duration>0 and state.duration or 2
+  timing(slot.fill,length,false,slot.host,on and swing)
+  local twist=swing and source==9 and c.sealTwistGuide and select(2,UnitClass('player'))=='PALADIN'and(not state or state.kind~='ranged')
+  marker(slot.fill,'twistGuide',1-math.min(1,.4/length),slot.host,twist)
+  if swing and state then readout(slot,now)elseif slot.swingText and slot.swingText:IsShown()then slot.swingText:Hide()end
+ end end
+end
+local tick=L.Tick
+L.Tick=function(now)local alive=tick(now);if L.enabled and L.db.enabled and not R.IsDisplaySuspended()then compact(now)end;guides(now);return alive end
+local apply=L.Apply
+L.Apply=function(...)
+ local result=R.CastFX and R.CastFX.result
+ if result then result.laneSlot=nil end
+ groups=nil;local a,b=apply(...);guides(GetTime());return a,b
+end
+-- Route cold casts synchronously, before the frame can draw the old slot.
+local function afterEvent(event,unit)
+ if unit=='player'and event:sub(1,15)=='UNIT_SPELLCAST_'and L.enabled and not R.IsDisplaySuspended()then L.Tick(GetTime())end
+end
+local native=R.events:GetScript('OnEvent')
+R.events:SetScript('OnEvent',function(self,event,unit,...)native(self,event,unit,...);afterEvent(event,unit)end)
+local handle=R.HandleEvent
+R.HandleEvent=function(event,unit,...)handle(event,unit,...);afterEvent(event,unit)end
+end

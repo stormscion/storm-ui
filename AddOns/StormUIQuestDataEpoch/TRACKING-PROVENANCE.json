@@ -1,0 +1,33 @@
+{
+  "inputs": {
+    "pfquest-meta.lua": "84fbb270a50f47966c2d5e7fbcfad8bd157e852211d078830afda4a040535469",
+    "pfquest-meta-tbc.lua": "fef7311d538d260de59ab4750eeffa63348c449e54121cd11d9a7015a4b9bf70",
+    "meta-epoch.lua": "2f1ca43e61ff2d1864812ace1f625be45f57d14fcb4ad0a05ab6f9cd53b7bd8a"
+  },
+  "dbc_inputs": {
+    "AreaTable": "a82f766b6dac4a5bcd6ce635bd8e24bdf6b559f52cbfbd9c77227e4c53331bc7",
+    "Map": "943182f77b4b73444bd8bc8c52d527a95632081598f6108ad6cb85c87c57c20e",
+    "WorldMapArea": "574fea5f6e2c10552b16d8c4aa1b0b760e44ba86090381dd175f14726be344f0",
+    "WorldMapTransforms": "08aed1600bd10652ff75b6a42f21677eaaeb8a91c25bda22be272dc04aaa751f",
+    "AreaTrigger": "c8ff97d2ae6735a6f7bfb3e01b9301941fecb8ba91fa8c0cf2c57b71d4d33f1e",
+    "Lock": "76ad6cf860104404329383c2bce41dc980326b07c2f27bd3c5a2b7338aa5feb5"
+  },
+  "entity_zone_counts": {
+    "rares": 620,
+    "chests": 342,
+    "herbs": 688,
+    "mines": 444,
+    "fish": 165,
+    "flight": 104,
+    "innkeeper": 94,
+    "repair": 649,
+    "banker": 625,
+    "auctioneer": 28,
+    "mailbox": 99,
+    "vendor": 1569,
+    "stablemaster": 72,
+    "spirithealer": 42,
+    "battlemaster": 109,
+    "meetingstone": 50
+  }
+}

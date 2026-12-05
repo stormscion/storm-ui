@@ -1,0 +1,206 @@
+local E=EpochModsStormscion
+local M,L=E.CombatMeter,E.CombatMeterLoader
+local driver=CreateFrame('Frame')
+local nextCheck,nextPaint=0,0
+local active,ticking,editing
+local rosterRevision=0
+local events={'COMBAT_LOG_EVENT_UNFILTERED','UNIT_PET','PLAYER_ROLES_ASSIGNED','ROLE_CHANGED_INFORM',
+ 'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_DEAD','PLAYER_ALIVE'}
+local roles={TANK='TANK',HEALER='HEALER',DAMAGER='DAMAGER'}
+local function roleOf(unit)
+ if not UnitGroupRolesAssigned then return end
+ local tank,healer,damage,role=UnitGroupRolesAssigned(unit)
+ if tank==true or tank==1 then return 'TANK' end
+ if healer==true or healer==1 then return 'HEALER' end
+ if damage==true or damage==1 then return 'DAMAGER' end
+ return roles[role]or roles[tank]
+end
+
+local function bindPet(owner,unit)
+ local previous=owner.petGUID
+ local guid=UnitGUID(unit)
+ if guid==owner.guid then guid=nil end
+ if previous and previous~=guid and M.pets[previous]==owner.guid then M.pets[previous]=nil end
+ if guid then M.pets[guid]=owner.guid end
+ owner.petGUID=guid
+end
+
+local function addUnit(unit,pet)
+ local guid=UnitGUID(unit)
+ if not guid then return end
+ local className,class=UnitClass(unit)
+ local owner=M.roster[guid]or {guid=guid}
+ owner.unit,owner.name,owner.class,owner.className,owner.role,owner.rosterRevision=unit,UnitName(unit)or UNKNOWN or 'Unknown',
+  class,className,roleOf(unit),rosterRevision
+ owner.petUnit=pet
+ M.roster[guid]=owner
+ M.units[#M.units+1]=unit
+ bindPet(owner,pet)
+end
+
+function M.Specialization(actor,now)
+ local owner=M.roster[actor.guid]
+ if not owner then return actor.specName,actor.specIcon end
+ if not owner.specNext or now>=owner.specNext then
+  owner.specNext=now+3
+  if owner.guid==M.playerGUID then
+   local tab=E.SpellRules and E.SpellRules.Specialization(owner.class)
+   if tab and GetTalentTabInfo then owner.specName,owner.specIcon=GetTalentTabInfo(tab,nil,nil,GetActiveTalentGroup and GetActiveTalentGroup())
+   else owner.specName,owner.specIcon=nil,nil end
+  elseif not owner.specUntil or now>=owner.specUntil then
+   owner.specName,owner.specIcon=nil,nil
+   local library=LibStub and LibStub('LibGroupTalents-1.0',true)
+   if library and library.GetGUIDTalentSpec and library.GetTalentTabInfo and UnitGUID(owner.unit)==owner.guid then
+    local tab=library:GetGUIDTalentSpec(owner.guid)
+    if type(tab)=='number'and tab>0 then
+     owner.specName,owner.specIcon=library:GetTalentTabInfo(owner.unit,tab)
+     if owner.specName then owner.specUntil=now+30 end
+    end
+   end
+  end
+ end
+ if not owner.specName and owner.guid~=M.playerGUID then M.RequestInspection(owner,now)end
+ actor.specName,actor.specIcon=owner.specName,owner.specIcon
+ return owner.specName,owner.specIcon
+end
+
+local function rebuildRoster()
+ local raid,party=L.GroupSize()
+ rosterRevision=rosterRevision+1
+ wipe(M.pets);wipe(M.units)
+ M.playerGUID=UnitGUID('player')
+ if raid>0 then
+  for i=1,raid do addUnit('raid'..i,'raidpet'..i)end
+ end
+ local player=M.roster[M.playerGUID]
+ if not player or player.rosterRevision~=rosterRevision then addUnit('player','pet')end
+ if raid==0 then
+  for i=1,party do addUnit('party'..i,'partypet'..i)end
+ end
+ for guid,owner in pairs(M.roster)do
+  if owner.rosterRevision~=rosterRevision then M.roster[guid]=nil end
+ end
+ M.Changed()
+end
+
+local function selectSession()
+ local name,kind,difficulty=GetInstanceInfo()
+ if kind=='party'or kind=='raid'then
+  M.instanceName=name or 'Instance'
+  M.SelectSession(kind..':'..M.instanceName..':'..tostring(difficulty or 0),M.instanceName,M.cfg.autoSession,GetTime())
+ else
+  M.instanceName=nil
+  M.SelectSession(nil,nil,M.cfg.autoSession,GetTime())
+ end
+end
+
+local function groupFighting()
+ for _,unit in ipairs(M.units)do
+  if UnitAffectingCombat(unit)then return true end
+ end
+end
+
+local function canShow()
+ return active and not editing and not M.cfg.hidden
+end
+
+local function stop()
+ ticking=nil
+ driver:SetScript('OnUpdate',nil)
+end
+local function tick(_,elapsed)
+ local now=GetTime()
+ if M.fighting and now>=nextCheck then
+  nextCheck=now+.5
+  if groupFighting()then M.combatSeen=now
+  elseif now-M.lastHostile>=2.5 then M.EndPull(now)end
+ end
+ if canShow()and M.view then
+  local fading=M.Fade(elapsed)
+  L.TickBars(M.view,elapsed)
+  local second=M.fighting and math.floor(M.FightTime(now))or -1
+  if now>=nextPaint and (M.view.revision~=M.revision or M.view.second~=second)then
+   nextPaint=now+.25
+   M.Paint(now,second)
+  end
+  if fading or M.view.hasAnimation or M.view.revision~=M.revision or M.view.second~=second then return end
+ end
+ if not M.fighting then stop()end
+end
+
+function M.Wake()
+ if not active or ticking or not (M.fighting or canShow())then return end
+ ticking=true
+ driver:SetScript('OnUpdate',tick)
+end
+
+local function updateWindow()
+ if canShow()then
+  M.ShowView()
+  M.Changed()
+ elseif M.view then
+  M.HideView()
+ end
+end
+
+function M.SetEditing(value)
+ editing=value and true or nil
+ updateWindow()
+end
+
+function M.SaveHistory()
+ if not M.history or not M.session then return end
+ M.EndPull(GetTime())
+ M.Archive(M.session==M.outdoor and M.instance or M.outdoor)
+ M.Archive(M.session)
+ M.session,M.pull,M.instance,M.outdoor,M.instanceKey=nil,nil,nil,nil,nil
+ M.aggregate=nil
+end
+
+function M.ApplySettings(eligible,cfg,event)
+ M.cfg=cfg
+ if eligible then
+  local starting=not active
+  if starting then
+   active=true
+   M.history=type(StormUICombatMeterHistory)=='table'and StormUICombatMeterHistory or {}
+   for i=#M.history,L.historyLimit+1,-1 do M.history[i]=nil end
+   StormUICombatMeterHistory=M.history
+   for _,name in ipairs(events)do driver:RegisterEvent(name)end
+  end
+  if starting or not event or event=='PLAYER_ENTERING_WORLD'then M.playerCombat=UnitAffectingCombat('player')end
+  if starting or not event or event=='RAID_ROSTER_UPDATE'or event=='PARTY_MEMBERS_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
+   rebuildRoster()
+  end
+  if starting or not event or event=='PLAYER_ENTERING_WORLD'or event=='ZONE_CHANGED_NEW_AREA'
+   or event=='RAID_ROSTER_UPDATE'or event=='PARTY_MEMBERS_CHANGED'then selectSession()end
+  if starting or not event then updateWindow()else M.Wake()end
+ else
+  if active then
+   active=false
+   M.EndPull(GetTime())
+   wipe(M.roster);wipe(M.pets);wipe(M.guardians);wipe(M.units)
+   driver:UnregisterAllEvents()
+   stop()
+   updateWindow()
+  end
+  if cfg.enabled~=true and M.session then
+   M.SaveHistory()
+   M.ClearView()
+  end
+ end
+end
+
+driver:SetScript('OnEvent',function(_,event,...)
+ if event=='COMBAT_LOG_EVENT_UNFILTERED'then M.CombatLog(...)
+ elseif event=='UNIT_PET'then
+  local unit=...
+  local owner=unit and M.roster[UnitGUID(unit)]
+  if owner and (owner.unit==unit or unit=='player')then bindPet(owner,unit=='player'and 'pet'or owner.petUnit)end
+ elseif event=='PLAYER_ROLES_ASSIGNED'or event=='ROLE_CHANGED_INFORM'then rebuildRoster()
+ else
+  M.playerCombat=event=='PLAYER_REGEN_DISABLED'or event~='PLAYER_REGEN_ENABLED'and UnitAffectingCombat('player')
+  if M.fighting then nextCheck=0 end
+  M.Changed()
+ end
+end)

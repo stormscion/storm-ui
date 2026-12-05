@@ -1,0 +1,32 @@
+{
+  "source": "https://github.com/azerothcore/azerothcore-wotlk/tree/8e27b161d32fd637cb05a868729659ecb30f24ed",
+  "inputs": {
+    "areatrigger_involvedrelation.sql": "60e9fb100d574e3f067e016d3db5141df60f9e71c6d951c48dea4e4e3054a31d",
+    "conditions.sql": "1a40806e454211118e0b459e09eb70e0e09807987ead6b321bbd371b93ffeb7d",
+    "creature.sql": "f54ddfe7ee00080b4b0bc970a809d6f947f6fb2627dbcd67e92b402fb34cb701",
+    "creature_loot_template.sql": "92ebbddabe4fa8baed2ca553dddf69c061bbdf79831c18da33a5ea526dc347a1",
+    "creature_questender.sql": "926b56956cba585f14b9fb2fa9ea5ba52096fc18182b9a3dab02fc9a0462bb72",
+    "creature_queststarter.sql": "9c9598115adbc69d8c2d152e0fdb92fbbc727a42417837443d1cee5f3eee0a0a",
+    "creature_template.sql": "0066e4fd35b809986dd325487515087f5a95f4ffe50ea03846c8d8bf5196870a",
+    "game_event_creature_quest.sql": "e7e79ae5e8b33f94111ea8e58d08bb56dc1fb66d316b1cd2660c4b7cecdd25fc",
+    "game_event_gameobject_quest.sql": "3f4f4a16bfb8235fc9e6e9e7668b3a30696bfac4a3a3bc5c323cfafec348f91f",
+    "gameobject.sql": "3e5713c2a0fa480c82b1753bfea6f1b94a4dec4f29a052ba979c049915a90a42",
+    "gameobject_loot_template.sql": "348ff855dbfd979030a259fb97f3e969aa48873b50822f6fa3620a2666f4d7bc",
+    "gameobject_questender.sql": "4e0c371a8f47ee53bac822753389c54d734d9e0aeb0e73b73b1eb124745e7e4b",
+    "gameobject_queststarter.sql": "5d497aeacadf10c0fa077590a0020ac9048e259445355e74954cb77d7b38d39b",
+    "gameobject_template.sql": "5878b10d2ad512f9385be22a44e6f62f45fb59b7cca0187c13a64e2d14c79140",
+    "item_template.sql": "bd4859be01946ca1521f7896f558f665e1e1d98890757a3df30e717b62768cc6",
+    "npc_vendor.sql": "75299694cb741ebc7b76f8f84c418236cc9d11b968ed028f9c6f49c9be0ebc80",
+    "quest_template.sql": "5dc7e6c92ea6875a5fc68cf5d3e33150e86cda5819a11af0c59217b24c63a37f",
+    "quest_template_addon.sql": "ca1081203af9dc5ab9b948d94652a66674d116ce387f629595ec38f89c4af5d2",
+    "reference_loot_template.sql": "0018f3dc7fa45479e05fcc4e0f28d10e49d7d016121e709b66e8d31315c65b25"
+  },
+  "map_inputs": {
+    "AreaTable": "eb4bcfa77b03aed853c4783ac260a4259970effaad5b8a74d868783b4dbdc44e",
+    "Map": "261bd7c2c9dbdba1f2966ca21106673ed722c2e3681d227f1eed261b6ce870d5",
+    "WorldMapArea": "90e1ec678c8226c76f4dd9f7904f05a4cb0a58c8b4d386719b24949bd55925bb",
+    "WorldMapTransforms": "ba3f2a65c35ba0ab158f4a336c6195b0dcf4754d2e4f53fea5dbe5acf1ad479c",
+    "FactionTemplate": "0e5aae3ec23aea267afcff265386c78719c17ada1cc443d010372fb0e3e63f8a",
+    "AreaTrigger": "c043300ffae75d78374bcdde57c397ef8d07c2269d1d81d57acab44567d9866c"
+  }
+}

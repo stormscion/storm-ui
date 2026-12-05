@@ -1,0 +1,18 @@
+## Interface: 30300
+## Title: Storm UI
+## Author: Stormscion
+## Notes: Modular interface enhancements, resources and profiles. Open settings with /ss.
+## Version: 6.4.8
+## OptionalDeps: Grid2, LossOfControl, OPie, MoveAnything
+## SavedVariables: EpochModsStormscionDB
+Framework.lua
+CPACommon.lua
+CPAPlayerFrame.lua
+CPAPlayerAuras.lua
+CPANameplates.lua
+CPAResources.lua
+HorizontalBars.lua
+CPAShield.lua
+Bags.lua
+Config.lua
+Minimap.lua

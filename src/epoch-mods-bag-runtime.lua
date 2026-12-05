@@ -1,0 +1,620 @@
+-- Storm UI merchant, bag search, and fast-loot runtime.
+do
+local E=EpochModsStormscion
+local B=E and E.Bags;local Q=B and B.QoL
+if not Q then return end
+local C,M=E.CPA,E.FeatureSettings
+local function FormatMerchantCoins(amount)
+ local text=GetCoinText and GetCoinText(amount)
+ if text and text:find('%S')then return text end
+ text=GetCoinTextureString and GetCoinTextureString(amount,12)
+ if text and text:find('%S')then return text end
+ return tostring(amount)..'c'
+end
+local function yes(value)return value==true or value==1 end
+local function merchantActionsSafe()
+ return not InCombatLockdown()and not GetCursorInfo()and not B.IsOrganizing()
+  and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))
+end
+local function merchantShown()
+ return MerchantFrame and MerchantFrame:IsShown()
+end
+local function canUseMerchant()
+ return merchantShown()and MerchantFrame.selectedTab~=2
+  and not (InRepairMode and yes(InRepairMode()))and merchantActionsSafe()
+end
+-- Only run the scheduler while a merchant action or search refresh is pending.
+local driver=CreateFrame('Frame');Q.driver=driver
+local sale,updateSale,searchAt,searchStorage,searchListening
+local repairAt,repairTick
+local saleAt,saleUntil,saleTick
+local closeAt,closeVisit
+local merchantWasBusy
+function Q.IsSelling()return sale~=nil end
+function Q.IsMerchantBusy()return repairAt~=nil or saleAt~=nil or Q.IsSelling()end
+local function notifyMerchantIdle()
+ if not merchantWasBusy or Q.IsMerchantBusy()then return end
+ merchantWasBusy=nil
+ if B.AutoSort then B.AutoSort.VendorActionsFinished()end
+end
+local function tick()
+ local now=GetTime()
+ if closeAt then
+  if merchantShown()then closeAt=nil
+  elseif now>=closeAt then closeVisit()
+  else return end
+ end
+ if repairAt and now>=repairAt then repairTick(now)end
+ if saleAt and now>=saleAt then saleTick(now)end
+ if sale then
+  if not Q.Active('vendorSell')or not canUseMerchant()then Q.StopSelling()
+  elseif not repairAt and now>=sale.next then updateSale(now)end
+ end
+ if searchAt and now>=searchAt then searchAt=nil;searchStorage()end
+ if not Q.IsMerchantBusy()then
+  notifyMerchantIdle()
+  if not searchAt and not closeAt then driver:SetScript('OnUpdate',nil)end
+ end
+end
+local function wake()
+ if Q.IsMerchantBusy()then merchantWasBusy=true end
+ driver:SetScript('OnUpdate',tick)
+ driver:Show()
+end
+local function queueSearchRefresh()
+ if searchListening then searchAt=GetTime()+.1;wake()end
+end
+local seller=CreateFrame('Frame');Q.seller=seller
+local function showSaleNotice()
+ local notice=Q.sellBanner
+ if not notice then
+  notice=CreateFrame('Frame','StormUISaleNotice',UIParent)
+  notice:SetSize(160,22)
+  notice:SetPoint('CENTER',UIParent,'CENTER',0,140)
+  local shade=notice:CreateTexture(nil,'BACKGROUND')
+  shade:SetAllPoints(notice)
+  shade:SetTexture([[Interface\Buttons\WHITE8X8]])
+  shade:SetVertexColor(.04,.04,.06,.88)
+  local label=notice:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  label:SetPoint('CENTER',notice,'CENTER')
+  C.Font(label,13,'OUTLINE');label:SetText('SELLING JUNK')
+  notice.f=label;Q.sellBanner=notice
+ end
+ notice:Show()
+end
+function Q.StopSelling()
+ sale,saleAt,saleUntil=nil,nil,nil
+ seller:UnregisterAllEvents()
+ if Q.sellBanner then Q.sellBanner:Hide()end
+end
+local function finishSale()
+ local total=sale.total
+ local summary=sale.config.summary
+ Q.StopSelling()
+ if total>0 then
+  if summary then E.Print('Sold junk for '..FormatMerchantCoins(total)..'.')end
+  if B.AutoSort then B.AutoSort.VendorSaleFinished()end
+ end
+end
+local function isSellable(visit,bag,slot,link,count,locked)
+ if not link or not count or count<1 then return end
+ local id=tonumber(link:match('item:(%d+)'))
+ if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
+ local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
+ if type(price)~='number'or price<=0 then return end
+ if quality==0 and not visit.exceptions[id]then return price end
+ if quality==1 and (visit.exceptions[id]or (visit.supplies and Q.CanSellSupply(visit.supplies,bag,slot,count,locked)))then
+  return price
+ end
+end
+local saleInterval,confirmationTime=0.2,1.5
+updateSale=function(now)
+ local visit=sale
+ visit.next=now+saleInterval
+ local pending=visit.pending
+ for index=#pending,1,-1 do
+  local request=pending[index]
+  local link=GetContainerItemLink(request.bag,request.slot)
+  local _,count=GetContainerItemInfo(request.bag,request.slot)
+  if link~=request.link or (count or 0)<request.count then
+   local removed=link==request.link and request.count-(count or 0)or request.count
+   visit.total=visit.total+removed*request.price
+   table.remove(pending,index)
+  elseif now>=request.deadline then table.remove(pending,index)end
+ end
+ if #pending>0 then return end
+ local sent,lockedItems=0,false
+ for bag=0,NUM_BAG_SLOTS or 4 do
+  for slot=1,GetContainerNumSlots(bag)do
+   local key=bag*1000+slot
+   if not visit.attempted[key]then
+    local link=GetContainerItemLink(bag,slot)
+    local _,count,locked=GetContainerItemInfo(bag,slot)
+    locked=yes(locked)
+    local price=isSellable(visit,bag,slot,link,count,locked)
+    if price and locked then lockedItems=true
+    elseif price then
+     visit.attempted[key]=true
+     pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
+     UseContainerItem(bag,slot)
+     if sale~=visit then return end
+     sent=sent+1
+     if sent>=12 then return end
+    end
+   end
+  end
+ end
+ if sent==0 and (not lockedItems or now>=visit.untilTime)then finishSale()end
+end
+local function startSelling(now)
+ local config=M.Group('bags','vendorSell')
+ local exceptions={}
+ for id in tostring(config.exclude or ''):gmatch('%d+')do exceptions[tonumber(id)]=true end
+ sale={config=config,exceptions=exceptions,attempted={},pending={},total=0,next=now+saleInterval,untilTime=now+5}
+ sale.supplies=Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
+ seller:RegisterEvent('ITEM_LOCK_CHANGED')
+ wake()
+end
+local RepairFrame=CreateFrame('Frame');Q.repairFrame=RepairFrame
+local repairSettings,merchantOpen,autoUntil,quoteUntil,repairQuote,pendingRepair,issuingRepair,repairHooks
+local nextRepairAttempt,damageAtOpen,lastRepairStatus
+local visitStarted,merchantGUID,merchantHooks
+local repairWindow,confirmWindow=1.5,1.25
+local merchantWait=5
+local maxRepairAttempts=4
+local function stopSale()
+ Q.StopSelling()
+end
+local function beginSale(now)
+ saleAt,saleUntil=now,now+merchantWait
+ seller:RegisterEvent('UI_ERROR_MESSAGE');wake()
+end
+local function gearDamage()
+ local damage=0
+ if GetInventoryItemDurability then
+  for slot=1,19 do
+   local current,maximum=GetInventoryItemDurability(slot)
+   if current and maximum and current<maximum then damage=damage+maximum-current end
+  end
+ end
+ if GetContainerItemDurability then
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for slot=1,GetContainerNumSlots(bag)do
+    local current,maximum=GetContainerItemDurability(bag,slot)
+    if current and maximum and current<maximum then damage=damage+maximum-current end
+   end
+  end
+ end
+ return damage,GetInventoryItemDurability and GetContainerItemDurability~=nil
+end
+local function getRepairQuote()
+ if not merchantOpen then return end
+ local button=MerchantRepairAllButton
+ local buttonReady=button and button:IsVisible()and yes(button:IsEnabled())
+ if not buttonReady and not yes(CanMerchantRepair())then return end
+ local cost,available=GetRepairAllCost()
+ if type(cost)=='number'and cost>=0 then return cost,yes(available)or buttonReady,true end
+ return nil,false,true
+end
+function Q.RepairStatus()
+ return lastRepairStatus or 'Open a repair merchant to check.'
+end
+local function scheduleRepair(now)
+ repairAt=now+.1;wake()
+end
+local function interruptSort()
+ if not InCombatLockdown()and B.IsOrganizing()and B.InterruptAutomaticSort then B.InterruptAutomaticSort()end
+end
+local function beginRepair(cost,guild,attempt,now)
+ pendingRepair={cost=cost,guild=guild,attempt=attempt,expires=now+confirmWindow}
+ scheduleRepair(now)
+end
+local function requestRepair(cost,now,attempt,damage)
+ if GetMoney()<cost then
+  lastRepairStatus='Not enough personal funds.'
+  return
+ end
+ lastRepairStatus='Waiting for personal repair.'
+ beginRepair(cost,false,attempt,now)
+ pendingRepair.damage=damage
+ issuingRepair=true
+ RepairAllItems()
+ issuingRepair=nil
+ return true
+end
+repairTick=function(now)
+ repairAt=nil
+ if not merchantOpen then return end
+ local cost,available,capable=getRepairQuote()
+ if cost then repairQuote=cost end
+ local repair=pendingRepair
+ if repair then
+  local confirmed,complete
+  if repair.damage then
+   local remaining=gearDamage()
+   confirmed=remaining<repair.damage
+   complete=confirmed and remaining==0 and (not cost or cost==0)
+  else
+   confirmed=cost and cost<repair.cost and (cost>0 or gearDamage()==0)
+   complete=confirmed and (not repair.attempt or cost==0)
+  end
+  if not complete and now<repair.expires then scheduleRepair(now);return end
+  pendingRepair=nil
+  local attempt=repair.attempt
+  local retry=attempt and not repair.cancelRetry and repairSettings.enabled
+   and (confirmed and not complete and attempt<maxRepairAttempts
+    or not confirmed and attempt==1 and (not repair.damage or cost and cost>0))
+  if confirmed then
+   local message
+   if repair.damage then
+    message=complete and 'Equipment repaired.'or 'Equipment partially repaired.'
+   else
+    local funding=repair.guild and ' (guild funds)' or ''
+    local remaining=attempt and cost>0 and (' '..FormatMerchantCoins(cost)..' in repairs remain.')or ''
+    message='Repaired for '..FormatMerchantCoins(repair.cost-cost)..funding..'.'..remaining
+   end
+   lastRepairStatus=message
+   if repairSettings.summary then E.Print(message)end
+  end
+  if retry then
+   nextRepairAttempt=attempt+1
+   autoUntil,quoteUntil=now+merchantWait,nil
+  elseif not confirmed and attempt then
+   lastRepairStatus='The merchant did not confirm the repair.'
+   if repairSettings.summary then E.Print(lastRepairStatus)end
+  end
+ end
+ if autoUntil then
+  if not repairSettings.enabled then autoUntil=nil;return end
+  if canUseMerchant()then
+   if cost and cost>0 and available then
+    local attempt=nextRepairAttempt or 1
+    autoUntil,nextRepairAttempt=nil,nil
+    requestRepair(cost,now,attempt)
+    return
+   end
+   -- Epoch can enable Repair All and return a zero cost while gear is worn.
+   -- In that case the native action still works. Verify it by durability.
+   if damageAtOpen==nil or cost==0 and available then
+    local damage,known=gearDamage()
+    if damage>0 then damageAtOpen=true
+    else damageAtOpen=not known and 'unknown' or false end
+    if cost==0 and available and damage>0 then
+     local attempt=nextRepairAttempt or 1
+     autoUntil,nextRepairAttempt=nil,nil
+     requestRepair(cost,now,attempt,damage)
+     return
+    end
+   end
+   if cost==0 and damageAtOpen==false then
+    autoUntil,nextRepairAttempt=nil,nil;lastRepairStatus='No repair needed.';return
+   end
+   -- With damaged gear or a repair-capable vendor, the first zero quote is
+   -- provisional. Give the native quote the full merchant window to settle.
+   if capable or damageAtOpen==true or nextRepairAttempt then quoteUntil=nil
+   else quoteUntil=quoteUntil or now+repairWindow end
+  end
+  if now<math.min(autoUntil,quoteUntil or autoUntil)then scheduleRepair(now)
+  else
+   local retry=nextRepairAttempt
+   autoUntil,nextRepairAttempt=nil,nil
+   if not canUseMerchant()then lastRepairStatus='The merchant was busy.'
+   elseif (retry or capable and damageAtOpen==true)and (not cost or cost==0)then lastRepairStatus='A usable repair quote never arrived.'
+   elseif cost==0 then lastRepairStatus='No repair needed.'
+   elseif capable then lastRepairStatus='The merchant did not offer an available repair.'
+   else lastRepairStatus='This merchant did not offer repairs.'end
+  end
+ end
+end
+local function manualRepair(guild)
+ if issuingRepair or not merchantOpen or not repairSettings then return end
+ autoUntil,nextRepairAttempt=nil,nil
+ if pendingRepair then pendingRepair.cancelRetry=true;return end
+ if not repairSettings.summary then return end
+ local now=GetTime()
+ local cost=math.max(repairQuote or 0,getRepairQuote()or 0)
+ if cost<=0 then return end
+ beginRepair(cost,guild,nil,now)
+ repairTick(now)
+end
+local function watchSingleRepair()
+ if InRepairMode and InRepairMode()then manualRepair(false)end
+end
+local function clearRepair()
+ merchantOpen,autoUntil,quoteUntil,repairQuote,pendingRepair,repairAt=nil,nil,nil,nil,nil,nil
+ nextRepairAttempt,damageAtOpen=nil,nil
+ RepairFrame:UnregisterEvent('MERCHANT_UPDATE')
+ RepairFrame:UnregisterEvent('UPDATE_INVENTORY_DURABILITY')
+end
+local function openRepair()
+ merchantOpen=true;repairQuote=getRepairQuote()
+ RepairFrame:RegisterEvent('MERCHANT_UPDATE')
+ RepairFrame:RegisterEvent('UPDATE_INVENTORY_DURABILITY')
+end
+closeVisit=function()
+ if autoUntil or pendingRepair and pendingRepair.attempt then lastRepairStatus='Merchant closed during auto-repair.'end
+ visitStarted,merchantGUID,closeAt=nil,nil,nil
+ clearRepair();stopSale()
+end
+local function checkVisitClosed()
+ if not closeAt and (visitStarted or merchantOpen or Q.IsMerchantBusy())then
+  -- A close event can arrive before FrameXML hides the panel or while it
+  -- is changing frames. Only a panel that stays closed ends the visit.
+  closeAt=GetTime()+.15
+  wake()
+ end
+end
+local function showVisit()
+ local guid=UnitGUID and UnitGUID('npc')
+ if guid and merchantGUID and guid~=merchantGUID then closeVisit()end
+ merchantGUID=guid or merchantGUID
+ if merchantShown()then closeAt=nil end
+ if not visitStarted then
+  local selling=Q.Active('vendorSell')
+  if not (repairSettings or selling)then return end
+  visitStarted=true
+  if repairSettings then openRepair()end
+  if IsShiftKeyDown()then
+   if repairSettings and repairSettings.enabled then lastRepairStatus='Auto-repair skipped with Shift.'end
+   return
+  end
+  local now=GetTime()
+  if repairSettings and repairSettings.enabled then
+   lastRepairStatus='Waiting for the merchant’s repair quote.'
+   autoUntil=now+merchantWait;scheduleRepair(now)
+  end
+  if selling then beginSale(now)end
+  if Q.IsMerchantBusy()then interruptSort()end
+ end
+ -- OnShow runs after the native panel has loaded the repair button and quote.
+ if autoUntil and not issuingRepair and merchantShown()then repairTick(GetTime())end
+end
+RepairFrame:SetScript('OnEvent',function(_,event)
+ if event=='MERCHANT_CLOSED'then checkVisitClosed()
+ elseif event=='MERCHANT_SHOW'then showVisit()
+ elseif issuingRepair or closeAt and not merchantShown()then
+  return -- Confirm on the scheduler after the native request returns.
+ elseif pendingRepair or autoUntil then
+  repairTick(GetTime())
+ else
+  repairQuote=getRepairQuote()or repairQuote
+ end
+end)
+local function applyMerchant(selling)
+ local cfg=M.Group('bags','vendorRepair')
+ repairSettings=E.ModuleEnabled('bags')and M.CanOwn()and (cfg.enabled or cfg.summary)and cfg or nil
+ if not repairSettings then clearRepair()end
+ if not (repairSettings or selling)then
+  visitStarted,merchantGUID,closeAt=nil,nil,nil;RepairFrame:UnregisterAllEvents();return
+ end
+ RepairFrame:RegisterEvent('MERCHANT_SHOW')
+ RepairFrame:RegisterEvent('MERCHANT_CLOSED')
+ if not merchantHooks and MerchantFrame and MerchantFrame.HookScript then
+  merchantHooks=true
+  MerchantFrame:HookScript('OnShow',showVisit)
+  MerchantFrame:HookScript('OnHide',checkVisitClosed)
+ end
+ if not repairSettings then return end
+ if not merchantOpen and merchantShown()then openRepair()end
+ if repairHooks or not hooksecurefunc then return end
+ repairHooks=true
+ hooksecurefunc('RepairAllItems',function(guild)manualRepair(guild==true or guild==1)end)
+ if PickupContainerItem then hooksecurefunc('PickupContainerItem',watchSingleRepair)end
+ if PickupInventoryItem then hooksecurefunc('PickupInventoryItem',watchSingleRepair)end
+end
+saleTick=function(now)
+ local selling=Q.Active('vendorSell')
+ if selling and (autoUntil or pendingRepair)then saleAt,saleUntil=now+.1,now+merchantWait;return end
+ if not selling or now>=saleUntil then
+  stopSale();return
+ end
+ if not canUseMerchant()then saleAt=now+.1;return end
+ saleAt,saleUntil=nil,nil
+ startSelling(now)
+end
+seller:SetScript('OnEvent',function(_,event,code,message)
+ if event=='ITEM_LOCK_CHANGED'then
+  if sale and #sale.pending>0 then showSaleNotice()end
+ elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then stopSale()end
+end)
+local inventorySounds={
+ [[Sound\Interface\Pickup\putDownRocks_Ore01.wav]],
+ [[Sound\Character\Gnome\GnomeMaleErrorMessages\GnomeMale_Err_InventoryFull01.wav]],
+ [[Sound\Character\Dwarf\DwarfMaleErrorMessages\DwarfMale_Err_InventoryFull02.wav]],
+}
+function Q.PreviewInventorySound(index)
+ local path=inventorySounds[index];if path then PlaySoundFile(path,'Sound')end
+end
+local lootDriver=CreateFrame('Frame');Q.autoLoot=lootDriver
+local lootEvents={'LOOT_OPENED','LOOT_CLOSED','LOOT_BIND_CONFIRM','OPEN_MASTER_LOOT_LIST','UI_ERROR_MESSAGE','CVAR_UPDATE'}
+local openLoot,showingLoot,playedInventorySound
+local function showNativeLoot()
+ if not openLoot or showingLoot then return end
+ showingLoot=true
+ LootFrame.page=1
+ if LootFrame_Show then LootFrame_Show(LootFrame)else LootFrame:Show()end
+end
+local function lootBlocked(code,message,key)
+ return key and (code==key or message==key)
+end
+lootDriver:SetScript('OnEvent',function(_,event,code,message)
+ if event=='LOOT_CLOSED'then
+  openLoot,showingLoot,playedInventorySound=nil,nil,nil
+ elseif event=='LOOT_OPENED'then
+  if openLoot then return end
+  openLoot=true
+  if IsModifiedClick('AUTOLOOTTOGGLE')or code==0 or code==false then showNativeLoot();return end
+  local method=GetLootMethod and GetLootMethod()
+  local threshold=method=='master'and GetLootThreshold and GetLootThreshold()
+  for slot=GetNumLootItems(),1,-1 do
+   local _,name,_,quality,locked=GetLootSlotInfo(slot)
+   if name then
+    if yes(locked) or threshold and quality and quality>=threshold then showNativeLoot();return end
+    LootSlot(slot)
+    if not openLoot or showingLoot then return end
+   end
+  end
+ elseif event=='CVAR_UPDATE'then
+  if (code=='AUTO_LOOT_DEFAULT'or code=='autoLootDefault')and GetCVar('autoLootDefault')~='1'then SetCVar('autoLootDefault','1')end
+ elseif event=='UI_ERROR_MESSAGE'and openLoot then
+  if lootBlocked(code,message,ERR_INV_FULL)or lootBlocked(code,message,ERR_ITEM_MAX_COUNT)then
+   if not playedInventorySound then
+    playedInventorySound=true;Q.PreviewInventorySound(M.Group('bags','fastLoot').inventorySound)
+   end
+   showNativeLoot()
+  elseif lootBlocked(code,message,ERR_LOOT_ROLL_PENDING)then showNativeLoot()end
+ elseif event=='LOOT_BIND_CONFIRM'or event=='OPEN_MASTER_LOOT_LIST'then showNativeLoot()end
+end)
+local searchHooked=false
+local function storageButtons(visit)
+ local bank=BankFrame and BankFrame:IsShown()
+ for i=1,NUM_CONTAINER_FRAMES or 13 do
+  local frame=_G['ContainerFrame'..i];local id=frame and frame:GetID()
+  if frame and type(id)=='number'and id>=0 and id<=11 and frame:IsShown()and(id<=4 or bank)then
+   for slot=1,frame.size or 0 do local button=_G[frame:GetName()..'Item'..slot];if button then visit(button,id)end end
+  end
+ end
+ if bank then
+  for i=1,NUM_BANKGENERIC_SLOTS or 28 do local button=_G['BankFrameItem'..i];if button then visit(button,-1)end end
+ end
+end
+local searchHidden={}
+function Q.IsSearchFiltered(button)return searchHidden[button]~=nil end
+local function filterSlot(button,hidden)
+ local state=searchHidden[button]
+ if hidden then
+  if not state then
+   state={alpha=button:GetAlpha(),mouse=button:IsMouseEnabled()}
+   searchHidden[button]=state
+  end
+  if button:GetAlpha()~=0 then button:SetAlpha(0)end
+  if button:IsMouseEnabled()then button:EnableMouse(false)end
+  if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(button)then GameTooltip:Hide()end
+ elseif state then
+  if button:GetAlpha()==0 then button:SetAlpha(state.alpha)end
+  if (state.mouse==true or state.mouse==1)and not button:IsMouseEnabled()then button:EnableMouse(true)end
+  searchHidden[button]=nil
+ end
+end
+local function updateUnifiedSearch(matches)
+ local unified=B.Unified
+ if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches)end
+end
+local function restoreStorage()
+ for button in pairs(searchHidden)do filterSlot(button,false)end
+ updateUnifiedSearch()
+end
+local searchEvents={'BANKFRAME_OPENED','BANKFRAME_CLOSED','BAG_UPDATE','PLAYERBANKSLOTS_CHANGED'}
+local function listenSearch(wanted)
+ if wanted==searchListening then return end
+ searchListening=wanted
+ for _,event in ipairs(searchEvents)do
+  if wanted then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
+ end
+ if not wanted then
+  searchAt=nil
+  if not Q.IsMerchantBusy()and not closeAt then driver:SetScript('OnUpdate',nil)end
+ end
+end
+searchStorage=function()
+ local needle=Q.Active('search')and Q.searchBox and Q.searchBox:GetText()
+ if not needle or not needle:find('%S')then listenSearch(false);restoreStorage();return end
+ listenSearch(true)
+ needle=needle:lower()
+ local carriedMatches=0
+ storageButtons(function(button,bag)
+  local link=GetContainerItemLink(bag,button:GetID())
+  local matches=link and link:lower():find(needle,1,true)
+  filterSlot(button,not matches)
+  if matches and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then carriedMatches=carriedMatches+1 end
+ end)
+ updateUnifiedSearch(carriedMatches)
+end
+local function createSearch()
+ if Q.searchBox then return end
+ local parent=ContainerFrame1MoneyFrame
+ if not parent then return end
+ local search=CreateFrame('EditBox','StormUIBagSearch',parent,'InputBoxTemplate')
+ search:SetSize(120,15);search:SetPoint('TOPRIGHT',parent,'TOPRIGHT',-9,185)
+ search:SetTextInsets(14,20,0,0);search:SetAutoFocus(false)
+ C.Font(search,12,'')
+ local icon=search:CreateTexture(nil,'ARTWORK')
+ icon:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);icon:SetSize(14,14)
+ icon:SetPoint('LEFT',search,-2,0);icon:SetVertexColor(.6,.6,.6)
+ local clear=CreateFrame('Button',nil,search,'UIPanelButtonTemplate')
+ clear:SetPoint('RIGHT',search,'RIGHT',0,0);clear:SetSize(20,20);clear:SetText('X')
+ C.Font(clear:GetFontString(),12,'')
+ clear:Hide();search.clearButton=clear
+ local function clearSearch()
+  search:SetText('');search:ClearFocus()
+ end
+ clear:SetScript('OnClick',clearSearch)
+ search:SetScript('OnEscapePressed',clearSearch)
+ search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
+ search:SetScript('OnTextChanged',function(self)
+  if self:GetText():find('%S')then clear:Show()else clear:Hide()end
+  searchStorage()
+ end)
+ Q.searchBox=search
+ if not searchHooked and hooksecurefunc then
+  searchHooked=true
+  for _,name in ipairs({'ToggleBag','ToggleBackpack','OpenAllBags','ContainerFrame_Update'})do
+   if _G[name]then hooksecurefunc(name,queueSearchRefresh)end
+  end
+ end
+end
+local fastActive,originalLootEvent,originalAutoLoot,originalControl
+local function fastApply(enabled)
+ if enabled==(fastActive==true)or not LootFrame then return end
+ if enabled then
+  originalLootEvent=LootFrame:IsEventRegistered('LOOT_OPENED')
+  if not yes(originalLootEvent)then return end
+  originalAutoLoot=GetCVar('autoLootDefault')
+  local control=InterfaceOptionsControlsPanelAutoLootCorpse
+  local label=InterfaceOptionsControlsPanelAutoLootCorpseText
+  if control then
+   originalControl={enabled=control:IsEnabled(),text=label and label:GetText(),alpha=label and label:GetAlpha()}
+   control:SetChecked(true);control:Disable()
+   if label then label:SetText('Auto Loot is managed by Storm UI');label:SetAlpha(.6)end
+  end
+  SetCVar('autoLootDefault','1')
+  LootFrame:UnregisterEvent('LOOT_OPENED')
+  for _,event in ipairs(lootEvents)do lootDriver:RegisterEvent(event)end
+ else
+  showNativeLoot()
+  lootDriver:UnregisterAllEvents()
+  openLoot,showingLoot,playedInventorySound=nil,nil,nil
+  if originalLootEvent then LootFrame:RegisterEvent('LOOT_OPENED')end
+  if originalAutoLoot then SetCVar('autoLootDefault',originalAutoLoot)end
+  local control=InterfaceOptionsControlsPanelAutoLootCorpse
+  local label=InterfaceOptionsControlsPanelAutoLootCorpseText
+  if control and originalControl then
+   control:SetChecked(originalAutoLoot=='1')
+   if yes(originalControl.enabled)then control:Enable()else control:Disable()end
+  end
+  if label and originalControl then if originalControl.text then label:SetText(originalControl.text)end;if originalControl.alpha then label:SetAlpha(originalControl.alpha)end end
+  originalControl=nil
+ end
+ fastActive=enabled
+end
+function Q.ApplySettings()
+ M.Initialize('bags')
+ local selling=Q.Active('vendorSell')
+ if not selling then stopSale()end
+ applyMerchant(selling)
+ fastApply(not not Q.Active('fastLoot'))
+ if Q.Active('search')then
+  createSearch()
+  if Q.searchBox then Q.searchBox:Show();searchStorage()end
+ elseif Q.searchBox then
+  listenSearch(false);restoreStorage();Q.searchBox:ClearFocus();Q.searchBox:Hide()
+ end
+ notifyMerchantIdle()
+ if not Q.IsMerchantBusy()and not searchAt and not closeAt then driver:SetScript('OnUpdate',nil)end
+end
+driver:RegisterEvent('PLAYER_LOGIN')
+driver:SetScript('OnEvent',function(self,event)
+ if event=='PLAYER_LOGIN'then self:UnregisterEvent(event);Q.ApplySettings()
+ else queueSearchRefresh()end
+end)
+end

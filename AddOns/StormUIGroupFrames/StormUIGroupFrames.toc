@@ -1,0 +1,9 @@
+## Interface: 30300
+## Title: Storm UI Group Frames
+## Version: 1
+## LoadOnDemand: 1
+## Dependencies: EpochModsStormscion
+View.lua
+Runtime.lua
+Templates.xml
+Editor.lua

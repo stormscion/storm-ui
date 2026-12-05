@@ -1,0 +1,11 @@
+{
+  "source": "https://warperia.com/addon-vanilla/unitframesimproved/",
+  "license": "MIT",
+  "files": {
+    "UI-TargetingFrame.blp": "19533662e3dee7344db7423811b6b4f7869e29fd7bab7fde00f84cb13d6177f1",
+    "UI-TargetingFrame-Elite.blp": "ffb3483d2f20c7ff30918232d90b100f80e3c0a68ea0716741a5edd9ced4b8e7",
+    "UI-TargetingFrame-Rare.blp": "679f92506ceb604fe11379eea5a3c55a0fb97de38b4d4ee3f441b3df4e4c6110",
+    "UI-TargetingFrame-Rare-Elite.blp": "965d00e4975385f77f678354c3d3303adb46b9489c76b126a19b535050b7231e",
+    "LICENSE-UnitFramesImproved.txt": "e0179a7ac5f34508d7651e5b68f1f2342bff26608ab6138eff155ea5ba13bd9f"
+  }
+}

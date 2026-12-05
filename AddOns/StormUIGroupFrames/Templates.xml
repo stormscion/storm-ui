@@ -1,0 +1,10 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+    <Button name="StormUIGroupUnitTemplate" inherits="SecureUnitButtonTemplate" virtual="true">
+        <Scripts>
+            <OnLoad function="StormUIGroupUnit_Load"/>
+            <OnAttributeChanged function="StormUIGroupUnit_Changed"/>
+            <OnShow function="StormUIGroupUnit_Visibility"/>
+            <OnHide function="StormUIGroupUnit_Visibility"/>
+        </Scripts>
+    </Button>
+</Ui>

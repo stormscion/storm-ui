@@ -1,0 +1,349 @@
+local T=dofile('test-storm-gear-rack-fixture.lua')
+UIMenus={}
+local folder=(arg[1]or 'staging-companion')..'/'
+local settings={trinkets=false}
+T.E.Settings=function()return settings end
+local optionUpdates=0
+T.E.GearRack={
+ ApplySettings=function()optionUpdates=optionUpdates+1 end,
+ SetOption=function(path,value)T.E.GearRackRuntime.Data().options[path:match('^native%.(.+)$')]=value end,
+ WatchItemTooltip=function()end,
+}
+local W={}
+T.E.ConfigWidgets=W
+local function control(parent,caption,kind,callback,width)
+ local frame=CreateFrame(kind,nil,parent)
+ frame:SetSize(width or 40,20);frame:SetText(caption)
+ frame:SetScript('OnClick',callback)
+ return frame
+end
+function W.dropdown(parent,caption,width,callback)return control(parent,caption,'Dropdown',callback,width)end
+function W.editBox(parent,width)return control(parent,'','EditBox',nil,width)end
+function W.button(parent,caption,width,callback)return control(parent,caption,'Button',callback,width)end
+function W.checkbox(parent,caption,_,default,callback)
+ local frame=control(parent,caption,'CheckButton',function(_,value)callback(value)end)
+ frame.label=parent:CreateFontString()
+ frame:SetChecked(default);return frame
+end
+function W.tip(control,description)control.description=description end
+function T.E.ResourceChoiceMenu(_,entries,_,callback)T.menu={entries=entries,choose=callback}end
+function StaticPopup_Show(kind)T.confirm=StaticPopupDialogs[kind]end
+StaticPopupDialogs={}
+T.items={[1200]={'A trinket','INVTYPE_TRINKET'},[1300]={'B trinket','INVTYPE_TRINKET',3}}
+T.inventory[13]=T.link(1200)
+T.bags[0][1]=T.link(1300)
+ITEM_QUALITY_COLORS={[2]={r=.12,g=1,b=0},[3]={r=0,g=.44,b=.87}}
+dofile('epoch-mods-quality-style.lua')
+function GetNumMacroIcons()return 1 end
+function GetMacroIconInfo()return 'INV_Misc_Gem_01'end
+function GetInventorySlotInfo(name)return 0,'paperdoll/'..name end
+GameTooltip={
+ SetOwner=function(self,owner,anchor)self.owner,self.anchor=owner,anchor end, IsOwned=function(self,owner)return self.owner==owner end,
+ GetOwner=function(self)return self.owner end,
+ SetHyperlink=function(self,link)self.link=link end, SetInventoryItem=function(self,_,slot)self.worn=slot end,
+ SetText=function(self,text)self.text=text end, AddLine=function()end, Show=function(self)self.shown=true end,
+ Hide=function(self)self.owner=nil;self.shown=false end, IsShown=function(self)return self.shown end,
+ ClearAllPoints=function(self)self.point=nil end, SetPoint=function(self,...)self.point={...}end,
+ GetEffectiveScale=function()return 1 end, GetWidth=function(self)return self.width or 160 end, GetHeight=function()return 180 end,
+ HookScript=function(self,event,callback)self[event]=callback end,
+}
+dofile(folder..'StormUIGearRack/Runtime.lua')
+dofile(folder..'StormUIGearRack/Flyout.lua')
+local R=T.E.GearRackRuntime
+assert(R.SetActive(true)and not R.editor and not _G.ItemRack)
+dofile(folder..'StormUIGearRackOptions/Editor.lua')
+assert(not R.editor and not _G.ItemRackOptFrame)
+
+local function find(parent,caption,kind,index)
+ for _,frame in ipairs(T.frames)do
+  if frame:GetParent()==parent and (caption==nil or frame.text==caption)and (kind==nil or frame.kind==kind)then
+   if not index or index==1 then return frame end
+   index=index-1
+  end
+ end
+ error('Missing control: '..tostring(caption))
+end
+local editor=R.GetEditor()
+R.SelectEditorTab(2);editor:Show()
+local sets=editor.views[2]
+assert(sets:IsShown()and not editor.views[1]and not editor.views[4])
+find(sets,nil,'EditBox',1):SetText('Raid')
+local hide=find(sets,'Hide from quick menu')
+assert(hide.label.point[1]=='LEFT'and hide.label.point[2]==hide)
+find(sets,'Set key'):Fire('OnClick')
+assert(sets.keyboard and sets.events.PLAYER_REGEN_DISABLED)
+sets:Fire('OnKeyDown','LALT')
+assert(sets.keyboard)
+T.alt=true
+sets:Fire('OnKeyDown','R')
+T.alt=false
+assert(not sets.keyboard and not T.bindings['ALT-R'])
+find(sets,'ALT-R'):Fire('OnClick')
+sets:Fire('OnKeyDown','ESCAPE')
+assert(not sets.keyboard)
+find(sets,nil,'Button',1):Fire('OnClick')
+local picker=find(sets,nil,'Frame')
+assert(picker:IsShown())
+local search=find(picker,nil,'EditBox')
+search:SetText('gem')
+search:Fire('OnTextChanged')
+local shown=0
+for _,button in ipairs(T.frames)do
+ if button:GetParent()==picker and button.texturePath and button:IsShown()then
+  shown=shown+1
+  assert(button.texturePath==[[Interface\Icons\INV_Misc_Gem_01]])
+  button:Fire('OnClick')
+ end
+end
+assert(shown==1 and not picker:IsShown())
+find(sets,'Save'):Fire('OnClick')
+assert(R.Data().sets.Raid.equip[13]==R.ItemID(1200)and T.bindings['ALT-R'])
+assert(R.Data().sets.Raid.icon==[[Interface\Icons\INV_Misc_Gem_01]])
+
+local slots={}
+for _,button in ipairs(T.frames)do if button:GetParent()==sets and button.slot then slots[button.slot]=button end end
+local function assertGlow(button,quality)
+ local icon=button.icon
+ assert(icon.epochLootBorderActive,'known equipment quality uses a glow')
+ local color=ITEM_QUALITY_COLORS[quality]
+ for _,edge in ipairs(icon.epochLootBorder)do
+  assert(edge.texture==[[Interface\Buttons\UI-ActionButton-Border]] and edge.blend=='ADD'and edge.layer=='OVERLAY')
+  assert(edge.point[1]=='CENTER'and edge.point[2]==button and edge.point[4]==0 and edge.point[5]==0)
+  assert(edge:GetAlpha()>0 and edge.color[1]==color.r and edge.color[2]==color.g and edge.color[3]==color.b)
+ end
+ assert(button.borderColor[4]==0,'the flat edge does not show through the glow')
+end
+local cell=slots[13]
+assertGlow(cell,2)
+assert(not slots[17].icon.epochLootBorder,'empty slots have no quality glow')
+assert(slots[1].point[4]==slots[15].point[4]and slots[1].point[4]<slots[10].point[4])
+assert(slots[9].point[5]<slots[15].point[5]and slots[16].point[5]<slots[9].point[5])
+assert(slots[1].icon.texture=='paperdoll/HeadSlot'and slots[4].icon.texture=='paperdoll/ShirtSlot')
+assert(slots[17].icon.texture=='paperdoll/SecondaryHandSlot'and not slots[17].ignoredMark:IsShown())
+assert(not slots[1].caption and slots[1]:GetWidth()==37 and slots[17]:GetWidth()==37 and slots[17].point[4]==144)
+assert(slots[1].point[4]+slots[1]:GetWidth()<slots[10].point[4]and slots[1].icon.point[4]==-1)
+assert(-slots[9].point[5]+slots[9]:GetHeight()<=editor:GetHeight(),'the larger slot column fits inside the backdrop')
+assert(-slots[17].point[5]+slots[17]:GetHeight()<=editor:GetHeight(),'the weapon row fits inside the backdrop')
+assert(find(sets,'Save').point[4]>slots[1].point[4]+slots[1]:GetWidth(),'the set controls sit between the slot columns')
+assert(find(sets,nil,'EditBox').point[5]==find(sets,'Raid','Dropdown').point[5])
+local cached=T.items[1200]
+T.items[1200]=nil
+R.RefreshEditor()
+assert(sets.waitingForItem and not cell.link and not cell.icon.epochLootBorderActive)
+T.items[1200]=cached
+editor:Fire('OnEvent','GET_ITEM_INFO_RECEIVED',1200,true)
+assert(cell.link)
+assertGlow(cell,2)
+T.E.FrameRectInUI=function(frame)
+ if frame==UIParent then return 0,1280,0,720 end
+ if frame==StormUIGearFlyout then return frame.testLeft or 211,frame.testRight or 252,310,401 end
+ return frame.testLeft or 185,frame.testRight or 206,380,401
+end
+cell.hovered=true
+cell:Fire('OnEnter')
+assert(GameTooltip.worn==13)
+sets:Fire('OnUpdate',.055)
+assert(not StormUIGearFlyout or not StormUIGearFlyout:IsShown())
+sets:Fire('OnUpdate',.05)
+local flyout=assert(StormUIGearFlyout)
+assert(flyout:IsShown()and flyout.point[3]=='TOPRIGHT'and math.abs(flyout.point[4]*flyout:GetEffectiveScale()-5)<.01)
+assert(flyout:GetAlpha()==0 and flyout:GetScript('OnUpdate'),'hover starts a quick fade in')
+flyout:Fire('OnUpdate',.045)
+assert(flyout:GetAlpha()>.4 and flyout:GetAlpha()<.6)
+flyout:Fire('OnUpdate',.046)
+assert(flyout:GetAlpha()==1 and not flyout:GetScript('OnUpdate'))
+assert(GameTooltip.anchor=='ANCHOR_NONE'and GameTooltip.point[4]+GameTooltip:GetWidth()<185)
+cell.hovered=nil
+cell:Fire('OnLeave')
+sets:Fire('OnUpdate',.13)
+flyout.hovered=true
+sets:Fire('OnUpdate',.3)
+assert(flyout:IsShown(),'the flyout remains open across the gap and over its items')
+flyout.hovered=nil
+sets:Fire('OnUpdate',.21)
+assert(flyout:IsShown()and flyout:GetScript('OnUpdate'),'leaving starts a fade out')
+flyout:Fire('OnUpdate',.05)
+assert(flyout:GetAlpha()>.4 and flyout:GetAlpha()<.6)
+flyout.hovered=true
+sets:Fire('OnUpdate',.01);flyout:Fire('OnUpdate',.09)
+assert(flyout:IsShown()and flyout:GetAlpha()==1,'crossing back into the menu reverses the fade')
+flyout.hovered=nil
+sets:Fire('OnUpdate',.21);flyout:Fire('OnUpdate',.11);sets:Fire('OnUpdate',.01)
+assert(not flyout:IsShown()and not sets:GetScript('OnUpdate'))
+cell.testLeft,cell.testRight=1244,1265
+cell:Fire('OnClick','LeftButton')
+assert(flyout.point[1]=='TOPRIGHT'and flyout.point[3]=='TOPLEFT'and flyout.point[4]<=-5,
+ 'at the screen edge the menu stays beside the slot')
+R.CloseFlyout();cell.testLeft,cell.testRight=nil,nil
+cell:Fire('OnClick','LeftButton')
+local function option(item)
+ for _,control in ipairs(T.frames)do
+  if control:GetParent()==flyout and control:IsShown()and control.item and control.item.id==item then return control end
+ end
+end
+local entry=assert(option(R.ItemID(1300)))
+assertGlow(entry,3)
+assert(not option(R.ItemID(1200)),'do not list the equipped item in the Sets flyout')
+GameTooltip.SetBagItem=function()end
+R.Data().options.TooltipFollow=true
+entry:Fire('OnEnter')
+assert(GameTooltip.anchor=='ANCHOR_NONE'and GameTooltip.point[4]>=260,'item tooltip stays outside the menu')
+cell.testLeft,cell.testRight=525,555
+flyout.testLeft,flyout.testRight=560,760
+GameTooltip.width=600
+GameTooltip:OnSizeChanged()
+assert(GameTooltip.point[5]==302,'wide tooltips move below the menu if neither side fits')
+entry:Fire('OnLeave')
+cell.testLeft,cell.testRight=nil,nil
+flyout.testLeft,flyout.testRight=nil,nil
+GameTooltip.width=nil
+R.Data().options.TooltipFollow=false
+entry:Fire('OnClick')
+assert(not flyout:IsShown())
+assertGlow(cell,3)
+cell:Fire('OnEnter')
+assert(GameTooltip.link=='item:'..R.ItemID(1300)..':0')
+cell:Fire('OnLeave')
+cell:Fire('OnClick','LeftButton')
+local unequip=assert(option(0))
+assert(not unequip.icon.epochLootBorderActive)
+assert(unequip==find(flyout,nil,'Button',2)and unequip.icon.texture==[[Interface\Buttons\UI-GroupLoot-Pass-Up]],
+ 'Unequip uses the last button in the icon grid')
+unequip:Fire('OnEnter')
+assert(GameTooltip.text=='Unequip')
+unequip:Fire('OnClick')
+assert(cell.item==0 and not cell.icon.epochLootBorderActive and cell.borderColor[4]==1)
+cell:Fire('OnClick','RightButton')
+assert(cell.item==nil and cell.ignoredMark:IsShown())
+cell:Fire('OnClick','RightButton')
+assert(cell.item==0 and not cell.ignoredMark:IsShown()and cell.icon.texture=='paperdoll/Trinket0Slot')
+cell:Fire('OnClick','LeftButton')
+assert(option(R.ItemID(1300))):Fire('OnClick')
+find(sets,'Save'):Fire('OnClick')
+assert(R.Data().sets.Raid.equip[13]==R.ItemID(1300)and T.inventory[13]==T.link(1200))
+find(sets,'Equip'):Fire('OnClick');T.tick(5)
+assert(T.inventory[13]==T.link(1300)and R.IsSetEquipped('Raid'))
+T.inventory[7]=T.link(1400)
+find(sets,'Unequip set'):Fire('OnClick');T.tick(5)
+assert(not T.inventory[13]and T.inventory[7]==T.link(1400),'unequip leaves unrelated items equipped')
+T.inventory[7]=nil
+find(sets,'Equip'):Fire('OnClick');T.tick(5)
+T.nativeBindings={G='ACTIONBUTTON1'}
+find(sets,'ALT-R'):Fire('OnClick');sets:Fire('OnKeyDown','G');find(sets,'Save'):Fire('OnClick')
+assert(T.bindings['ALT-R']and not T.bindings.G,'capture preserves the existing binding on a conflict')
+
+cell.hovered=true;cell:Fire('OnEnter')
+assert(sets:GetScript('OnUpdate'))
+R.SelectEditorTab(4)
+local queues=editor.views[4]
+assert(queues:IsShown()and not sets:IsShown())
+assert(not sets:GetScript('OnUpdate')and not flyout:IsShown(),'switching tabs cancels pending hover')
+local toggle=find(queues,'Enable queue')
+assert(toggle.label.point[2]==toggle and toggle.point[4]>find(queues,'Trinket 1'):GetWidth())
+find(queues,'Add available item'):Fire('OnClick')
+assert(flyout:IsShown())
+assert(option(R.ItemID(1200))):Fire('OnClick')
+assert(R.Data().queues[13].items[1]==R.ItemID(1200))
+local row=find(queues,nil,'Frame')
+assert(row.icon.item==R.ItemID(1200))
+assertGlow(row.icon,2)
+find(queues,'Enable queue'):Fire('OnClick',true)
+assert(R.Data().queues[13].enabled)
+
+R.SelectEditorTab(3)
+local rules=editor.views[3]
+find(rules,'Select equipment set','Dropdown',1):Fire('OnClick')
+assert(T.menu.entries[1].label=='Raid')
+T.menu.choose('Raid')
+assert(R.Data().rules.mounted.set=='Raid'and R.Data().rules.mounted.enabled)
+find(rules,'Has a buff','Dropdown'):Fire('OnClick')
+T.menu.choose('zone')
+find(rules,'Select equipment set','Dropdown',3):Fire('OnClick')
+T.menu.choose('Raid')
+find(rules,nil,'EditBox'):SetText('Dalaran')
+find(rules,'Save rule'):Fire('OnClick')
+assert(R.Data().customRules[1].kind=='zone'and R.Data().customRules[1].value=='Dalaran')
+find(rules,'Delete rule'):Fire('OnClick')
+assert(#R.Data().customRules==0)
+
+R.SelectEditorTab(5)
+local slotOptions=editor.views[5]
+find(slotOptions,'Head','Dropdown'):Fire('OnClick')
+T.menu.choose(16)
+find(slotOptions,'Show floating slot button'):Fire('OnClick',true)
+assert(StormUIGearSlot16:IsShown())
+find(slotOptions,nil,'EditBox'):SetText('ALT-H')
+find(slotOptions,'Save key'):Fire('OnClick')
+assert(T.bindings['ALT-H']=='StormUIGearSlotBinding16')
+find(slotOptions,'Clear'):Fire('OnClick')
+assert(not T.bindings['ALT-H'])
+find(slotOptions,'Main hand','Dropdown'):Fire('OnClick')
+T.menu.choose(13)
+assert(find(slotOptions,'Show floating slot button').enabled==false)
+R.SelectEditorTab(1)
+local trinkets=find(editor.views[1],'Show equipped trinkets')
+assert(trinkets.point[4]>0 and trinkets.label.point[2]==trinkets)
+find(editor.views[1],'Show equipped trinkets'):Fire('OnClick',true)
+assert(settings.trinkets and optionUpdates==1)
+R.SelectEditorTab(2)
+T.combat=true
+find(sets,'Delete'):Fire('OnClick')
+assert(not T.confirm and R.Data().sets.Raid)
+T.combat=false
+find(sets,'Delete'):Fire('OnClick');assert(T.confirm)
+T.confirm.OnAccept()
+assert(not R.Data().sets.Raid and not R.Data().rules.mounted)
+editor:Hide();assert(not flyout:IsShown())
+CharacterFrame=CreateFrame('Frame','CharacterFrame',UIParent)
+CHARACTERFRAME_SUBFRAMES={'PaperDollFrame'}
+function PanelTemplates_SetNumTabs(frame,count)frame.numTabs=count end
+function PanelTemplates_SetTab(frame,id)frame.selectedTab=id end
+function PanelTemplates_TabResize()end
+function ToggleCharacter(name)_G[name]:Show()end
+local file=assert(io.open('cpa-common.lua'))
+local source=file:read('*a');file:close()
+local start=assert(source:find('function C.RegisterEscapeWindow(',1,true))
+local finish=assert(source:find('function C.Color(',start,true))
+assert(loadstring('local C=EpochModsStormscion.CPA\n'..source:sub(start,finish-1)))()
+local frameXML=io.open('research-native-loot/patch-D-UIParent.lua')
+if frameXML then
+ local nativeUI=frameXML:read('*a');frameXML:close()
+ local first=assert(nativeUI:find('function CloseMenus()',1,true))
+ local last=assert(nativeUI:find('function UpdateUIPanelPositions',first,true))
+ assert(loadstring(nativeUI:sub(first,last-1)))()
+end
+function HideUIPanel(frame)frame:Hide()end
+dofile('epoch-mods-gear-rack-character.lua')
+assert(T.E.GearRack.OpenCharacterOptions(editor,2))
+local body=editor:GetParent()
+assert(body.point[5]==-71 and editor:GetHeight()+16==body:GetHeight())
+local gearPane=StormUIGearRackCharacterPane
+assert(editor.point[2]==gearPane and not body.backdrop,'Sets uses the exposed stock pockets')
+local function checkPocket(slot,x,y)
+ local cell=slots[slot]
+ assert(cell:GetWidth()==37 and cell:GetHeight()==37)
+ assert(editor.point[4]+cell.point[4]==x and -(editor.point[5]+cell.point[5])==y)
+end
+for row,slot in ipairs({1,2,3,15,5,4,19,9})do checkPocket(slot,21,74+(row-1)*41)end
+for row,slot in ipairs({10,6,7,8,11,12,13,14})do checkPocket(slot,305,74+(row-1)*41)end
+for slot=16,18 do checkPocket(slot,122+(slot-16)*42,385)end
+assert(find(sets,'New set','Dropdown').point[4]>38)
+assert(find(sets,nil,'EditBox').point[4]+find(sets,nil,'EditBox'):GetWidth()<285)
+assert(T.E.GearRack.OpenCharacterOptions(editor,4))
+assert(body.backdrop.bgFile==[[Interface\DialogFrame\UI-DialogBox-Background]]
+ and body.backdrop.insets.top==3 and body.backdrop.insets.bottom==3)
+assert(T.E.GearRack.OpenCharacterOptions(editor,2) and not body.backdrop)
+assert(UIMenus[#UIMenus]=='StormUIGearRackEscape'and StormUIGearRackEscape:IsShown())
+gearPane:Hide()
+assert(CharacterFrame:IsVisible()and not StormUIGearRackEscape:IsShown(),'switching tabs releases Escape without closing the sheet')
+gearPane:Show()
+T.combat=true
+if CloseMenus then
+ assert(CloseMenus(),'FrameXML consumes the Escape key when Gear Rack is open')
+else
+ -- The public source package exercises the registered dismissal frame directly.
+ _G[UIMenus[#UIMenus]]:Hide()
+end
+assert(not CharacterFrame:IsShown()and not editor:IsVisible(),'native Escape closes visible Gear Rack in lockdown')
+T.combat=false
+print('Storm UI Gear Rack editor covers sets, queues, built-in and custom rules, and floating slots')

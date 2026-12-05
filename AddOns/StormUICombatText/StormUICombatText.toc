@@ -1,0 +1,11 @@
+## Interface: 30300
+## Title: Storm UI - Combat Text
+## Version: 5.4.0
+## Dependencies: EpochModsStormscion
+## LoadOnDemand: 1
+Model.lua
+Render.lua
+Events.lua
+Triggers.lua
+Runtime.lua
+Editor.lua

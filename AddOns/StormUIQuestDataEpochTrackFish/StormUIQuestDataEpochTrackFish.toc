@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Storm UI Tracking - Epoch fish
+## Version: 1
+## LoadOnDemand: 1
+## Dependencies: StormUIQuestDataEpoch
+Data.lua

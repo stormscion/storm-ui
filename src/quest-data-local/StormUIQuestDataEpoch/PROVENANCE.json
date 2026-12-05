@@ -1,0 +1,31 @@
+{
+  "source": "https://github.com/Bennylavaa/pfQuest-epoch",
+  "built_for": "local use",
+  "map_inputs": {
+    "AreaTable": "a82f766b6dac4a5bcd6ce635bd8e24bdf6b559f52cbfbd9c77227e4c53331bc7",
+    "Map": "943182f77b4b73444bd8bc8c52d527a95632081598f6108ad6cb85c87c57c20e",
+    "WorldMapArea": "574fea5f6e2c10552b16d8c4aa1b0b760e44ba86090381dd175f14726be344f0",
+    "WorldMapTransforms": "08aed1600bd10652ff75b6a42f21677eaaeb8a91c25bda22be272dc04aaa751f",
+    "FactionTemplate": "acfefd72a7fef8676168612ae46b0c0d43409f4d646aef635070b88c9aa69317",
+    "AreaTrigger": "c8ff97d2ae6735a6f7bfb3e01b9301941fecb8ba91fa8c0cf2c57b71d4d33f1e"
+  },
+  "inputs": {
+    "db/areatrigger-epoch.lua": "b10363ae4c76675d6e6614fb897bf9a71ad2ac3e4d656c1d1fcec4e89126063a",
+    "db/enUS/items-epoch.lua": "363c5e4dc5e8a6aa32b401d9c319cd08ed9269ecf6f601fe848a80a0ec255cf7",
+    "db/enUS/objects-epoch.lua": "8ad630ac31e5e81e883875365653a938aa1b15e41b1f3ec11e4310a580134d5b",
+    "db/enUS/professions-epoch.lua": "f4a7bd98f7d92713c2a7c509f7d024c57e430206026d9aa94b2f1af0cc4b740e",
+    "db/enUS/quests-epoch.lua": "4bb77b1072faedfa5ffb35fb89148dc2c7ddba2c83b0ddffd2591f036f9236e6",
+    "db/enUS/units-epoch.lua": "710fca66837cede6483a7fc876871aff36d4852114b021a9523cf4edb14bd655",
+    "db/enUS/zones-epoch.lua": "13ef783796d20961876ea442cda3e86a888119ac7979fc960ae8e3b85637a618",
+    "db/items-epoch.lua": "1e6c62a511740aceb5c618a1fb9c90af59297dfd7a004d4de8ec9f339a53ecd6",
+    "db/meta-epoch.lua": "2f1ca43e61ff2d1864812ace1f625be45f57d14fcb4ad0a05ab6f9cd53b7bd8a",
+    "db/minimap-epoch.lua": "56ac52352d568867f86c2551a8302c2a5c856e8799c194a45c3410fc6619f74d",
+    "db/objects-epoch.lua": "ec3ae0e1ea17e408325ae79cece12fe78ee802a30510110e7d0fcc64df2efd42",
+    "db/quests-epoch.lua": "b016540641a9533ee78b2cc8b2dc7b2f8defe19470308631e1342d78b57634ac",
+    "db/quests-itemreq-epoch.lua": "db68d0dcf5cba2bd77aa69e13262fa14fa8da75179eb8521700b36e8c0d44b9d",
+    "db/refloot-epoch.lua": "a01f5c842daa57f556c255e6d82f792710c0fc04971a16756d3356664373da91",
+    "db/units-epoch.lua": "b228f303bf38fdd137baee931a882ca87efa69a5264deb292ca717cbbbe53a40",
+    "db/zones-epoch.lua": "7b9e9452bfa3f2616cca24bf3b5310f73bfc5ae098e7f0736c41194d7ae50f03",
+    "overwrites.lua": "e8c4cd33ed36cedad163dac6d168497e74682f262553e6439dc67a309e8490a4"
+  }
+}

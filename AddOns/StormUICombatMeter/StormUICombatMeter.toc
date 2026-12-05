@@ -1,0 +1,9 @@
+## Interface: 30300
+## Title: Storm UI - Combat Meter
+## Version: 1
+## Dependencies: EpochModsStormscion
+## LoadOnDemand: 1
+## SavedVariablesPerCharacter: StormUICombatMeterHistory
+Model.lua
+View.lua
+Runtime.lua

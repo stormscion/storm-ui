@@ -1,0 +1,9 @@
+## Interface: 30300
+## Title: Storm UI - Gear Rack
+## Author: Storm UI
+## Dependencies: EpochModsStormscion
+## LoadOnDemand: 1
+## SavedVariables: ItemRackSettings, ItemRackEvents, ItemRackItems
+## SavedVariablesPerCharacter: StormUIGearRackDB, ItemRackUser
+Runtime.lua
+Flyout.lua

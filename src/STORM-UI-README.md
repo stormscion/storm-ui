@@ -1,0 +1,43 @@
+# Storm UI
+
+Storm UI is a modular addon for the original World of Warcraft: Wrath of
+the Lich King 3.3.5a client (build 12340). Start with a preset, then
+enable and arrange the modules you want to use.
+
+<img src="docs/screenshots/combat-hud.png" alt="Storm UI combat HUD with player frames, resources and a target nameplate" width="560">
+
+[See the illustrated feature overview](docs/overview.md)
+
+## Install
+
+Download the install ZIP from the [Storm UI releases page](https://github.com/stormscion/storm-ui/releases/latest).
+
+1. Extract the addon folders from the install ZIP into `Interface/AddOns`.
+2. Restart WoW and enable Storm UI on the character selection screen.
+3. Open `/ss` in-game and choose a setup.
+
+| Setup | Starting layout |
+| --- | --- |
+| Basic | Blizzard layout with bag and quest-log search, map coordinates, and chat shortcuts. |
+| Balanced | Blizzard action bars and aura rows with class trackers, cooldown numbers, and combat alerts. |
+| Enhanced | Custom action bars, expanded unit frames, Resources, unified bags, group tools, and the party and raid Combat Meter. |
+
+Use **Arrange frames** to move and resize supported frames. Configure or
+enable individual modules from the Storm UI sidebar.
+
+## Client and game data
+
+Project Epoch Reborn is the current test realm. Quest locations, dungeon
+loot, profession recipes, and spell tables are specific to their data and
+client version. The addon activates those features when it finds the
+matching data packs.
+
+The Project Epoch Reborn release includes the quest and tracking packs,
+dungeon loot, and client-derived tables. The Epoch loot snapshot has
+entries for 21 of 27 indexed instances.
+
+## Source and license
+
+Storm UI's original code is available under the [MIT License](LICENSE).
+Bundled artwork, fonts, and data carry their own notices. Build and data
+instructions are in `src/STORM-UI-BUILD.md` in the source ZIP.

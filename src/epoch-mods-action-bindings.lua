@@ -1,0 +1,440 @@
+-- A temporary, hover-based editor for the client's current binding set.
+do
+local E=EpochModsStormscion
+local I,C=E.Interface,E.CPA
+if not I or not C then return end
+local WHITE=[[Interface\Buttons\WHITE8X8]]
+local bars={
+ {'ActionButton','ACTIONBUTTON','Main bar',12},
+ {'MultiBarBottomLeftButton','MULTIACTIONBAR1BUTTON','Bottom-left bar',12},
+ {'MultiBarBottomRightButton','MULTIACTIONBAR2BUTTON','Bottom-right bar',12},
+ {'MultiBarRightButton','MULTIACTIONBAR3BUTTON','Right bar 1',12},
+ {'MultiBarLeftButton','MULTIACTIONBAR4BUTTON','Right bar 2',12},
+ {'PetActionButton','BONUSACTIONBUTTON','Pet bar',10,GetPetActionInfo},
+ {'ShapeshiftButton','SHAPESHIFTBUTTON','Stance bar',10,GetShapeshiftFormInfo},
+}
+local bindings={}
+for _,bar in ipairs(bars)do bindings[bar[1]]=bar end
+bindings.BonusActionButton=bars[1]
+bindings.StormUIProwlButton=bars[1]
+local modifierKeys={LSHIFT=true,RSHIFT=true,LALT=true,RALT=true,LCTRL=true,RCTRL=true,
+ SHIFT=true,ALT=true,CTRL=true,UNKNOWN=true}
+local banner,halo,target,command,label,restoreConfig,restoreLayout
+local hiddenPanel
+local emptySlots={}
+local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
+ 'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
+local instruction='Hover an action slot and press a key.'
+local function visible(frame)
+    return frame:IsVisible() and (frame.GetEffectiveAlpha and frame:GetEffectiveAlpha() or frame:GetAlpha())>0
+end
+local function binding(frame)
+    local name=frame:GetName()
+    if not name then return end
+    local prefix,index=name:match('^(%a+)(%d+)$')
+    local bar=bindings[prefix]
+    if bar then return bar[2]..index,bar[3]..' · '..index end
+    local page,button=name:match('^StormUIActionPage(%d+)Button(%d+)$')
+    if page then return 'CLICK '..name..':LeftButton','Page '..page..' · '..button end
+end
+local function slot(frame)
+    while frame do
+        if visible(frame)then
+            local key,name
+            if frame.bindSource then key,name=binding(frame.bindSource)
+            else key,name=binding(frame)end
+            if key then return frame,key,name end
+        end
+        frame=frame:GetParent()
+    end
+end
+local function canProbe(frame)
+    return not frame or frame==WorldFrame or frame==UIParent or frame==MainMenuBarArtFrame
+        or frame==MainMenuBarOverlayFrame or frame==MainMenuBar or frame==BonusActionBarFrame
+end
+local function updateTarget()
+    local focused=GetMouseFocus()
+    if focused==halo then focused=target and visible(target) and target or WorldFrame end
+    local nextTarget,nextCommand,nextLabel=slot(focused)
+    if not nextTarget and canProbe(focused) and E.FrameRectInUI then
+        local x,y=GetCursorPosition()
+        local scale=UIParent:GetEffectiveScale()
+        x,y=x/scale,y/scale
+        for _,source in ipairs(emptySlots)do
+            local l,r,b,t=E.FrameRectInUI(source)
+            if l and x>=l and x<=r and y>=b and y<=t then
+                nextTarget=source;nextCommand,nextLabel=binding(source);break
+            end
+        end
+    end
+    if nextTarget==target and nextCommand==command then return end
+    target,command,label=nextTarget,nextCommand,nextLabel
+    banner:EnableKeyboard(target~=nil)
+    if target then
+        halo:SetFrameLevel(target.bindSource and math.max(20,target:GetFrameLevel()+2) or 20)
+        halo:ClearAllPoints();halo:SetAllPoints(target);halo:Show()
+    else halo:Hide()end
+end
+local function buildHiddenPanel()
+    local panel=CreateFrame('Frame',nil,banner)
+    panel:SetPoint('TOP',banner,'BOTTOM',0,-4)
+    panel:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
+    panel:SetBackdropColor(.045,.055,.07,.94);panel:SetBackdropBorderColor(.45,.54,.59,1)
+    panel.rows={}
+    local title=panel:CreateFontString(nil,'OVERLAY')
+    title:SetPoint('TOPLEFT',panel,'TOPLEFT',10,-8);C.Font(title,11,'OUTLINE')
+    title:SetText('Hidden action slots');title:SetTextColor(1,.84,.5)
+    return panel
+end
+local function hiddenRow(index)
+    if not hiddenPanel then hiddenPanel=buildHiddenPanel()end
+    local row=hiddenPanel.rows[index]
+    if row then return row end
+    row=CreateFrame('Frame',nil,hiddenPanel);row.buttons={}
+    row:SetSize(440,26);row:SetPoint('TOPLEFT',hiddenPanel,'TOPLEFT',10,-25-(index-1)*29)
+    row.label=row:CreateFontString(nil,'OVERLAY')
+    row.label:SetPoint('LEFT',row,'LEFT');C.Font(row.label,10,'OUTLINE')
+    hiddenPanel.rows[index]=row
+    return row
+end
+local function hiddenButton(row,index)
+    local button=row.buttons[index]
+    if button then return button end
+    button=CreateFrame('Button',nil,row)
+    button:SetSize(24,24);button:SetPoint('LEFT',row,'LEFT',116+(index-1)*27,0)
+    button:EnableMouse(true)
+    button:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
+    button:SetBackdropColor(.09,.12,.16,1);button:SetBackdropBorderColor(.33,.41,.49,1)
+    button.icon=button:CreateTexture(nil,'ARTWORK')
+    button.icon:SetPoint('TOPLEFT',button,'TOPLEFT',1,-1);button.icon:SetPoint('BOTTOMRIGHT',button,'BOTTOMRIGHT',-1,1)
+    button.icon:SetTexCoord(.07,.93,.07,.93)
+    button.number=button:CreateFontString(nil,'OVERLAY')
+    button.number:SetPoint('BOTTOMRIGHT',button,'BOTTOMRIGHT',-2,2);C.Font(button.number,9,'OUTLINE')
+    row.buttons[index]=button
+    return button
+end
+local function refreshHiddenSlots()
+    local rowCount=0
+    for i=#emptySlots,1,-1 do emptySlots[i]=nil end
+    local function addBar(prefix,title,count,hasSlot)
+        local used=0
+        local row
+        for index=1,count do
+            local name=prefix..index
+            local source=_G[name]
+            local empty=source and not hasSlot and HasAction and not HasAction(source.action or 0)
+            if empty and source:GetParent() and visible(source:GetParent()) then
+                emptySlots[#emptySlots+1]=source
+            end
+            if source and (not visible(source) or empty) and (not hasSlot or hasSlot(index))then
+                if not row then
+                    rowCount=rowCount+1;row=hiddenRow(rowCount);row.label:SetText(title);row:Show()
+                end
+                used=used+1
+                local button=hiddenButton(row,used)
+                local icon=_G[name..'Icon']
+                local texture=icon and icon:GetTexture() or source.action and GetActionTexture and GetActionTexture(source.action)
+                button.bindSource=source;button.icon:SetTexture(texture)
+                button.number:SetText(index);button:Show()
+            end
+        end
+        if row then
+            for index=used+1,#row.buttons do row.buttons[index]:Hide()end
+        end
+    end
+    for _,bar in ipairs(bars)do
+        local prefix=bar[1]
+        if prefix=='ActionButton'then
+            local prowl=I.ActionPages and I.ActionPages.prowlFrame
+            if prowl and prowl:IsVisible()then prefix='StormUIProwlButton'
+            elseif BonusActionBarFrame and BonusActionBarFrame:IsVisible()then prefix='BonusActionButton'end
+        end
+        addBar(prefix,bar[3],bar[4],bar[5])
+    end
+    local pages=I.ActionPages
+    if pages then
+        for page=2,6 do
+            local parent=pages.pages[page]
+            if parent and parent.pageActive then addBar('StormUIActionPage'..page..'Button','Page '..page,12)end
+        end
+    end
+    if not hiddenPanel then return end
+    for index=rowCount+1,#hiddenPanel.rows do hiddenPanel.rows[index]:Hide()end
+    if rowCount>0 then
+        local height=32+rowCount*29
+        hiddenPanel:SetSize(460,height)
+        hiddenPanel:SetScale(math.max(.1,math.min(1,(UIParent:GetWidth()-20)/460,(UIParent:GetHeight()-140)/height)))
+        hiddenPanel:Show()
+    else hiddenPanel:Hide()end
+end
+local function stop(openConfig)
+    if not banner or not banner:IsShown()then return end
+    local window=restoreConfig
+    local layout=restoreLayout
+    restoreConfig,restoreLayout=nil,nil
+    banner:Hide()
+    if openConfig and window then window:Show()end
+    if layout then layout(openConfig)end
+end
+local function use(key)
+    if key=='ESCAPE'then stop(true);return end
+    if not key or modifierKeys[key] or InCombatLockdown()then return end
+    updateTarget()
+    if not command then return end
+    if IsShiftKeyDown()then key='SHIFT-'..key end
+    if IsControlKeyDown()then key='CTRL-'..key end
+    if IsAltKeyDown()then key='ALT-'..key end
+    local bindingSet=GetCurrentBindingSet()
+    local previous=GetBindingAction and GetBindingAction(key)
+    local assigned=(bindingSet==1 or bindingSet==2) and SetBinding(key,command)
+    local saved=false
+    if assigned then
+        local ok,result=pcall(SaveBindings,bindingSet)
+        saved=ok and result~=false
+        if not saved then
+            if previous and previous~='' and previous~='NONE'then SetBinding(key,previous)
+            else SetBinding(key)end
+        end
+    end
+    if saved then
+        local name=GetBindingText and GetBindingText(key,'KEY_',1) or key
+        banner.message:SetText((name or key)..' bound to '..label)
+        banner.message:SetTextColor(.62,.92,.55)
+    else
+        banner.message:SetText('Could not bind '..key)
+        banner.message:SetTextColor(1,.48,.35)
+    end
+end
+local function build()
+    banner=CreateFrame('Frame','StormUIQuickBinding',UIParent)
+    banner:SetFrameStrata('DIALOG');banner:SetFrameLevel(46)
+    banner:SetSize(355,56);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
+    banner:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
+    banner:SetBackdropColor(.045,.055,.07,.94);banner:SetBackdropBorderColor(.45,.54,.59,1)
+    local title=banner:CreateFontString(nil,'OVERLAY')
+    title:SetPoint('TOPLEFT',banner,'TOPLEFT',12,-7);C.Font(title,13,'OUTLINE')
+    title:SetText('Bind Mode');title:SetTextColor(1,.84,.5)
+    local message=banner:CreateFontString(nil,'OVERLAY')
+    message:SetPoint('BOTTOMLEFT',banner,'BOTTOMLEFT',12,9);message:SetWidth(282)
+    message:SetJustifyH('LEFT');C.Font(message,10,'OUTLINE');banner.message=message
+    local done=CreateFrame('Button',nil,banner,'UIPanelButtonTemplate')
+    done:SetSize(48,23);done:SetPoint('TOPRIGHT',banner,'TOPRIGHT',-8,-6);done:SetText('Done')
+    done:SetScript('OnClick',function()stop(true)end)
+    halo=CreateFrame('Button',nil,UIParent)
+    halo:SetFrameStrata('DIALOG');halo:SetFrameLevel(20)
+    halo:SetBackdrop({edgeFile=WHITE,edgeSize=2});halo:SetBackdropBorderColor(.9,.73,.35,.9)
+    halo:EnableMouse(true);halo:EnableMouseWheel(true);halo:RegisterForClicks('AnyUp')
+    halo:SetScript('OnMouseWheel',function(_,delta)if delta~=0 then use(delta>0 and'MOUSEWHEELUP'or'MOUSEWHEELDOWN')end end)
+    halo:SetScript('OnClick',function(_,button)
+        local number=button=='MiddleButton'and'3'or button and button:match('^Button([45])$')
+        if number then use('BUTTON'..number)end
+    end)
+    halo:Hide()
+    banner:SetScript('OnKeyDown',function(_,key)use(key)end)
+    banner:SetScript('OnEvent',function(self,event)
+        if event=='PLAYER_REGEN_DISABLED'then stop(false)
+        else self.refreshSlots=true end
+    end)
+    banner:SetScript('OnHide',function(self)
+        halo:Hide();self:EnableKeyboard(false);self:SetScript('OnUpdate',nil)
+        if hiddenPanel then hiddenPanel:Hide()end
+        for i=#emptySlots,1,-1 do emptySlots[i]=nil end
+        self:UnregisterEvent('PLAYER_REGEN_DISABLED')
+        for _,event in ipairs(slotEvents)do self:UnregisterEvent(event)end
+        local layout=restoreLayout
+        target,command,label,restoreConfig,restoreLayout=nil,nil,nil,nil,nil
+        if layout then layout(not self:IsShown() and not InCombatLockdown())end
+    end)
+    UISpecialFrames=UISpecialFrames or {}
+    UISpecialFrames[#UISpecialFrames+1]='StormUIQuickBinding'
+    banner:Hide()
+end
+function I.CanStartQuickBind()
+    return not InCombatLockdown() and E.ModuleEnabled('actionBars') and SetBinding~=nil
+end
+function I.CancelQuickBind()stop(false)end
+function I.StartQuickBind(onClose)
+    if not I.CanStartQuickBind()then return false end
+    if not banner then build()end
+    if banner:IsShown()then return false end
+    if I.LockActionMovers then I.LockActionMovers()end
+    if I.CloseActionBarEditor then I.CloseActionBarEditor()end
+    local window=E.configWindow
+    if window and window:IsShown()then restoreConfig=window;window:Hide()end
+    restoreLayout=type(onClose)=='function'and onClose or nil
+    banner:ClearAllPoints();banner:SetPoint('TOP',UIParent,'TOP',0,restoreLayout and -16 or -66)
+    banner.message:SetText(instruction);banner.message:SetTextColor(.88,.91,.94)
+    banner:Show()
+    refreshHiddenSlots()
+    banner:RegisterEvent('PLAYER_REGEN_DISABLED')
+    for _,event in ipairs(slotEvents)do banner:RegisterEvent(event)end
+    local elapsed,rescan=0,.24
+    banner:SetScript('OnUpdate',function(self,dt)
+        if rescan then
+            rescan=rescan-dt
+            if rescan<=0 then self.refreshSlots=true;rescan=nil end
+        end
+        elapsed=elapsed+dt
+        if elapsed<.04 then return end
+        elapsed=0
+        if self.refreshSlots then self.refreshSlots=nil;refreshHiddenSlots()end
+        updateTarget()
+    end)
+    return true
+end
+local function bindSettings()
+    if not E.ModuleEnabled('actionBars')then stop(false)end
+end
+if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',bindSettings)
+else
+    local apply=I.ApplySettings
+    I.ApplySettings=function(...)apply(...);bindSettings()end
+end
+end
+
+-- Use Blizzard's binding rows and command handlers with a filtered index.
+do
+local E=EpochModsStormscion
+local I,C=E.Interface,E.CPA
+if not(I and C)then return end
+local frame,search,baseUpdate,filteredUpdate,empty
+local nativeKeyboard,drawing
+local function enabled()
+    return E.ModuleEnabled('actionBars')and C.Get('interface','keybindingSearch',true)~=false
+end
+local function matches(text,query)
+    for word in query:gmatch('%S+')do if not text:find(word,1,true)then return false end end
+    return true
+end
+local function results(query)
+    local rows={}
+    local group,previous
+    for index=1,GetNumBindings()do
+        local command,key1,key2=GetBinding(index,frame.mode)
+        if command then
+            if command:sub(1,6)=='HEADER'then
+                group={header=_G['BINDING_'..command]or command}
+            else
+                local name=GetBindingText(command,'BINDING_NAME_')or command
+                local key1Text=key1 and GetBindingText(key1,'KEY_')
+                local key2Text=key2 and GetBindingText(key2,'KEY_')
+                local label=table.concat({group and group.header or'',name,command,
+                    key1Text or'',key2Text or'',key1 or'',key2 or''},' '):lower()
+                if matches(label,query)then
+                    if group and group~=previous then rows[#rows+1]=group;previous=group end
+                    rows[#rows+1]={command=command,label=name,key1=key1Text,key2=key2Text}
+                end
+            end
+        end
+    end
+    return rows
+end
+local function placeKey(button,text,command,selected)
+    button.commandName=command;button:SetAlpha(text and 1 or .8)
+    button:SetText(text or (NORMAL_FONT_COLOR_CODE..NOT_BOUND..FONT_COLOR_CODE_CLOSE))
+    button:UnlockHighlight()
+    if selected then button:LockHighlight()end
+    button:Show()
+end
+local function paint()
+    if drawing then return end
+    local query=search:GetText():lower():match('^%s*(.-)%s*$')
+    if query==''then empty:Hide();return baseUpdate()end
+    local rows=results(query)
+    local scroll=KeyBindingFrameScrollFrame
+    local displayed,height=KEY_BINDINGS_DISPLAYED or 17,KEY_BINDING_HEIGHT or 20
+    drawing=true
+    FauxScrollFrame_Update(scroll,#rows,displayed,height)
+    local offset=FauxScrollFrame_GetOffset(scroll)
+    for index=1,displayed do
+        local name='KeyBindingFrameBinding'..index
+        local row,entry=_G[name],rows[offset+index]
+        if not entry then row:Hide()
+        else
+            local header,desc,first,second=_G[name..'Header'],_G[name..'Description'],_G[name..'Key1Button'],_G[name..'Key2Button']
+            if entry.header then
+                header:SetText(entry.header);header:Show();desc:Hide();first:Hide();second:Hide()
+            else
+                header:Hide();desc:SetText(entry.label);desc:Show()
+                local selected=frame.selected==entry.command
+                placeKey(first,entry.key1,entry.command,selected and frame.keyID==1)
+                placeKey(second,entry.key2,entry.command,selected and frame.keyID~=1)
+            end
+            row:Show()
+        end
+    end
+    if #rows==0 then empty:Show()else empty:Hide()end
+    KeyBindingFrame_UpdateUnbindKey()
+    drawing=nil
+end
+local function stopSearch()
+    if not search then return end
+    search:ClearFocus();search:Hide();empty:Hide()
+    if KeyBindingFrame_Update==filteredUpdate then KeyBindingFrame_Update=baseUpdate end
+    if search:GetText()~=''then search:SetText('')end
+end
+local function startSearch()
+    if not enabled() then return end
+    if KeyBindingFrame_Update~=filteredUpdate then baseUpdate=KeyBindingFrame_Update;KeyBindingFrame_Update=filteredUpdate end
+    search:Show()
+end
+local function install()
+    if frame or not(KeyBindingFrame and KeyBindingFrame_Update and KeyBindingFrameScrollFrame and GetBinding)then return end
+    frame=KeyBindingFrame
+    search=CreateFrame('EditBox','StormUIKeyBindingSearch',frame,'InputBoxTemplate')
+    search:SetSize(152,20);search:SetPoint('TOPLEFT',frame,'TOPLEFT',26,-9)
+    search:SetAutoFocus(false);search:SetTextInsets(18,4,0,0)
+    search:SetScript('OnEditFocusGained',function()
+        KeyBindingFrame_SetSelected(nil);KeyBindingFrameOutputText:SetText('')
+        nativeKeyboard=frame.IsKeyboardEnabled and frame:IsKeyboardEnabled()
+        frame:EnableKeyboard(false)
+        KeyBindingFrame_Update()
+    end)
+    search:SetScript('OnEditFocusLost',function()frame:EnableKeyboard(nativeKeyboard~=false)end)
+    search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
+    search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+    local glass=search:CreateTexture(nil,'ARTWORK')
+    glass:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);glass:SetSize(14,14);glass:SetPoint('LEFT',search,'LEFT',0,0)
+    local prompt=search:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
+    prompt:SetText(SEARCH or'Search');prompt:SetPoint('LEFT',search,'LEFT',18,0);prompt:Show()
+    empty=frame:CreateFontString(nil,'OVERLAY','GameFontHighlight')
+    empty:SetText('No matching bindings');empty:SetPoint('TOPLEFT',frame,'TOPLEFT',28,-58);empty:Hide()
+    filteredUpdate=paint
+    search:SetScript('OnTextChanged',function(self)
+        if self:GetText()==''then prompt:Show()else prompt:Hide()end
+        if KeyBindingFrame_Update~=filteredUpdate then return end
+        local scroll=KeyBindingFrameScrollFrame
+        local slider=_G[scroll:GetName()..'ScrollBar']
+        if slider then slider:SetValue(0)end
+        scroll.offset=0
+        filteredUpdate()
+    end)
+    frame:HookScript('OnShow',startSearch)
+    frame:HookScript('OnHide',stopSearch)
+    search:Hide()
+    if frame:IsShown()then startSearch()end
+end
+local loader=CreateFrame('Frame')
+loader:RegisterEvent('ADDON_LOADED');loader:RegisterEvent('PLAYER_LOGIN')
+loader:SetScript('OnEvent',function(self,event,name)
+    if event=='PLAYER_LOGIN'or name=='Blizzard_BindingUI'then
+        install()
+        if frame then self:UnregisterEvent('ADDON_LOADED');self:UnregisterEvent('PLAYER_LOGIN')end
+    end
+end)
+local function searchSettings()
+    if not frame and enabled()then install()end
+    if frame and frame:IsShown()then
+        if enabled()then startSearch()else stopSearch();KeyBindingFrame_Update()end
+    end
+end
+if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',searchSettings)
+else
+    local apply=I.ApplySettings
+    I.ApplySettings=function(...)apply(...);searchSettings()end
+end
+C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='keybinding_search',title='Key bindings',fields={
+    {key='keybindingSearch',label='Search Blizzard Key Bindings',type='toggle',default=true,
+     tooltip='Filter the native Key Bindings list by command, category or assigned key.'},
+}}
+end

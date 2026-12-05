@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Storm UI Quest Chains - Epoch
+## Version: 1
+## LoadOnDemand: 1
+## Dependencies: StormUIQuestDataEpoch
+Data.lua

@@ -1,0 +1,7 @@
+## Interface: 30300
+## Title: Storm UI - Dungeon Loot Maps
+## Version: 1
+## Dependencies: EpochModsStormscion
+## LoadOnDemand: 1
+Index.lua
+Map.lua

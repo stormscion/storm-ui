@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Storm UI Quest Data - Standard
+## Version: 1
+## LoadOnDemand: 1
+## Dependencies: EpochModsStormscion
+Directory.lua

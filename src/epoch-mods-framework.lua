@@ -1,0 +1,145 @@
+-- General enhancement host. Modules must not depend on one another's providers.
+EpochModsStormscion = {version='6.3.1'}
+local E=EpochModsStormscion
+-- BUNDLED_DEFAULT_PROFILE
+EpochModsStormscionDB=EpochModsStormscionDB or {}
+local function copy(value)
+    if type(value)~='table' then return value end
+    local result={};for k,v in pairs(value)do result[k]=copy(v)end;return result
+end
+local function missing(target,defaults)
+    for key,value in pairs(defaults or {})do
+        if target[key]==nil then target[key]=copy(value)
+        elseif type(target[key])=='table'and type(value)=='table'then missing(target[key],value)end
+    end
+    return target
+end
+local baselineApplied=setmetatable({},{__mode='k'})
+local retiredPlayerSettings={'priestRenew','priestSpiritTap','playerTimerBetaOffV1'}
+local cleanedReportDB
+local function database()
+    -- WoW loads SavedVariables AFTER executing addon files. Never retain an
+    -- early local reference: it becomes a detached, unsaved settings table.
+    EpochModsStormscionDB=EpochModsStormscionDB or {}
+    local db=EpochModsStormscionDB
+    -- Step 1's report is archived in the migration workspace. Retire only its
+    -- diagnostic payload from the actual loaded SavedVariables table.
+    if cleanedReportDB~=db then db.perfStep1=nil;cleanedReportDB=db end
+    db.characters=db.characters or {}
+    return db
+end
+function E.UpgradeCombatTextSettings(settings)
+    if not settings then return end
+    settings.suspendMSBT=nil
+    local legacy=settings.replaceNativeOutgoing
+    if legacy==nil then return end
+    if settings.suppressNativeDamage==nil then settings.suppressNativeDamage=legacy end
+    if settings.suppressNativeHealing==nil then settings.suppressNativeHealing=legacy end
+    settings.replaceNativeOutgoing=nil
+end
+function E.DefaultProfile(module)
+    local db=database();local profile=copy(db.defaultProfile or {})
+    E.UpgradeCombatTextSettings(profile.combatText)
+    missing(profile,E.bundledDefaults or {})
+    if profile.interface then profile.interface.minimapTray=nil end
+    if module then return profile[module]end
+    return profile
+end
+-- SETUP_POLICY
+function E.Settings(module)
+    local db=database()
+    local name=UnitName('player')
+    local realm=GetRealmName()
+    -- Keep early settings lookups separate from the real character.
+    local key=(name or '?')..' - '..(realm or '?')
+    db.characters[key]=db.characters[key] or {}
+    local c=db.characters[key]
+    if E.InitializeSetupProfile and name and realm then E.InitializeSetupProfile(c)end
+    if E.ResolveProfileSettings then c=E.ResolveProfileSettings(db,key,c)end
+    -- Fill missing keys once per live settings table. Existing preferences,
+    -- including false/zero and manually changed nested values, always win.
+    c[module]=c[module] or {}
+    if not baselineApplied[c[module]]then
+        if module=='combatText'then E.UpgradeCombatTextSettings(c[module])end
+        missing(c[module],E.ProfileDefaults and E.ProfileDefaults(c,module)or E.DefaultProfile(module))
+        baselineApplied[c[module]]=true
+    end
+    if module=='interface' then
+        c[module].minimapTray=nil
+    elseif module=='playerframe' then
+        -- Explicitly retired player-frame bars; ignore old saved enable flags.
+        for _,key in ipairs(retiredPlayerSettings)do
+            c[module][key]=nil
+            if db.defaultProfile and db.defaultProfile.playerframe then db.defaultProfile.playerframe[key]=nil end
+        end
+    end
+    return c[module]
+end
+local interfaceModules={actionBars=true,minimapControls=true,tooltips=true,dungeonLoot=true}
+function E.MigrateInterfaceModule(module,settings,legacy)
+    if not interfaceModules[module] or settings.enabled~=nil then return end
+    if module=='dungeonLoot' then
+        settings.enabled=legacy.enabled~=false and legacy.dungeonLoot==true
+    else
+        settings.enabled=legacy.enabled~=false
+    end
+end
+function E.SaveDefaults()
+    if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before saving account defaults.');return false end
+    local db=database();local profile={}
+    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'})do
+        local enabled=E.ModuleEnabled(module)
+        local settings=E.Settings(module);local snapshot=copy(settings)
+        local schema=E.CPA and E.CPA.schemas and E.CPA.schemas[module]
+        for _,section in ipairs(schema and schema.sections or {})do
+            for _,field in ipairs(section.fields or {})do if field.key and field.default~=nil and (not field.module or field.module==module)then
+                local target=snapshot;local keys={}
+                for key in field.key:gmatch('[^.]+')do keys[#keys+1]=key end
+                for i=1,#keys-1 do target[keys[i]]=target[keys[i]]or {};target=target[keys[i]]end
+                if target[keys[#keys]]==nil then target[keys[#keys]]=copy(field.default)end
+            end end
+        end
+        if snapshot.enabled==nil then snapshot.enabled=enabled end
+        profile[module]=snapshot
+    end
+    db.previousDefaultProfile=copy(db.defaultProfile)
+    db.defaultProfile=profile
+    db.defaultProfileSource=(UnitName('player')or '?')..' - '..(GetRealmName()or '?')
+    E.Print('Current settings saved as defaults. Existing character settings are preserved; /reload saves the snapshot to disk.')
+    return profile
+end
+function E.ModuleEnabled(module)
+    local settings=E.Settings(module)
+    if interfaceModules[module] and settings.enabled==nil then E.MigrateInterfaceModule(module,settings,E.Settings('interface'))end
+    local enabled=settings.enabled
+    if module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
+    return enabled~=false
+end
+function E.FeatureEnabled(module,feature)
+    local s=E.Settings(module)
+    return s.enabled~=false and (not s.features or s.features[feature]~=false)
+end
+function E.Print(message)
+    if DEFAULT_CHAT_FRAME then DEFAULT_CHAT_FRAME:AddMessage('Storm UI: '..message) else print('Storm UI: '..message) end
+end
+function E.Status()
+    local state={}
+    local exports={nameplates='Nameplates',playerframe='PlayerFrame',auras='PlayerAuras',resources='Resources',bags='Bags',gameplay='Gameplay',chat='Chat'}
+    for _,id in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat'})do
+        local module=E[exports[id]]
+        local status=not E.ModuleEnabled(id)and 'off'or not module and 'NOT LOADED (restart)'or module.error and ('error: '..module.error)or 'loaded'
+        state[#state+1]=id..'='..status
+    end
+    E.Print(E.version..' | '..table.concat(state,', '))
+end
+SLASH_EPOCHMODSSTORMSCION1='/ss'
+SLASH_EPOCHMODSSTORMSCION2='/epochmods'
+SLASH_EPOCHMODSSTORMSCION3='/cpa'
+SlashCmdList.EPOCHMODSSTORMSCION=function(message)
+    if message=='status' then E.Status()
+    elseif message=='savedefaults' then E.SaveDefaults()
+    elseif message=='diagnostics'and E.OpenDiagnostics then E.OpenConfig();E.OpenDiagnostics()
+    elseif message=='setup'and E.OpenSetup then E.OpenSetup()
+    elseif E.OpenConfig then E.OpenConfig()
+    else E.Status() end
+end

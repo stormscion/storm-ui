@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Storm UI - Gear Rack Editor
+## Author: Storm UI
+## Dependencies: EpochModsStormscion, StormUIGearRack
+## LoadOnDemand: 1
+Editor.lua

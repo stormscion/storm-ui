@@ -1,0 +1,5 @@
+## Interface: 30300
+## Title: Storm UI - Future Spell Rank Data
+## Dependencies: EpochModsStormscion
+## LoadOnDemand: 1
+Data.lua

@@ -1,0 +1,153 @@
+local T=dofile('test-storm-gear-rack-fixture.lua')
+local folder=(arg[1]or 'staging-companion')..'/StormUIGearRack/'
+ItemRackUser={Sets={Raid={equip={[13]='1400:0:0'},key='CTRL-R'}},Queues={[13]={'1400:0:0'}},
+ QueuesEnabled={[13]=1},EnableQueues='ON',Events={Set={Mounted='Raid'},Enabled={Mounted=1}},MenuScale=1.2}
+ItemRackSettings={EquipToggle='ON',AllowEmpty='ON'}
+ItemRackEvents={Unsafe={Script='error("This imported event must never run")'}}
+T.items={[1100]={'Ring A','INVTYPE_FINGER'},[1200]={'Ring B','INVTYPE_FINGER'},
+ [1300]={'Trinket A','INVTYPE_TRINKET'},[1400]={'Trinket B','INVTYPE_TRINKET'},
+ [1500]={'Wooden staff','INVTYPE_WEAPON'},[1600]={'Iron staff','INVTYPE_WEAPON'}}
+T.inventory[13]=T.link(1300)
+T.bags[0][1]=T.link(1400)
+local S={enabled=false}
+T.E.Settings=function()return S end
+local loads={}
+function LoadAddOn(name)
+ loads[#loads+1]=name
+ assert(name=='StormUIGearRack')
+ dofile(folder..'Runtime.lua');dofile(folder..'Flyout.lua')
+ return true
+end
+dofile('epoch-mods-gear-rack.lua')
+local host=T.E.GearRack
+assert(host.ApplySettings()and #loads==0 and not T.E.GearRackRuntime)
+S.enabled=true
+assert(host.ApplySettings()and #loads==1)
+local R=T.E.GearRackRuntime
+local saved=R.Data()
+assert(saved.sets.Raid.equip[13]==R.ItemID(1400)and saved.options.MenuScale==1.2 and saved.options.EquipToggle)
+assert(saved.queues[13].items[1]==R.ItemID(1400)and saved.rules.mounted.set=='Raid')
+assert(saved.legacyScripts.Unsafe==ItemRackEvents.Unsafe.Script)
+assert(T.bindings['CTRL-R'] and R.driver.events.PLAYER_EQUIPMENT_CHANGED)
+T.tick(3)
+assert(not R.driver:GetScript('OnUpdate'))
+
+-- A user-issued swap during combat is deferred by the host.
+T.combat=true
+assert(host.EquipMinimapSet('Raid')and host.queuedSet and T.inventory[13]==T.link(1300))
+assert(not R.EquipSet('Raid')and not T.moves)
+T.combat=false
+host.ApplySettings()
+T.tick(4)
+assert(T.inventory[13]==T.link(1400)and T.bags[0][1]==T.link(1300))
+assert(host.GetEquippedSet()=='Raid'and not host.queuedSet and not R.transaction and not T.held)
+assert(ItemRackUser.Sets.Raid.equip[13]=='1400:0:0','legacy saved tables are read only')
+assert(R.EquipSet('Raid'));T.tick(4)
+assert(T.inventory[13]==T.link(1300),'selecting the worn set again restores the prior item')
+
+-- Exact enchanted variants win even when the base ID is already equipped.
+T.inventory[11]=T.link(1100,1)
+T.inventory[12]=T.link(1200)
+T.bags[0][2]=T.link(1100,2)
+assert(R.SaveSet('Exact',{[11]=R.ItemID(T.link(1100,2))}))
+assert(not R.IsSetEquipped('Exact')and R.EquipSet('Exact'))
+T.tick(4)
+assert(T.inventory[11]==T.link(1100,2)and R.IsSetEquipped('Exact'))
+assert(R.SaveSet('Direct',{[11]=R.ItemID(1200),[12]=R.ItemID(T.link(1100,2))}))
+T.bags[0][3]=T.link(1400);T.bags[0][4]=T.link(1400)
+assert(R.EquipSet('Direct'));T.tick(4)
+assert(T.inventory[11]==T.link(1200)and T.inventory[12]==T.link(1100,2),'ring swaps work with full bags')
+local moves=T.moves
+assert(not R.Equip({[12]=0})and T.moves==moves,'no empty bag space means no partial moves')
+assert(not R.Equip({[11]=R.ItemID(1100),[13]=R.ItemID(9999)})and T.moves==moves,'missing set items fail preflight before any move')
+T.externalCursor='spell'
+assert(not R.Equip({[11]=R.ItemID(1100)})and T.moves==moves)
+T.externalCursor=nil
+
+-- An automatic rule is evaluated from native state and respects PvP exclusions.
+saved.sets.Raid.noPvP=true
+T.instance='arena';T.mounted=true
+R.driver:Fire('OnEvent','PLAYER_MOUNT_DISPLAY_CHANGED')
+T.tick(4);assert(T.inventory[13]==T.link(1300))
+T.instance=nil;T.mounted=false
+R.driver:Fire('OnEvent','PLAYER_MOUNT_DISPLAY_CHANGED');T.tick(3)
+T.mounted=true
+R.driver:Fire('OnEvent','PLAYER_MOUNT_DISPLAY_CHANGED');T.tick(4)
+assert(T.inventory[13]==T.link(1400))
+
+-- Slots use native click actions, with no native or addon key overridden.
+T.nativeBindings={['ALT-Q']='ACTIONBUTTON1'}
+T.otherBindings={['ALT-X']='CLICK ExternalButton:LeftButton'}
+assert(not R.BindSlot(16,'ALT-Q')and not R.BindSlot(16,'ALT-X'))
+assert(not R.BindSlot(16,'CTRL-R'))
+assert(R.BindSlot(16,' alt-h ')and T.bindings['ALT-H']=='StormUIGearSlotBinding16')
+assert(StormUIGearSlotBinding16.template=='SecureActionButtonTemplate')
+assert(StormUIGearSlotBinding16.attributes.type=='item'and StormUIGearSlotBinding16.attributes.slot==16)
+assert(R.BindSlot(13,'SHIFT-T')and StormUIGearSlotBinding13.attributes.slot==13)
+assert(not R.BindSlot(17,'ALT-H')and not R.BindSet('Exact','ALT-H'))
+T.nativeBindings['ALT-H']='ACTIONBUTTON2'
+R.driver:Fire('OnEvent','UPDATE_BINDINGS')
+assert(not T.bindings['ALT-H']and saved.slotKeys[16]=='ALT-H')
+T.nativeBindings['ALT-H']=nil
+R.driver:Fire('OnEvent','UPDATE_BINDINGS');T.tick(3)
+assert(T.bindings['ALT-H'])
+
+-- A floating slot uses the equipped item and opens the normal swap menu.
+T.inventory[16]=T.link(1500)
+T.bags[0][4]=T.link(1600)
+assert(R.SetSlotButton(16,true)and not R.SetSlotButton(13,true))
+local slot=assert(StormUIGearSlot16)
+assert(slot:IsShown()and slot.attributes.type1=='item'and slot.attributes['shift-type1']=='')
+slot:Fire('PostClick','RightButton')
+assert(StormUIGearFlyout:IsShown())
+T.shift=true
+slot:Fire('OnDragStart')
+assert(slot.nativeMoving and not StormUIGearFlyout:IsShown())
+slot.centerX,slot.centerY=231,117
+slot:Fire('OnDragStop')
+assert(not slot.nativeMoving and saved.floatingSlots[16].x==131 and saved.floatingSlots[16].y==17)
+assert(R.SetSlotButton(16,false)and not slot:IsShown())
+assert(R.SetSlotButton(16,true)and slot.point[4]==131 and slot.point[5]==17)
+T.shift=false
+
+-- Custom typed rules fire on matching native transitions outside combat.
+assert(R.SaveSet('Travel',{[16]=R.ItemID(1600)}))
+assert(not R.SetCustomRule(nil,'lua','error("run")','Travel',true))
+assert(not R.SetCustomRule(nil,'instance','invalid','Travel',true))
+local savedRule,index=R.SetCustomRule(nil,'zone',' Dalaran ','Travel',true)
+assert(savedRule and saved.customRules[index].value=='Dalaran')
+T.combat=true;T.zone='Dalaran'
+R.driver:Fire('OnEvent','ZONE_CHANGED_NEW_AREA');T.tick(3)
+assert(T.inventory[16]==T.link(1500))
+assert(not R.SetSlotButton(16,false)and not R.BindSlot(16,''))
+T.combat=false;R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(4)
+assert(T.inventory[16]==T.link(1600))
+assert(R.Equip({[16]=R.ItemID(1500)}));T.tick(4)
+R.driver:Fire('OnEvent','ZONE_CHANGED');T.tick(4)
+assert(T.inventory[16]==T.link(1500),'an unchanged condition does not undo a manual swap')
+T.zone='Elwynn Forest';R.driver:Fire('OnEvent','ZONE_CHANGED_NEW_AREA');T.tick(3)
+T.zone='Dalaran';R.driver:Fire('OnEvent','ZONE_CHANGED_NEW_AREA');T.tick(4)
+assert(T.inventory[16]==T.link(1600))
+R.DeleteSet('Travel');assert(not saved.customRules[index])
+
+-- Reset and disabling leave no frame updates, input bindings or events.
+assert(R.BindSet('Direct','ALT-D')and T.bindings['ALT-D'])
+assert(not R.BindSet('Exact','ALT-D'))
+R.DeleteSet('Direct');assert(not T.bindings['ALT-D'])
+S.enabled=false
+assert(host.ApplySettings()and not R.active and not next(T.bindings))
+assert(not slot:IsShown()and not next(R.driver.events)and not R.driver:GetScript('OnUpdate'))
+assert(#loads==1)
+
+-- A fresh runtime loads saved placement and keys without replaying migration.
+local fresh=dofile('test-storm-gear-rack-fixture.lua')
+StormUIGearRackDB=saved
+ItemRackEvents={Different={Script='this is original addon data'}}
+dofile(folder..'Runtime.lua');dofile(folder..'Flyout.lua')
+local reload=fresh.E.GearRackRuntime
+assert(reload.SetActive(true))
+assert(fresh.bindings['ALT-H']=='StormUIGearSlotBinding16')
+assert(StormUIGearSlot16:IsShown()and StormUIGearSlot16.point[4]==131)
+assert(not reload.Data().legacyScripts.Different)
+assert(reload.BindSlot(16,'')and not fresh.bindings['ALT-H'])
+print('Storm UI Gear Rack migration, exact swaps, rules, secure slot bindings, layout, and cleanup passed')

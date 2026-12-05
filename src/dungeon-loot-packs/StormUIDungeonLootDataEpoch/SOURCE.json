@@ -1,0 +1,18 @@
+{
+  "url": "https://github.com/reneas/AtlasLootProjectEpoch",
+  "commit": "7b9281777cebb042f1c9e0832fcfdc82b1ca9f6b",
+  "files": {
+    "AtlasLoot_OriginalWoW/originalwow.lua": "50dcf7ed24049d4bacfddcbde12be5a2a7e2047e504fcaf76bb1030e65031721",
+    "AtlasLoot_OriginalWoW/raids.lua": "35a17e9f1752613d7d71ad51004fedbd8048d6e07b26fadd926bd1993bf4ad1c",
+    "AtlasLoot/TableRegister/loottables.en.lua": "f13feaaa8f27d916f569a99d831ef2dd90a4e976aab58274a1c26fb0044b86f4",
+    "AtlasLoot/AtlasLayout/instances.en.lua": "d7beb67ff595ee9c6d8c65fb40616ccda48105dff94b543636840f3494336dac"
+  },
+  "client_dbc_sha256": {
+    "AreaTable": "a82f766b6dac4a5bcd6ce635bd8e24bdf6b559f52cbfbd9c77227e4c53331bc7",
+    "Map": "943182f77b4b73444bd8bc8c52d527a95632081598f6108ad6cb85c87c57c20e",
+    "WorldMapArea": "574fea5f6e2c10552b16d8c4aa1b0b760e44ba86090381dd175f14726be344f0",
+    "WorldMapTransforms": "08aed1600bd10652ff75b6a42f21677eaaeb8a91c25bda22be272dc04aaa751f",
+    "Item": "e430d604e2ee8d7f4b5e941c4c52c714c7b585768f83402e02dfaa8e5c3f8c2f",
+    "ItemDisplayInfo": "955c34605d00ce21d782374e653781c71618339b077b640a2679b31cde4066f7"
+  }
+}

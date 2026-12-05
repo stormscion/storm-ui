@@ -1,0 +1,132 @@
+{
+  "Media/RadialRings/Wedges.tga": {
+    "sha256": "c4f82f945ba74d7da22192332635484c0f48f1765616656ee182f5289121c986",
+    "bytes": 1048594,
+    "reason": "The radial ring uses native solid shapes for the backdrop"
+  },
+  "Media/CPA/NameplateThreatGlow.tga": {
+    "sha256": "9e520d5cc369c7c3fdc6d90a145c546388aae15c7ed4dc4c181e35d640ec729c",
+    "bytes": 16402,
+    "reason": "Threat glow now reuses the installed cast glow texture"
+  },
+  "Media/CPA/NameGradient.tga": {
+    "sha256": "b73dc74341865f7e2c62aeb6c39d4610ebaf2e822c44c1d5e2335875ccc98282",
+    "bytes": 32786,
+    "reason": "Removed backdrop artwork"
+  },
+  "Media/CPA/ShieldStripes.tga": {
+    "sha256": "c1e039ae1dbcdf16f0f3348a1190905520aacf483655f7f5585e907efa8a8374",
+    "bytes": 4114,
+    "reason": "Removed backdrop artwork"
+  },
+  "Media/ResourceHUD/Segment.tga": {
+    "sha256": "9b56b04208ec1be54e0f440de24df4ab4e1417dc26f9a1ec15ceb3865434197a",
+    "bytes": 16402,
+    "reason": "Replaced by shared PriestShieldVisual pill textures"
+  },
+  "Media/ResourceHUD/SegmentHorizontal.tga": {
+    "sha256": "6a13d76e76c4993693d0c1e0f67b6d7b3499a164b2d86f6b231f46c1280c6bf9",
+    "bytes": 16402,
+    "reason": "Replaced by shared PriestShieldVisual pill textures"
+  },
+  "Media/ResourceHUD/SegmentChevron.tga": {
+    "sha256": "03a5fd413319903be21fc2d395cb0658b5d47ccb95c234d4b1519bdfc194884d",
+    "bytes": 16402,
+    "reason": "Replaced by shared PriestShieldVisual pill textures"
+  },
+  "Media/ResourceHUD/SegmentChevronHorizontal.tga": {
+    "sha256": "4b68690a3f2ab5b9168518d7c0ff6265813bc7a29f2a191b2f224fb46a95ae4e",
+    "bytes": 16402,
+    "reason": "Replaced by shared PriestShieldVisual pill textures"
+  },
+  "Media/ResourceHUD/SegmentCurved.tga": {
+    "sha256": "a839917b5f8bd6fce99fe276e9f0301e62e8370e8ea1b81ac53c717e5728ef22",
+    "bytes": 16402,
+    "reason": "Replaced by shared PriestShieldVisual pill textures"
+  },
+  "Media/ResourceHUD/SegmentCurvedHorizontal.tga": {
+    "sha256": "445de641beee47143e9b672306cf36ae4c9f327d0fb900993c299e2fe4831746",
+    "bytes": 16402,
+    "reason": "Replaced by shared PriestShieldVisual pill textures"
+  },
+  "Media/UnitFrames/gradient32x32.tga": {
+    "sha256": "ac97d122a38db4148b5e79b06b55b48997d769379ea192a9a718abb199b3a9f7",
+    "bytes": 12332,
+    "reason": "Retired Grid2 unit-frame texture choice; replaced by bundled Quartz/native fills. Grid2 addon unchanged."
+  },
+  "Media/UnitFrames/white16x16.tga": {
+    "sha256": "fe811d05291fb913145eb1574e06444c813fb15b78bc5d9fd52e2a62c89d72b9",
+    "bytes": 812,
+    "reason": "Retired Grid2 unit-frame texture choice; replaced by bundled Quartz/native fills. Grid2 addon unchanged."
+  },
+  "Media/UnitFrames/raid-bar-hp-fill.blp": {
+    "sha256": "60eb6a950118f0e702fa35632694db2ed3a3d9577dff02cb87dca78c03589bdd",
+    "bytes": 1868,
+    "reason": "Retired Grid2 unit-frame texture choice; replaced by bundled Quartz/native fills. Grid2 addon unchanged."
+  },
+  "Media/UnitFrames/raid-bar-resource-fill.blp": {
+    "sha256": "a2f8957dd93a82251f0a69aca34f0809c324b78328d8e09e93d4fa06f9d4ca31",
+    "bytes": 1572,
+    "reason": "Retired Grid2 unit-frame texture choice; replaced by bundled Quartz/native fills. Grid2 addon unchanged."
+  },
+  "Media/UnitFrames/shield-fill.blp": {
+    "sha256": "920438279c3db91499cb5823204039e15fa11d18ef337cc028e10de239195d9c",
+    "bytes": 1868,
+    "reason": "Retired Grid2 unit-frame texture choice; replaced by bundled Quartz/native fills. Grid2 addon unchanged."
+  },
+  "Bootstrap.lua": {
+    "sha256": "9fabf7074234948f971573c13ced23772c5a07a38648b0d8a51386c90558fd72",
+    "bytes": 1809,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "Display.lua": {
+    "sha256": "d411432e4367ef5bab10f9d035a618db3b0c47570f4708658bd9b764bb21db2c",
+    "bytes": 25124,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "Text.lua": {
+    "sha256": "b2ba76e8dd02772fc22af6b1790b6db041acf235538fcb3730587288a3b0e249",
+    "bytes": 7906,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "MSBTTriggers.lua": {
+    "sha256": "e53638f271b8a8486375a66754682dcf8d91a7207cb8eb4f9cb5a063a9732383",
+    "bytes": 36038,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "MSBTCooldowns.lua": {
+    "sha256": "25ad476c4894c594019d4547897472bb5ffd05867c1a354f7615be40cb7cac4c",
+    "bytes": 11541,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "MoneyIcons.lua": {
+    "sha256": "1619946076c18a49afe3f3cfd25625c5ecca231213d10381b2d6d4b4e4e864a1",
+    "bytes": 3535,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "MSBTLoot.lua": {
+    "sha256": "3a54cea7627c02624bdcea05552b30822ccde2af39fb3ba52f1d061c9d133cfc",
+    "bytes": 6108,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "Combat.lua": {
+    "sha256": "d1f212709a127e886d045331405b5d04ab3de076a1b0282545e9259053a8fc14",
+    "bytes": 63028,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "StylesAndProfile.lua": {
+    "sha256": "86d03f53988924f42538f2ae2b29b7c60e1f864c5f74abc3c5936d1a1dff671e",
+    "bytes": 89677,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "Finish.lua": {
+    "sha256": "643e9befd1264792e608254ae38a51754009a492024ea4f93d5ad2103d59d8c5",
+    "bytes": 630,
+    "reason": "Retired MSBT bridge runtime"
+  },
+  "Fonts/PTSansNarrow-Bold.ttf": {
+    "sha256": "572c58bcc509c6bacbf303a75fa6d4200444a6eab93b6e1a61d12b5776faa9c0",
+    "bytes": 484372,
+    "reason": "Retired MSBT bridge runtime"
+  }
+}
