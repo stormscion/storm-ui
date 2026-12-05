@@ -131,7 +131,11 @@ function L.HasTracking(settings)
  end
  return false
 end
-local function pack(id)return GetAddOnMetadata and GetAddOnMetadata('StormUIQuestData'..id,'Version')=='1'end
+local function metadata(name)
+ local getMetadata=(E.Client and E.Client.GetAddOnMetadata)or GetAddOnMetadata
+ return getMetadata and getMetadata(name,'Version')
+end
+local function pack(id)return metadata('StormUIQuestData'..id)=='1'end
 function L.Provider(choice)
  choice=choice or cfg().provider
  if choice==2 then return 'Standard' end
@@ -194,7 +198,7 @@ function L.ChainsEnabled()
  return active and cfg().chainMarkers~=false
 end
 local function runtimeAvailable()
- return GetAddOnMetadata and GetAddOnMetadata(addon,'Version')~=nil and pack('Standard')
+ return metadata(addon)~=nil
 end
 function L.Available(choice)
  return not not (runtimeAvailable() and pack(L.Provider(choice)))
@@ -205,8 +209,11 @@ function L.Conflict()
 end
 function L.Status(choice)
  local provider=L.Provider(choice)
- if not runtimeAvailable()then return 'Install the Questing runtime and Standard Wrath data pack, then restart WoW.' end
- if not pack(provider)then return 'Install the Project Epoch data pack separately, then restart WoW.' end
+ if not runtimeAvailable()then return 'Install the Questing runtime, then restart WoW.' end
+ if not pack(provider)then
+  local label=provider=='Epoch'and 'Project Epoch'or 'Standard Wrath'
+  return 'Install the '..label..' data pack, then restart WoW.'
+ end
  if L.Conflict()then return 'Another quest addon is active. Disable pfQuest or Questie and reload to use Storm UI quest overlays and tooltips.' end
  return provider=='Epoch' and 'Using Project Epoch quest data.'or 'Using Standard Wrath quest data.'
 end
@@ -399,6 +406,11 @@ local function install()
   end)
  end
 end
+function L.ApplyVisualSetting(key)
+ if key~='dungeonPanelOpacity'then return false end
+ if E.QuestViews then E.QuestViews.RefreshDungeonOpacity()end
+ return true
+end
 function L.ApplySettings()
  local nextState=E.ModuleEnabled('questing')and L.Available()and not L.Conflict()
  if active~=nextState then L.failed=nil end
@@ -479,7 +491,7 @@ local schema={title='Questing',description='Find objectives, quest givers and tu
  {id='quest_map',title='World map',fields={
   {key='worldMap',label='Show quest pins on the world map',type='toggle',default=true,
    tooltip='Adds active quests to zone, continent and Azeroth maps. Use Hide quest pins on the map to save visibility for that view.'},
-  {key='dungeonPanelOpacity',label='Dungeon quest background opacity (%)',type='range',min=0,max=100,step=5,default=80,
+  {key='dungeonPanelOpacity',label='Dungeon quest background opacity (%)',type='range',min=0,max=100,step=5,default=80,stableDrag=true,
    visibleWhen={key='worldMap',equals=true},tooltip='Adjust the background behind the dungeon quest list.'},
  }},
  {id='quest_minimap',title='Minimap',fields={

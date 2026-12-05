@@ -15,7 +15,7 @@ local rowHeight=16 -- Matches the native FauxScrollFrame scroll increment.
 local rows=math.floor((contentBottom-listTop)/rowHeight)
 local listHeight=rows*rowHeight
 local detailsHeight=contentBottom-detailsTop
-local artwork=[[Interface\AddOns\EpochModsStormscion\Media\LTP\]]
+local artwork=[[Interface\AddOns\EpochModsStormscion\Media\Professions\]]
 local states={trainers={root='ClassTrainerFrame',rowPrefix='ClassTrainerSkill',count='CLASS_TRAINER_SKILLS_DISPLAYED'},professions={root='TradeSkillFrame',rowPrefix='TradeSkillSkill',count='TRADE_SKILLS_DISPLAYED'}}
 P.states=states
 local hooks={};local nativeHook=hooksecurefunc
@@ -46,6 +46,7 @@ local function capture(st,obj,mask)
   if property=='points'then r.points={};for i=1,obj:GetNumPoints()do r.points[i]={obj:GetPoint(i)}end
   elseif property=='size'then r.size={obj:GetWidth(),obj:GetHeight()}
   elseif property=='width'then r.width=obj:GetWidth()
+  elseif property=='scale'then r.scale=obj:GetScale()
   elseif property=='alpha'then r.alpha=obj:GetAlpha()
   elseif property=='shown'then r.shown=obj:IsShown()
   elseif property=='text'then r.text=obj:GetText();r.hasText=true
@@ -57,7 +58,7 @@ local function capture(st,obj,mask)
 end
 local panelKeys={'defined','enabled','area','pushable','xoffset','yoffset','bottomClampOverride','width','height','whileDead','showFailedFunc'}
 local specifications={
- trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
+ trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points scale',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
  professions={TradeSkillFrame='size',TradeSkillFrameTitleText='points',TradeSkillListScrollFrame='points size',TradeSkillDetailScrollFrame='points size',TradeSkillDetailScrollFrameTop='alpha',TradeSkillDetailScrollFrameBottom='alpha',TradeSkillExpandTabLeft='shown',TradeSkillHorizontalBarLeft='size shown',TradeSkillFrameBottomLeftTexture='shown',TradeSkillFrameBottomRightTexture='shown',TradeSkillRankFrameSkillRank='points',TradeSkillCreateButton='points',TradeSkillCancelButton='size points text',TradeSkillFrameCloseButton='points',TradeSkillInvSlotDropDown='points',TradeSkillSubClassDropDown='points',TradeSkillFrameEditBox='points level',TradeSkillFrameAvailableFilterCheckButton='points',TradeSkillFrameAvailableFilterCheckButtonText='width wrap justify',TradeSkillHighlightFrame='width'},
 }
 -- GetRegions order is not a texture contract: fonts and later artwork can
@@ -125,6 +126,7 @@ local function restore(group)
   if r.points then o:ClearAllPoints();for _,point in ipairs(r.points)do o:SetPoint(unpack(point))end end
   if r.size then o:SetSize(unpack(r.size))end
   if r.width then o:SetWidth(r.width)end
+  if r.scale then o:SetScale(r.scale)end
   if r.alpha then o:SetAlpha(r.alpha)end
   if r.shown~=nil then if r.shown then o:Show()else o:Hide()end end
   if r.hasText then o:SetText(r.text)end
@@ -207,7 +209,18 @@ local function expandWindow(group)
  place(close,'BOTTOMRIGHT',root,'BOTTOMRIGHT',-42,5)
  if trainer then
   place(ClassTrainerTrainButton,'BOTTOMLEFT',root,'BOTTOMLEFT',252,5)
-  place(ClassTrainerMoneyFrame,'BOTTOMLEFT',root,'BOTTOMLEFT',24,5)
+  local money=ClassTrainerMoneyFrame
+  local originalScale=money:GetScale()
+  local function fitTrainerMoney()
+   -- The first footer recess is centered at (71, 17) from the frame's lower left.
+   -- MoneyFrame_Update includes a blank 13px after the visible denominations.
+   local padding=13
+   local scale=math.min(originalScale,98/math.max(1,money:GetWidth()-padding))
+   if money:GetScale()~=scale then money:SetScale(scale)end
+   place(money,'CENTER',root,'BOTTOMLEFT',71/scale+padding/2,17/scale)
+  end
+  fitTrainerMoney()
+  ScopedHookScript(group,'moneyWidth',money,'OnSizeChanged',fitTrainerMoney)
   place(ClassTrainerFrameFilterDropDown,'TOPRIGHT',root,'TOPRIGHT',-64,-34)
   ClassTrainerGreetingText:Hide()
   local function preserveTrainerRows()

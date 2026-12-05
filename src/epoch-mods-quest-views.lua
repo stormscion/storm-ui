@@ -1516,6 +1516,12 @@ function V.RefreshDungeonLayout()
  if shown(view.dungeonDetails)then sizeDungeonDetails(view.dungeonPanel,view.dungeonDetails)end
  syncLootLayout(view)
 end
+function V.RefreshDungeonOpacity()
+ local panel=world and world.dungeonPanel
+ if not panel then return end
+ local opacity=math.max(0,math.min(100,tonumber(E.Settings('questing').dungeonPanelOpacity)or 80))/100
+ if panel.opacity~=opacity then panel.opacity=opacity;panel:SetBackdropColor(.065,.06,.055,opacity)end
+end
 function V.ShowDungeonMap(name,offers,status,enabled)
  local view=worldView()
  if not view or InCombatLockdown()then return end
@@ -1523,8 +1529,7 @@ function V.ShowDungeonMap(name,offers,status,enabled)
  local panel=view.dungeonPanel
  if enabled and name then
   if not panel then panel=dungeonPanel(view);view.dungeonPanel=panel end
-  local opacity=math.max(0,math.min(100,tonumber(E.Settings('questing').dungeonPanelOpacity)or 80))/100
-  if panel.opacity~=opacity then panel.opacity=opacity;panel:SetBackdropColor(.065,.06,.055,opacity)end
+  V.RefreshDungeonOpacity()
   if panel.name~=name then
    V.CloseDungeonDetails()
    panel.name,panel.page,panel.filterKey=name,1,'all'

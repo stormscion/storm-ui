@@ -84,11 +84,12 @@ def profession_paper(x, y):
     return 170 + shade, 143 + shade, 101 + shade, 255
 
 
-for name, profile in (("Smooth.tga", smooth), ("SoftFade.tga", soft_fade), ("Gloss.tga", gloss)):
-    write_texture(f"UnitFrames/{name}", 32, 32, lambda _, y: (profile(y), 1))
-write_texture("CPA/Circle.tga", 64, 64, disk)
-write_texture("CPA/Ring.tga", 64, 64, ring)
-write_texture("CPA/DebuffGradient.tga", 64, 8, lambda x, _: (1, 1 - x))
-write_texture("ResourceHUD/TimerLine.tga", 64, 8, lambda _, y: (1, 1 - abs(2 * y - 1) ** 4))
+if globals().get("PORTABLE_BUILD", True):
+    for name, profile in (("Smooth.tga", smooth), ("SoftFade.tga", soft_fade), ("Gloss.tga", gloss)):
+        write_texture(f"UnitFrames/{name}", 32, 32, lambda _, y: (profile(y), 1))
+    write_texture("CPA/Circle.tga", 64, 64, disk)
+    write_texture("CPA/Ring.tga", 64, 64, ring)
+    write_texture("CPA/DebuffGradient.tga", 64, 8, lambda x, _: (1, 1 - x))
+    write_texture("ResourceHUD/TimerLine.tga", 64, 8, lambda _, y: (1, 1 - abs(2 * y - 1) ** 4))
 write_color_texture("Professions/Panel.tga", 1024, 512, profession_panel)
 write_color_texture("Professions/Parchment.tga", 256, 256, profession_paper)

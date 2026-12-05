@@ -110,11 +110,29 @@ local function legacyGeometry(m,scale,x,y)
  end
  if lockedPoint then ma:LockPoint(f)end
 end
+local function previewLegacyOpacity(m)
+ local frame=m.frame
+ if not m.legacyOpacity then
+  local original={alpha=frame:GetAlpha(),children={}}
+  for _,child in pairs(frame.attachedChildren or {})do original.children[child]=child:GetAlpha()end
+  m.legacyOpacity=original
+ end
+ frame:SetAlpha(m.alpha)
+ for child in pairs(m.legacyOpacity.children)do child:SetAlpha(m.alpha)end
+ if frame.OnMAAlpha then frame:OnMAAlpha(m.alpha)end
+end
 local function restoreLegacyPreviews()
  if InCombatLockdown()then return end
  for name,m in pairs(legacyPreviews)do
   if m.frame==_G[name] and m.ma==MovAny and m.options==MovAny.frameOptions then
-   legacyGeometry(m,m.scale)
+   if m.legacyPoints then legacyGeometry(m,m.scale)end
+   local original=m.legacyOpacity
+   if original then
+    m.frame:SetAlpha(original.alpha)
+    if m.frame.OnMAAlpha then m.frame:OnMAAlpha(original.alpha)end
+    for child,alpha in pairs(original.children)do child:SetAlpha(alpha)end
+    m.legacyOpacity=nil
+   end
   end
   legacyPreviews[name]=nil
  end
@@ -146,11 +164,14 @@ local function previewNative(name,dx,dy,factor)
  if not m or InCombatLockdown()then return end
  if m.ma then
   if m.ma~=MovAny or m.options~=MovAny.frameOptions then return end
-  if not m.legacyPoints then
-   m.legacyPoints={}
-   for i=1,m.frame:GetNumPoints()do m.legacyPoints[i]={m.frame:GetPoint(i)}end
+  if dx~=0 or dy~=0 or factor~=1 or m.legacyPoints then
+   if not m.legacyPoints then
+    m.legacyPoints={}
+    for i=1,m.frame:GetNumPoints()do m.legacyPoints[i]={m.frame:GetPoint(i)}end
+   end
+   legacyGeometry(m,m.scale*factor,m.x+dx,m.y+dy)
   end
-  legacyGeometry(m,m.scale*factor,m.x+dx,m.y+dy)
+  if m.alpha~=nil then previewLegacyOpacity(m)end
   legacyPreviews[name]=m
  elseif N then
   N.SetPreview(name,nativeValues(name,m,dx,dy,factor))
@@ -726,7 +747,7 @@ local function attachNativeGuide(name,label)
   function(dx,dy,f)return S.StageNative(name,dx,dy,f)end,
   function()
    local m=S.moves[name]
-   if m and (not m.ma or m.liveGeometry or m.dx~=0 or m.dy~=0 or m.factor~=1)then
+   if m and (not m.ma or m.liveGeometry or m.dx~=0 or m.dy~=0 or m.factor~=1 or m.alpha~=nil)then
     previewNative(name,m.dx,m.dy,m.factor)
     if N then N.Apply();if settleNativePreview(name)then N.Apply()end end
    end
@@ -767,7 +788,9 @@ local function attachNativeGuide(name,label)
   if name==backpackAnchor then if key=='scale'then return currentScale()*100 end;return end
   local m=S.moves[name]or{}
   if key=='scale'and nativeCanScale(name)then return currentScale()*100 end
-  if key=='alpha'then return (m.alpha or current and current.alpha or frame:GetAlpha())*100 end
+  if key=='alpha'and not(legacy and MovAny.NoAlpha and MovAny.NoAlpha[name])then
+   return (m.alpha or current and current.alpha or frame:GetAlpha())*100
+  end
   if not h.nativeResize or (key~='width'and key~='height')then return end
   return m[key]or(key=='width'and frame:GetWidth()or frame:GetHeight())
  end

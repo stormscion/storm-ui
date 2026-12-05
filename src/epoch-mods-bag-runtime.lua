@@ -29,9 +29,13 @@ local sale,updateSale,searchAt,searchStorage,searchListening
 local repairAt,repairTick
 local saleAt,saleUntil,saleTick
 local closeAt,closeVisit
+local visitStarted,merchantGUID,merchantHooks
 local merchantWasBusy
 function Q.IsSelling()return sale~=nil end
 function Q.IsMerchantBusy()return repairAt~=nil or saleAt~=nil or Q.IsSelling()end
+-- Restock keeps its queue while a merchant close is being checked.
+function Q.IsMerchantOpen()return visitStarted and not closeAt and merchantShown()end
+function Q.CanRestock()return Q.IsMerchantOpen()and canUseMerchant()and not Q.IsMerchantBusy()end
 local function notifyMerchantIdle()
  if not merchantWasBusy or Q.IsMerchantBusy()then return end
  merchantWasBusy=nil
@@ -40,9 +44,8 @@ end
 local function tick()
  local now=GetTime()
  if closeAt then
-  if merchantShown()then closeAt=nil
-  elseif now>=closeAt then closeVisit()
-  else return end
+  if now<closeAt then return end
+  if merchantShown()then closeAt=nil else closeVisit()end
  end
  if repairAt and now>=repairAt then repairTick(now)end
  if saleAt and now>=saleAt then saleTick(now)end
@@ -137,7 +140,7 @@ updateSale=function(now)
      visit.attempted[key]=true
      pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
      UseContainerItem(bag,slot)
-     if sale~=visit then return end
+     if sale~=visit or closeAt or not canUseMerchant()then return end
      sent=sent+1
      if sent>=12 then return end
     end
@@ -158,7 +161,6 @@ end
 local RepairFrame=CreateFrame('Frame');Q.repairFrame=RepairFrame
 local repairSettings,merchantOpen,autoUntil,quoteUntil,repairQuote,pendingRepair,issuingRepair,repairHooks
 local nextRepairAttempt,damageAtOpen,lastRepairStatus
-local visitStarted,merchantGUID,merchantHooks
 local repairWindow,confirmWindow=1.5,1.25
 local merchantWait=5
 local maxRepairAttempts=4
@@ -335,6 +337,8 @@ closeVisit=function()
  if autoUntil or pendingRepair and pendingRepair.attempt then lastRepairStatus='Merchant closed during auto-repair.'end
  visitStarted,merchantGUID,closeAt=nil,nil,nil
  clearRepair();stopSale()
+ local automation=E.Automation
+ if automation then automation.MerchantClosed()end
 end
 local function checkVisitClosed()
  if not closeAt and (visitStarted or merchantOpen or Q.IsMerchantBusy())then
@@ -351,7 +355,8 @@ local function showVisit()
  if merchantShown()then closeAt=nil end
  if not visitStarted then
   local selling=Q.Active('vendorSell')
-  if not (repairSettings or selling)then return end
+  local automation=E.Automation
+  if not (repairSettings or selling or automation and automation.RestockEnabled())then return end
   visitStarted=true
   if repairSettings then openRepair()end
   if IsShiftKeyDown()then
@@ -364,7 +369,8 @@ local function showVisit()
    autoUntil=now+merchantWait;scheduleRepair(now)
   end
   if selling then beginSale(now)end
-  if Q.IsMerchantBusy()then interruptSort()end
+  if automation then automation.MerchantOpened(now)end
+  if Q.IsMerchantBusy()or automation and automation.IsRestocking()then interruptSort()end
  end
  -- OnShow runs after the native panel has loaded the repair button and quote.
  if autoUntil and not issuingRepair and merchantShown()then repairTick(GetTime())end
@@ -372,7 +378,7 @@ end
 RepairFrame:SetScript('OnEvent',function(_,event)
  if event=='MERCHANT_CLOSED'then checkVisitClosed()
  elseif event=='MERCHANT_SHOW'then showVisit()
- elseif issuingRepair or closeAt and not merchantShown()then
+ elseif issuingRepair or closeAt then
   return -- Confirm on the scheduler after the native request returns.
  elseif pendingRepair or autoUntil then
   repairTick(GetTime())
@@ -384,9 +390,6 @@ local function applyMerchant(selling)
  local cfg=M.Group('bags','vendorRepair')
  repairSettings=E.ModuleEnabled('bags')and M.CanOwn()and (cfg.enabled or cfg.summary)and cfg or nil
  if not repairSettings then clearRepair()end
- if not (repairSettings or selling)then
-  visitStarted,merchantGUID,closeAt=nil,nil,nil;RepairFrame:UnregisterAllEvents();return
- end
  RepairFrame:RegisterEvent('MERCHANT_SHOW')
  RepairFrame:RegisterEvent('MERCHANT_CLOSED')
  if not merchantHooks and MerchantFrame and MerchantFrame.HookScript then

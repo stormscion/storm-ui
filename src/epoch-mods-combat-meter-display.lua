@@ -100,7 +100,6 @@ end
 local function makeRow(frame)
  local row=CreateFrame('Frame',nil,frame)
  row:SetBackdrop({bgFile=WHITE})
- row:SetBackdropColor(.065,.075,.087,.92)
  row.fill=CreateFrame('StatusBar',nil,row)
  row.fill:SetMinMaxValues(0,1)
  row.fill:EnableMouse(false)
@@ -119,12 +118,15 @@ local function makeRow(frame)
  return row
 end
 
-function L.LayoutView(frame,cfg,expanded,unitTexture)
- local width,rowHeight,count,height=L.Geometry(cfg,expanded)
- frame:SetWidth(width)
+function L.PaintBackground(frame,cfg)
  local background=L.BackgroundAlpha(cfg)
  frame:SetBackdropColor(.033,.042,.052,background)
  frame:SetBackdropBorderColor(.39,.46,.52,background>0 and .9 or 0)
+ for _,row in ipairs(frame.rows)do row:SetBackdropColor(.065,.075,.087,background)end
+end
+function L.LayoutView(frame,cfg,expanded,unitTexture)
+ local width,rowHeight,count,height=L.Geometry(cfg,expanded)
+ frame:SetWidth(width)
  local collapsed=cfg.collapsed and not expanded
  frame.collapsed,frame.bodyHeight=collapsed,height-L.header
  layoutHeader(frame)
@@ -132,6 +134,7 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
  if collapsed then
   for _,row in ipairs(frame.rows)do row:Hide()end
   frame.empty:Hide()
+  L.PaintBackground(frame,cfg)
   return
  end
  local texture=L.Texture(cfg.barTexture,unitTexture)
@@ -169,6 +172,7 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
   L.Font(row.value,cfg,row.fontSize)
  end
  for i=count+1,#frame.rows do frame.rows[i]:Hide()end
+ L.PaintBackground(frame,cfg)
 end
 
 function L.PaintHeader(frame,kind,scope,seconds,fighting)

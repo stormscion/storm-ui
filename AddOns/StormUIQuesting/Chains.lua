@@ -110,6 +110,12 @@ local function stepText(data,id,index)
  return ('%d. %s'):format(index,data.quests[id][1])
 end
 
+local function appendStepLevel(label,data,id,state)
+ if state=='Completed'then return label end
+ local level=M.QuestLevel(M.active[id])or data.quests[id].level
+ return level and ('%s  [%d]'):format(label,level)or label
+end
+
 function C.MarkTitle(title,route)
  return route and title..'  '..inlineIcon or title
 end
@@ -498,12 +504,15 @@ showChain=function(offset)
   for index,member in ipairs(entry.route)do
    for _,optional in ipairs(data.breadcrumbs[member]or {})do
     if allowed(data,optional,context)then
-     addRow('Optional: '..data.quests[optional][1],heading,nil,nil,optional)
+     local label='Optional: '..data.quests[optional][1]
+     addRow(appendStepLevel(label,data,optional,status(optional,id)),heading,nil,nil,optional)
     end
    end
    local state=status(member,id)
-   addRow((member==id and '> 'or '')..stepText(data,member,index)..(state and ('  ·  '..state)or ''),
-    stateInk[state]or ink,nil,nil,member)
+   local label=stepText(data,member,index)..(state and ('  ·  '..state)or '')
+   label=appendStepLevel(label,data,member,state)
+   if member==id and state~='Completed'then label=label..'  <'end
+   addRow(label,stateInk[state]or ink,nil,nil,member)
   end
  end
  addRoute(route)

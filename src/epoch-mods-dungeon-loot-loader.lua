@@ -8,13 +8,17 @@ E.DungeonLootLoader=L
 local driver=CreateFrame('Frame')
 local hooked,questView,questAnchor
 local packs={}
+local function addonMetadata(name,key)
+ local read=E.Client and E.Client.GetAddOnMetadata or GetAddOnMetadata
+ if read then return read(name,key)end
+end
 function L.HasData(provider)
- return (provider=='Wrath'or provider=='Epoch')and GetAddOnMetadata
-  and GetAddOnMetadata('StormUIDungeonLootData'..provider,'Version')~=nil
+ return (provider=='Wrath'or provider=='Epoch')
+  and addonMetadata('StormUIDungeonLootData'..provider,'Version')~=nil
 end
 function L.Available(choice)
- if not GetAddOnMetadata or not GetAddOnMetadata('StormUIDungeonLootMap','Version')
-  or not GetAddOnMetadata('StormUIDungeonLoot','Version')then return false end
+ if not addonMetadata('StormUIDungeonLootMap','Version')
+  or not addonMetadata('StormUIDungeonLoot','Version')then return false end
  choice=choice or E.Settings('dungeonLoot').provider
  if choice==2 then return L.HasData('Wrath')end
  if choice==3 then return L.HasData('Epoch')end

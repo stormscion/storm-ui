@@ -517,7 +517,7 @@ end
 local function rememberPrerequisites(quest)
  local prior=quest and quest.prior
  if not prior then return end
- if prior:sub(1,1)=='&'then
+ if prior:sub(1,1)=='&'and not prior:find(';',1,true)then
   for id in prior:gmatch('%d+')do M.inferred[tonumber(id)]=true end
  else
   -- A single completed prerequisite is certain once its follow-up is in
@@ -712,6 +712,26 @@ function M.IsLowLevelOffer(quest,context)
  local level=M.QuestLevel(quest)
  return level and level<context.level-context.green
 end
+local function meetsPrerequisites(rules,completed,active,inferred)
+ for rule in rules:gmatch('[^;]+')do
+  local mode=rule:sub(1,1)
+  local needsActive=mode=='@'or mode=='^'
+  local all=mode=='&'or mode=='^'
+  local satisfied=false
+  for prior in rule:gmatch('%d+')do
+   local id=tonumber(prior)
+   local ok=needsActive and active[id]or not needsActive and (completed[id]or (inferred and inferred[id]))
+   if ok then
+    satisfied=true
+    if not all then break end
+   elseif all then
+    satisfied=false;break
+   end
+  end
+  if satisfied then return true end
+ end
+ return false
+end
 function M.OfferState(quest,context,includeTrivial)
  local completed,active,inferred=context.complete,context.active,context.inferred
  local level=context.level
@@ -724,17 +744,7 @@ function M.OfferState(quest,context,includeTrivial)
   local id=tonumber(guid)
   if completed[id]or active[id]or (inferred and inferred[id])then return end
  end
- if quest.prior~=''then
-  local mode=quest.prior:sub(1,1)
-  local any=false
-  for prior in quest.prior:gmatch('%d+')do
-   local id=tonumber(prior)
-   local ok=mode=='@'and active[id]or mode~='@'and (completed[id]or (inferred and inferred[id]))
-   if mode=='&'and not ok then return end
-   any=any or not not ok
-  end
-  if not any then return end
- end
+ if quest.prior~=''and not meetsPrerequisites(quest.prior,completed,active,inferred)then return end
  if quest.level>level then return 'upcoming' end
  if M.IsLowLevelOffer(quest,context)then
   return (includeTrivial or not context.settings or not context.settings.hideLowLevelOffers)and 'trivial'or nil

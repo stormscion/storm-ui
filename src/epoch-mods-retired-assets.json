@@ -1,4 +1,14 @@
 {
+  "Media/LTP/Panel.blp": {
+    "sha256": "9293dc42e7e1bf9eea198ee92bc7575283a5fcc054f300f61dcca4f8113f5264",
+    "bytes": 700244,
+    "reason": "Replaced by Storm UI profession panel artwork"
+  },
+  "Media/LTP/Parchment.blp": {
+    "sha256": "6fa64af65486fd5b0d816a232e5f645b3873ca73daf6a8ee750672fbafa3fea7",
+    "bytes": 88572,
+    "reason": "Replaced by Storm UI profession parchment"
+  },
   "Media/RadialRings/Wedges.tga": {
     "sha256": "c4f82f945ba74d7da22192332635484c0f48f1765616656ee182f5289121c986",
     "bytes": 1048594,

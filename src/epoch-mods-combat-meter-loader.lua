@@ -209,11 +209,16 @@ for _,section in ipairs(schema.sections)do
   defaults[option.key]=option.default
   fields[option.key]=option
   visualSettings[option.key]=section.id~='meter_sessions'
+  if option.key=='background'or option.key=='idleOpacity'or option.key=='combatOpacity'then option.stableDrag=true end
  end
 end
 function L.ApplyVisualSetting(key)
  if not visualSettings[key]then return false end
- if E.CombatMeter then E.CombatMeter.RefreshAppearance()end
+ local meter=E.CombatMeter
+ if meter then
+  if (key=='background'or key=='showBackground')and meter.view then L.PaintBackground(meter.view,meter.cfg)
+  else meter.RefreshAppearance()end
+ end
  return true
 end
 function L.SeedSettings(cfg)
@@ -230,7 +235,9 @@ local appearance
 local function setAppearance(panel,key,value)
  if panel.sync or not panel.cfg or panel.cfg[key]==value then return end
  panel.cfg[key]=value
- panel.apply()
+ if (key=='background'or key=='showBackground')and E.CombatMeter and panel.owner==E.CombatMeter.view then
+  L.PaintBackground(panel.owner,panel.cfg)
+ else panel.apply()end
 end
 local function addRange(panel,key,y)
  local W,field=E.ConfigWidgets,fields[key]

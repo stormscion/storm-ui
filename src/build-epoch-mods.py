@@ -1,5 +1,6 @@
 from pathlib import Path
 import argparse
+import re
 import shutil,runpy,json,hashlib,struct
 
 parser=argparse.ArgumentParser(description='Build Storm UI into the local staging directory.')
@@ -11,6 +12,9 @@ parser.add_argument('--output-dir',type=Path,help='Stage addon directories under
 parser.add_argument('--owned-shield',action='store_true',help='Use the first-party shield runtime in a full-data development build.')
 args=parser.parse_args()
 root=Path(__file__).resolve().parent
+version=(root/'STORM-UI-VERSION.txt').read_text(encoding='utf-8').strip()
+if not re.fullmatch(r'\d+\.\d+\.\d+',version,flags=re.ASCII):
+    parser.error('STORM-UI-VERSION.txt must contain a release version such as 6.5.0.')
 portable_build=args.public or args.local_data
 default_stage='staging-public' if args.public else 'staging-local-data' if args.local_data else 'staging-companion'
 stage=(args.output_dir or root/default_stage).resolve()
@@ -32,6 +36,15 @@ runpy.run_path(str(root/'build-cast-glow.py'),init_globals=build_globals)
 runpy.run_path(str(root/'build-radial-annulus.py'),init_globals=build_globals)
 retired=json.loads((root/'epoch-mods-retired-assets.json').read_text())
 framework=(root/'epoch-mods-framework.lua').read_text(encoding='utf-8')
+client_adapter=(root/'epoch-mods-client.lua').read_text(encoding='utf-8')
+framework,version_fields=re.subn(
+    r"(?m)^EpochModsStormscion = \{version='[^']+'\}$",
+    lambda _: f"EpochModsStormscion = {{version='{version}'}}\n"
+    + ';(function(...)\n' + client_adapter + '\nend)(nil, EpochModsStormscion)',
+    framework,
+)
+if version_fields!=1:
+    raise ValueError('Expected one Storm UI version field in epoch-mods-framework.lua.')
 framework=framework.replace('-- SETUP_POLICY',(root/'epoch-mods-class-defaults.lua').read_text(encoding='utf-8')+'\n'+(root/'epoch-mods-setup-policy.lua').read_text(encoding='utf-8'))
 if not (args.baseline or portable_build):
     preset=root/'epoch-mods-default-profile.lua'
@@ -130,16 +143,7 @@ for relative,digest in json.loads((frame_media/frame_manifest).read_text(encodin
     target=out/'Media/UnitFrames'/relative
     target.parent.mkdir(parents=True,exist_ok=True)
     shutil.copy2(asset,target)
-if portable_build:
-    runpy.run_path(str(root/'build-storm-bar-art.py'),init_globals=build_globals)
-else:
-    profession_media=root/'ltp-port-source/Media'
-    for relative,digest in json.loads((profession_media/'manifest.json').read_text(encoding='utf-8')).items():
-        asset=profession_media/relative
-        assert hashlib.sha256(asset.read_bytes()).hexdigest()==digest, relative
-        target=out/'Media/LTP'/relative
-        target.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copy2(asset,target)
+runpy.run_path(str(root/'build-storm-bar-art.py'),init_globals={**build_globals,'PORTABLE_BUILD':portable_build})
 runpy.run_path(str(root/'build-alert-sounds.py'))['write_cues'](out/'Media/Trackers')
 cpa_media=root/'cpa-recovered-source/merged/Media'
 (out/'Media/CPA').mkdir(parents=True,exist_ok=True)
@@ -261,11 +265,11 @@ with (meter/'Runtime.lua').open('a',encoding='utf-8') as stream:
     '## Dependencies: EpochModsStormscion\n## LoadOnDemand: 1\n'
     '## SavedVariablesPerCharacter: StormUICombatMeterHistory\nModel.lua\nView.lua\nRuntime.lua\n',encoding='utf-8',
 )
-(out/'EpochModsStormscion.toc').write_text('''## Interface: 30300
+(out/'EpochModsStormscion.toc').write_text(f'''## Interface: 30300
 ## Title: Storm UI
 ## Author: Stormscion
 ## Notes: Modular interface enhancements, resources and profiles. Open settings with /ss.
-## Version: 6.4.8
+## Version: {version}
 ## OptionalDeps: Grid2, LossOfControl, OPie, MoveAnything
 ## SavedVariables: EpochModsStormscionDB
 Framework.lua
@@ -288,8 +292,6 @@ for path in out.glob('*.lua'):
     if portable_build and path.name=='CPACommon.lua':
         for old,new in (('Minimalist.tga','Smooth.tga'),('BantoBar.tga','SoftFade.tga'),('LiteStep.tga','Gloss.tga')):
             text=text.replace(old,new)
-    if portable_build and path.name=='Bags.lua':
-        text=text.replace(r'Media\LTP',r'Media\Professions')
     if (portable_build or args.owned_shield) and path.name=='CPAResources.lua':
         text=text.replace('-- Segment artwork: Matt Underation / Priest Shield Visualizer.',
                           '-- Segment artwork generated for Storm UI.')

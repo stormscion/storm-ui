@@ -317,16 +317,40 @@ def add_ref(record, role, kind, ident, count=0):
             record[-1].append(ref)
 
 
+def prerequisite_rules(ids, known, groups):
+    rules = []
+    for ident in dict.fromkeys(ids):
+        group = known.get(abs(ident), (0,) * 7)[3]
+        if ident > 0:
+            mode = "&" if group < 0 else "+"
+        else:
+            mode = "^" if group < 0 else "@"
+        required = tuple(groups[group]) if group < 0 else (abs(ident),)
+        if (mode, required) not in rules:
+            rules.append((mode, required))
+    if not rules:
+        return 0
+    # The normal packed format already expresses alternatives of single quests.
+    if all(mode == rules[0][0] for mode, _ in rules) and rules[0][0] in ("+", "@"):
+        return rules[0][0], [ident for _, required in rules for ident in required]
+    if len(rules) == 1:
+        mode, required = rules[0]
+        return mode, list(required)
+    return ";".join(mode + ",".join(map(str, required)) for mode, required in rules)
+
+
 def standard(source, maps):
     records, names = {}, {}
     npc_stats, offers = {}, {}
     entities, sources = defaultdict(list), defaultdict(list)
-    groups, known = defaultdict(list), {}
+    groups, known, next_priors = defaultdict(list), {}, defaultdict(list)
     for ident, maximum, classes, prior, nxt, exclusive, breadcrumb, skill, rank, minrep, maxrep, flags in sql(
             source, "quest_template_addon", "ID MaxLevel AllowableClasses PrevQuestID NextQuestID ExclusiveGroup BreadcrumbForQuestId RequiredSkillID RequiredSkillPoints RequiredMinRepFaction RequiredMaxRepFaction SpecialFlags"):
         known[ident] = maximum, classes, prior, exclusive, skill, rank, minrep or maxrep or flags & 1
         if exclusive:
             groups[exclusive].append(ident)
+        if nxt > 0 and nxt != ident:
+            next_priors[nxt].append(ident)
     hidden = {r[0] for r in sql(source, "conditions", "SourceEntry SourceTypeOrReferenceId") if r[1] in (19, 20)}
     for name in ("game_event_creature_quest", "game_event_gameobject_quest"):
         hidden.update(row[0] for row in sql(source, name, "quest"))
@@ -347,13 +371,10 @@ def standard(source, maps):
             maps.quest_categories[ident] = (category, dungeon)
         maximum, classes, prior, exclusive, skill, rank, blocked = known.get(ident, (0,) * 7)
         blocked = blocked or rep1 or rep2 or ident in hidden or flags & (4096 | 32768)
-        if prior > 0:
-            prior_group = known.get(prior, (0,) * 7)[3]
-            prerequisites = ("&" if prior_group < 0 else "+", groups[prior_group] if prior_group < 0 else [prior])
-        elif prior < 0:
-            prerequisites = ("@", [-prior])
-        else:
-            prerequisites = 0
+        # The server builds the predecessor list from both fields. Several
+        # converging quest chains are recorded only on the predecessor rows.
+        predecessors = ([prior] if prior and abs(prior) != ident else []) + next_priors[ident]
+        prerequisites = prerequisite_rules(predecessors, known, groups)
         record = records[ident] = quest(title, minimum, races, classes, prerequisites, blocked, skill, rank, maximum,
                                         [n for n in groups[exclusive] if n != ident] if exclusive > 0 else (), level)
         if summary:
@@ -536,6 +557,7 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
                         if known:
                             lo, hi = known.groups()
                             npc_stats[ident] = (int(lo), int(hi or lo), int(row[b"rnk"] or 0))
+    inherited_gates = {}
     for ident, row in category("quests").items():
         label = category("quests", b"enUS-epoch").get(ident) if isinstance(category("quests", b"enUS-epoch"), dict) else category("quests", b"enUS-epoch")[ident]
         if row == b"_" or not len(list(row.items())) and label == b"":
@@ -570,6 +592,8 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
                                         (prior_mode, prior) if prior else 0, row[b"event"], row[b"skill"] or 0,
                                         row[b"skillmin"] or 0, exclusive=count_values(row[b"close"] or row[b"closes"]),
                                         recommended=row[b"lvl"] or 0)
+        if row[b"pre"] is None and existing and existing[4] and title.casefold() == existing[0].casefold():
+            inherited_gates[ident] = existing[4]
         for role, field in (("S", b"start"), ("F", b"end"), ("A", b"obj")):
             part = row[field] or {}
             for group, ids in part.items():
@@ -595,6 +619,13 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
                 for role, kind, component, count in existing[-1]:
                     if role == "P" and component not in current_items:
                         add_ref(record, role, kind, component, count)
+
+    # Sparse Epoch overlays sometimes omit an unchanged quest's prerequisite.
+    # Reuse supported stock gates while honoring explicit Epoch predecessors.
+    for ident, gate in inherited_gates.items():
+        ids = map(int, re.findall(r"\d+", gate)) if isinstance(gate, str) else gate[1]
+        if all(prior in records for prior in ids):
+            records[ident][4] = gate
 
     # Epoch's reworked Coldridge chain ends The Frostmancer with Senir's Observations.
     senir = records.get(282)
@@ -795,7 +826,7 @@ def encode(dataset, maps, labels):
     output, index, starters, item_starters = {}, defaultdict(list), defaultdict(list), {}
     npc_starters = defaultdict(list)
     for ident, (title, minimum, races, classes, pre, blocked, skill, rank, max_level, exclusive, recommended, refs) in sorted(records.items()):
-        prerequisite = pre[0] + ",".join(map(str, pre[1])) if pre else ""
+        prerequisite = pre if isinstance(pre, str) else pre[0] + ",".join(map(str, pre[1])) if pre else ""
         lines = [packed_fields(title, minimum, races, classes, prerequisite, blocked, skill, rank, max_level, ",".join(map(str, exclusive)), recommended)]
         regions, start_maps = [], set()
         for role, kind, target, count in sorted(refs, key=lambda ref: ("SFAP".index(ref[0]), ref[1], ref[2])):

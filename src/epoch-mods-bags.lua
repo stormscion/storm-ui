@@ -74,6 +74,62 @@ local function bagName(bag)
 end
 local function frameBag(frame) return frame==BankFrame and -1 or frame:GetID() end
 
+local bagBackgrounds={'BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot'}
+local nativeBackgroundAlpha=setmetatable({},{__mode='k'})
+function B.BackgroundOpacity()
+    if not E.ModuleEnabled('bags') then return 1 end
+    return math.max(0,math.min(100,tonumber(E.Settings('bags').backgroundOpacity)or 100))/100
+end
+local function paintNativeBackground(frame,texture,opacity)
+    if not texture then return end
+    local state=nativeBackgroundAlpha[texture]
+    if opacity==1 and not state then return end
+    local mask=B.Unified and B.Unified.NativeBackgroundMask
+        and B.Unified.NativeBackgroundMask(frame,texture)
+    local current=mask and mask.alpha or texture:GetAlpha()
+    local original=state and current==state.applied and state.original or current
+    local alpha=original*opacity
+    if alpha~=current then
+        if mask then mask.alpha=alpha
+        else
+            texture:SetAlpha(alpha)
+            alpha=texture:GetAlpha()
+        end
+    end
+    if opacity==1 then
+        nativeBackgroundAlpha[texture]=nil
+    else
+        if not state then state={};nativeBackgroundAlpha[texture]=state end
+        state.original,state.applied=original,alpha
+    end
+end
+local function applyBagBackground(frame,opacity)
+    if not frame then return end
+    if frame==BankFrame then
+        if not frame.GetRegions then return end
+        for _,region in ipairs({frame:GetRegions()})do
+            local file=region.GetTexture and region:GetTexture()
+            if type(file)=='string'and file:lower():gsub('%.blp$','')==[[interface\bankframe\ui-bankframe]] then
+                paintNativeBackground(frame,region,opacity)
+            end
+        end
+    else
+        local name=frame:GetName()
+        for _,suffix in ipairs(bagBackgrounds)do
+            paintNativeBackground(frame,_G[name..suffix],opacity)
+        end
+    end
+end
+function B.ApplyVisualSetting(key)
+    if key~='backgroundOpacity'then return false end
+    local opacity=B.BackgroundOpacity()
+    for i=1,NUM_CONTAINER_FRAMES or 13 do applyBagBackground(_G['ContainerFrame'..i],opacity)end
+    applyBagBackground(BankFrame,opacity)
+    if B.Unified and B.Unified.ApplyBackgroundOpacity then B.Unified.ApplyBackgroundOpacity(opacity)end
+    if B.DestroyItems and B.DestroyItems.ApplyBackgroundOpacity then B.DestroyItems.ApplyBackgroundOpacity(opacity)end
+    return true
+end
+
 -- Reference items supply localized class names on old clients lacking class IDs.
 local classGroups = {Consumable='consumables', Reagent='profession', ['Trade Goods']='profession',
     Recipe='profession', Gem='profession', Weapon='equipment', Armor='equipment',
@@ -1032,6 +1088,7 @@ function B.ResetAffinities()
 end
 function B.ApplySettings()
     settings()
+    B.ApplyVisualSetting('backgroundOpacity')
     if job then stop('Bag settings changed. Click Organize again.');end
     if menu and not showAffinities() then CloseDropDownMenus() end
     if refreshFrames then refreshFrames() end
@@ -1146,8 +1203,13 @@ driver:SetScript('OnEvent',function(_,event)
     end
     if event=='PLAYER_LOGIN' then
         settings()
-        hooksecurefunc('ContainerFrame_GenerateFrame',refreshFrames)
+        B.ApplyVisualSetting('backgroundOpacity')
+        hooksecurefunc('ContainerFrame_GenerateFrame',function(frame)
+            applyBagBackground(frame,B.BackgroundOpacity())
+            refreshFrames()
+        end)
     end
+    if event=='BANKFRAME_OPENED'then applyBagBackground(BankFrame,B.BackgroundOpacity())end
     if event=='PLAYER_REGEN_DISABLED' and job then stop('Bag sorting stopped for combat.');end
     refreshFrames()
 end)

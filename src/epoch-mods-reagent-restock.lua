@@ -5,7 +5,7 @@ local C=E.CPA
 if not C or not C.Set then return end
 local A={};E.Automation=A
 local driver=CreateFrame('Frame');A.driver=driver
-local job,opened
+local job
 function A.IsRestocking()return job~=nil end
 local function integer(value,default,low,high)
  value=tonumber(value)
@@ -19,6 +19,10 @@ local function preferences()
  local s=E.Settings('automation')
  return s.restock
 end
+function A.RestockEnabled()
+ local s=preferences()
+ return s and s.enabled==true
+end
 local function permitted()
  local s=preferences()
  return s and s.enabled==true and not(E.Profiles and E.Profiles.draft)
@@ -29,7 +33,10 @@ local function stop()
  local previous=job
  job=nil;driver:SetScript('OnUpdate',nil);driver:UnregisterEvent('UI_ERROR_MESSAGE')
  local sorter=E.Bags and E.Bags.AutoSort
- if previous and sorter then sorter.VendorActionsFinished(previous.changed)end
+ if previous and sorter then
+  local pending=previous.pending
+  sorter.VendorActionsFinished(previous.changed or pending and GetItemCount(pending.id,false)>=pending.expected)
+ end
 end
 
 local function learnedReagents(entries)
@@ -85,10 +92,12 @@ local function advance()
  if not job or now<job.next then return end
  job.next=now+.15
  if not permitted() or now>=job.deadline then stop();return end
- if not MerchantFrame or not MerchantFrame:IsShown()then
-  if now>=job.openUntil then stop()end
+ local Q=E.Bags.QoL
+ if not Q.IsMerchantOpen()then
+  if job.openUntil and now>=job.openUntil then stop()end
   return
  end
+ job.openUntil=nil
  if job.pending then
   local p=job.pending
   if GetItemCount(p.id,false)<p.expected then
@@ -98,8 +107,7 @@ local function advance()
   job.pending=nil;job.changed=true;driver:UnregisterEvent('UI_ERROR_MESSAGE')
  end
  if MerchantFrame.selectedTab~=1 then stop();return end
- local B=E.Bags;local Q=B and B.QoL
- if (B and B.IsOrganizing())or(Q and Q.IsMerchantBusy and Q.IsMerchantBusy())then return end
+ if not Q.CanRestock()then return end
  job.readyUntil=job.readyUntil or now+4
  local n=GetMerchantNumItems()
  if n<1 then if now>=job.readyUntil then stop()end;return end
@@ -144,39 +152,23 @@ end
 
 function A.ApplySettings()
  stop()
- local s=preferences()
- if s and s.enabled==true then
-  driver:RegisterEvent('MERCHANT_SHOW');driver:RegisterEvent('MERCHANT_CLOSED')
- else
-  driver:UnregisterEvent('MERCHANT_SHOW');driver:UnregisterEvent('MERCHANT_CLOSED')
-  opened=nil
- end
 end
 function A.ResetRestocking()
  C.Set('automation','restock',{enabled=false,reserve=5,items={}})
  A.ApplySettings()
 end
-driver:RegisterEvent('PLAYER_LOGIN')
-driver:SetScript('OnEvent',function(_,event)
- if event=='PLAYER_LOGIN'then
-  A.ApplySettings()
- elseif event=='MERCHANT_CLOSED'then
-  opened=nil;stop()
- elseif event=='UI_ERROR_MESSAGE'then
-  if job and job.pending then stop()end
- elseif event=='MERCHANT_SHOW'and not opened then
-  opened=true
-  if not permitted()or not GetSpellLink or not GetNumSpellTabs or not GetSpellTabInfo then return end
-  local _,class=UnitClass('player')
-  for _,entry in ipairs(E.ReagentCatalogue)do
-   if entry[1]==class then
-    local now=GetTime()
-    job={entries=entry[3],next=now+.35,openUntil=now+5,deadline=now+35}
-    local bags=E.Bags
-    if bags and bags.InterruptAutomaticSort then bags.InterruptAutomaticSort()end
-    driver:SetScript('OnUpdate',advance)
-    break
-   end
+function A.MerchantClosed()stop()end
+function A.MerchantOpened(now)
+ if not permitted()or not GetSpellLink or not GetNumSpellTabs or not GetSpellTabInfo then return end
+ local _,class=UnitClass('player')
+ for _,entry in ipairs(E.ReagentCatalogue)do
+  if entry[1]==class then
+   job={entries=entry[3],next=now+.35,openUntil=now+5,deadline=now+35}
+   driver:SetScript('OnUpdate',advance)
+   break
   end
  end
+end
+driver:SetScript('OnEvent',function()
+ if job and job.pending then stop()end
 end)

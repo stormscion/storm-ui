@@ -1078,8 +1078,9 @@ local function changed(module,key,value,bulk)
         local ok,message=rack.SetOption(key,value);if not ok and message then E.Print(message)end
     elseif C.Set then C.Set(module,key,value)else E.Settings(module)[key]=value end
     local meter=owner=='combatMeter'and E.CombatMeterLoader
+    local visuals=C.modules and C.modules[owner]
     if meter and key=='enabled'and value==false then C.ApplyNow(owner)
-    elseif C.RequestApply and not(meter and meter.ApplyVisualSetting(key))then C.RequestApply(owner)end
+    elseif C.RequestApply and not(visuals and visuals.ApplyVisualSetting and visuals.ApplyVisualSetting(key))then C.RequestApply(owner)end
     if not bulk then refreshEditedConfig()end
     if owner=='actionBars'and E.Interface and E.Interface.RefreshActionBarEditor then E.Interface.RefreshActionBarEditor()end
     if module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end

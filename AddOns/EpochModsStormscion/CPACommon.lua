@@ -140,8 +140,9 @@ function C.SetLevelCircleNative(owner,anchor)
 end
 -- The strip between the stock backpack's header and slots contains plain
 -- leather. Repeat that crop so taller bags keep the same texture scale.
-local function nativeBagBackground(frame,inset,shade)
- local strips={}
+local bagAppearance=setmetatable({},{__mode='k'})
+local function nativeBagBackground(frame,inset,shade,state)
+ local strips=state.textures
  local top,bottom=31/256,47/256
  local stripHeight=36
  local previousHeight
@@ -157,6 +158,7 @@ local function nativeBagBackground(frame,inset,shade)
     strip=self:CreateTexture(nil,'BACKGROUND',nil,-1)
     strip:SetTexture([[Interface\ContainerFrame\UI-BackpackBackground]])
     strip:SetVertexColor(shade,shade,shade,1)
+    if state.opacity~=1 then strip:SetAlpha(state.opacity)end
     strip:SetPoint('TOPLEFT',self,'TOPLEFT',inset,-inset-offset)
     strip:SetPoint('TOPRIGHT',self,'TOPRIGHT',-inset,-inset-offset)
     strips[index]=strip
@@ -175,21 +177,41 @@ local function nativeBagBackground(frame,inset,shade)
 end
 function C.SetBagPanelAppearance(frame,native)
  frame:SetBackdrop({edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=24})
- if native then nativeBagBackground(frame,7,.9);return end
+ local state={textures={},opacity=1,border={1,1,1,1}}
+ bagAppearance[frame]=state
+ if native then nativeBagBackground(frame,7,.9,state);return end
  -- The full image avoids streaking on the original client's tall backdrops.
  local background=frame:CreateTexture(nil,'BACKGROUND',nil,-1)
  background:SetPoint('TOPLEFT',frame,'TOPLEFT',7,-7)
  background:SetPoint('BOTTOMRIGHT',frame,'BOTTOMRIGHT',-7,7)
  background:SetTexture([[Interface\RaidFrame\UI-RaidFrame-GroupBg]])
  background:SetTexCoord(0,1,0,1)
+ state.textures[1]=background
 end
 function C.SetBagInsetAppearance(frame,native)
  frame:SetBackdrop({bgFile=not native and [[Interface\Tooltips\UI-Tooltip-Background]]or nil,
   edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
   insets={left=4,right=4,top=4,bottom=4}})
- if native then nativeBagBackground(frame,4,.54)
- else frame:SetBackdropColor(.22,.185,.155,.98)end
- frame:SetBackdropBorderColor(.62,.56,.48,.92)
+ local state={textures={},opacity=1,border={.62,.56,.48,.92}}
+ bagAppearance[frame]=state
+ if native then nativeBagBackground(frame,4,.54,state)
+ else
+  state.fill={.22,.185,.155,.98}
+  frame:SetBackdropColor(unpack(state.fill))
+ end
+ frame:SetBackdropBorderColor(unpack(state.border))
+end
+function C.SetBagBackgroundOpacity(frame,opacity)
+ local state=bagAppearance[frame]
+ if not state or state.opacity==opacity then return end
+ state.opacity=opacity
+ for _,texture in ipairs(state.textures)do texture:SetAlpha(opacity)end
+ if state.fill then
+  local r,g,b,a=unpack(state.fill)
+  frame:SetBackdropColor(r,g,b,a*opacity)
+ end
+ local r,g,b,a=unpack(state.border)
+ frame:SetBackdropBorderColor(r,g,b,a*opacity)
 end
 local arrangementBackdrop={
  bgFile=[[Interface\Buttons\WHITE8X8]],
@@ -1076,11 +1098,16 @@ for _,section in ipairs(schema.sections)do
   defaults[option.key]=option.default
   fields[option.key]=option
   visualSettings[option.key]=section.id~='meter_sessions'
+  if option.key=='background'or option.key=='idleOpacity'or option.key=='combatOpacity'then option.stableDrag=true end
  end
 end
 function L.ApplyVisualSetting(key)
  if not visualSettings[key]then return false end
- if E.CombatMeter then E.CombatMeter.RefreshAppearance()end
+ local meter=E.CombatMeter
+ if meter then
+  if (key=='background'or key=='showBackground')and meter.view then L.PaintBackground(meter.view,meter.cfg)
+  else meter.RefreshAppearance()end
+ end
  return true
 end
 function L.SeedSettings(cfg)
@@ -1097,7 +1124,9 @@ local appearance
 local function setAppearance(panel,key,value)
  if panel.sync or not panel.cfg or panel.cfg[key]==value then return end
  panel.cfg[key]=value
- panel.apply()
+ if (key=='background'or key=='showBackground')and E.CombatMeter and panel.owner==E.CombatMeter.view then
+  L.PaintBackground(panel.owner,panel.cfg)
+ else panel.apply()end
 end
 local function addRange(panel,key,y)
  local W,field=E.ConfigWidgets,fields[key]
@@ -1411,7 +1440,6 @@ end
 local function makeRow(frame)
  local row=CreateFrame('Frame',nil,frame)
  row:SetBackdrop({bgFile=WHITE})
- row:SetBackdropColor(.065,.075,.087,.92)
  row.fill=CreateFrame('StatusBar',nil,row)
  row.fill:SetMinMaxValues(0,1)
  row.fill:EnableMouse(false)
@@ -1430,12 +1458,15 @@ local function makeRow(frame)
  return row
 end
 
-function L.LayoutView(frame,cfg,expanded,unitTexture)
- local width,rowHeight,count,height=L.Geometry(cfg,expanded)
- frame:SetWidth(width)
+function L.PaintBackground(frame,cfg)
  local background=L.BackgroundAlpha(cfg)
  frame:SetBackdropColor(.033,.042,.052,background)
  frame:SetBackdropBorderColor(.39,.46,.52,background>0 and .9 or 0)
+ for _,row in ipairs(frame.rows)do row:SetBackdropColor(.065,.075,.087,background)end
+end
+function L.LayoutView(frame,cfg,expanded,unitTexture)
+ local width,rowHeight,count,height=L.Geometry(cfg,expanded)
+ frame:SetWidth(width)
  local collapsed=cfg.collapsed and not expanded
  frame.collapsed,frame.bodyHeight=collapsed,height-L.header
  layoutHeader(frame)
@@ -1443,6 +1474,7 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
  if collapsed then
   for _,row in ipairs(frame.rows)do row:Hide()end
   frame.empty:Hide()
+  L.PaintBackground(frame,cfg)
   return
  end
  local texture=L.Texture(cfg.barTexture,unitTexture)
@@ -1480,6 +1512,7 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
   L.Font(row.value,cfg,row.fontSize)
  end
  for i=count+1,#frame.rows do frame.rows[i]:Hide()end
+ L.PaintBackground(frame,cfg)
 end
 
 function L.PaintHeader(frame,kind,scope,seconds,fighting)

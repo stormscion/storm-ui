@@ -74,6 +74,62 @@ local function bagName(bag)
 end
 local function frameBag(frame) return frame==BankFrame and -1 or frame:GetID() end
 
+local bagBackgrounds={'BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot'}
+local nativeBackgroundAlpha=setmetatable({},{__mode='k'})
+function B.BackgroundOpacity()
+    if not E.ModuleEnabled('bags') then return 1 end
+    return math.max(0,math.min(100,tonumber(E.Settings('bags').backgroundOpacity)or 100))/100
+end
+local function paintNativeBackground(frame,texture,opacity)
+    if not texture then return end
+    local state=nativeBackgroundAlpha[texture]
+    if opacity==1 and not state then return end
+    local mask=B.Unified and B.Unified.NativeBackgroundMask
+        and B.Unified.NativeBackgroundMask(frame,texture)
+    local current=mask and mask.alpha or texture:GetAlpha()
+    local original=state and current==state.applied and state.original or current
+    local alpha=original*opacity
+    if alpha~=current then
+        if mask then mask.alpha=alpha
+        else
+            texture:SetAlpha(alpha)
+            alpha=texture:GetAlpha()
+        end
+    end
+    if opacity==1 then
+        nativeBackgroundAlpha[texture]=nil
+    else
+        if not state then state={};nativeBackgroundAlpha[texture]=state end
+        state.original,state.applied=original,alpha
+    end
+end
+local function applyBagBackground(frame,opacity)
+    if not frame then return end
+    if frame==BankFrame then
+        if not frame.GetRegions then return end
+        for _,region in ipairs({frame:GetRegions()})do
+            local file=region.GetTexture and region:GetTexture()
+            if type(file)=='string'and file:lower():gsub('%.blp$','')==[[interface\bankframe\ui-bankframe]] then
+                paintNativeBackground(frame,region,opacity)
+            end
+        end
+    else
+        local name=frame:GetName()
+        for _,suffix in ipairs(bagBackgrounds)do
+            paintNativeBackground(frame,_G[name..suffix],opacity)
+        end
+    end
+end
+function B.ApplyVisualSetting(key)
+    if key~='backgroundOpacity'then return false end
+    local opacity=B.BackgroundOpacity()
+    for i=1,NUM_CONTAINER_FRAMES or 13 do applyBagBackground(_G['ContainerFrame'..i],opacity)end
+    applyBagBackground(BankFrame,opacity)
+    if B.Unified and B.Unified.ApplyBackgroundOpacity then B.Unified.ApplyBackgroundOpacity(opacity)end
+    if B.DestroyItems and B.DestroyItems.ApplyBackgroundOpacity then B.DestroyItems.ApplyBackgroundOpacity(opacity)end
+    return true
+end
+
 -- Reference items supply localized class names on old clients lacking class IDs.
 local classGroups = {Consumable='consumables', Reagent='profession', ['Trade Goods']='profession',
     Recipe='profession', Gem='profession', Weapon='equipment', Armor='equipment',
@@ -1032,6 +1088,7 @@ function B.ResetAffinities()
 end
 function B.ApplySettings()
     settings()
+    B.ApplyVisualSetting('backgroundOpacity')
     if job then stop('Bag settings changed. Click Organize again.');end
     if menu and not showAffinities() then CloseDropDownMenus() end
     if refreshFrames then refreshFrames() end
@@ -1146,8 +1203,13 @@ driver:SetScript('OnEvent',function(_,event)
     end
     if event=='PLAYER_LOGIN' then
         settings()
-        hooksecurefunc('ContainerFrame_GenerateFrame',refreshFrames)
+        B.ApplyVisualSetting('backgroundOpacity')
+        hooksecurefunc('ContainerFrame_GenerateFrame',function(frame)
+            applyBagBackground(frame,B.BackgroundOpacity())
+            refreshFrames()
+        end)
     end
+    if event=='BANKFRAME_OPENED'then applyBagBackground(BankFrame,B.BackgroundOpacity())end
     if event=='PLAYER_REGEN_DISABLED' and job then stop('Bag sorting stopped for combat.');end
     refreshFrames()
 end)
@@ -1882,9 +1944,13 @@ local sale,updateSale,searchAt,searchStorage,searchListening
 local repairAt,repairTick
 local saleAt,saleUntil,saleTick
 local closeAt,closeVisit
+local visitStarted,merchantGUID,merchantHooks
 local merchantWasBusy
 function Q.IsSelling()return sale~=nil end
 function Q.IsMerchantBusy()return repairAt~=nil or saleAt~=nil or Q.IsSelling()end
+-- Restock keeps its queue while a merchant close is being checked.
+function Q.IsMerchantOpen()return visitStarted and not closeAt and merchantShown()end
+function Q.CanRestock()return Q.IsMerchantOpen()and canUseMerchant()and not Q.IsMerchantBusy()end
 local function notifyMerchantIdle()
  if not merchantWasBusy or Q.IsMerchantBusy()then return end
  merchantWasBusy=nil
@@ -1893,9 +1959,8 @@ end
 local function tick()
  local now=GetTime()
  if closeAt then
-  if merchantShown()then closeAt=nil
-  elseif now>=closeAt then closeVisit()
-  else return end
+  if now<closeAt then return end
+  if merchantShown()then closeAt=nil else closeVisit()end
  end
  if repairAt and now>=repairAt then repairTick(now)end
  if saleAt and now>=saleAt then saleTick(now)end
@@ -1990,7 +2055,7 @@ updateSale=function(now)
      visit.attempted[key]=true
      pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
      UseContainerItem(bag,slot)
-     if sale~=visit then return end
+     if sale~=visit or closeAt or not canUseMerchant()then return end
      sent=sent+1
      if sent>=12 then return end
     end
@@ -2011,7 +2076,6 @@ end
 local RepairFrame=CreateFrame('Frame');Q.repairFrame=RepairFrame
 local repairSettings,merchantOpen,autoUntil,quoteUntil,repairQuote,pendingRepair,issuingRepair,repairHooks
 local nextRepairAttempt,damageAtOpen,lastRepairStatus
-local visitStarted,merchantGUID,merchantHooks
 local repairWindow,confirmWindow=1.5,1.25
 local merchantWait=5
 local maxRepairAttempts=4
@@ -2188,6 +2252,8 @@ closeVisit=function()
  if autoUntil or pendingRepair and pendingRepair.attempt then lastRepairStatus='Merchant closed during auto-repair.'end
  visitStarted,merchantGUID,closeAt=nil,nil,nil
  clearRepair();stopSale()
+ local automation=E.Automation
+ if automation then automation.MerchantClosed()end
 end
 local function checkVisitClosed()
  if not closeAt and (visitStarted or merchantOpen or Q.IsMerchantBusy())then
@@ -2204,7 +2270,8 @@ local function showVisit()
  if merchantShown()then closeAt=nil end
  if not visitStarted then
   local selling=Q.Active('vendorSell')
-  if not (repairSettings or selling)then return end
+  local automation=E.Automation
+  if not (repairSettings or selling or automation and automation.RestockEnabled())then return end
   visitStarted=true
   if repairSettings then openRepair()end
   if IsShiftKeyDown()then
@@ -2217,7 +2284,8 @@ local function showVisit()
    autoUntil=now+merchantWait;scheduleRepair(now)
   end
   if selling then beginSale(now)end
-  if Q.IsMerchantBusy()then interruptSort()end
+  if automation then automation.MerchantOpened(now)end
+  if Q.IsMerchantBusy()or automation and automation.IsRestocking()then interruptSort()end
  end
  -- OnShow runs after the native panel has loaded the repair button and quote.
  if autoUntil and not issuingRepair and merchantShown()then repairTick(GetTime())end
@@ -2225,7 +2293,7 @@ end
 RepairFrame:SetScript('OnEvent',function(_,event)
  if event=='MERCHANT_CLOSED'then checkVisitClosed()
  elseif event=='MERCHANT_SHOW'then showVisit()
- elseif issuingRepair or closeAt and not merchantShown()then
+ elseif issuingRepair or closeAt then
   return -- Confirm on the scheduler after the native request returns.
  elseif pendingRepair or autoUntil then
   repairTick(GetTime())
@@ -2237,9 +2305,6 @@ local function applyMerchant(selling)
  local cfg=M.Group('bags','vendorRepair')
  repairSettings=E.ModuleEnabled('bags')and M.CanOwn()and (cfg.enabled or cfg.summary)and cfg or nil
  if not repairSettings then clearRepair()end
- if not (repairSettings or selling)then
-  visitStarted,merchantGUID,closeAt=nil,nil,nil;RepairFrame:UnregisterAllEvents();return
- end
  RepairFrame:RegisterEvent('MERCHANT_SHOW')
  RepairFrame:RegisterEvent('MERCHANT_CLOSED')
  if not merchantHooks and MerchantFrame and MerchantFrame.HookScript then
@@ -2613,7 +2678,7 @@ local function chooseGossipOffer(count,...)
   local title,_,trivial=select((index-1)*stride+1,...)
   if type(title)=='string'and allowedOffer(title)and (includeLow or allowedDifficulty(title,trivial))then
    selectOffer(SelectGossipAvailableQuest,index,title)
-   return true,true
+   return true
   end
  end
  return true
@@ -2649,7 +2714,23 @@ local function questTitle(button)
  if title:sub(-#suffix)==suffix then title=title:sub(1,-#suffix-1)end
  return title
 end
-local function chooseQuestButtons(prefix,gossip,native,config)
+local function chooseReadyGossip(count,...)
+ if count==0 then return false end
+ if select('#',...)~=count*4 then return nil end
+ for index=1,count do
+  local title,_,_,ready=select((index-1)*4+1,...)
+  if type(title)=='string'and yes(ready)then SelectGossipActiveQuest(index);return true end
+ end
+ return false
+end
+local function chooseReadyGreeting()
+ for index=1,GetNumActiveQuests()do
+  local title,ready=GetActiveTitle(index)
+  if title and yes(ready)then SelectActiveQuest(index);return true end
+ end
+ return false
+end
+local function chooseReadyButton(prefix,gossip,native)
  for index=1,32 do
   local button=_G[prefix..index]
   if button and button:IsVisible()then
@@ -2657,11 +2738,20 @@ local function chooseQuestButtons(prefix,gossip,native,config)
    local activeQuest=gossip and button.type=='Active'or not gossip and (not native or yes(button.isActive))
    if activeQuest and addon.completedQuests[title]and not addon.uncompletedQuests[title]then
     button:Click()
-    if native then return true end
-   elseif not native and config.accept and acceptLowLevel()and allowedOffer(title)
-    and (gossip and button.type=='Available'or not gossip and not addon.uncompletedQuests[title])then
-    button:Click()
+    return true
    end
+  end
+ end
+end
+local function chooseOfferButton(prefix,gossip)
+ if not acceptLowLevel()then return end
+ for index=1,32 do
+  local button=_G[prefix..index]
+  if button and button:IsVisible()then
+   local title=questTitle(button)
+   local offer=gossip and button.type=='Available'
+    or not gossip and not (yes(button.isActive)or addon.completedQuests[title]or addon.uncompletedQuests[title])
+   if offer and allowedOffer(title)then button:Click();return end
   end
  end
 end
@@ -2682,15 +2772,24 @@ addon:SetScript('OnEvent',function(self,event)
  local config=M.Group('gameplay','quests')
  if not config.turnIn or manualDialogue(event)or questModifier(config)~=(config.requireKey==true)then return end
  if event=='GOSSIP_SHOW'then
-  local native,selected
-  if config.accept and GetGossipAvailableQuests and SelectGossipAvailableQuest then
-   native,selected=chooseGossipOffer(GetNumGossipAvailableQuests(),GetGossipAvailableQuests())
+  local ready
+  if GetNumGossipActiveQuests and GetGossipActiveQuests and SelectGossipActiveQuest then
+   ready=chooseReadyGossip(GetNumGossipActiveQuests(),GetGossipActiveQuests())
   end
-  if not selected then chooseQuestButtons('GossipTitleButton',true,native,config)end
+  if ready or (ready==nil and chooseReadyButton('GossipTitleButton',true))then return end
+  if config.accept then
+   local native=GetNumGossipAvailableQuests and GetGossipAvailableQuests and SelectGossipAvailableQuest
+    and chooseGossipOffer(GetNumGossipAvailableQuests(),GetGossipAvailableQuests())
+   if not native then chooseOfferButton('GossipTitleButton',true)end
+  end
  elseif event=='QUEST_GREETING'then
-  local native=greetingOffersAvailable()
-  local selected=chooseQuestButtons('QuestTitleButton',false,native,config)
-  if not selected and native and config.accept then chooseGreetingOffer()end
+  local nativeReady=GetNumActiveQuests and GetActiveTitle and SelectActiveQuest
+  if nativeReady then
+   if chooseReadyGreeting()then return end
+  elseif chooseReadyButton('QuestTitleButton',false,greetingOffersAvailable())then return end
+  if config.accept then
+   if greetingOffersAvailable()then chooseGreetingOffer()else chooseOfferButton('QuestTitleButton',false)end
+  end
  elseif event=='QUEST_DETAIL'then
   if config.accept and mayAcceptDetail()then AcceptQuest()end
  elseif event=='QUEST_PROGRESS'and not questCostsMoney()then
@@ -4057,6 +4156,7 @@ local function capture(st,obj,mask)
   if property=='points'then r.points={};for i=1,obj:GetNumPoints()do r.points[i]={obj:GetPoint(i)}end
   elseif property=='size'then r.size={obj:GetWidth(),obj:GetHeight()}
   elseif property=='width'then r.width=obj:GetWidth()
+  elseif property=='scale'then r.scale=obj:GetScale()
   elseif property=='alpha'then r.alpha=obj:GetAlpha()
   elseif property=='shown'then r.shown=obj:IsShown()
   elseif property=='text'then r.text=obj:GetText();r.hasText=true
@@ -4068,7 +4168,7 @@ local function capture(st,obj,mask)
 end
 local panelKeys={'defined','enabled','area','pushable','xoffset','yoffset','bottomClampOverride','width','height','whileDead','showFailedFunc'}
 local specifications={
- trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
+ trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points scale',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
  professions={TradeSkillFrame='size',TradeSkillFrameTitleText='points',TradeSkillListScrollFrame='points size',TradeSkillDetailScrollFrame='points size',TradeSkillDetailScrollFrameTop='alpha',TradeSkillDetailScrollFrameBottom='alpha',TradeSkillExpandTabLeft='shown',TradeSkillHorizontalBarLeft='size shown',TradeSkillFrameBottomLeftTexture='shown',TradeSkillFrameBottomRightTexture='shown',TradeSkillRankFrameSkillRank='points',TradeSkillCreateButton='points',TradeSkillCancelButton='size points text',TradeSkillFrameCloseButton='points',TradeSkillInvSlotDropDown='points',TradeSkillSubClassDropDown='points',TradeSkillFrameEditBox='points level',TradeSkillFrameAvailableFilterCheckButton='points',TradeSkillFrameAvailableFilterCheckButtonText='width wrap justify',TradeSkillHighlightFrame='width'},
 }
 -- GetRegions order is not a texture contract: fonts and later artwork can
@@ -4136,6 +4236,7 @@ local function restore(group)
   if r.points then o:ClearAllPoints();for _,point in ipairs(r.points)do o:SetPoint(unpack(point))end end
   if r.size then o:SetSize(unpack(r.size))end
   if r.width then o:SetWidth(r.width)end
+  if r.scale then o:SetScale(r.scale)end
   if r.alpha then o:SetAlpha(r.alpha)end
   if r.shown~=nil then if r.shown then o:Show()else o:Hide()end end
   if r.hasText then o:SetText(r.text)end
@@ -4218,7 +4319,18 @@ local function expandWindow(group)
  place(close,'BOTTOMRIGHT',root,'BOTTOMRIGHT',-42,5)
  if trainer then
   place(ClassTrainerTrainButton,'BOTTOMLEFT',root,'BOTTOMLEFT',252,5)
-  place(ClassTrainerMoneyFrame,'BOTTOMLEFT',root,'BOTTOMLEFT',24,5)
+  local money=ClassTrainerMoneyFrame
+  local originalScale=money:GetScale()
+  local function fitTrainerMoney()
+   -- The first footer recess is centered at (71, 17) from the frame's lower left.
+   -- MoneyFrame_Update includes a blank 13px after the visible denominations.
+   local padding=13
+   local scale=math.min(originalScale,98/math.max(1,money:GetWidth()-padding))
+   if money:GetScale()~=scale then money:SetScale(scale)end
+   place(money,'CENTER',root,'BOTTOMLEFT',71/scale+padding/2,17/scale)
+  end
+  fitTrainerMoney()
+  ScopedHookScript(group,'moneyWidth',money,'OnSizeChanged',fitTrainerMoney)
   place(ClassTrainerFrameFilterDropDown,'TOPRIGHT',root,'TOPRIGHT',-64,-34)
   ClassTrainerGreetingText:Hide()
   local function preserveTrainerRows()
@@ -6251,10 +6363,14 @@ local function build(owner)
  f:Hide()
  return f
 end
+function D.ApplyBackgroundOpacity(opacity)
+ if dialog and C.SetBagBackgroundOpacity then C.SetBagBackgroundOpacity(dialog,opacity)end
+end
 function D.Open(owner)
  if not available()or GetCursorInfo()then E.Print('Finish the current bag action before destroying items.');return end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
  if not dialog then dialog=build(owner)end
+ if B.BackgroundOpacity then D.ApplyBackgroundOpacity(B.BackgroundOpacity())end
  if dialog:GetParent()~=owner then
   dialog:Hide();dialog:SetParent(owner)
   dialog:ClearAllPoints();dialog:SetPoint('CENTER',owner,'CENTER')
@@ -6391,7 +6507,7 @@ local specialtyColor={.36,.74,.68}
 local specialtyBackdrop={edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=6}
 local art={'Portrait','BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot','Name','CloseButton','PortraitButton'}
 local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE'}
-if E.Profiles then E.Profiles.RegisterDefaults('bags',{unified={enabled=false,columns=3,scale=100}})end
+if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100}})end
 local function carried(id)return type(id)=='number'and id>=0 and id<=LAST end
 local function cursorFree()return not GetCursorInfo or not GetCursorInfo()end
 local function hasSplit()
@@ -6418,6 +6534,15 @@ local function mask(record,widget)
  record.hidden[widget]={alpha=widget:GetAlpha(),mouse=widget.IsMouseEnabled and widget:IsMouseEnabled()}
  widget:SetAlpha(0)
  if widget.EnableMouse then widget:EnableMouse(false)end
+end
+function U.NativeBackgroundMask(frame,texture)
+ local record=held[frame]
+ return record and record.hidden[texture]
+end
+function U.ApplyBackgroundOpacity(opacity)
+ if not panel then return end
+ C.SetBagBackgroundOpacity(panel,opacity)
+ C.SetBagBackgroundOpacity(panel.tray,opacity)
 end
 local function releaseSlotFace(state)
  local face=state.face
@@ -6676,11 +6801,6 @@ local function build()
   if B.DestroyItems then B.DestroyItems.Close(self)end
   clearBagDrag();stopMoving(self)
  end)
- local background=f:CreateTexture(nil,'BACKGROUND',nil,-2)
- background:SetPoint('TOPLEFT',f,'TOPLEFT',7,-7)
- background:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-7,7)
- background:SetTexture([[Interface\Buttons\WHITE8X8]])
- background:SetVertexColor(.06,.055,.05,1)
  C.SetBagPanelAppearance(f,true)
  local tray=CreateFrame('Frame',nil,f);tray:SetFrameLevel(f:GetFrameLevel());tray:EnableMouse(false)
  C.SetBagInsetAppearance(tray,true)
@@ -6814,7 +6934,10 @@ local function connectHeader(backpack)
  else U.UpdateSearchResults()end
 end
 local function layout(total,settings)
- if not panel then panel=build();U.frame=panel end
+ if not panel then
+  panel=build();U.frame=panel
+  U.ApplyBackgroundOpacity(B.BackgroundOpacity())
+ end
  local nearest=math.ceil(math.sqrt(total))
  local preferred=math.floor(tonumber(settings.columns)or 3)
  local columns=preferred<=3 and nearest or preferred
@@ -6983,6 +7106,8 @@ table.insert(schema.sections,1,{id='unified',title='Bag layout',fields={
   tooltip='Display and sort carried bags as one inventory. Drag the bag icons to change the grid and sort order. Saved affinities apply in separate bags. Specialty bags retain their item restrictions.'},
  {key='unified.columns',label='Columns',type='range',min=3,max=18,step=1,default=3,valueLabels={[3]='Auto'},
   visibleWhen={key='unified.enabled',equals=true},tooltip='Auto picks a nearly square grid. Other values set the number of columns, with a minimum of four.'},
+ {key='backgroundOpacity',label='Background opacity',type='range',min=0,max=100,step=1,default=100,stableDrag=true,
+  tooltip='Changes bag and bank artwork and borders while keeping item icons and text readable.'},
 }})
 end
 
@@ -13298,7 +13423,7 @@ local C=E.CPA
 if not C or not C.Set then return end
 local A={};E.Automation=A
 local driver=CreateFrame('Frame');A.driver=driver
-local job,opened
+local job
 function A.IsRestocking()return job~=nil end
 local function integer(value,default,low,high)
  value=tonumber(value)
@@ -13312,6 +13437,10 @@ local function preferences()
  local s=E.Settings('automation')
  return s.restock
 end
+function A.RestockEnabled()
+ local s=preferences()
+ return s and s.enabled==true
+end
 local function permitted()
  local s=preferences()
  return s and s.enabled==true and not(E.Profiles and E.Profiles.draft)
@@ -13322,7 +13451,10 @@ local function stop()
  local previous=job
  job=nil;driver:SetScript('OnUpdate',nil);driver:UnregisterEvent('UI_ERROR_MESSAGE')
  local sorter=E.Bags and E.Bags.AutoSort
- if previous and sorter then sorter.VendorActionsFinished(previous.changed)end
+ if previous and sorter then
+  local pending=previous.pending
+  sorter.VendorActionsFinished(previous.changed or pending and GetItemCount(pending.id,false)>=pending.expected)
+ end
 end
 
 local function learnedReagents(entries)
@@ -13378,10 +13510,12 @@ local function advance()
  if not job or now<job.next then return end
  job.next=now+.15
  if not permitted() or now>=job.deadline then stop();return end
- if not MerchantFrame or not MerchantFrame:IsShown()then
-  if now>=job.openUntil then stop()end
+ local Q=E.Bags.QoL
+ if not Q.IsMerchantOpen()then
+  if job.openUntil and now>=job.openUntil then stop()end
   return
  end
+ job.openUntil=nil
  if job.pending then
   local p=job.pending
   if GetItemCount(p.id,false)<p.expected then
@@ -13391,8 +13525,7 @@ local function advance()
   job.pending=nil;job.changed=true;driver:UnregisterEvent('UI_ERROR_MESSAGE')
  end
  if MerchantFrame.selectedTab~=1 then stop();return end
- local B=E.Bags;local Q=B and B.QoL
- if (B and B.IsOrganizing())or(Q and Q.IsMerchantBusy and Q.IsMerchantBusy())then return end
+ if not Q.CanRestock()then return end
  job.readyUntil=job.readyUntil or now+4
  local n=GetMerchantNumItems()
  if n<1 then if now>=job.readyUntil then stop()end;return end
@@ -13437,41 +13570,25 @@ end
 
 function A.ApplySettings()
  stop()
- local s=preferences()
- if s and s.enabled==true then
-  driver:RegisterEvent('MERCHANT_SHOW');driver:RegisterEvent('MERCHANT_CLOSED')
- else
-  driver:UnregisterEvent('MERCHANT_SHOW');driver:UnregisterEvent('MERCHANT_CLOSED')
-  opened=nil
- end
 end
 function A.ResetRestocking()
  C.Set('automation','restock',{enabled=false,reserve=5,items={}})
  A.ApplySettings()
 end
-driver:RegisterEvent('PLAYER_LOGIN')
-driver:SetScript('OnEvent',function(_,event)
- if event=='PLAYER_LOGIN'then
-  A.ApplySettings()
- elseif event=='MERCHANT_CLOSED'then
-  opened=nil;stop()
- elseif event=='UI_ERROR_MESSAGE'then
-  if job and job.pending then stop()end
- elseif event=='MERCHANT_SHOW'and not opened then
-  opened=true
-  if not permitted()or not GetSpellLink or not GetNumSpellTabs or not GetSpellTabInfo then return end
-  local _,class=UnitClass('player')
-  for _,entry in ipairs(E.ReagentCatalogue)do
-   if entry[1]==class then
-    local now=GetTime()
-    job={entries=entry[3],next=now+.35,openUntil=now+5,deadline=now+35}
-    local bags=E.Bags
-    if bags and bags.InterruptAutomaticSort then bags.InterruptAutomaticSort()end
-    driver:SetScript('OnUpdate',advance)
-    break
-   end
+function A.MerchantClosed()stop()end
+function A.MerchantOpened(now)
+ if not permitted()or not GetSpellLink or not GetNumSpellTabs or not GetSpellTabInfo then return end
+ local _,class=UnitClass('player')
+ for _,entry in ipairs(E.ReagentCatalogue)do
+  if entry[1]==class then
+   job={entries=entry[3],next=now+.35,openUntil=now+5,deadline=now+35}
+   driver:SetScript('OnUpdate',advance)
+   break
   end
  end
+end
+driver:SetScript('OnEvent',function()
+ if job and job.pending then stop()end
 end)
 
 end)()
@@ -18660,13 +18777,17 @@ E.DungeonLootLoader=L
 local driver=CreateFrame('Frame')
 local hooked,questView,questAnchor
 local packs={}
+local function addonMetadata(name,key)
+ local read=E.Client and E.Client.GetAddOnMetadata or GetAddOnMetadata
+ if read then return read(name,key)end
+end
 function L.HasData(provider)
- return (provider=='Wrath'or provider=='Epoch')and GetAddOnMetadata
-  and GetAddOnMetadata('StormUIDungeonLootData'..provider,'Version')~=nil
+ return (provider=='Wrath'or provider=='Epoch')
+  and addonMetadata('StormUIDungeonLootData'..provider,'Version')~=nil
 end
 function L.Available(choice)
- if not GetAddOnMetadata or not GetAddOnMetadata('StormUIDungeonLootMap','Version')
-  or not GetAddOnMetadata('StormUIDungeonLoot','Version')then return false end
+ if not addonMetadata('StormUIDungeonLootMap','Version')
+  or not addonMetadata('StormUIDungeonLoot','Version')then return false end
  choice=choice or E.Settings('dungeonLoot').provider
  if choice==2 then return L.HasData('Wrath')end
  if choice==3 then return L.HasData('Epoch')end
@@ -22859,7 +22980,11 @@ function L.HasTracking(settings)
  end
  return false
 end
-local function pack(id)return GetAddOnMetadata and GetAddOnMetadata('StormUIQuestData'..id,'Version')=='1'end
+local function metadata(name)
+ local getMetadata=(E.Client and E.Client.GetAddOnMetadata)or GetAddOnMetadata
+ return getMetadata and getMetadata(name,'Version')
+end
+local function pack(id)return metadata('StormUIQuestData'..id)=='1'end
 function L.Provider(choice)
  choice=choice or cfg().provider
  if choice==2 then return 'Standard' end
@@ -22922,7 +23047,7 @@ function L.ChainsEnabled()
  return active and cfg().chainMarkers~=false
 end
 local function runtimeAvailable()
- return GetAddOnMetadata and GetAddOnMetadata(addon,'Version')~=nil and pack('Standard')
+ return metadata(addon)~=nil
 end
 function L.Available(choice)
  return not not (runtimeAvailable() and pack(L.Provider(choice)))
@@ -22933,8 +23058,11 @@ function L.Conflict()
 end
 function L.Status(choice)
  local provider=L.Provider(choice)
- if not runtimeAvailable()then return 'Install the Questing runtime and Standard Wrath data pack, then restart WoW.' end
- if not pack(provider)then return 'Install the Project Epoch data pack separately, then restart WoW.' end
+ if not runtimeAvailable()then return 'Install the Questing runtime, then restart WoW.' end
+ if not pack(provider)then
+  local label=provider=='Epoch'and 'Project Epoch'or 'Standard Wrath'
+  return 'Install the '..label..' data pack, then restart WoW.'
+ end
  if L.Conflict()then return 'Another quest addon is active. Disable pfQuest or Questie and reload to use Storm UI quest overlays and tooltips.' end
  return provider=='Epoch' and 'Using Project Epoch quest data.'or 'Using Standard Wrath quest data.'
 end
@@ -23127,6 +23255,11 @@ local function install()
   end)
  end
 end
+function L.ApplyVisualSetting(key)
+ if key~='dungeonPanelOpacity'then return false end
+ if E.QuestViews then E.QuestViews.RefreshDungeonOpacity()end
+ return true
+end
 function L.ApplySettings()
  local nextState=E.ModuleEnabled('questing')and L.Available()and not L.Conflict()
  if active~=nextState then L.failed=nil end
@@ -23207,7 +23340,7 @@ local schema={title='Questing',description='Find objectives, quest givers and tu
  {id='quest_map',title='World map',fields={
   {key='worldMap',label='Show quest pins on the world map',type='toggle',default=true,
    tooltip='Adds active quests to zone, continent and Azeroth maps. Use Hide quest pins on the map to save visibility for that view.'},
-  {key='dungeonPanelOpacity',label='Dungeon quest background opacity (%)',type='range',min=0,max=100,step=5,default=80,
+  {key='dungeonPanelOpacity',label='Dungeon quest background opacity (%)',type='range',min=0,max=100,step=5,default=80,stableDrag=true,
    visibleWhen={key='worldMap',equals=true},tooltip='Adjust the background behind the dungeon quest list.'},
  }},
  {id='quest_minimap',title='Minimap',fields={

@@ -32,7 +32,9 @@ NON_SPELLBOOK_NAMES = {
     'Rampage', 'Shadow Dance', 'Shockwave', 'Survival Instincts', 'The Beast Within', 'Unleashed Rage', 'Vigilance',
 }
 # Spells with more than one client record carrying the same name and rank.
-PREFERRED_IDS = {'Crusader Strike': 150078, 'Execute': 5308, 'Hurricane': 16914}
+PREFERRED_IDS = {'Crusader Strike': 150078, 'Execute': 5308, 'Hurricane': 16914, 'Reincarnation': 20608}
+PASSIVE = 0x40
+HIDDEN = 0x180
 
 
 def read(archive, name, width):
@@ -59,22 +61,27 @@ def class_spells(archive, spells, text, abilities):
     talent_grants = {child for spell in talent_ids for effect, child in zip(spells[spell][71:74], spells[spell][116:119])
                      if effect in (36, 57) and child}
     candidates = defaultdict(set)
-    for _, skill, spell, race, classes, excluded_races, excluded_classes, *_ in abilities:
+    for _, skill, spell, race, classes, excluded_races, excluded_classes, _, _, acquire, *_ in abilities:
         if classes not in CLASS_TABS or classes & excluded_classes or skill not in CLASS_TABS[classes][2] or spell not in spells:
             continue
         row = spells[spell]
         name, rank = text(row[136]), text(row[153])
         level, family = row[38], CLASS_TABS[classes][1]
-        if (not name or not 1 <= level <= 60 or level != row[39] or row[4] & 0x1c0
-                or row[208] != family and spell not in FAMILY_EXCEPTIONS
-                or rank not in ('', 'Rank 1', 'Shapeshift', 'Racial')
+        passive = bool(row[4] & PASSIVE)
+        # A visible class passive can have the generic family. Exclude
+        # automatic skill-line grants and auxiliary form/stance aura rows.
+        class_passive = passive and acquire == 0 and '(Passive' not in name
+        if (not name or not 1 <= level <= 60 or level != row[39] or row[4] & HIDDEN
+                or passive and not class_passive
+                or row[208] != family and spell not in FAMILY_EXCEPTIONS and not (class_passive and row[208] == 0)
+                or rank not in ('', 'Rank 1', 'Shapeshift', 'Racial') and not (class_passive and rank == 'Passive')
                 or spell in talent_ids or spell in talent_grants or (family, name) in talent_names
                 or name in NON_SPELLBOOK_NAMES or 36 in row[71:74]):
             continue
         if name in PREFERRED_IDS and spell != PREFERRED_IDS[name]:
             continue
         # Cat and Bear ability masks in this client. Keep both choices where a spell accepts either form.
-        form = {1: 1, 16: 2, 128: 2, 144: 2, 145: 3}.get(row[12], 0) if skill == 134 else 0
+        form = {1: 1, 16: 2, 128: 2, 144: 2, 145: 3}.get(row[12], 0) if skill == 134 and not passive else 0
         candidates[classes, skill, name].add((spell, level, form, race, excluded_races))
 
     by_tab = defaultdict(set)
@@ -83,8 +90,10 @@ def class_spells(archive, spells, text, abilities):
             by_tab[classes, skill].update(entries)
     feral = {entry[0]: entry[1:3] for entry in by_tab[1024, 134]}
     assert feral.items() >= {1082: (20, 1), 5221: (22, 1), 6807: (10, 2), 5211: (14, 2),
-                             5487: (10, 0), 768: (20, 0), 5229: (12, 2)}.items()
-    assert not {9007, 16979, 33876, 6252} & feral.keys()
+                             5487: (10, 0), 768: (20, 0), 5229: (12, 2), 20719: (40, 0)}.items()
+    assert not {9007, 16979, 33876, 6252, 3025, 5421, 62600, 84730} & feral.keys()
+    assert {1860, 2836} <= {entry[0] for entry in by_tab[8, 39]}
+    assert {20608} <= {entry[0] for entry in by_tab[64, 374]}
 
     lines = ['EpochModsStormscion.UnlearnedClassSpells = {']
     for mask, (class_name, _, class_tabs) in CLASS_TABS.items():

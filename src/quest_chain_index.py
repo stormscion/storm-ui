@@ -10,11 +10,17 @@ def compile_routes(quests, next_quests=None, breadcrumbs=None):
     breadcrumbs = breadcrumbs or {}
     gates = {}
     for quest, row in quests.items():
-        prior = row[4]
-        ids = tuple(dict.fromkeys(map(int, re.findall(r'\d+', prior))))
-        if ids and prior[0] in '+&':
-            # Keep dangling gates so an incomplete route cannot earn a badge.
-            gates[quest] = (prior[0], ids)
+        clauses = []
+        for prior in row[4].split(';'):
+            ids = tuple(dict.fromkeys(map(int, re.findall(r'\d+', prior))))
+            if ids and prior[0] in '+&':
+                # Keep dangling gates so an incomplete route cannot earn a badge.
+                if prior[0] == '+':
+                    clauses.extend((ident,) for ident in ids)
+                else:
+                    clauses.append(ids)
+        if clauses:
+            gates[quest] = tuple(clauses)
 
     incoming = defaultdict(set)
     for first, second in (next_quests or {}).items():
@@ -22,9 +28,9 @@ def compile_routes(quests, next_quests=None, breadcrumbs=None):
             incoming[second].add(first)
     for second, predecessors in incoming.items():
         if len(predecessors) == 1 and not quests[second][4]:
-            gates[second] = ('+', tuple(predecessors))
+            gates[second] = (tuple(predecessors),)
 
-    followed = {first for _, ids in gates.values() for first in ids if first not in breadcrumbs}
+    followed = {first for clauses in gates.values() for ids in clauses for first in ids if first not in breadcrumbs}
     terminals = sorted(set(gates) - followed - set(breadcrumbs))
     memo = {}
     visiting = set()
@@ -37,19 +43,13 @@ def compile_routes(quests, next_quests=None, breadcrumbs=None):
         if quest in breadcrumbs:
             return ((),)
         visiting.add(quest)
-        mode, required = gates.get(quest, ('+', ()))
-        choices = [paths(prerequisite) for prerequisite in required]
-        if not required:
-            combinations = [()]
-        elif mode == '&':
-            if not all(choices) or product_size(choices) > 96:
-                combinations = ()
-            else:
-                combinations = (tuple(dict.fromkeys(itertools.chain.from_iterable(group)))
-                                for group in itertools.product(*choices))
-        else:
-            combinations = itertools.chain.from_iterable(choices)
-        routes = tuple(dict.fromkeys(route + (quest,) for route in itertools.islice(combinations, 96)))
+        def combinations():
+            for required in gates.get(quest, ((),)):
+                choices = [paths(prerequisite) for prerequisite in required]
+                if all(choices) and product_size(choices) <= 96:
+                    for group in itertools.product(*choices):
+                        yield tuple(dict.fromkeys(itertools.chain.from_iterable(group)))
+        routes = tuple(dict.fromkeys(route + (quest,) for route in itertools.islice(combinations(), 96)))
         visiting.remove(quest)
         memo[quest] = routes
         return routes
@@ -60,15 +60,9 @@ def compile_routes(quests, next_quests=None, breadcrumbs=None):
         race_mask, class_mask = -1, -1
         for quest in route:
             row = quests[quest]
-            mode, required = gates.get(quest, ('+', ()))
-            mandatory = [ident for ident in required if ident not in breadcrumbs]
-            chosen = members.intersection(mandatory)
-            if mode == '&' and len(chosen) != len(mandatory):
-                return False
-            if mode == '+' and (len(chosen) > 1 or (mandatory and not chosen and len(mandatory) == len(required))):
-                # Parallel branches sharing a choice must agree on its prerequisite.
-                return False
-            if chosen - seen:
+            clauses = [set(required) - breadcrumbs.keys() for required in gates.get(quest, ((),))]
+            chosen = members.intersection(set().union(*clauses))
+            if chosen not in clauses or chosen - seen:
                 return False
             seen.add(quest)
             race_mask &= int(row[2]) or -1
@@ -128,9 +122,13 @@ def write_chain_pack(out, provider, quests, next_quests=None, breadcrumbs=None):
             stream.write('{' + ','.join(map(str, route)) + '},\n')
         stream.write('},{\n')
         for ident in sorted(ids):
-            title, _, races, classes, _, _, skill, rank, _, exclusive, *_ = quests[ident]
+            title, minimum, races, classes, _, _, skill, rank, _, exclusive, *levels = quests[ident]
             conflicts = ','.join(re.findall(r'\d+', exclusive))
             extra = ',{' + conflicts + '}' if conflicts else ''
+            recommended = int(levels[0] or 0) if levels else 0
+            level = recommended if recommended > 0 else int(minimum or 0)
+            if level > 0:
+                extra += f',level={level}'
             stream.write(f'[{ident}]={{{quote(title)},{races},{classes},{skill},{rank}{extra}}},\n')
         stream.write('},{\n')
         for ident, group in sorted(optional.items()):

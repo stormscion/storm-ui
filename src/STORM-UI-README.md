@@ -8,6 +8,19 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## Features
+
+- Follow quest pins and objectives, open quest chains, and browse
+  dungeon loot by boss, wing, or item.
+- Customize party and raid frames, incoming healing and absorbs,
+  action bars, and the combat HUD.
+- Track buffs, procs, cooldowns, damage, and healing. Configure alerts
+  and group announcements for the spells you care about.
+- Search unified bags, sort the bank, and configure merchant repairs,
+  junk sales, and reagent restocking. Save gear sets and key bindings.
+- See how the layout editor and hidden action slots work in
+  [Arrange Frames and Bind Mode](docs/overview.md#arrange-frames-and-bind-mode).
+
 ## Install
 
 Download the install ZIP from the [Storm UI releases page](https://github.com/stormscion/storm-ui/releases/latest).
@@ -35,6 +48,10 @@ matching data packs.
 The Project Epoch Reborn release includes the quest and tracking packs,
 dungeon loot, and client-derived tables. The Epoch loot snapshot has
 entries for 21 of 27 indexed instances.
+
+For a clean upgrade from v6.4.8 on Reborn, move the old
+`StormUIQuestDataStandard*` folders out of `Interface/AddOns` before
+restarting. The Reborn installer includes the Epoch quest provider.
 
 ## Source and license
 

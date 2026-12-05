@@ -1,6 +1,0 @@
-## Interface: 30300
-## Title: Storm UI Quest Data - Standard Other
-## Version: 1
-## LoadOnDemand: 1
-## Dependencies: StormUIQuestDataStandard
-Data.lua

@@ -104,7 +104,7 @@ local function chooseGossipOffer(count,...)
   local title,_,trivial=select((index-1)*stride+1,...)
   if type(title)=='string'and allowedOffer(title)and (includeLow or allowedDifficulty(title,trivial))then
    selectOffer(SelectGossipAvailableQuest,index,title)
-   return true,true
+   return true
   end
  end
  return true
@@ -140,7 +140,23 @@ local function questTitle(button)
  if title:sub(-#suffix)==suffix then title=title:sub(1,-#suffix-1)end
  return title
 end
-local function chooseQuestButtons(prefix,gossip,native,config)
+local function chooseReadyGossip(count,...)
+ if count==0 then return false end
+ if select('#',...)~=count*4 then return nil end
+ for index=1,count do
+  local title,_,_,ready=select((index-1)*4+1,...)
+  if type(title)=='string'and yes(ready)then SelectGossipActiveQuest(index);return true end
+ end
+ return false
+end
+local function chooseReadyGreeting()
+ for index=1,GetNumActiveQuests()do
+  local title,ready=GetActiveTitle(index)
+  if title and yes(ready)then SelectActiveQuest(index);return true end
+ end
+ return false
+end
+local function chooseReadyButton(prefix,gossip,native)
  for index=1,32 do
   local button=_G[prefix..index]
   if button and button:IsVisible()then
@@ -148,11 +164,20 @@ local function chooseQuestButtons(prefix,gossip,native,config)
    local activeQuest=gossip and button.type=='Active'or not gossip and (not native or yes(button.isActive))
    if activeQuest and addon.completedQuests[title]and not addon.uncompletedQuests[title]then
     button:Click()
-    if native then return true end
-   elseif not native and config.accept and acceptLowLevel()and allowedOffer(title)
-    and (gossip and button.type=='Available'or not gossip and not addon.uncompletedQuests[title])then
-    button:Click()
+    return true
    end
+  end
+ end
+end
+local function chooseOfferButton(prefix,gossip)
+ if not acceptLowLevel()then return end
+ for index=1,32 do
+  local button=_G[prefix..index]
+  if button and button:IsVisible()then
+   local title=questTitle(button)
+   local offer=gossip and button.type=='Available'
+    or not gossip and not (yes(button.isActive)or addon.completedQuests[title]or addon.uncompletedQuests[title])
+   if offer and allowedOffer(title)then button:Click();return end
   end
  end
 end
@@ -173,15 +198,24 @@ addon:SetScript('OnEvent',function(self,event)
  local config=M.Group('gameplay','quests')
  if not config.turnIn or manualDialogue(event)or questModifier(config)~=(config.requireKey==true)then return end
  if event=='GOSSIP_SHOW'then
-  local native,selected
-  if config.accept and GetGossipAvailableQuests and SelectGossipAvailableQuest then
-   native,selected=chooseGossipOffer(GetNumGossipAvailableQuests(),GetGossipAvailableQuests())
+  local ready
+  if GetNumGossipActiveQuests and GetGossipActiveQuests and SelectGossipActiveQuest then
+   ready=chooseReadyGossip(GetNumGossipActiveQuests(),GetGossipActiveQuests())
   end
-  if not selected then chooseQuestButtons('GossipTitleButton',true,native,config)end
+  if ready or (ready==nil and chooseReadyButton('GossipTitleButton',true))then return end
+  if config.accept then
+   local native=GetNumGossipAvailableQuests and GetGossipAvailableQuests and SelectGossipAvailableQuest
+    and chooseGossipOffer(GetNumGossipAvailableQuests(),GetGossipAvailableQuests())
+   if not native then chooseOfferButton('GossipTitleButton',true)end
+  end
  elseif event=='QUEST_GREETING'then
-  local native=greetingOffersAvailable()
-  local selected=chooseQuestButtons('QuestTitleButton',false,native,config)
-  if not selected and native and config.accept then chooseGreetingOffer()end
+  local nativeReady=GetNumActiveQuests and GetActiveTitle and SelectActiveQuest
+  if nativeReady then
+   if chooseReadyGreeting()then return end
+  elseif chooseReadyButton('QuestTitleButton',false,greetingOffersAvailable())then return end
+  if config.accept then
+   if greetingOffersAvailable()then chooseGreetingOffer()else chooseOfferButton('QuestTitleButton',false)end
+  end
  elseif event=='QUEST_DETAIL'then
   if config.accept and mayAcceptDetail()then AcceptQuest()end
  elseif event=='QUEST_PROGRESS'and not questCostsMoney()then

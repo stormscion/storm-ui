@@ -27,7 +27,7 @@ local specialtyColor={.36,.74,.68}
 local specialtyBackdrop={edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=6}
 local art={'Portrait','BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot','Name','CloseButton','PortraitButton'}
 local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE'}
-if E.Profiles then E.Profiles.RegisterDefaults('bags',{unified={enabled=false,columns=3,scale=100}})end
+if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100}})end
 local function carried(id)return type(id)=='number'and id>=0 and id<=LAST end
 local function cursorFree()return not GetCursorInfo or not GetCursorInfo()end
 local function hasSplit()
@@ -54,6 +54,15 @@ local function mask(record,widget)
  record.hidden[widget]={alpha=widget:GetAlpha(),mouse=widget.IsMouseEnabled and widget:IsMouseEnabled()}
  widget:SetAlpha(0)
  if widget.EnableMouse then widget:EnableMouse(false)end
+end
+function U.NativeBackgroundMask(frame,texture)
+ local record=held[frame]
+ return record and record.hidden[texture]
+end
+function U.ApplyBackgroundOpacity(opacity)
+ if not panel then return end
+ C.SetBagBackgroundOpacity(panel,opacity)
+ C.SetBagBackgroundOpacity(panel.tray,opacity)
 end
 local function releaseSlotFace(state)
  local face=state.face
@@ -312,11 +321,6 @@ local function build()
   if B.DestroyItems then B.DestroyItems.Close(self)end
   clearBagDrag();stopMoving(self)
  end)
- local background=f:CreateTexture(nil,'BACKGROUND',nil,-2)
- background:SetPoint('TOPLEFT',f,'TOPLEFT',7,-7)
- background:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-7,7)
- background:SetTexture([[Interface\Buttons\WHITE8X8]])
- background:SetVertexColor(.06,.055,.05,1)
  C.SetBagPanelAppearance(f,true)
  local tray=CreateFrame('Frame',nil,f);tray:SetFrameLevel(f:GetFrameLevel());tray:EnableMouse(false)
  C.SetBagInsetAppearance(tray,true)
@@ -450,7 +454,10 @@ local function connectHeader(backpack)
  else U.UpdateSearchResults()end
 end
 local function layout(total,settings)
- if not panel then panel=build();U.frame=panel end
+ if not panel then
+  panel=build();U.frame=panel
+  U.ApplyBackgroundOpacity(B.BackgroundOpacity())
+ end
  local nearest=math.ceil(math.sqrt(total))
  local preferred=math.floor(tonumber(settings.columns)or 3)
  local columns=preferred<=3 and nearest or preferred
@@ -619,6 +626,8 @@ table.insert(schema.sections,1,{id='unified',title='Bag layout',fields={
   tooltip='Display and sort carried bags as one inventory. Drag the bag icons to change the grid and sort order. Saved affinities apply in separate bags. Specialty bags retain their item restrictions.'},
  {key='unified.columns',label='Columns',type='range',min=3,max=18,step=1,default=3,valueLabels={[3]='Auto'},
   visibleWhen={key='unified.enabled',equals=true},tooltip='Auto picks a nearly square grid. Other values set the number of columns, with a minimum of four.'},
+ {key='backgroundOpacity',label='Background opacity',type='range',min=0,max=100,step=1,default=100,stableDrag=true,
+  tooltip='Changes bag and bank artwork and borders while keeping item icons and text readable.'},
 }})
 end
 

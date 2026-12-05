@@ -402,10 +402,14 @@ local function build(owner)
  f:Hide()
  return f
 end
+function D.ApplyBackgroundOpacity(opacity)
+ if dialog and C.SetBagBackgroundOpacity then C.SetBagBackgroundOpacity(dialog,opacity)end
+end
 function D.Open(owner)
  if not available()or GetCursorInfo()then E.Print('Finish the current bag action before destroying items.');return end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
  if not dialog then dialog=build(owner)end
+ if B.BackgroundOpacity then D.ApplyBackgroundOpacity(B.BackgroundOpacity())end
  if dialog:GetParent()~=owner then
   dialog:Hide();dialog:SetParent(owner)
   dialog:ClearAllPoints();dialog:SetPoint('CENTER',owner,'CENTER')

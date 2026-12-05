@@ -49,6 +49,10 @@ The Project Epoch Reborn release includes the quest and tracking packs,
 dungeon loot, and client-derived tables. The Epoch loot snapshot has
 entries for 21 of 27 indexed instances.
 
+For a clean upgrade from v6.4.8 on Reborn, move the old
+`StormUIQuestDataStandard*` folders out of `Interface/AddOns` before
+restarting. The Reborn installer includes the Epoch quest provider.
+
 ## Source and license
 
 Storm UI's original code is available under the [MIT License](LICENSE).
