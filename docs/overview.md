@@ -2,52 +2,122 @@
 
 [Back to installation and client support](../README.md)
 
-## Questing, maps, and dungeon loot
+[Questing](#questing-and-maps) · [Quest chains](#quest-chains) ·
+[Dungeon Loot](#dungeon-loot) · [Group Frames](#party-and-raid-frames) ·
+[Spell Tracking and Alerts](#spell-tracking-cooldowns-and-alerts) ·
+[Bags and automation](#bags-bank-and-merchant-automation) ·
+[Arrange Frames and Bind Mode](#arrange-frames-and-bind-mode)
 
-Show available quests, objectives, and turn-ins on the map and minimap.
-Cluster nearby pins, filter low-level and PvP quests, and Shift-click
-a quest pin to add it to a persistent ignore list.
+## Questing and maps
+
+- See quest starters, objectives, and turn-ins on the world map and
+  minimap. Hover over a pin for the quest level, giver, and current
+  objective count. Item objectives can show the source and its drop
+  chance when known.
+- Click an objective to focus its locations. Nearby pins can cluster
+  into one marker, with a list you can expand when several quests share
+  the same spot.
+- Filter low-level and PvP quests, or Shift-click a quest pin to hide
+  that quest. Remove entries from the persistent ignore list in
+  **Questing** settings.
+- Search the quest log and use the map's **Watched quests** list to
+  follow active objectives. Optional tracking layers cover rares,
+  gathering points, services, and Epoch coins.
 
 ![Badlands map with quest objectives and a quest tooltip](screenshots/quest-map.png)
 
-Follow multi-step quests from the quest log. Open a step to see its
-objectives, the quest text, and item and reward tooltips when available.
+<img src="screenshots/quest-minimap.png" alt="Pearl Diving objective, rare enemy, and drop chance on a minimap tooltip" width="475">
 
-<img src="screenshots/quest-chain.png" alt="The Tower of Althalaxx quest-chain detail with objectives and rewards" width="520">
+## Quest chains
 
-Dungeon Loot is available from the map. Inside an instance the Loot
-button opens that instance's loot. Browse the boss tables, check item
-tooltips, and see drop rates where the dataset provides them.
+Open a chain from the quest log to see completed steps, your current
+step, and what follows. The chain distinguishes a quest that's ready to
+turn in from one you've already turned in. Select a step to read its
+objectives and description. Hover over objective items and rewards for
+their tooltips when the quest data is available. **Back** returns to the
+chain without closing the quest log.
 
-## Combat and group tools
+<img src="screenshots/quest-chain-list.png" alt="Encrypted Letter chain with completed steps, a step ready to turn in, and later quests" width="380">
+<img src="screenshots/quest-chain.png" alt="The Tower of Althalaxx quest-chain detail with objectives and rewards" width="380">
 
-Customize your action bars, unit frames, nameplates, auras, and Resources
-HUD. Configure cooldown swipes and numbers, highlight relevant spell
-effects, and show combo points and quest indicators on nameplates.
+## Dungeon Loot
+
+Select a dungeon on the world map and open **Loot**. While you're inside
+an instance, **Loot** opens that instance's table directly. Browse by
+boss or wing, search for an item by name, and hover over an item for
+its stats and drop chance. Where the dataset includes multiple modes,
+switch difficulty or raid size to see the corresponding drops.
+
+The Reborn release includes data for 21 of the 27 indexed Epoch instances.
+
+## Combat HUD and meter
+
+Arrange action bars, unit frames, cast and swing timers, and Resources
+around your character. Show health and class power as segmented meters
+or continuous bars. Nameplates can show quest objectives, raid marks,
+and combo points on your target.
 
 <img src="screenshots/combat-hud.png" alt="Combat HUD showing class resources, unit frames, and combo points" width="560">
 
-Combat Meter tracks damage and healing, with views for individual pulls,
-boss encounters, and the current dungeon. Open a player's breakdown for
-their top sources and biggest hit or heal. The Arrange Frames preview
-below uses sample data.
+**Combat Meter** records damage and healing by pull, boss encounter, or
+dungeon run. Check totals, rates, or each player's share. Right-click a
+player to see their top sources and biggest hit or heal. The meter can
+fade out of combat, reveal its header on hover, and report the top five
+to group chat. The Arrange Frames preview below uses sample data.
 
 <img src="screenshots/combat-meter.png" alt="Combat Meter preview with three class-colored damage rows" width="560">
 
-Party and raid frames can show incoming healing, absorbs, and active
-heals over time. Tune their display under **Healing & Absorbs**.
+## Party and raid frames
+
+Arrange the party and raid layouts independently in **Group Frames**.
+Adjust frame size and spacing, health text, and out-of-range opacity.
+Show role and leader badges, tracked buffs and debuffs, and power bars
+alongside health.
+
+<img src="screenshots/party-frames.png" alt="Live party frames with class-colored health bars, power bars, aura icons, and a group buff coverage tooltip" width="820">
+
+**Healing & Absorbs** controls incoming-heal estimates, shield overlays,
+and heals over time. The display can show how much of a health deficit an
+incoming heal may cover. Configure tracked spells from the group settings.
 
 <img src="screenshots/healing-and-absorbs.png" alt="Healing and Absorbs settings with an incoming-heal preview" width="700">
 
-## Bags, gear, and professions
+## Spell Tracking, cooldowns, and Alerts
 
-Search and sort the unified bags. Configure merchant automation for
-personal repairs, selling junk, and restocking selected supplies.
+- **Buff reminders** show when you or group members are missing a
+  tracked buff. The tooltip shows who has it and who still needs it.
+  Outside combat, click a reminder to buff an eligible player in range.
+- **Proc tracking and triggers** surface selected spell effects,
+  priority debuffs, cooldowns, and conditions such as a target entering
+  execute range. Customize tracked spells and, where supported, choose
+  a sound when an effect starts or ends.
+- **CD Tracking** controls countdown numbers, cooldown shading, and
+  expiry flashes. Use shared settings or override them for player auras,
+  party and raid frames, action bars, and other timer displays.
+- **Alerts** shows loss-of-control effects with their remaining time.
+  Choose sounds and optional chat announcements for interrupts,
+  resurrections, and selected utility casts, including Rebirth.
+
+<img src="screenshots/buff-reminders.png" alt="Missing-buff reminder with a Thorns tooltip and a click-to-buff action" width="640">
+
+## Bags, bank, and merchant automation
+
+The unified bags pool your items into one window with search, item
+quality borders, and a sort button. Under **Automation**, enable
+automatic bag and bank sorting, fast auto-loot, and the merchant actions
+you want. Sell junk with item exceptions, repair with personal gold, and
+replenish chosen class reagents to a set number of stacks. Hold **Shift**
+when opening a merchant to skip repairs, junk sales, and restocking.
 
 <img src="screenshots/unified-bags.png" alt="Unified bags with search, a sort tooltip, and item-quality borders" width="480">
+<img src="screenshots/bag-automation.png" alt="Automation settings for bag and bank sorting, junk sales, repairs, and class reagent stack targets" width="760">
+
+## Gear and professions
 
 Save equipment sets in Gear Rack, choose an icon, and assign a key.
-Switch sets from the quick menu or set up automatic swaps with conditions.
+Switch sets from the quick menu or define when an automatic swap should
+happen. Floating trinket slots expose equipment and swap controls near
+your action bars.
 
 <img src="screenshots/gear-rack.png" alt="Gear Rack quick menu with saved Feral and Heal sets" width="480">
 
@@ -56,8 +126,30 @@ catalogue is installed.
 
 ![Leatherworking window with searchable learned and unlearned recipes](screenshots/profession-browser.png)
 
-## Set up your layout
+## Radial shortcuts and progress notifications
 
-Open `/ss` to start with Basic, Balanced, or Enhanced. Use **Arrange
-frames** to position supported frames, open their settings, and enter
-Bind Mode. Each module can be configured from the sidebar.
+Bind a radial ring to keep forms, buffs, travel abilities, or items
+within reach. Open the ring with its key and pick a slice. Use **Loot &
+Progress** settings to choose which notifications appear, including
+when a quest is ready to turn in and when you gain a reputation rank.
+
+<img src="screenshots/radial-rings.png" alt="Radial ring opened to the druid Cat Form shortcut" width="380">
+<img src="screenshots/progress-toast.png" alt="Reputation rank notification for reaching Honored with Gnomeregan Exiles" width="520">
+
+## Arrange Frames and Bind Mode
+
+Open `/ss` to start with Basic, Balanced, or Enhanced. In **Arrange
+frames**, choose which frame groups to edit, then drag the outlined
+frames into place. Scroll to scale, drag a supported corner to resize,
+or click a frame for its quick settings. Hold Shift on drop to skip
+snapping. Use **Add bar** when you want another action bar, then
+**Lock layout** when you're done.
+
+![Arrange Frames in Badlands with movable HUD, action bars, minimap, bag anchor, and backpack quick settings](screenshots/arrange-frames.png)
+
+Select **Bind Mode** from the toolbar, hover over any action slot,
+and press the key you want to assign. The hidden-slots panel gives you
+access to slots on other pages and bars even when those slots are off
+screen.
+
+<img src="screenshots/bind-mode.png" alt="Bind Mode showing hidden slots by bar and page above the player's visible action bars" width="650">
