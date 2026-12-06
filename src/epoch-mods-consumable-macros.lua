@@ -5,10 +5,10 @@ local section = C.schemas.automation
 local catalogue = E.ConsumableCatalogue
 local defaultTemplate = [[#showtooltip\n%MACRO%]]
 local macros = {
-    {name='AutoHP', label='Food', description='Restores health with food.'},
-    {name='AutoMP', label='Drinks', description='Restores mana with water or other drinks.'},
-    {name='AutoPotHP', label='Health Potion', description='Uses a health potion, healthstone, or Shift-bandage.'},
-    {name='AutoPotMP', label='Mana Potion', description='Uses a mana potion or mana gem. Drinks use the separate AutoMP macro.'},
+    {name='AutoHP', label='Food', description='Restores health with food.', categories={'conjfood','percfood','food'}},
+    {name='AutoMP', label='Drinks', description='Restores mana with water or other drinks.', categories={'conjwater','percwater','water'}},
+    {name='AutoPotHP', label='Health Potion', description='Uses a health potion, healthstone, or Shift-bandage.', categories={'hppot','hstone','bandage'}},
+    {name='AutoPotMP', label='Mana Potion', description='Uses a mana potion or mana gem. Drinks use the separate AutoMP macro.', categories={'mppot','mstone'}},
 }
 local legacyMethods = {'Scan', 'Edit', 'ALT_CLICK_ITEM'}
 local driver = CreateFrame('Frame')
@@ -45,18 +45,19 @@ local function exclusions()
 end
 
 local function selectItems()
-    local best, waiting = {}, {}
+    local best, waiting, waitingCategories = {}, {}, {}
     local items, ignored = itemLookup(), exclusions()
     local level = UnitLevel('player')
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, GetContainerNumSlots(bag) do
             local link = GetContainerItemLink(bag, slot)
-            local id = link and tonumber(link:match('item:(%d+)'))
+            local id = link and tonumber(link:match('item:(%d+)')) or GetContainerItemID and GetContainerItemID(bag, slot)
             local scores = id and items[id]
             if scores and not ignored[id] then
-                local name, _, _, _, requiredLevel = GetItemInfo(link)
+                local name, _, _, _, requiredLevel = GetItemInfo(link or id)
                 if not name then
                     waiting[id] = true
+                    for category in pairs(scores) do waitingCategories[category] = true end
                 elseif (requiredLevel or 0) <= level then
                     local stack = select(2, GetContainerItemInfo(bag, slot)) or 1
                     for category, score in pairs(scores) do
@@ -75,7 +76,7 @@ local function selectItems()
         {item = id('conjwater') or id('percwater') or id('water')},
         {pot = id('hppot'), stone = id('hstone'), bandage = id('bandage')},
         {pot = id('mppot'), stone = id('mstone')},
-    }, waiting
+    }, waiting, waitingCategories
 end
 
 local function useCommands(choice)
@@ -127,14 +128,21 @@ local function templateFor(index)
 end
 
 local function scan(write)
-    local choices, waiting = selectItems()
+    local choices, waiting, waitingCategories = selectItems()
     local pendingItems = next(waiting) ~= nil
+    local waitingMacros = {}
     local issue
     for index, macro in ipairs(macros) do
         local slot, current = accountMacro(macro.name)
-        local body, err = templateBody(templateFor(index), choices[index])
+        local choice = choices[index]
+        for _, category in ipairs(macro.categories) do
+            if waitingCategories[category] then waitingMacros[index] = true; break end
+        end
+        local body, err = templateBody(templateFor(index), choice)
         issue = issue or err
-        if write and slot and body and not pendingItems and body ~= current then
+        -- An uncached item can improve this choice later. A usable fallback
+        -- should replace the empty or depleted macro in the meantime.
+        if write and slot and body and body ~= current and (not waitingMacros[index] or next(choice)) then
             EditMacro(slot, nil, nil, body)
             current = body
         end
@@ -148,11 +156,11 @@ local function scan(write)
     end
     if not active then
         status = pendingItems and 'Comparison only. Some item data is still loading.' or 'Comparison only. Macro management is off.'
-    elseif pendingItems then status = 'Waiting for item data before updating macros.'
+    elseif pendingItems then status = 'Using available consumables while item data loads.'
     elseif issue then status = issue
     elseif InCombatLockdown() then status = 'Updates resume after combat.'
     else status = 'Managing the four Auto macros.' end
-    return choices, pendingItems
+    return choices, waitingMacros
 end
 
 local function releaseLegacy()
@@ -197,11 +205,15 @@ local function schedule()
     driver:SetScript('OnUpdate', update)
 end
 
-driver:SetScript('OnEvent', function(_, event, id)
-    if event == 'ADDON_LOADED' then
+driver:SetScript('OnEvent', function(self, event, id)
+    if event == 'PLAYER_LOGIN' then
+        self:UnregisterEvent('PLAYER_LOGIN')
+        -- Saved macro management must resume after every login or /reload.
+        A.ApplySettings()
+    elseif event == 'ADDON_LOADED' then
         if type(id) == 'string' and id:lower() == 'buffet' then schedule() end
     elseif event == 'BAG_UPDATE' then
-        if type(id) == 'number' and id >= 0 and id <= (NUM_BAG_SLOTS or 4) then schedule() end
+        if id == nil or type(id) == 'number' and id >= 0 and id <= (NUM_BAG_SLOTS or 4) then schedule() end
     elseif event == 'GET_ITEM_INFO_RECEIVED' then
         if pending and pending[id] then schedule() end
     else schedule() end
@@ -232,6 +244,7 @@ function A.ApplySettings()
         active = true
         status = 'Checking carried consumables.'
         driver:RegisterEvent('BAG_UPDATE')
+        driver:RegisterEvent('PLAYER_ENTERING_WORLD')
         driver:RegisterEvent('PLAYER_LEVEL_UP')
         driver:RegisterEvent('PLAYER_REGEN_ENABLED')
         driver:RegisterEvent('ADDON_LOADED')
@@ -259,7 +272,7 @@ local function place(index)
     local name = macros[index].name
     local slot = accountMacro(name)
     local choices, waiting = scan(true)
-    if waiting then E.Print('Wait for item data before placing the macro.'); return end
+    if waiting[index] and not next(choices[index]) then E.Print('Wait for item data before placing the macro.'); return end
     local body, err = templateBody(templateFor(index), choices[index])
     if not body then E.Print(err); return end
     if not slot then
@@ -310,3 +323,4 @@ if E.Profiles then
     E.Profiles.RegisterDefaults('automation', {consumables={enabled=false, excluded='',
         healthTemplate=defaultTemplate, manaTemplate=defaultTemplate}})
 end
+driver:RegisterEvent('PLAYER_LOGIN')

@@ -1563,18 +1563,20 @@ end
 local function markClick(item,mouse)
  if mouse~='RightButton'or not questFlag(IsAltKeyDown())or questFlag(IsShiftKeyDown())or questFlag(IsControlKeyDown())
   or not E.ModuleEnabled('bags')or GetCursorInfo()then return end
+ if IsModifiedClick and (questFlag(IsModifiedClick('CHATLINK'))or questFlag(IsModifiedClick('DRESSUP'))
+  or questFlag(IsModifiedClick('SOCKETITEM'))or questFlag(IsModifiedClick('SPLITSTACK')))then return end
  local bag,slot=bagSlot(item)
  if not bag then return end
  local link=GetContainerItemLink(bag,slot)
  local id=link and tonumber(link:match('item:(%d+)'))
- if not id then return true end
+ if not id then return end
  local marked=markedItems()
  if marked and marked[id]then
   marked[id]=nil
   E.Print(link..' removed from marked vendor junk.')
  else
   local stack=markedStack(bag,slot)
-  if not stack then E.Print('Only sellable common items without a quest flag, equipment slot or use can be marked.');return true end
+  if not stack then E.Print('Only sellable common items without a quest flag, equipment slot or use can be marked.');return end
   local settings=E.Settings('bags')
   settings.vendorSell=settings.vendorSell or{}
   marked=marked or{};settings.vendorSell.markedJunk=marked;marked[id]=true
@@ -1582,7 +1584,6 @@ local function markClick(item,mouse)
   E.Print(link..' marked as vendor junk.'..note..' Review marked junk at a merchant.')
  end
  updateMerchantButton()
- return true
 end
 
 local function merchantReady()
@@ -1628,13 +1629,10 @@ local function reviewMarked()
  StaticPopup_Show(popup,GetCoinTextureString and GetCoinTextureString(total)or (total..' copper'),table.concat(lines,'\n'),stacks)
 end
 
-for _,name in ipairs({'ContainerFrameItemButton_OnClick','ContainerFrameItemButton_OnModifiedClick'})do
- local native=_G[name]
- if native then
-  _G[name]=function(item,mouse,...)
-   if not markClick(item,mouse)then return native(item,mouse,...)end
-  end
- end
+-- The stock click path calls protected item actions. Observe only alternate
+-- clicks dispatched by FrameXML so normal uses remain in the native path.
+if ContainerFrameItemButton_OnModifiedClick and hooksecurefunc then
+ hooksecurefunc('ContainerFrameItemButton_OnModifiedClick',markClick)
 end
 if ContainerFrameItemButton_OnEnter and hooksecurefunc then
  hooksecurefunc('ContainerFrameItemButton_OnEnter',function(item)
@@ -4144,9 +4142,9 @@ local function ScopedHookScript(group,id,frame,event,fn)
  h={callback=fn};hooks[key]=h
  frame:HookScript(event,function(...)if states[group].owned and active(group)then return h.callback(...)end end)
 end
-local function Inset(group,id)
+local function Inset(group,id,parent,layer)
  local st=states[group];st.insets=st.insets or{}
- local t=st.insets[id];if not t then t=_G[st.root]:CreateTexture(nil,'ARTWORK');st.insets[id]=t end
+ local t=st.insets[id];if not t then t=(parent or _G[st.root]):CreateTexture(nil,layer or'ARTWORK');st.insets[id]=t end
  t:Show();return t
 end
 local function capture(st,obj,mask)
@@ -4177,14 +4175,18 @@ local function artRoles(group)
  local st=states[group];if st.art then return st.art end
  local root=_G[st.root];if not root then return end
  local art={}
+ if group=='professions'then
+  -- Linked recipes change these two paths before the layout may first open.
+  art.bottomLeft,art.bottomRight=TradeSkillFrameBottomLeftTexture,TradeSkillFrameBottomRightTexture
+ end
  for _,region in ipairs({root:GetRegions()})do
   local path=region.GetTexture and region:GetTexture()
   if type(path)=='string'then
    path=path:lower():gsub('/','\\'):gsub('%.blp$',''):gsub('%.tga$','')
    if path:find('ui%-classtrainer%-topleft$')then art.topLeft=region
    elseif path:find('ui%-classtrainer%-topright$')then art.topRight=region
-   elseif path:find('ui%-classtrainer%-botleft$')or path:find('ui%-tradeskill%-botleft$')then art.bottomLeft=region
-   elseif path:find('ui%-classtrainer%-botright$')then art.bottomRight=region
+   elseif not art.bottomLeft and path:find('ui%-classtrainer%-botleft$')then art.bottomLeft=region
+   elseif not art.bottomRight and path:find('ui%-classtrainer%-botright$')then art.bottomRight=region
    elseif path:find('ui%-classtrainer%-horizontalbar$')then
     if region==_G[group=='trainers'and'ClassTrainerHorizontalBarLeft'or'TradeSkillHorizontalBarLeft']then art.dividerLeft=region
     else art.dividerRight=region end
@@ -4263,7 +4265,7 @@ local function setInset(group,id,path,width,height,x,y)
  place(texture,'TOPLEFT',_G[states[group].root],'TOPLEFT',x,y)
  return texture
 end
-local function applyPanelArt(group,root,art)
+local function applyTrainerArt(group,root,art)
  for _,region in pairs(art)do region:Hide()end
  -- The center and right slices of the expanded atlas fit the original portrait,
  -- window trim and both scroll wells. The portrait region keeps its native art.
@@ -4280,11 +4282,52 @@ local function applyPanelArt(group,root,art)
  right:Show()
  setInset(group,'recipe',[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],302,406,19,-76)
  setInset(group,'details',artwork..'Parchment',300,406,349,-76)
- if group=='professions'then
-  -- Cover the unused trainer recesses with the same atlas's continuous footer.
-  local footer=setInset(group,'footer',artwork..'Panel',308,21,19,-486)
-  footer:SetTexCoord(590/1024,846/1024,486/512,507/512)
- end
+end
+local trainerArt=[[Interface\ClassTrainerFrame\UI-ClassTrainer-]]
+local tradeBottom=[[Interface\TradeSkillFrame\UI-TradeSkill-BotLeft]]
+local listBackdrop=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]]
+local function professionSlice(id,path,x,y,w,h,u,v,uw,vh,sourceWidth,sourceHeight,parent)
+ local texture=Inset('professions',id,parent,'BACKGROUND')
+ texture:SetTexture(path)
+ texture:SetTexCoord(u/sourceWidth,(u+uw)/sourceWidth,v/sourceHeight,(v+vh)/sourceHeight)
+ texture:SetSize(w,h)
+ place(texture,'TOPLEFT',TradeSkillFrame,'TOPLEFT',x,-y)
+end
+local function professionTrack(name,x,y,height)
+ local scrollbar=_G[name..'ScrollBar']
+ if not scrollbar then return end
+ local path=trainerArt..'ScrollBar'
+ professionSlice(name..'TrackTop',path,x,y,30,24,0,0,30,24,64,128,scrollbar)
+ professionSlice(name..'TrackMiddle',path,x,y+24,30,height-48,0,24,30,80,64,128,scrollbar)
+ professionSlice(name..'TrackBottom',path,x,y+height-24,30,24,34,104,30,24,64,128,scrollbar)
+end
+local function applyProfessionArt(root,art)
+ for _,region in pairs(art)do region:Hide()end
+ -- The native frame reserves 34 pixels of transparent space on the right.
+ -- Keep the portrait ring and close cap at their original size and extend the middle.
+ local rightCap=panelWidth-62
+ art.topLeft:SetTexCoord(0,76/256,0,96/256)
+ art.topLeft:SetSize(76,96)
+ place(art.topLeft,'TOPLEFT',root,'TOPLEFT',0,0);art.topLeft:Show()
+ art.topRight:SetTexCoord(66/128,1,0,52/256)
+ art.topRight:SetSize(62,52)
+ place(art.topRight,'TOPRIGHT',root,'TOPRIGHT',0,0);art.topRight:Show()
+ professionSlice('header',trainerArt..'TopLeft',76,0,rightCap-76,96,76,0,180,96,256,256)
+ professionSlice('rightShoulder',trainerArt..'TopRight',rightCap,52,62,44,66,52,62,44,128,256)
+
+ -- Slate between the panes, native metal down the sides, and a plain footer.
+ -- The bottom crop starts below the stock trainer and profession button recesses.
+ professionSlice('slate',trainerArt..'TopLeft',17,92,panelWidth-61,412,96,34,144,49,256,256)
+ professionSlice('leftEdge',trainerArt..'TopLeft',0,96,17,408,0,96,17,160,256,256)
+ professionSlice('rightEdge',trainerArt..'TopRight',panelWidth-44,96,44,408,84,96,44,160,128,256)
+ professionSlice('bottomLeft',tradeBottom,0,504,17,8,0,177,17,8,256,256)
+ professionSlice('bottom',tradeBottom,17,504,panelWidth-61,8,24,177,211,8,256,256)
+ professionSlice('bottomRight',trainerArt..'BotRight',panelWidth-44,504,44,8,84,176,44,8,128,256)
+
+ professionSlice('recipe',listBackdrop,19,94,322,388,0,0,256,256,256,256)
+ professionSlice('details',listBackdrop,349,detailsTop,318,detailsHeight,0,0,256,256,256,256)
+ professionTrack('TradeSkillListScrollFrame',316,listTop-2,listHeight+4)
+ professionTrack('TradeSkillDetailScrollFrame',646,detailsTop-5,detailsHeight+6)
 end
 local function expandWindow(group)
  local st=states[group]
@@ -4294,7 +4337,7 @@ local function expandWindow(group)
  local left,right=_G[name..'ListScrollFrame'],_G[name..'DetailScrollFrame']
  UIPanelWindows[st.root]={area='override',pushable=0,xoffset=0,yoffset=12,width=panelWidth,height=panelHeight,whileDead=1}
  root:SetSize(panelWidth,panelHeight)
- applyPanelArt(group,root,st.art)
+ if trainer then applyTrainerArt(group,root,st.art)else applyProfessionArt(root,st.art)end
  place(_G[trainer and 'ClassTrainerNameText'or'TradeSkillFrameTitleText'],'TOP',root,'TOP',0,-16)
  place(_G[name..'FrameCloseButton'],'TOPRIGHT',root,'TOPRIGHT',-30,-8)
  place(left,'TOPLEFT',root,'TOPLEFT',24,-listTop);left:SetSize(295,listHeight)
@@ -12700,7 +12743,7 @@ local function makeActions(parent)
  for i,id in ipairs({17,139})do
   local cell=CreateFrame('Frame',nil,box);place(cell,box,(i-1)*40,0,32,32)
   cell.icon=texture(cell,'ARTWORK');cell.icon:SetAllPoints(cell);cell.icon:SetTexture(select(3,GetSpellInfo(id))or[[Interface\Icons\INV_Misc_QuestionMark]])
-  cell.corner=texture(cell,'OVERLAY');cell.corner:SetPoint('BOTTOMRIGHT',cell,'BOTTOMRIGHT',0,0)
+  cell.corners=P.CreateActionCorners(cell,cell.icon)
   box.icons[i]=cell
  end
  return box
@@ -12853,11 +12896,11 @@ function V.RenderColors(view,bar,power,tint,weight)
  fill:SetStatusBarColor(r+(x-r)*weight,g+(y-g)*weight,b+(z-b)*weight,a)
 end
 local function paintActions(actions,settings,embedded)
- local size=32*(settings.priestRangeSize or 15)/100;local alpha=(settings.priestRangeStrength or 100)/100
+ local fraction=(settings.priestRangeSize or 15)/100;local alpha=(settings.priestRangeStrength or 100)/100
  for i,cell in ipairs(actions.icons)do
   local on=settings[i==1 and'priestRangeTint'or'priestManaTint']~=false
-  cell.corner:SetSize(size,size);cell.corner:SetVertexColor(i==1 and 1 or 0,i==1 and 0 or .35,i==1 and 0 or 1,alpha)
-  shown(cell,embedded or on);shown(cell.corner,on)
+  P.PaintActionCorners(cell.corners,on and i==1,on and i==2,fraction,alpha,32)
+  shown(cell,embedded or on)
  end
  shown(actions,embedded or settings.priestRangeTint~=false or settings.priestManaTint~=false)
 end
@@ -13745,10 +13788,10 @@ local section = C.schemas.automation
 local catalogue = E.ConsumableCatalogue
 local defaultTemplate = [[#showtooltip\n%MACRO%]]
 local macros = {
-    {name='AutoHP', label='Food', description='Restores health with food.'},
-    {name='AutoMP', label='Drinks', description='Restores mana with water or other drinks.'},
-    {name='AutoPotHP', label='Health Potion', description='Uses a health potion, healthstone, or Shift-bandage.'},
-    {name='AutoPotMP', label='Mana Potion', description='Uses a mana potion or mana gem. Drinks use the separate AutoMP macro.'},
+    {name='AutoHP', label='Food', description='Restores health with food.', categories={'conjfood','percfood','food'}},
+    {name='AutoMP', label='Drinks', description='Restores mana with water or other drinks.', categories={'conjwater','percwater','water'}},
+    {name='AutoPotHP', label='Health Potion', description='Uses a health potion, healthstone, or Shift-bandage.', categories={'hppot','hstone','bandage'}},
+    {name='AutoPotMP', label='Mana Potion', description='Uses a mana potion or mana gem. Drinks use the separate AutoMP macro.', categories={'mppot','mstone'}},
 }
 local legacyMethods = {'Scan', 'Edit', 'ALT_CLICK_ITEM'}
 local driver = CreateFrame('Frame')
@@ -13785,18 +13828,19 @@ local function exclusions()
 end
 
 local function selectItems()
-    local best, waiting = {}, {}
+    local best, waiting, waitingCategories = {}, {}, {}
     local items, ignored = itemLookup(), exclusions()
     local level = UnitLevel('player')
     for bag = 0, NUM_BAG_SLOTS or 4 do
         for slot = 1, GetContainerNumSlots(bag) do
             local link = GetContainerItemLink(bag, slot)
-            local id = link and tonumber(link:match('item:(%d+)'))
+            local id = link and tonumber(link:match('item:(%d+)')) or GetContainerItemID and GetContainerItemID(bag, slot)
             local scores = id and items[id]
             if scores and not ignored[id] then
-                local name, _, _, _, requiredLevel = GetItemInfo(link)
+                local name, _, _, _, requiredLevel = GetItemInfo(link or id)
                 if not name then
                     waiting[id] = true
+                    for category in pairs(scores) do waitingCategories[category] = true end
                 elseif (requiredLevel or 0) <= level then
                     local stack = select(2, GetContainerItemInfo(bag, slot)) or 1
                     for category, score in pairs(scores) do
@@ -13815,7 +13859,7 @@ local function selectItems()
         {item = id('conjwater') or id('percwater') or id('water')},
         {pot = id('hppot'), stone = id('hstone'), bandage = id('bandage')},
         {pot = id('mppot'), stone = id('mstone')},
-    }, waiting
+    }, waiting, waitingCategories
 end
 
 local function useCommands(choice)
@@ -13867,14 +13911,21 @@ local function templateFor(index)
 end
 
 local function scan(write)
-    local choices, waiting = selectItems()
+    local choices, waiting, waitingCategories = selectItems()
     local pendingItems = next(waiting) ~= nil
+    local waitingMacros = {}
     local issue
     for index, macro in ipairs(macros) do
         local slot, current = accountMacro(macro.name)
-        local body, err = templateBody(templateFor(index), choices[index])
+        local choice = choices[index]
+        for _, category in ipairs(macro.categories) do
+            if waitingCategories[category] then waitingMacros[index] = true; break end
+        end
+        local body, err = templateBody(templateFor(index), choice)
         issue = issue or err
-        if write and slot and body and not pendingItems and body ~= current then
+        -- An uncached item can improve this choice later. A usable fallback
+        -- should replace the empty or depleted macro in the meantime.
+        if write and slot and body and body ~= current and (not waitingMacros[index] or next(choice)) then
             EditMacro(slot, nil, nil, body)
             current = body
         end
@@ -13888,11 +13939,11 @@ local function scan(write)
     end
     if not active then
         status = pendingItems and 'Comparison only. Some item data is still loading.' or 'Comparison only. Macro management is off.'
-    elseif pendingItems then status = 'Waiting for item data before updating macros.'
+    elseif pendingItems then status = 'Using available consumables while item data loads.'
     elseif issue then status = issue
     elseif InCombatLockdown() then status = 'Updates resume after combat.'
     else status = 'Managing the four Auto macros.' end
-    return choices, pendingItems
+    return choices, waitingMacros
 end
 
 local function releaseLegacy()
@@ -13937,11 +13988,15 @@ local function schedule()
     driver:SetScript('OnUpdate', update)
 end
 
-driver:SetScript('OnEvent', function(_, event, id)
-    if event == 'ADDON_LOADED' then
+driver:SetScript('OnEvent', function(self, event, id)
+    if event == 'PLAYER_LOGIN' then
+        self:UnregisterEvent('PLAYER_LOGIN')
+        -- Saved macro management must resume after every login or /reload.
+        A.ApplySettings()
+    elseif event == 'ADDON_LOADED' then
         if type(id) == 'string' and id:lower() == 'buffet' then schedule() end
     elseif event == 'BAG_UPDATE' then
-        if type(id) == 'number' and id >= 0 and id <= (NUM_BAG_SLOTS or 4) then schedule() end
+        if id == nil or type(id) == 'number' and id >= 0 and id <= (NUM_BAG_SLOTS or 4) then schedule() end
     elseif event == 'GET_ITEM_INFO_RECEIVED' then
         if pending and pending[id] then schedule() end
     else schedule() end
@@ -13972,6 +14027,7 @@ function A.ApplySettings()
         active = true
         status = 'Checking carried consumables.'
         driver:RegisterEvent('BAG_UPDATE')
+        driver:RegisterEvent('PLAYER_ENTERING_WORLD')
         driver:RegisterEvent('PLAYER_LEVEL_UP')
         driver:RegisterEvent('PLAYER_REGEN_ENABLED')
         driver:RegisterEvent('ADDON_LOADED')
@@ -13999,7 +14055,7 @@ local function place(index)
     local name = macros[index].name
     local slot = accountMacro(name)
     local choices, waiting = scan(true)
-    if waiting then E.Print('Wait for item data before placing the macro.'); return end
+    if waiting[index] and not next(choices[index]) then E.Print('Wait for item data before placing the macro.'); return end
     local body, err = templateBody(templateFor(index), choices[index])
     if not body then E.Print(err); return end
     if not slot then
@@ -14050,6 +14106,7 @@ if E.Profiles then
     E.Profiles.RegisterDefaults('automation', {consumables={enabled=false, excluded='',
         healthTemplate=defaultTemplate, manaTemplate=defaultTemplate}})
 end
+driver:RegisterEvent('PLAYER_LOGIN')
 
 end)()
 
@@ -14147,20 +14204,60 @@ local function storedBody(body)
  return code and bodyFor(code,id)or body
 end
 E.ResolveMacroBody=storedBody
+
+local function wrapperInUse(code,id,except)
+ local pattern=PREFIX..code..id..'%f[%D]'
+ local shared,character=GetNumMacros()
+ for group=1,2 do
+  local count=group==1 and shared or character
+  local offset=group==1 and 0 or (MAX_ACCOUNT_MACROS or 36)
+  for slot=offset+1,offset+count do
+   if slot~=except then
+    local _,_,native=GetMacroInfo(slot)
+    if native and (native:find(pattern)or (storedBody(native)or ''):find(pattern))then return true end
+   end
+  end
+ end
+ local scope=storage(true)
+ for _,entry in ipairs(scope and scope.library or {})do
+  if type(entry.body)=='string'and entry.body:find(pattern)then return true end
+ end
+end
+
+local function retireWrapper(code,id)
+ local scope=code and storage(code=='C')
+ if not (scope and scope.bodies and scope.bodies[id])or wrapperInUse(code,id)then return end
+ scope.bodies[id]=nil
+ scope.freeBodies=scope.freeBodies or {}
+ scope.freeBodies[#scope.freeBodies+1]=id
+ local record=buttons[PREFIX..code..id]
+ if record then record.frame:SetAttribute('macrotext',nil);record.body=nil end
+end
+
 local function write(slot,name,icon,body,isCharacter)
  if InCombatLockdown()or type(body)~='string'or #body>LIMIT then return end
- local native,code,id,scope=body
+ local priorCode,priorID
+ if slot then
+  local _,_,previous=GetMacroInfo(slot)
+  priorCode,priorID=splitBody(previous)
+  priorID=tonumber(priorID)
+ end
+ local native,code,id,scope,recycled=body
  if #body>NATIVE_LIMIT then
   scope=storage(isCharacter)
   if not scope then return end
   scope.bodies=scope.bodies or{}
   code=isCharacter and'C'or'G'
-  if slot then
-   local _,_,prior=GetMacroInfo(slot)
-   local priorCode,priorID=splitBody(prior)
-   if priorCode==code and scope.bodies[tonumber(priorID)]then id=tonumber(priorID)end
+  if priorCode==code and scope.bodies[priorID]and not wrapperInUse(code,priorID,slot)then id=priorID end
+  if not id then
+   local free=scope.freeBodies
+   local candidate=free and free[#free]
+   if candidate and not wrapperInUse(code,candidate)then
+    id,recycled=candidate,true
+   else
+    id=(scope.nextBody or 0)+1
+   end
   end
-  if not id then scope.nextBody=(scope.nextBody or 0)+1;id=scope.nextBody end
   local tooltip=body:match('^(#show[^\r\n]*)')
   native='/click '..PREFIX..code..id
   if tooltip and #tooltip+#native+1<=NATIVE_LIMIT then native=tooltip..'\n'..native end
@@ -14170,7 +14267,13 @@ local function write(slot,name,icon,body,isCharacter)
  else ok,result=pcall(CreateMacro,name,icon,native,isCharacter)end
  local good=ok and type(result)=='number'and result>0
  if good then
-  if scope then scope.bodies[id]=body;bind(code,id,body)end
+  if scope then
+   if recycled then table.remove(scope.freeBodies)end
+   scope.nextBody=math.max(scope.nextBody or 0,id)
+   scope.bodies[id]=body
+   bind(code,id,body)
+  end
+  if priorCode and (priorCode~=code or priorID~=id)then retireWrapper(priorCode,priorID)end
   return result
  end
 end
@@ -14202,6 +14305,7 @@ local M={};E.Macros=M
 M.ListStored=storedEntries
 M.GetStored=findStored
 local function notifyStoredChanged()
+ if I.RefreshDruidRankActions then I.RefreshDruidRankActions()end
  local rings=E.RadialRings
  if rings then
   rings.ApplySettings()
@@ -14218,10 +14322,44 @@ local function addStored(name,texture,body)
  return entry
 end
 
-local function seedDruidMacros()
+function M.HasDruidRankRouting()
  local rules=E.SpellRules
- if not (rules and rules.Active()=='Epoch'and UnitClass and select(2,UnitClass('player'))=='DRUID'
-  and UnitName('player')=='Stormscion'and GetRealmName()=='Glittermurk')then return end
+ return enabled() and rules and rules.Active()=='Epoch'and UnitClass and select(2,UnitClass('player'))=='DRUID'
+  and UnitName('player')=='Stormscion'and GetRealmName()=='Glittermurk'
+end
+
+function M.DruidHealRanks()
+ local scope=storage(true)
+ local records=scope and scope.epochDruidMacros
+ local heals,entries={},{}
+ if not records then return heals end
+ for _,entry in ipairs(scope.library or {})do
+  if entry.id then entries[entry.id]=entry end
+ end
+ for _,id in ipairs({774,8936,5185})do
+  local record=records['ranks'..id]
+  local entry=record and entries[record.id]
+  local name=GetSpellInfo(id)
+  if name and entry and type(entry.body)=='string' and entry.body==record.body then
+   -- User-edited library macros remain available through their original paths.
+   local prefix='#showtooltip\n/cast '
+   if entry.body:sub(1,#prefix)==prefix then
+    local ranks={}
+    for branch in entry.body:sub(#prefix+1):gmatch('[^;]+')do
+     local mod,spell=branch:match('^%s*%[mod:(%a+)%] (.+)$')
+     if (mod=='alt' or mod=='shift') and spell:sub(1,#name)==name
+         and spell:sub(#name+1):match('^%([^()%c]+%)$') then ranks[mod]=spell end
+    end
+    if next(ranks)then heals[name]=ranks end
+   end
+  end
+ end
+ return heals
+end
+
+local function seedDruidMacros()
+ if not M.HasDruidRankRouting()then return end
+ local rules=E.SpellRules
  local book=rules.Spellbook(true)
  local entries,scope=storedEntries()
  if not entries then return end
@@ -14337,8 +14475,9 @@ end
 
 local redraw,selectStored
 local tiles={}
-local selectedStored,search,storedLabel,popupID
+local selectedStored,search,storedLabel,storedDivider,popupID
 local stockSelect,stockDelete,stockOkay,ownedGridHeight
+local GRID_TOP_INSET,ROW_SPACING,STORED_SECTION_GAP=6,10,12
 local function accountLimit()return MAX_ACCOUNT_MACROS or 36 end
 local function characterLimit()return MAX_CHARACTER_MACROS or 18 end
 local function characterTab()return (MacroFrame.macroBase or 0)>0 end
@@ -14397,7 +14536,8 @@ end
 local function focusActionSlot(frame)
  local name=frame.GetName and frame:GetName()
  if not name or not (name:match('^ActionButton%d+$')or name:match('^BonusActionButton%d+$')
-  or name:match('^MultiBar%a+Button%d+$'))then return end
+  or name:match('^MultiBar%a+Button%d+$')or name:match('^StormUIActionPage%d+Button%d+$')
+  or name:match('^StormUIProwlButton%d+$'))then return end
  local slot=frame.action
  if type(slot)=='number'and slot>0 then return slot end
 end
@@ -14406,20 +14546,25 @@ local function offerSwap(entry,slot)
  local kind,id
  if GetActionInfo then kind,id=GetActionInfo(slot)end
  if kind~='macro'or type(id)~='number'or id<=accountLimit()or not (StaticPopupDialogs and StaticPopup_Show)then
-  E.Print('Character macro slots are full. Drop onto a character macro to swap, or use Radial Rings.')
+  E.Print('Character and General Macros are full. Drop onto a character macro to swap, or use Radial Rings.')
   return
  end
  local name,texture,native=GetMacroInfo(id)
  if not name or not native then return end
  local body=storedBody(native)
+ local entryName,entryTexture,entryBody=entry.name,entry.texture,entry.body
  StaticPopupDialogs.STORM_UI_SWAP_STORED_MACRO={
   text='Replace %s with %s? The old macro moves to storage. Other action buttons using that macro will also change.',
   button1=YES or 'Yes',button2=CANCEL or 'Cancel',timeout=0,whileDead=true,hideOnEscape=true,
   OnAccept=function(_,swap)
    if swap then swap()end
   end}
- StaticPopup_Show('STORM_UI_SWAP_STORED_MACRO',name,entry.name,function()
+ StaticPopup_Show('STORM_UI_SWAP_STORED_MACRO',name,entryName,function()
   if InCombatLockdown()or findStored(entry.id)~=entry then return end
+  if entry.name~=entryName or entry.texture~=entryTexture or entry.body~=entryBody
+   or selectedStored==entry.id and MacroFrame.textChanged and MacroFrameText:GetText()~=entryBody then
+   E.Print('The stored macro changed. Drag it again to confirm the new version.');return
+  end
   local currentKind,currentID=GetActionInfo(slot)
   local currentName,currentTexture,currentNative=GetMacroInfo(id)
   if currentKind~='macro'or currentID~=id or currentName~=name or currentTexture~=texture
@@ -14436,7 +14581,7 @@ local function offerSwap(entry,slot)
    added=addStored(name,texture,body)
    if not added then E.Print('Character macro storage is full. Free a stored slot before swapping.');return end
   end
-  if not write(id,entry.name,macroIconIndex(entry.texture),entry.body,true)then
+  if not write(id,entryName,macroIconIndex(entryTexture),entryBody,true)then
    if added then table.remove(entries,#entries)end
    E.Print('The character macro could not be swapped.');return
   end
@@ -14445,38 +14590,98 @@ local function offerSwap(entry,slot)
  end)
 end
 
+local function findNativeMacro(entry,offset,count)
+ for id=offset+1,offset+count do
+  local name,texture,native=GetMacroInfo(id)
+  if name==entry.name and texture==entry.texture and storedBody(native)==entry.body then return id end
+ end
+end
+
+local function nativeMacroFor(entry,announce)
+ local general,personal=GetNumMacros()
+ local limit=accountLimit()
+ local existing=findNativeMacro(entry,limit,personal)or findNativeMacro(entry,0,general)
+ if existing then
+  if announce then
+   local tab=existing>limit and 'Character Macros'or 'General Macros'
+   E.Print(('%s is already in %s.'):format(entry.name,tab))
+  end
+  return existing
+ end
+ local isCharacter=personal<characterLimit()
+ if not isCharacter and general>=limit then return nil,true end
+ local index=write(nil,entry.name,macroIconIndex(entry.texture),entry.body,isCharacter or nil)
+ if not index then
+  E.Print(('Could not add %s to the macro list.'):format(entry.name))
+ elseif not isCharacter then
+  E.Print(('Character macro slots are full. Added %s to General Macros, shared across characters.'):format(entry.name))
+ elseif announce then
+  E.Print(('Added %s to Character Macros.'):format(entry.name))
+ end
+ return index
+end
+
+local function copyStoredToMacroList(entry)
+ if InCombatLockdown()then E.Print('You can add stored macros outside combat.');return end
+ if (MacroPopupFrame and MacroPopupFrame:IsShown())or not save()then return end
+ local index,full=nativeMacroFor(entry,true)
+ if full then E.Print(('Character and General Macros are full. %s is still stored.'):format(entry.name));return end
+ if index then MacroFrame_Update()end
+end
+
 local function placeStored(entry,slot)
  if InCombatLockdown()or not (PickupMacro and PlaceAction and GetCursorInfo)or GetCursorInfo()then return end
- local _,count=GetNumMacros()
- local result
- for id=accountLimit()+1,accountLimit()+count do
-  local name,texture,native=GetMacroInfo(id)
-  if name==entry.name and texture==entry.texture and storedBody(native)==entry.body then result=id;break end
- end
- if not result then
-  if count>=characterLimit()then offerSwap(entry,slot);return end
-  result=write(nil,entry.name,macroIconIndex(entry.texture),entry.body,true)
- end
- if not result then E.Print('The macro could not be added to the native bar.');return end
+ local result,full=nativeMacroFor(entry)
+ if full then offerSwap(entry,slot);return end
+ if not result then return end
  PickupMacro(result)
  if GetCursorInfo()=='macro'then PlaceAction(slot)end
  if MacroFrame:IsShown()then MacroFrame_Update()end
 end
 
+local dragPreview
+local function moveDraggedIcon(frame)
+ local x,y=GetCursorPosition()
+ local scale=UIParent:GetEffectiveScale()
+ frame:ClearAllPoints()
+ frame:SetPoint('TOPLEFT',UIParent,'BOTTOMLEFT',x/scale+7,y/scale-7)
+end
+local function setStoredDrag(id)
+ if M.dragging==id then return end
+ M.dragging=id
+ if id then driver:RegisterEvent('PLAYER_REGEN_DISABLED')
+ else driver:UnregisterEvent('PLAYER_REGEN_DISABLED')end
+ local pages=I.ActionPages
+ if pages then pages.RefreshButtonLooks()end
+end
+local function clearStoredDrag()
+ local id=M.dragging
+ setStoredDrag(nil)
+ if dragPreview then dragPreview:Hide();dragPreview:SetScript('OnUpdate',nil)end
+ return id
+end
 local function dragStored(entry)
  if not entry or InCombatLockdown()or not save()then return end
  if GetCursorInfo and GetCursorInfo()then return end
- M.dragging=entry.id
- if SetCursor then SetCursor('CAST_CURSOR')end
+ if not dragPreview then
+  dragPreview=CreateFrame('Frame',nil,UIParent)
+  dragPreview:SetSize(32,32);dragPreview:SetFrameStrata('TOOLTIP');dragPreview:EnableMouse(false)
+  dragPreview.icon=dragPreview:CreateTexture(nil,'ARTWORK')
+  dragPreview.icon:SetAllPoints(dragPreview)
+ end
+ dragPreview.icon:SetTexture(entry.texture)
+ moveDraggedIcon(dragPreview)
+ dragPreview:SetScript('OnUpdate',moveDraggedIcon)
+ dragPreview:Show()
+ setStoredDrag(entry.id)
 end
-local function stopStoredDrag()
- local id=M.dragging
- M.dragging=nil
- if not id then return end
- if ResetCursor then ResetCursor()end
+local function finishStoredDrag()
+ -- Resolve the focus while the temporary drop targets are still visible.
+ local focus=GetMouseFocus and GetMouseFocus()
+ local id=clearStoredDrag()
+ if not id or InCombatLockdown()then return end
  local entry=findStored(id)
  if not entry then return end
- local focus=GetMouseFocus and GetMouseFocus()
  while focus do
   if focus.StormUIStoredMacroDrop then focus.StormUIStoredMacroDrop(entry);return end
   local slot=focusActionSlot(focus)
@@ -14484,21 +14689,54 @@ local function stopStoredDrag()
   focus=focus.GetParent and focus:GetParent()
  end
 end
+local function stopStoredDrag(source)
+ if not M.dragging then return end
+ -- FrameXML can report the drag source as mouse focus until release completes.
+ if GetMouseFocus and GetMouseFocus()==source and MouseIsOver and not MouseIsOver(source)then
+  dragPreview:SetScript('OnUpdate',finishStoredDrag)
+ else finishStoredDrag()end
+end
+local function dragNative(slot)
+ if not slot or not PickupMacro or InCombatLockdown()or (GetCursorInfo and GetCursorInfo())then return end
+ if GetMacroInfo(slot)and save()~=false then PickupMacro(slot)end
+end
+
+local function showStoredTip(tile)
+ if not(tile.entry and GameTooltip)then return end
+ GameTooltip:SetOwner(tile,'ANCHOR_RIGHT')
+ GameTooltip:SetText(tile.entry.name)
+ GameTooltip:AddLine('Right-click to add to your macro list.',.8,.86,.94,true)
+ GameTooltip:Show()
+end
+local function hideStoredTip(tile)
+ if GameTooltip and GameTooltip:IsOwned(tile)then GameTooltip:Hide()end
+end
 
 local function makeTile(i)
  local name='StormUIExtraMacroButton'..i
  local tile=CreateFrame('CheckButton',name,MacroButtonContainer,'MacroButtonTemplate')
+ tile:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ tile:RegisterForDrag('LeftButton')
  tile.icon=_G[name..'Icon'];tile.label=_G[name..'Name']
- tile:SetScript('OnClick',function(self)
+ tile:SetScript('OnClick',function(self,button)
+  if button=='RightButton'then
+   local selected=self.entry and selectedStored==self.entry.id or self.slot and MacroFrame.selectedMacro==self.slot
+   self:SetChecked(selected and 1 or nil)
+   if self.entry then copyStoredToMacroList(self.entry)end
+   return
+  end
   if self.entry then selectStored(self.entry.id)
   elseif self.slot and save()then
    MacroFrame_SelectMacro(self.slot);MacroFrame_Update()
    if MacroFrameText.ClearFocus then MacroFrameText:ClearFocus()end
   end
  end)
+ tile:HookScript('OnEnter',showStoredTip)
+ tile:HookScript('OnLeave',hideStoredTip)
+ tile:HookScript('OnHide',hideStoredTip)
  tile:SetScript('OnDragStart',function(self)
   if self.entry then dragStored(self.entry)
-  elseif self.slot and PickupMacro then PickupMacro(self.slot)end
+  else dragNative(self.slot)end
  end)
  tile:SetScript('OnDragStop',stopStoredDrag)
  tiles[i]=tile
@@ -14511,17 +14749,18 @@ local function updateGrid()
  local query=on and search and (search:GetText()or ''):lower():match('^%s*(.-)%s*$')or ''
  local filtering=query~=''
  local used,last=0,0
+ local dividerY
  if on then
   local entries=storedEntries()or {}
   local count=characterLimit()
   local columns=NUM_MACROS_PER_ROW or 6
-  local cellHeight=MacroButton1:GetHeight()+10
+  local cellHeight=MacroButton1:GetHeight()+ROW_SPACING
   local cellWidth=MacroButton1:GetWidth()+13
-  local function append(position,entry,slot,name,texture)
+  local function append(position,entry,slot,name,texture,offset)
    local col,row=(position-1)%columns,math.floor((position-1)/columns)
    used=used+1
    local tile=tiles[used]or makeTile(used)
-   tile:ClearAllPoints();tile:SetPoint('TOPLEFT',MacroButton1,'TOPLEFT',col*cellWidth,-row*cellHeight)
+   tile:ClearAllPoints();tile:SetPoint('TOPLEFT',MacroButton1,'TOPLEFT',col*cellWidth,-row*cellHeight-(offset or 0))
    tile.entry,tile.slot=entry,slot
    if tile.icon then tile.icon:SetTexture(texture)end
    if tile.label then tile.label:SetText(name)end
@@ -14546,17 +14785,38 @@ local function updateGrid()
    end
    last=count
   end
+  local nativeRows=math.ceil(last/columns)
+  local storedStart=nativeRows*columns
+  local position=storedStart
+  local gap=nativeRows>0 and STORED_SECTION_GAP or 0
   for _,entry in ipairs(entries)do
    if not filtering or entry.name:lower():find(query,1,true)or entry.body:lower():find(query,1,true)then
-    append(last+1,entry,nil,entry.name,entry.texture)
+    position=position+1
+    append(position,entry,nil,entry.name,entry.texture,gap)
    end
   end
+  if position==storedStart then gap=0 end
+  if gap>0 then
+   local storedTop=GRID_TOP_INSET+nativeRows*cellHeight+gap
+   dividerY=-storedTop+(ROW_SPACING+gap)/2
+  end
   if MacroNewButton and #entries<LIBRARY_LIMIT and not (MacroPopupFrame and MacroPopupFrame:IsShown())then MacroNewButton:Enable()end
-  MacroButtonContainer:SetHeight(math.max(MacroButtonScrollFrame:GetHeight(),math.ceil(last/columns)*cellHeight+6))
+  MacroButtonContainer:SetHeight(math.max(MacroButtonScrollFrame:GetHeight(),math.ceil(last/columns)*cellHeight+GRID_TOP_INSET+gap))
  elseif ownedGridHeight then
   MacroButtonContainer:SetHeight(ownedGridHeight)
  end
  for i=used+1,#tiles do tiles[i]:Hide()end
+ if dividerY and E.ConfigWidgets then
+  if not storedDivider then
+   storedDivider=CreateFrame('Frame',nil,MacroButtonContainer)
+   storedDivider:SetHeight(2)
+   E.ConfigWidgets.divider(storedDivider,'TOP',0,6,.72)
+  end
+  storedDivider:ClearAllPoints()
+  storedDivider:SetPoint('TOPLEFT',MacroButtonContainer,'TOPLEFT',0,dividerY)
+  storedDivider:SetPoint('TOPRIGHT',MacroButtonContainer,'TOPRIGHT',0,dividerY)
+  storedDivider:Show()
+ elseif storedDivider then storedDivider:Hide()end
  if MacroButtonScrollFrame.UpdateScrollChildRect then MacroButtonScrollFrame:UpdateScrollChildRect()end
  if search then if on then search:Show()else search:Hide()end end
  if storedLabel then if on and selectedStored then storedLabel:Show()else storedLabel:Hide()end end
@@ -14586,7 +14846,16 @@ end
 
 local function deleteSelected(...)
  local entry=selectedEntry()
- if not(enabled()and characterTab()and entry)then return stockDelete(...)end
+ if not(enabled()and characterTab()and entry)then
+  local code,id
+  if MacroFrame.selectedMacro and not InCombatLockdown()then
+   local _,_,native=GetMacroInfo(MacroFrame.selectedMacro)
+   code,id=splitBody(native)
+  end
+  local result=stockDelete(...)
+  if code then retireWrapper(code,tonumber(id))end
+  return result
+ end
  if InCombatLockdown()or not save()then return end
  if StaticPopupDialogs and StaticPopup_Show then
   StaticPopupDialogs.STORM_UI_DELETE_STORED_MACRO={
@@ -14624,6 +14893,7 @@ end
 
 local function refresh()
  local on=enabled()
+ if not on and M.dragging then clearStoredDrag()end
  MACROFRAME_CHAR_LIMIT=on and stockLimit:gsub('%d+',tostring(LIMIT))or stockLimit
  MacroFrameText:SetMaxLetters(on and LIMIT or stockCap)
  if not on and selectedStored then selectedStored=nil;MacroFrame.textChanged=nil end
@@ -14688,10 +14958,10 @@ local function install()
  end
  if MacroFrameSelectedMacroButton then
   local button=MacroFrameSelectedMacroButton
-  local stock=button:GetScript('OnDragStart')
-  button:SetScript('OnDragStart',function(self,...)
+  button:RegisterForDrag('LeftButton')
+  button:SetScript('OnDragStart',function()
    local entry=selectedEntry()
-   if entry then dragStored(entry)elseif stock then stock(self,...)end
+   if entry then dragStored(entry)else dragNative(MacroFrame.selectedMacro)end
   end)
   button:HookScript('OnDragStop',stopStoredDrag)
  end
@@ -14704,7 +14974,7 @@ local function install()
   updateGrid();redraw()
  end)
  MacroFrame:HookScript('OnHide',function()
-  if M.dragging then M.dragging=nil;if ResetCursor then ResetCursor()end end
+  if M.dragging then clearStoredDrag()end
  end)
  refresh()
  driver:UnregisterEvent('ADDON_LOADED')
@@ -14722,7 +14992,8 @@ driver:RegisterEvent('PLAYER_ENTERING_WORLD')
 driver:RegisterEvent('LEARNED_SPELL_IN_TAB')
 driver:RegisterEvent('UPDATE_MACROS')
 driver:SetScript('OnEvent',function(_,event,name)
- if event=='ADDON_LOADED'then
+ if event=='PLAYER_REGEN_DISABLED'then clearStoredDrag()
+ elseif event=='ADDON_LOADED'then
   if name=='Blizzard_MacroUI'then install()end
  else
   if event=='PLAYER_LOGIN'then install()end
@@ -14734,7 +15005,7 @@ driver:SetScript('OnEvent',function(_,event,name)
 end)
 
 local fields={{key='longMacros',label='Extend macro editor',type='toggle',default=true,
- tooltip='Edit macros up to 1024 bytes. The character tab includes searchable extra slots, also available in Radial Rings.'}}
+ tooltip='Edit macros up to 1024 bytes. Use stored macros in Radial Rings or right-click them in the character tab to add them to the native macro list.'}}
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='macro_editor',title='Macros',fields=fields}
 
 
@@ -14758,11 +15029,12 @@ local bars={
 local bindingModifiers={'SHIFT-','CTRL-','ALT-','CTRL-SHIFT-','ALT-SHIFT-','ALT-CTRL-','ALT-CTRL-SHIFT-'}
 local BUTTONS_PER_BAR,LAST_NORMAL_PAGE=12,10
 local bookType=BOOKTYPE_SPELL or 'spell'
-local owner,loggedIn
+local owner,loggedIn,party
 local active=false
-local prowlCondition
+local prowlCondition,rankRouting
+local rankOptions='[mod:alt,nomod:shift,nomod:ctrl] alt; [mod:shift,nomod:alt,nomod:ctrl] shift'
 local buttons,slots,macros={},{},{}
-local slotMacros,macroRanges,spellNames={},{},{}
+local slotMacros,macroRanges,petMacros,spellNames={},{},{},{}
 local driver=CreateFrame('Frame')
 local events={'UPDATE_BINDINGS','UPDATE_MACROS','ACTIONBAR_SLOT_CHANGED','SPELLS_CHANGED',
  'LEARNED_SPELL_IN_TAB','PLAYER_TALENT_UPDATE','PLAYER_ENTERING_WORLD'}
@@ -14778,6 +15050,13 @@ local secureClick=[=[
  local possess=self:GetFrameRef('possess')
  local vehicleActive=(vehicle and vehicle:IsShown()) or SecureCmdOptionParse('[vehicleui] vehicle')
  local data=self:GetFrameRef('state')
+ local party=data:GetFrameRef('party')
+ local pet=party and party:IsVisible() and party:GetAttribute('hovered-pet')
+ local petFrame=pet and party:GetFrameRef(pet)
+ if not (petFrame and petFrame:IsVisible() and petFrame:IsUnderMouse() and UnitExists(pet)) then pet=nil end
+ local unit=pet or 'mouseover'
+ local rankOnly=self:GetAttribute('rank-only')
+ local nativeRoute=not rankOnly or self:GetAttribute('native-route')
  local prowl=not fixedPage and data:GetAttribute('prowl-condition')
  local prowlPage=prowl and SecureCmdOptionParse(prowl)
  if prowlPage=='blocked' then prowlPage=nil end
@@ -14794,15 +15073,35 @@ local secureClick=[=[
  if page<1 or vehicleActive or (possess and possess:IsVisible())
      or frame:GetAttribute('type')~='action' or frame:GetAttribute('unit')
      or frame:GetAttribute('*unit*') or frame:GetAttribute('unit1') then
+  if not nativeRoute then return false end
   self:SetAttribute('type','macro')
   self:SetAttribute('macrotext','/click '..frame:GetName())
   return nil,true
  end
 
  local slot=((prowlPage or page)-1)*12+self:GetAttribute('index')
+ if rankOnly then
+  local kind,id,subtype,spell=GetActionInfo(slot)
+  local rankKey='rank:'..slot
+  local matches=kind=='spell' and subtype~='pet' and (spell or id)
+      and data:GetAttribute(rankKey)==(spell or id)
+  local modifier=matches and SecureCmdOptionParse(self:GetAttribute('rank-options'))
+  local rank=modifier and data:GetAttribute(rankKey..':'..modifier)
+  if rank and not (IsModifiedClick('SELFCAST') or IsModifiedClick('FOCUSCAST')) then
+   local target=''
+   if data:GetAttribute('mouseover-enabled') and UnitExists(unit)
+       and PlayerCanAssist(unit) and not UnitIsDead(unit) and not UnitIsGhost(unit) then
+    target='[target='..unit..',help,nodead][] '
+   end
+   self:SetAttribute('type','macro')
+   self:SetAttribute('macrotext','/cast '..target..rank)
+   return nil,true
+  end
+  if not nativeRoute and not rank then return false end
+ end
  self:SetAttribute('type','action')
  self:SetAttribute('action',slot)
- if not data:GetAttribute('mouseover-enabled') or not UnitExists('mouseover') then return nil,true end
+ if not data:GetAttribute('mouseover-enabled') or not UnitExists(unit) then return nil,true end
  local nativeModifier=IsModifiedClick('SELFCAST') or IsModifiedClick('FOCUSCAST')
  local kind,id,subtype,spell=GetActionInfo(slot)
  local mode,cast
@@ -14811,6 +15110,12 @@ local secureClick=[=[
   if not nativeModifier and data:GetAttribute(key)==(spell or id) then mode=data:GetAttribute(key..':mode') end
  elseif kind=='macro' and id then
   local key='macro:'..id
+  local petCast=pet and data:GetAttribute(key..':pet')
+  if petCast then
+   self:SetAttribute('type','macro')
+   self:SetAttribute('macrotext',(petCast:gsub('([@=])mouseover(%s*[,%]])','%1'..pet..'%2')))
+   return nil,true
+  end
   local options=data:GetAttribute(key)
   if options then
    local branch=SecureCmdOptionParse(options)
@@ -14824,25 +15129,25 @@ local secureClick=[=[
   end
  end
  if not mode then return nil,true end
- local dead=UnitIsDead('mouseover') or UnitIsGhost('mouseover')
+ local dead=UnitIsDead(unit) or UnitIsGhost(unit)
  local valid
  if mode==4 then
-  valid=dead and PlayerCanAssist('mouseover')
+  valid=dead and PlayerCanAssist(unit)
  elseif not dead then
-  if mode==1 then valid=PlayerCanAssist('mouseover')
-  elseif mode==2 then valid=PlayerCanAttack('mouseover')
-  elseif mode==3 then valid=PlayerCanAssist('mouseover') or PlayerCanAttack('mouseover')
+  if mode==1 then valid=PlayerCanAssist(unit)
+  elseif mode==2 then valid=PlayerCanAttack(unit)
+  elseif mode==3 then valid=PlayerCanAssist(unit) or PlayerCanAttack(unit)
   elseif mode==5 then
-   valid=PlayerCanAssist('mouseover') and
-    (UnitPlayerOrPetInParty('mouseover') or UnitPlayerOrPetInRaid('mouseover'))
+   valid=PlayerCanAssist(unit) and
+    (pet or UnitPlayerOrPetInParty(unit) or UnitPlayerOrPetInRaid(unit))
   end
  end
  if valid then
   if cast then
    self:SetAttribute('type','macro')
-   self:SetAttribute('macrotext',cast)
+   self:SetAttribute('macrotext',pet and (cast:gsub('%[@mouseover%]','[@'..pet..']')) or cast)
   else
-   self:SetAttribute('unit','mouseover')
+   self:SetAttribute('unit',unit)
   end
  end
  return nil,true
@@ -14932,6 +15237,11 @@ local function compileMacro(body,learned,names)
   end
  end
  if not command then return end
+ for clause in command:gmatch('%[([^%]]+)%]')do
+  if (clause..','):find('[@=]mouseover%s*,')then
+   return nil,nil,(#stops>0 and table.concat(stops,'\n')..'\n' or '')..'/cast '..command
+  end
+ end
  local castPrefix=(#stops>0 and table.concat(stops,'\n')..'\n' or '')..'/cast [@mouseover] '
  local branches,options={},{}
  local useful,unconditional
@@ -14962,9 +15272,10 @@ local function setSlot(slot,id,mode)
  spellNames[slot]=id and GetSpellInfo(id)or nil
 end
 
-local function setMacro(id,options,branches)
+local function setMacro(id,options,branches,petCast)
  local key='macro:'..id
  owner:SetAttribute(key,options)
+ owner:SetAttribute(key..':pet',petCast)
  for index=1,math.max(macros[id] or 0,branches and #branches or 0) do
   local branch=branches and branches[index]
   owner:SetAttribute(key..':'..index,branch and branch.cast or nil)
@@ -14973,6 +15284,7 @@ local function setMacro(id,options,branches)
  end
  macros[id]=branches and #branches or nil
  macroRanges[id]=branches and {options=options,branches=branches}or nil
+ petMacros[id]=petCast
 end
 
 local function collectActions()
@@ -14991,15 +15303,42 @@ local function collectActions()
      if not learned then learned,names=spellbook()end
      local body=GetMacroBody(id)
      if E.ResolveMacroBody then body=E.ResolveMacroBody(body)end
-     local options,branches=compileMacro(body,learned,names)
-     setMacro(id,options,branches)
+     local options,branches,petCast=compileMacro(body,learned,names)
+     setMacro(id,options,branches,petCast)
      seen[id]=true
     end
-    eligible[slot]=macros[id]~=nil
+    eligible[slot]=macros[id]~=nil or petMacros[id]~=nil
    end
   end
  end
  for id in pairs(macros) do if not seen[id] then setMacro(id,nil,nil) end end
+ for id in pairs(petMacros) do if not seen[id] then setMacro(id,nil,nil) end end
+ return eligible
+end
+
+local rankSlots={}
+local function collectRanks(enabled)
+ local eligible={}
+ local heals=enabled and E.Macros.DruidHealRanks() or {}
+ local scanning=next(heals)~=nil
+ if not scanning and not next(rankSlots)then return eligible end
+ for slot=1,LAST_NORMAL_PAGE*BUTTONS_PER_BAR do
+  local id,ranks
+  if scanning then
+   local kind,actionID,subtype,spell=GetActionInfo(slot)
+   id=spell or actionID
+   if kind=='spell' and subtype~='pet' and id then ranks=heals[GetSpellInfo(id)]end
+  end
+  local previous=rankSlots[slot]
+  if ranks or previous then
+   local key='rank:'..slot
+   owner:SetAttribute(key,ranks and id or nil)
+   owner:SetAttribute(key..':alt',ranks and ranks.alt or nil)
+   owner:SetAttribute(key..':shift',ranks and ranks.shift or nil)
+   rankSlots[slot]=ranks
+  end
+  eligible[slot]=ranks
+ end
  return eligible
 end
 
@@ -15021,7 +15360,11 @@ local function mouseoverRange(slot,button)
   end
  end
  if not(mode and spell)then return end
- local unit='mouseover'
+ local unit=party and party:IsVisible() and party:GetAttribute('hovered-pet')
+ local focus=unit and GetMouseFocus and GetMouseFocus()
+ local pet=focus and focus.GetAttribute and focus:GetAttribute('unit')==unit and UnitExists(unit)
+ unit=pet and unit or 'mouseover'
+ if not UnitExists(unit)then return end
  local dead=UnitIsDead(unit)or UnitIsGhost(unit)
  local friendly=UnitCanAssist('player',unit)
  local valid
@@ -15030,21 +15373,22 @@ local function mouseoverRange(slot,button)
   if mode==1 then valid=friendly
   elseif mode==2 then valid=UnitCanAttack('player',unit)
   elseif mode==3 then valid=friendly or UnitCanAttack('player',unit)
-  elseif mode==5 then valid=friendly and ((UnitPlayerOrPetInParty and UnitPlayerOrPetInParty(unit))or
+  elseif mode==5 then valid=friendly and (pet or (UnitPlayerOrPetInParty and UnitPlayerOrPetInParty(unit))or
    (UnitPlayerOrPetInRaid and UnitPlayerOrPetInRaid(unit)))end
  end
  if valid then return IsSpellInRange(spell,unit),true end
 end
 function I.ActionMouseoverRangeResolver()
- if not(active and IsSpellInRange and UnitExists('mouseover')and UnitIsDead and UnitIsGhost and UnitCanAssist and UnitCanAttack)then return end
+ if not(active and IsSpellInRange and UnitIsDead and UnitIsGhost and UnitCanAssist and UnitCanAttack)then return end
+ if not UnitExists('mouseover') and not(party and party:IsVisible() and party:GetAttribute('hovered-pet'))then return end
  local vehicle=UnitHasVehicleUI and UnitHasVehicleUI('player')
  if vehicle==true or vehicle==1 then return end
  if PossessBarFrame and PossessBarFrame:IsVisible()then return end
  return mouseoverRange
 end
 
-local function proxy(bar,index,native)
- local name='StormUIMouseover'..bar.binding..index
+local function proxy(bar,index,native,rankOnly)
+ local name=(rankOnly and 'StormUIRank' or 'StormUIMouseover')..bar.binding..index
  local frame=buttons[name]
  if frame then return frame end
  frame=CreateFrame('Button',name,UIParent,'SecureActionButtonTemplate')
@@ -15052,6 +15396,8 @@ local function proxy(bar,index,native)
  frame:Hide()
  frame:SetAttribute('index',index)
  frame:SetAttribute('page',bar.page)
+ frame:SetAttribute('rank-only',rankOnly)
+ frame:SetAttribute('rank-options',rankOptions)
  frame:SetAttribute('checkselfcast',true)
  frame:SetAttribute('checkfocuscast',true)
  SecureHandlerSetFrameRef(frame,'state',owner)
@@ -15097,7 +15443,21 @@ local function bindBarKey(bar,index,native,command,key)
  end
 end
 
-local function applyBindings(eligible,prowl)
+local function bindRankKey(bar,index,native,command,key,ranks,nativeRoute)
+ if not key or key:match('^[A-Z]+%-') or not available(GetBindingAction(key,true),command) then return end
+ for _,modifier in ipairs({'alt','shift'})do
+  if ranks[modifier]then
+   local modified=modifier:upper()..'-'..key
+   if available(GetBindingAction(modified,false)) and available(GetBindingAction(modified,true))then
+    local frame=proxy(bar,index,native,true)
+    frame:SetAttribute('native-route',nativeRoute or nil)
+    SetOverrideBindingClick(owner,false,modified,frame:GetName(),'LeftButton')
+   end
+  end
+ end
+end
+
+local function applyBindings(eligible,prowl,ranks)
  ClearOverrideBindings(owner)
  for _,bar in ipairs(bars) do
   for index=1,BUTTONS_PER_BAR do
@@ -15109,11 +15469,18 @@ local function applyBindings(eligible,prowl)
     end
    end
    local native=_G[bar.base..index]
-   if hasCandidate and native then
+   local rank=ranks[slot]
+   if native and (hasCandidate or rank) then
     local command=bar.binding..index
     local key,secondKey=GetBindingKey(command)
-    bindBarKey(bar,index,native,command,key)
-    bindBarKey(bar,index,native,command,secondKey)
+    if rank then
+     bindRankKey(bar,index,native,command,key,rank,hasCandidate)
+     bindRankKey(bar,index,native,command,secondKey,rank,hasCandidate)
+    end
+    if hasCandidate then
+     bindBarKey(bar,index,native,command,key)
+     bindBarKey(bar,index,native,command,secondKey)
+    end
    end
   end
  end
@@ -15130,14 +15497,16 @@ local function wanted()
  if not supportsBindings()then return false end
  local pages=I.ActionPages
  return C.Get('interface',setting,false)==true and type(GetActionInfo)=='function',
-  pages and pages.ProwlBindingCondition()
+  pages and pages.ProwlBindingCondition(),
+  type(GetActionInfo)=='function' and E.Macros and E.Macros.HasDruidRankRouting()
 end
 
 local function apply()
  if not loggedIn then return end
- local enabled,prowl=wanted()
+ local enabled,prowl,ranks=wanted()
  enabled=not not enabled
- if not active and not enabled and not prowlCondition and not prowl then
+ ranks=not not ranks
+ if not active and not enabled and not prowlCondition and not prowl and not rankRouting and not ranks then
   driver:UnregisterEvent('PLAYER_REGEN_ENABLED');return
  end
  if InCombatLockdown() then driver:RegisterEvent('PLAYER_REGEN_ENABLED');return end
@@ -15146,12 +15515,16 @@ local function apply()
   if not E.MouseoverTargetMode then LoadAddOn('StormUIMouseoverData')end
   enabled=not not E.MouseoverTargetMode
  end
- if enabled or prowl then
-  if not owner then owner=CreateFrame('Frame','StormUIMouseoverOwner',UIParent,'SecureHandlerBaseTemplate') end
+ if enabled or prowl or ranks then
+  if not owner then
+   owner=CreateFrame('Frame','StormUIMouseoverOwner',UIParent,'SecureHandlerBaseTemplate')
+   if party then SecureHandlerSetFrameRef(owner,'party',party)end
+  end
   owner:SetAttribute('mouseover-enabled',enabled or nil)
   owner:SetAttribute('prowl-condition',prowl)
-  applyBindings(enabled and collectActions() or {},prowl)
+  applyBindings(enabled and collectActions() or {},prowl,collectRanks(ranks))
  elseif owner then
+  collectRanks(false)
   ClearOverrideBindings(owner)
   owner:SetAttribute('mouseover-enabled',nil)
   owner:SetAttribute('prowl-condition',nil)
@@ -15159,16 +15532,22 @@ local function apply()
  if active and not enabled then
   for slot in pairs(slots) do setSlot(slot,nil,nil) end
   for id in pairs(macros) do setMacro(id,nil,nil) end
+  for id in pairs(petMacros) do setMacro(id,nil,nil) end
   for slot in pairs(slotMacros)do slotMacros[slot]=nil end
  end
- if active~=enabled or prowlCondition~=prowl then
+ if active~=enabled or prowlCondition~=prowl or rankRouting~=ranks then
   for _,event in ipairs(events) do
-   if enabled or (prowl and (event=='UPDATE_BINDINGS' or event=='PLAYER_ENTERING_WORLD'))then
+   if enabled or ranks or (prowl and (event=='UPDATE_BINDINGS' or event=='PLAYER_ENTERING_WORLD'))then
     driver:RegisterEvent(event)
    else driver:UnregisterEvent(event)end
   end
-  active,prowlCondition=enabled,prowl
+  active,prowlCondition,rankRouting=enabled,prowl,ranks
  end
+end
+
+function I.AttachPartyMouseover(frame)
+ party=frame
+ if owner then SecureHandlerSetFrameRef(owner,'party',party)end
 end
 
 local function applyNextFrame(self)
@@ -15176,9 +15555,13 @@ local function applyNextFrame(self)
  apply()
 end
 
+function I.RefreshDruidRankActions()
+ if rankRouting then driver:SetScript('OnUpdate',applyNextFrame)end
+end
+
 function I.RefreshActionKeyRouting()
- local enabled,prowl=wanted()
- if enabled~=active or prowl~=prowlCondition then driver:SetScript('OnUpdate',nil);apply()end
+ local enabled,prowl,ranks=wanted()
+ if enabled~=active or prowl~=prowlCondition or (not not ranks)~=rankRouting then driver:SetScript('OnUpdate',nil);apply()end
 end
 if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',I.RefreshActionKeyRouting)
 else
@@ -15198,7 +15581,7 @@ end)
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='mouseover',title='Mouseover casting',
  icon=[[Interface\Icons\INV_Misc_Spyglass_03]],fields={
   {key=setting,label='Mouseover casting on action-bar keys',type='toggle',default=false,
-   tooltip='Use a valid unit under the cursor when you press a native action-bar key for a compatible spell or a simple modifier cast macro. Supported macros can stop casting or attacking before the cast. Changes apply outside combat.'},
+   tooltip='Press an action-bar key to cast a compatible spell or macro on the unit under your cursor. Hover over a party pet in Group Frames to heal it, even in combat. Supported macros can stop casting or attacking before the cast. Changes to this setting apply outside combat.'},
  }}
 
 end)()
@@ -15525,6 +15908,7 @@ local function line(tooltip,label,id)
   end
  end
  tooltip:AddDoubleLine(label..':',tostring(id),1,.82,0,1,1,1)
+ return true
 end
 local function linkIDs(tooltip,link)
  if not visible()or type(link)~='string'then return end
@@ -15561,7 +15945,8 @@ local function install()
  hookMethod(GameTooltip,'SetAction',function(tooltip,slot)
   if not visible()then return end
   local kind,id=GetActionInfo(slot)
-  line(tooltip,labels[kind],id)
+  -- SetAction may already have sized the tooltip before this post-hook runs.
+  if line(tooltip,labels[kind],id)and tooltip:IsShown()then tooltip:Show()end
  end)
  for method,query in pairs({SetUnitBuff=UnitBuff,SetUnitDebuff=UnitDebuff,SetUnitAura=UnitAura})do
   local aura=query
@@ -15829,7 +16214,15 @@ end
 local function tooltip(self)
  if not(started and previousMax and previousMax>0)then return end
  local seconds=math.max(1,GetTime()-started)
- GameTooltip:SetOwner(self,'ANCHOR_CURSOR_RIGHT',5,2)
+ -- Keep the tooltip clear of the frame when the readout sits in the level medallion.
+ local anchor=self==readout and placedInCircle and PlayerFrame or self
+ local _,y=anchor:GetCenter()
+ local _,screenY=UIParent:GetCenter()
+ local below=y and screenY and y*anchor:GetEffectiveScale()>screenY*UIParent:GetEffectiveScale()
+ GameTooltip:SetOwner(self,'ANCHOR_NONE')
+ GameTooltip:ClearAllPoints()
+ if below then GameTooltip:SetPoint('TOP',anchor,'BOTTOM',0,-8)
+ else GameTooltip:SetPoint('BOTTOM',anchor,'TOP',0,8)end
  GameTooltip:SetText('Experience')
  GameTooltip:AddDoubleLine('Level '..previousLevel,('%d / %d XP (%0.1f%%)'):format(previousXP,previousMax,100*previousXP/previousMax),1,1,1,1,1,1)
  GameTooltip:AddDoubleLine('XP to level',tostring(previousMax-previousXP))
@@ -15857,6 +16250,7 @@ local function tooltip(self)
 end
 local function help(widget,showTooltip)
  widget:EnableMouse(true)
+ if not showTooltip then widget.stormFixedTooltipAnchor=true end
  widget:SetScript('OnEnter',showTooltip or tooltip)
  local function dismiss(self)if GameTooltip and GameTooltip:IsOwned(self)then GameTooltip:Hide()end end
  widget:SetScript('OnLeave',dismiss)
@@ -17223,10 +17617,12 @@ local function applyCount(button,state)
     local count=button.Count or name and _G[name..'Count']
     mask(state,'count',count,state.stacks)
 end
-local function updateButton(button,state)
+local function carryingAction()
+    return (E.Macros and E.Macros.dragging) or (GetCursorInfo and actionCursor[GetCursorInfo()])
+end
+local function updateButton(button,state,carrying)
     applyCount(button,state)
     local hasAction=button.action and HasAction and HasAction(button.action)
-    local carrying=GetCursorInfo and actionCursor[GetCursorInfo()]
     local rim=button.GetNormalTexture and button:GetNormalTexture()
     local hiddenGrid=state.grid==false and not hasAction and not carrying
     mask(state,'rim',rim,(state.detached and hasAction) or hiddenGrid)
@@ -17250,7 +17646,7 @@ local function updateButton(button,state)
 end
 local function refreshLook(button)
     local state=buttonLooks[button]
-    if state then updateButton(button,state)end
+    if state then updateButton(button,state,carryingAction())end
 end
 if hooksecurefunc then
     if ActionButton_UpdateCount then
@@ -17279,18 +17675,21 @@ function P.ApplyButtonLooks(active,group,buttons,detached)
     local perBar=get(group..'.emptySlots',1)
     if perBar==2 then grid=true elseif perBar==3 then grid=false end
     local stacks=active and get('hideStacks',false)==true
+    local carrying=active and buttons[1] and carryingAction()
     for _,entry in ipairs(buttons)do
         local button=entry[1]
         local state=buttonLooks[button]
         if active then
             state=state or {};buttonLooks[button]=state
             state.grid,state.detached,state.stacks=grid,detached,stacks
-            updateButton(button,state)
+            updateButton(button,state,carrying)
         elseif state then clearButtonLook(button,state)end
     end
 end
 function P.RefreshButtonLooks()
-    for button,state in pairs(buttonLooks)do updateButton(button,state)end
+    if not next(buttonLooks)then return end
+    local carrying=carryingAction()
+    for button,state in pairs(buttonLooks)do updateButton(button,state,carrying)end
 end
 function P.ApplyPager(active,host,vertical,scale)
     if InCombatLockdown()then return end
@@ -18242,6 +18641,13 @@ local function stockPaging(hidden)
   end
  end
 end
+local stackedSlotGap=6
+local function verticalSnapClearance(group,neighbor,customNeighbor)
+ if not group.actionSlots or not neighbor.actionSlots then return 0 end
+ -- Custom bar bounds include half the shared button gap on each side.
+ local padding=get('gap',3)*(customNeighbor and 1 or .5)
+ return math.max(0,stackedSlotGap-padding)
+end
 local function snapPosition(group,x,y)
  local host=states[group.id].host
  local w,h=host:GetWidth()/2,host:GetHeight()/2
@@ -18262,7 +18668,8 @@ local function snapPosition(group,x,y)
      end
     end
     if math.abs(x-bx)<w+bw+10 then
-     for _,candidate in ipairs({by-bh-h,by+bh+h,by-bh+h,by+bh-h})do
+     local clearance=verticalSnapClearance(group,neighbor,state and reference==state.host)
+     for _,candidate in ipairs({by-bh-h-clearance,by+bh+h+clearance,by-bh+h,by+bh-h})do
       local distance=math.abs(candidate-y)
       if distance<nearY then snapY,nearY=candidate,distance end
      end
@@ -18271,6 +18678,37 @@ local function snapPosition(group,x,y)
   end
  end
  return snapX,snapY
+end
+local function repairTouchingRows()
+ if get('verticalSnapSpacingV1')then return end
+ C.Set('interface','actionLayout.verticalSnapSpacingV1',true)
+ if not get('snap',true)or get('gap',3)>=stackedSlotGap then return end
+ local bars={}
+ for _,group in ipairs(groups)do
+  local settings,state=groupSettings(group),states[group.id]
+  local pos=settings.position
+  if group.actionSlots and settings.custom and not settings.hidden and pos and pos.x and pos.y
+   and state and state.host:IsShown()then
+   bars[#bars+1]={group=group,pos=pos,w=state.host:GetWidth()/2,h=state.host:GetHeight()/2}
+  end
+ end
+ table.sort(bars,function(a,b)return a.pos.y>b.pos.y end)
+ for i,bar in ipairs(bars)do
+  local shift=0
+  for j=1,i-1 do
+   local above=bars[j]
+   -- Older vertical snaps placed the two host edges exactly together.
+   if math.abs(above.pos.y-bar.pos.y-above.h-bar.h)<.05 and math.abs(above.pos.x-bar.pos.x)<above.w+bar.w-.05 then
+    shift=math.max(shift,above.shift+verticalSnapClearance(bar.group,above.group,true))
+   end
+  end
+  bar.shift=shift
+  if shift>0 then
+   local y=bar.pos.y-shift
+   C.Set('interface','actionLayout.'..bar.group.id..'.position',{x=bar.pos.x,y=y})
+   setCenter(states[bar.group.id].host,bar.pos.x,y)
+  end
+ end
 end
 local function dragTick()
  local drag=moving
@@ -18522,6 +18960,7 @@ local function refresh()
  local main=groupSettings(groups[1])
  local prowlChanged=pages and pages.ApplyProwlPage(active and main.custom and main.prowlPage and available(groups[1])~=nil)
  for _,group in ipairs(groups)do if not moving or moving.group~=group then applyGroup(group,active)end end
+ if active and not moving then repairTouchingRows()end
  if pages then
   for _,group in ipairs(groups)do if group.actionSlots then pages.ApplyButtonLooks(active,group.id,nativeWidgets(group),group.page~=nil)end end
  end
@@ -18631,7 +19070,7 @@ login:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_LOGIN');app
 local fields={
  {key='actionLayout.enabled',label='Customize action bars',type='toggle',default=false},
  {key='actionLayout.snap',label='Snap moved bars',type='toggle',default=true,
-  tooltip='Snap to nearby bar edges or the eight-unit grid when you finish dragging.'},
+  tooltip='Snap to nearby bar edges or the eight-unit grid when you finish dragging. Stacked action bars keep a small vertical gap.'},
  {key='actionLayout.hideArt',label='Hide native main-bar artwork',type='toggle',default=false,
   tooltip='Hide the original main-bar backdrop, gryphons, and page arrows and number. Paging keybindings still work.'},
  {key='actionLayout.hideStacks',label='Hide action stack counts',type='toggle',default=false,
@@ -18935,8 +19374,7 @@ local slots={13,14}
 local examples={[[Interface\Icons\INV_Jewelry_Talisman_08]],[[Interface\Icons\INV_Jewelry_TrinketPVP_01]]}
 local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
-local emptySlot=[[Interface\Buttons\UI-Quickslot]]
-local filledSlot=[[Interface\Buttons\UI-Quickslot2]]
+local actionRim=[[Interface\Buttons\UI-Quickslot2]]
 local defaults={enabled=false,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
  readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105}
 local tooltipDriver
@@ -19147,8 +19585,8 @@ local function button(parent,index,sample)
  local b=CreateFrame('Button',name,parent,not sample and'SecureActionButtonTemplate'or nil)
  b.slot=slot
  b.icon=b:CreateTexture(nil,'BACKGROUND')
- b.icon:SetAllPoints(b);b.icon:Hide()
- b:SetNormalTexture(emptySlot)
+ b.icon:SetAllPoints(b);b.texture=false
+ b:SetNormalTexture(actionRim)
  b.border=b:GetNormalTexture()
  b:SetPushedTexture([[Interface\Buttons\UI-Quickslot-Depress]])
  b:SetHighlightTexture([[Interface\Buttons\ButtonHilight-Square]],'ADD')
@@ -19208,9 +19646,9 @@ local function render(b,s,texture,usable,start,duration,enabled,now,sample)
  local cooling=remaining>0
  local ready=usable and not cooling and enabled~=0
  if b.texture~=texture then
-  b.texture=texture;b.icon:SetTexture(texture)
-  b.border:SetTexture(texture and filledSlot or emptySlot)
-  if texture then b.icon:Show()else b.icon:Hide()end
+  b.texture=texture
+  if texture then b.icon:SetTexture(texture)
+  else b.icon:SetTexture(.04,.04,.04,1)end
  end
  local desat=usable and not ready
  if b.desat~=desat then b.desat=desat;b.icon:SetDesaturated(not not desat)end
@@ -21965,6 +22403,17 @@ local function displayMacro(action)
  local entry=storedMacro(action)
  local id=not action.storedID and GetMacroIndexByName(action.name)
  if not entry and (not id or id==0)then return end
+ local body=entry and entry.body
+ if not entry then
+  local _,_,native=GetMacroInfo(id)
+  body=E.ResolveMacroBody and E.ResolveMacroBody(native) or native
+  -- A ring-only AutoMP/AutoHP can retain the native tooltip association
+  -- for an exhausted item after EditMacro. Read the single /use directly.
+  if action.name=='AutoMP'or action.name=='AutoHP'then
+   local item=body and tonumber(body:match('^%s*#showtooltip[^\r\n]*[\r\n]+%s*/use%s+item:(%d+)%s*$'))
+   if item then return nil,item,nil,true end
+  end
+ end
  if id and GetMacroItem then
   local name,link=GetMacroItem(id)
   local item=itemID(link)or itemID(name)
@@ -21977,11 +22426,6 @@ local function displayMacro(action)
  end
  -- Macros used only in a ring can lack a native tooltip association. Inspect
  -- their active display command without executing it or changing the macro.
- local body=entry and entry.body
- if not entry then
-  local _,_,native=GetMacroInfo(id)
-  body=E.ResolveMacroBody and E.ResolveMacroBody(native) or native
- end
  for line in (body or ''):gmatch('[^\r\n]+')do
   local command,options=line:match('^%s*([/#]%a+)%s+(.+)$')
   if command then command=command:lower()end
@@ -22020,7 +22464,16 @@ local function refreshMacroActions(record)
  for i,action in ipairs(record.actions)do
   if action.kind=='macro'then
    local tile=record.icons[i]
-   tile.actionSlot,tile.actionItem,tile.macroSpellID=displayMacro(action)
+   local preferred
+   tile.actionSlot,tile.actionItem,tile.macroSpellID,preferred=displayMacro(action)
+   local _,icon=caption(action)
+   local placeholder=not icon or type(icon)=='string'and icon:lower():find('inv_misc_questionmark',1,true)
+   local item=tile.actionItem
+   if item and (preferred or placeholder)then
+    icon=GetItemIcon and GetItemIcon(item)or select(10,GetItemInfo(item))or icon
+   end
+   icon=icon or [[Interface\Icons\INV_Misc_QuestionMark]]
+   if tile.macroIcon~=icon then tile.macroIcon=icon;tile.icon:SetTexture(icon)end
   end
  end
 end
@@ -22424,6 +22877,7 @@ local function setRing(record,data,s,actions,slots)
   tile.actionSlot=actions[i].slot
   tile.actionItem=actions[i].kind=='item'and actions[i].id or nil
   tile.macroSpellID=nil
+  tile.macroIcon=nil
   local name,icon,rank=caption(actions[i])
   tile.icon:SetTexture(icon or [[Interface\Icons\INV_Misc_QuestionMark]])
   sizeIcon(tile,size);tile:ClearAllPoints()

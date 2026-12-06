@@ -357,6 +357,13 @@ local function stockPaging(hidden)
   end
  end
 end
+local stackedSlotGap=6
+local function verticalSnapClearance(group,neighbor,customNeighbor)
+ if not group.actionSlots or not neighbor.actionSlots then return 0 end
+ -- Custom bar bounds include half the shared button gap on each side.
+ local padding=get('gap',3)*(customNeighbor and 1 or .5)
+ return math.max(0,stackedSlotGap-padding)
+end
 local function snapPosition(group,x,y)
  local host=states[group.id].host
  local w,h=host:GetWidth()/2,host:GetHeight()/2
@@ -377,7 +384,8 @@ local function snapPosition(group,x,y)
      end
     end
     if math.abs(x-bx)<w+bw+10 then
-     for _,candidate in ipairs({by-bh-h,by+bh+h,by-bh+h,by+bh-h})do
+     local clearance=verticalSnapClearance(group,neighbor,state and reference==state.host)
+     for _,candidate in ipairs({by-bh-h-clearance,by+bh+h+clearance,by-bh+h,by+bh-h})do
       local distance=math.abs(candidate-y)
       if distance<nearY then snapY,nearY=candidate,distance end
      end
@@ -386,6 +394,37 @@ local function snapPosition(group,x,y)
   end
  end
  return snapX,snapY
+end
+local function repairTouchingRows()
+ if get('verticalSnapSpacingV1')then return end
+ C.Set('interface','actionLayout.verticalSnapSpacingV1',true)
+ if not get('snap',true)or get('gap',3)>=stackedSlotGap then return end
+ local bars={}
+ for _,group in ipairs(groups)do
+  local settings,state=groupSettings(group),states[group.id]
+  local pos=settings.position
+  if group.actionSlots and settings.custom and not settings.hidden and pos and pos.x and pos.y
+   and state and state.host:IsShown()then
+   bars[#bars+1]={group=group,pos=pos,w=state.host:GetWidth()/2,h=state.host:GetHeight()/2}
+  end
+ end
+ table.sort(bars,function(a,b)return a.pos.y>b.pos.y end)
+ for i,bar in ipairs(bars)do
+  local shift=0
+  for j=1,i-1 do
+   local above=bars[j]
+   -- Older vertical snaps placed the two host edges exactly together.
+   if math.abs(above.pos.y-bar.pos.y-above.h-bar.h)<.05 and math.abs(above.pos.x-bar.pos.x)<above.w+bar.w-.05 then
+    shift=math.max(shift,above.shift+verticalSnapClearance(bar.group,above.group,true))
+   end
+  end
+  bar.shift=shift
+  if shift>0 then
+   local y=bar.pos.y-shift
+   C.Set('interface','actionLayout.'..bar.group.id..'.position',{x=bar.pos.x,y=y})
+   setCenter(states[bar.group.id].host,bar.pos.x,y)
+  end
+ end
 end
 local function dragTick()
  local drag=moving
@@ -637,6 +676,7 @@ local function refresh()
  local main=groupSettings(groups[1])
  local prowlChanged=pages and pages.ApplyProwlPage(active and main.custom and main.prowlPage and available(groups[1])~=nil)
  for _,group in ipairs(groups)do if not moving or moving.group~=group then applyGroup(group,active)end end
+ if active and not moving then repairTouchingRows()end
  if pages then
   for _,group in ipairs(groups)do if group.actionSlots then pages.ApplyButtonLooks(active,group.id,nativeWidgets(group),group.page~=nil)end end
  end
@@ -746,7 +786,7 @@ login:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_LOGIN');app
 local fields={
  {key='actionLayout.enabled',label='Customize action bars',type='toggle',default=false},
  {key='actionLayout.snap',label='Snap moved bars',type='toggle',default=true,
-  tooltip='Snap to nearby bar edges or the eight-unit grid when you finish dragging.'},
+  tooltip='Snap to nearby bar edges or the eight-unit grid when you finish dragging. Stacked action bars keep a small vertical gap.'},
  {key='actionLayout.hideArt',label='Hide native main-bar artwork',type='toggle',default=false,
   tooltip='Hide the original main-bar backdrop, gryphons, and page arrows and number. Paging keybindings still work.'},
  {key='actionLayout.hideStacks',label='Hide action stack counts',type='toggle',default=false,

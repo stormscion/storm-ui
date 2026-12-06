@@ -34,9 +34,9 @@ local function ScopedHookScript(group,id,frame,event,fn)
  h={callback=fn};hooks[key]=h
  frame:HookScript(event,function(...)if states[group].owned and active(group)then return h.callback(...)end end)
 end
-local function Inset(group,id)
+local function Inset(group,id,parent,layer)
  local st=states[group];st.insets=st.insets or{}
- local t=st.insets[id];if not t then t=_G[st.root]:CreateTexture(nil,'ARTWORK');st.insets[id]=t end
+ local t=st.insets[id];if not t then t=(parent or _G[st.root]):CreateTexture(nil,layer or'ARTWORK');st.insets[id]=t end
  t:Show();return t
 end
 local function capture(st,obj,mask)
@@ -67,14 +67,18 @@ local function artRoles(group)
  local st=states[group];if st.art then return st.art end
  local root=_G[st.root];if not root then return end
  local art={}
+ if group=='professions'then
+  -- Linked recipes change these two paths before the layout may first open.
+  art.bottomLeft,art.bottomRight=TradeSkillFrameBottomLeftTexture,TradeSkillFrameBottomRightTexture
+ end
  for _,region in ipairs({root:GetRegions()})do
   local path=region.GetTexture and region:GetTexture()
   if type(path)=='string'then
    path=path:lower():gsub('/','\\'):gsub('%.blp$',''):gsub('%.tga$','')
    if path:find('ui%-classtrainer%-topleft$')then art.topLeft=region
    elseif path:find('ui%-classtrainer%-topright$')then art.topRight=region
-   elseif path:find('ui%-classtrainer%-botleft$')or path:find('ui%-tradeskill%-botleft$')then art.bottomLeft=region
-   elseif path:find('ui%-classtrainer%-botright$')then art.bottomRight=region
+   elseif not art.bottomLeft and path:find('ui%-classtrainer%-botleft$')then art.bottomLeft=region
+   elseif not art.bottomRight and path:find('ui%-classtrainer%-botright$')then art.bottomRight=region
    elseif path:find('ui%-classtrainer%-horizontalbar$')then
     if region==_G[group=='trainers'and'ClassTrainerHorizontalBarLeft'or'TradeSkillHorizontalBarLeft']then art.dividerLeft=region
     else art.dividerRight=region end
@@ -153,7 +157,7 @@ local function setInset(group,id,path,width,height,x,y)
  place(texture,'TOPLEFT',_G[states[group].root],'TOPLEFT',x,y)
  return texture
 end
-local function applyPanelArt(group,root,art)
+local function applyTrainerArt(group,root,art)
  for _,region in pairs(art)do region:Hide()end
  -- The center and right slices of the expanded atlas fit the original portrait,
  -- window trim and both scroll wells. The portrait region keeps its native art.
@@ -170,11 +174,52 @@ local function applyPanelArt(group,root,art)
  right:Show()
  setInset(group,'recipe',[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],302,406,19,-76)
  setInset(group,'details',artwork..'Parchment',300,406,349,-76)
- if group=='professions'then
-  -- Cover the unused trainer recesses with the same atlas's continuous footer.
-  local footer=setInset(group,'footer',artwork..'Panel',308,21,19,-486)
-  footer:SetTexCoord(590/1024,846/1024,486/512,507/512)
- end
+end
+local trainerArt=[[Interface\ClassTrainerFrame\UI-ClassTrainer-]]
+local tradeBottom=[[Interface\TradeSkillFrame\UI-TradeSkill-BotLeft]]
+local listBackdrop=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]]
+local function professionSlice(id,path,x,y,w,h,u,v,uw,vh,sourceWidth,sourceHeight,parent)
+ local texture=Inset('professions',id,parent,'BACKGROUND')
+ texture:SetTexture(path)
+ texture:SetTexCoord(u/sourceWidth,(u+uw)/sourceWidth,v/sourceHeight,(v+vh)/sourceHeight)
+ texture:SetSize(w,h)
+ place(texture,'TOPLEFT',TradeSkillFrame,'TOPLEFT',x,-y)
+end
+local function professionTrack(name,x,y,height)
+ local scrollbar=_G[name..'ScrollBar']
+ if not scrollbar then return end
+ local path=trainerArt..'ScrollBar'
+ professionSlice(name..'TrackTop',path,x,y,30,24,0,0,30,24,64,128,scrollbar)
+ professionSlice(name..'TrackMiddle',path,x,y+24,30,height-48,0,24,30,80,64,128,scrollbar)
+ professionSlice(name..'TrackBottom',path,x,y+height-24,30,24,34,104,30,24,64,128,scrollbar)
+end
+local function applyProfessionArt(root,art)
+ for _,region in pairs(art)do region:Hide()end
+ -- The native frame reserves 34 pixels of transparent space on the right.
+ -- Keep the portrait ring and close cap at their original size and extend the middle.
+ local rightCap=panelWidth-62
+ art.topLeft:SetTexCoord(0,76/256,0,96/256)
+ art.topLeft:SetSize(76,96)
+ place(art.topLeft,'TOPLEFT',root,'TOPLEFT',0,0);art.topLeft:Show()
+ art.topRight:SetTexCoord(66/128,1,0,52/256)
+ art.topRight:SetSize(62,52)
+ place(art.topRight,'TOPRIGHT',root,'TOPRIGHT',0,0);art.topRight:Show()
+ professionSlice('header',trainerArt..'TopLeft',76,0,rightCap-76,96,76,0,180,96,256,256)
+ professionSlice('rightShoulder',trainerArt..'TopRight',rightCap,52,62,44,66,52,62,44,128,256)
+
+ -- Slate between the panes, native metal down the sides, and a plain footer.
+ -- The bottom crop starts below the stock trainer and profession button recesses.
+ professionSlice('slate',trainerArt..'TopLeft',17,92,panelWidth-61,412,96,34,144,49,256,256)
+ professionSlice('leftEdge',trainerArt..'TopLeft',0,96,17,408,0,96,17,160,256,256)
+ professionSlice('rightEdge',trainerArt..'TopRight',panelWidth-44,96,44,408,84,96,44,160,128,256)
+ professionSlice('bottomLeft',tradeBottom,0,504,17,8,0,177,17,8,256,256)
+ professionSlice('bottom',tradeBottom,17,504,panelWidth-61,8,24,177,211,8,256,256)
+ professionSlice('bottomRight',trainerArt..'BotRight',panelWidth-44,504,44,8,84,176,44,8,128,256)
+
+ professionSlice('recipe',listBackdrop,19,94,322,388,0,0,256,256,256,256)
+ professionSlice('details',listBackdrop,349,detailsTop,318,detailsHeight,0,0,256,256,256,256)
+ professionTrack('TradeSkillListScrollFrame',316,listTop-2,listHeight+4)
+ professionTrack('TradeSkillDetailScrollFrame',646,detailsTop-5,detailsHeight+6)
 end
 local function expandWindow(group)
  local st=states[group]
@@ -184,7 +229,7 @@ local function expandWindow(group)
  local left,right=_G[name..'ListScrollFrame'],_G[name..'DetailScrollFrame']
  UIPanelWindows[st.root]={area='override',pushable=0,xoffset=0,yoffset=12,width=panelWidth,height=panelHeight,whileDead=1}
  root:SetSize(panelWidth,panelHeight)
- applyPanelArt(group,root,st.art)
+ if trainer then applyTrainerArt(group,root,st.art)else applyProfessionArt(root,st.art)end
  place(_G[trainer and 'ClassTrainerNameText'or'TradeSkillFrameTitleText'],'TOP',root,'TOP',0,-16)
  place(_G[name..'FrameCloseButton'],'TOPRIGHT',root,'TOPRIGHT',-30,-8)
  place(left,'TOPLEFT',root,'TOPLEFT',24,-listTop);left:SetSize(295,listHeight)

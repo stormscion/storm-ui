@@ -130,7 +130,15 @@ end
 local function tooltip(self)
  if not(started and previousMax and previousMax>0)then return end
  local seconds=math.max(1,GetTime()-started)
- GameTooltip:SetOwner(self,'ANCHOR_CURSOR_RIGHT',5,2)
+ -- Keep the tooltip clear of the frame when the readout sits in the level medallion.
+ local anchor=self==readout and placedInCircle and PlayerFrame or self
+ local _,y=anchor:GetCenter()
+ local _,screenY=UIParent:GetCenter()
+ local below=y and screenY and y*anchor:GetEffectiveScale()>screenY*UIParent:GetEffectiveScale()
+ GameTooltip:SetOwner(self,'ANCHOR_NONE')
+ GameTooltip:ClearAllPoints()
+ if below then GameTooltip:SetPoint('TOP',anchor,'BOTTOM',0,-8)
+ else GameTooltip:SetPoint('BOTTOM',anchor,'TOP',0,8)end
  GameTooltip:SetText('Experience')
  GameTooltip:AddDoubleLine('Level '..previousLevel,('%d / %d XP (%0.1f%%)'):format(previousXP,previousMax,100*previousXP/previousMax),1,1,1,1,1,1)
  GameTooltip:AddDoubleLine('XP to level',tostring(previousMax-previousXP))
@@ -158,6 +166,7 @@ local function tooltip(self)
 end
 local function help(widget,showTooltip)
  widget:EnableMouse(true)
+ if not showTooltip then widget.stormFixedTooltipAnchor=true end
  widget:SetScript('OnEnter',showTooltip or tooltip)
  local function dismiss(self)if GameTooltip and GameTooltip:IsOwned(self)then GameTooltip:Hide()end end
  widget:SetScript('OnLeave',dismiss)

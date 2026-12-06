@@ -84,18 +84,20 @@ end
 local function markClick(item,mouse)
  if mouse~='RightButton'or not questFlag(IsAltKeyDown())or questFlag(IsShiftKeyDown())or questFlag(IsControlKeyDown())
   or not E.ModuleEnabled('bags')or GetCursorInfo()then return end
+ if IsModifiedClick and (questFlag(IsModifiedClick('CHATLINK'))or questFlag(IsModifiedClick('DRESSUP'))
+  or questFlag(IsModifiedClick('SOCKETITEM'))or questFlag(IsModifiedClick('SPLITSTACK')))then return end
  local bag,slot=bagSlot(item)
  if not bag then return end
  local link=GetContainerItemLink(bag,slot)
  local id=link and tonumber(link:match('item:(%d+)'))
- if not id then return true end
+ if not id then return end
  local marked=markedItems()
  if marked and marked[id]then
   marked[id]=nil
   E.Print(link..' removed from marked vendor junk.')
  else
   local stack=markedStack(bag,slot)
-  if not stack then E.Print('Only sellable common items without a quest flag, equipment slot or use can be marked.');return true end
+  if not stack then E.Print('Only sellable common items without a quest flag, equipment slot or use can be marked.');return end
   local settings=E.Settings('bags')
   settings.vendorSell=settings.vendorSell or{}
   marked=marked or{};settings.vendorSell.markedJunk=marked;marked[id]=true
@@ -103,7 +105,6 @@ local function markClick(item,mouse)
   E.Print(link..' marked as vendor junk.'..note..' Review marked junk at a merchant.')
  end
  updateMerchantButton()
- return true
 end
 
 local function merchantReady()
@@ -149,13 +150,10 @@ local function reviewMarked()
  StaticPopup_Show(popup,GetCoinTextureString and GetCoinTextureString(total)or (total..' copper'),table.concat(lines,'\n'),stacks)
 end
 
-for _,name in ipairs({'ContainerFrameItemButton_OnClick','ContainerFrameItemButton_OnModifiedClick'})do
- local native=_G[name]
- if native then
-  _G[name]=function(item,mouse,...)
-   if not markClick(item,mouse)then return native(item,mouse,...)end
-  end
- end
+-- The stock click path calls protected item actions. Observe only alternate
+-- clicks dispatched by FrameXML so normal uses remain in the native path.
+if ContainerFrameItemButton_OnModifiedClick and hooksecurefunc then
+ hooksecurefunc('ContainerFrameItemButton_OnModifiedClick',markClick)
 end
 if ContainerFrameItemButton_OnEnter and hooksecurefunc then
  hooksecurefunc('ContainerFrameItemButton_OnEnter',function(item)

@@ -564,6 +564,17 @@ local function displayMacro(action)
  local entry=storedMacro(action)
  local id=not action.storedID and GetMacroIndexByName(action.name)
  if not entry and (not id or id==0)then return end
+ local body=entry and entry.body
+ if not entry then
+  local _,_,native=GetMacroInfo(id)
+  body=E.ResolveMacroBody and E.ResolveMacroBody(native) or native
+  -- A ring-only AutoMP/AutoHP can retain the native tooltip association
+  -- for an exhausted item after EditMacro. Read the single /use directly.
+  if action.name=='AutoMP'or action.name=='AutoHP'then
+   local item=body and tonumber(body:match('^%s*#showtooltip[^\r\n]*[\r\n]+%s*/use%s+item:(%d+)%s*$'))
+   if item then return nil,item,nil,true end
+  end
+ end
  if id and GetMacroItem then
   local name,link=GetMacroItem(id)
   local item=itemID(link)or itemID(name)
@@ -576,11 +587,6 @@ local function displayMacro(action)
  end
  -- Macros used only in a ring can lack a native tooltip association. Inspect
  -- their active display command without executing it or changing the macro.
- local body=entry and entry.body
- if not entry then
-  local _,_,native=GetMacroInfo(id)
-  body=E.ResolveMacroBody and E.ResolveMacroBody(native) or native
- end
  for line in (body or ''):gmatch('[^\r\n]+')do
   local command,options=line:match('^%s*([/#]%a+)%s+(.+)$')
   if command then command=command:lower()end
@@ -619,7 +625,16 @@ local function refreshMacroActions(record)
  for i,action in ipairs(record.actions)do
   if action.kind=='macro'then
    local tile=record.icons[i]
-   tile.actionSlot,tile.actionItem,tile.macroSpellID=displayMacro(action)
+   local preferred
+   tile.actionSlot,tile.actionItem,tile.macroSpellID,preferred=displayMacro(action)
+   local _,icon=caption(action)
+   local placeholder=not icon or type(icon)=='string'and icon:lower():find('inv_misc_questionmark',1,true)
+   local item=tile.actionItem
+   if item and (preferred or placeholder)then
+    icon=GetItemIcon and GetItemIcon(item)or select(10,GetItemInfo(item))or icon
+   end
+   icon=icon or [[Interface\Icons\INV_Misc_QuestionMark]]
+   if tile.macroIcon~=icon then tile.macroIcon=icon;tile.icon:SetTexture(icon)end
   end
  end
 end
@@ -1023,6 +1038,7 @@ local function setRing(record,data,s,actions,slots)
   tile.actionSlot=actions[i].slot
   tile.actionItem=actions[i].kind=='item'and actions[i].id or nil
   tile.macroSpellID=nil
+  tile.macroIcon=nil
   local name,icon,rank=caption(actions[i])
   tile.icon:SetTexture(icon or [[Interface\Icons\INV_Misc_QuestionMark]])
   sizeIcon(tile,size);tile:ClearAllPoints()

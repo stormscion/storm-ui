@@ -21,13 +21,18 @@ local listeners,units,names={},{},{}
 local groupTargets,groupCasters,groupNames={},{},{}
 local directSamples,hotSamples,hotTargets,peerCasts,peerTargets,peerHistory={},{},{},{},{},{}
 local sampleCounts,watchers={},0
-local frame,mode,external,cast,sent,channel,transport
+local frame,mode,external,cast,sent,channel,transport,spellTooltip
 local prefix='StormUIHeal1'
 local castSequence=0
 local localUnits={'target','targettarget','focus','focustarget','mouseover'}
 local function wipeTable(values)for key in pairs(values)do values[key]=nil end end
 local function nonnegative(value)
  return type(value)=='number'and value==value and value>0 and value<math.huge and value or 0
+end
+local function canAssist(unit)
+ if not UnitCanAssist then return true end
+ local friendly=UnitCanAssist('player',unit)
+ return friendly==true or friendly==1
 end
 local function nameset(index,name,guid)
  local known=index[name]
@@ -114,6 +119,58 @@ local function clearCast()
  notifyCast('HealComm_HealStopped',previous)
 end
 local function key(name,rank)return name and name..'\1'..(rank or '')end
+-- Use the client spellbook for the cast's exact rank and its server's numbers.
+-- Only read direct-heal descriptions, so a periodic amount cannot seed a cast.
+local directHealFamilies={5185,8936,50464,2050,2054,2060,2061,635,19750,331,8004}
+local function tooltipHealAmount(text)
+ local roll=text and (text:match('Heals a friendly target for (.+)')or text:match('Heal your target for (.+)')
+  or text:match('heals a single target for (.+)'))
+ if not roll then return end
+ local minimum,rest=roll:match('^([%d,]+)%s*(.*)')
+ if not minimum then return end
+ local maximum=rest:match('^to%s+([%d,]+)')or rest:match('^%-%s*([%d,]+)')or rest:match('^–%s*([%d,]+)')
+ minimum=tonumber((minimum:gsub(',','')))
+ if not minimum or minimum<=0 then return end
+ maximum=maximum and tonumber((maximum:gsub(',','')))or minimum
+ return math.floor((minimum+math.max(minimum,maximum))/2+.5)
+end
+local function estimateDirect(name,rank,id)
+ local supported
+ for _,familyID in ipairs(directHealFamilies)do
+  if GetSpellInfo(familyID)==name then supported=true;break end
+ end
+ if not supported then return end
+ local rules=E.SpellRules
+ local known=rules and rules.Spellbook()[name]
+ local slot=known and known.ranks[rank or '']
+ if not slot and not id then return end
+ spellTooltip=spellTooltip or CreateFrame('GameTooltip','StormUIHealingSpellTooltip',UIParent,'GameTooltipTemplate')
+ local tip=spellTooltip
+ local book=BOOKTYPE_SPELL or 'spell'
+ tip:SetOwner(UIParent,'ANCHOR_NONE');tip:ClearLines()
+ local ok
+ if slot and tip.SetSpell then
+  ok=pcall(tip.SetSpell,tip,slot,book)
+  if not id and GetSpellLink then
+   local link=GetSpellLink(slot,book)
+   id=link and tonumber(link:match('spell:(%d+)'))
+  end
+ end
+ if not ok and id and tip.SetHyperlink then
+  tip:ClearLines()
+  ok=pcall(tip.SetHyperlink,tip,'spell:'..id)
+ end
+ local amount
+ if ok then
+  for line=2,tip:NumLines()do
+   local region=_G['StormUIHealingSpellTooltipTextLeft'..line]
+   amount=tooltipHealAmount(region and region:GetText())
+   if amount then break end
+  end
+ end
+ tip:Hide()
+ return amount,id
+end
 local function sample(values,index,value)
  if values[index]==nil then
   local count=sampleCounts[values]or 0
@@ -247,29 +304,40 @@ end
 function handlers.UNIT_SPELLCAST_SENT(unit,name,rank,target)
  if unit~='player'then return end
  if type(target)=='number'then
-  name,rank,target=GetSpellInfo(target),nil,name
+  local spellName,spellRank=GetSpellInfo(target)
+  name,rank,target=spellName,spellRank,name
  end
  if type(name)~='string'then return end
  roster()
  local guid=type(target)=='string'and names[target:lower()]
- local token=guid and unitFor(guid)
- if token and UnitCanAssist then
-  local friendly=UnitCanAssist('player',token)
-  if friendly~=true and friendly~=1 then guid=nil end
+ if not target or target==''then
+  local player,current=UnitGUID('player'),UnitGUID('target')
+  local autoSelf=GetCVar and GetCVar('autoSelfCast')=='1'
+  if current==player or autoSelf and (not current or not canAssist('target'))then
+   guid=player
+  end
  end
- if guid then sent={name=name,guid=guid,at=GetTime()}else sent=nil end
+ local token=guid and unitFor(guid)
+ if token and not canAssist(token)then guid=nil end
+ if guid then sent={name=name,rank=rank,guid=guid,at=GetTime()}else sent=nil end
 end
 function handlers.UNIT_SPELLCAST_START(unit,_,rank,_,id)
  if unit~='player'or not UnitCastingInfo or not sent or GetTime()-sent.at>2 then return end
  if not id and type(rank)=='number'then id=rank end
  local name,castRank,finish,spellID=casting(unit,id)
+ if name~=sent.name or type(finish)~='number'or finish/1000<=GetTime()then return end
+ castRank=castRank and castRank~=''and castRank or sent.rank
+ if type(spellID)=='number'then
+  local spellName,spellRank=GetSpellInfo(spellID)
+  if spellName~=name or (spellRank or '')~=(castRank or '')then spellID=nil end
+ else spellID=nil end
  local sampleKey=key(name,castRank)
  local amount=sampleKey and directSamples[sampleKey]
- if name~=sent.name or not amount or type(finish)~='number'or finish/1000<=GetTime()then return end
+ if not amount then amount,spellID=estimateDirect(name,castRank,spellID)end
+ if not amount then return end
  local target=sent.guid
  if cast then clearCast()else sent=nil end
  castSequence=castSequence%2147483647+1
- spellID=type(spellID)=='number'and spellID or nil
  cast={guid=target,key=sampleKey,name=name,id=spellID,ends=finish/1000,amount=amount,sequence=castSequence}
  sendCast(cast)
  notifyCast('HealComm_HealStarted',cast)

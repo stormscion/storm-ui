@@ -523,9 +523,6 @@ end
 local function actionIcon(button)
  return button.icon or (button.GetName and _G[(button:GetName()or '')..'Icon'])
 end
-local function cornerLength(iconLength,length)
- return math.max(0,math.min(length,iconLength-4))
-end
 function M.ActionCornerSize(relativeTo,fraction)
  local button=visible(BonusActionButton1)and BonusActionButton1 or ActionButton1
  local icon=button and actionIcon(button)
@@ -533,17 +530,22 @@ function M.ActionCornerSize(relativeTo,fraction)
  local width,height=icon:GetWidth(),icon:GetHeight()
  if width<=0 or height<=0 then return end
  local scale=button:GetEffectiveScale()/relativeTo:GetEffectiveScale()
- return cornerLength(width,width*fraction)*scale,cornerLength(height,height*fraction)*scale
+ return width*fraction*scale,height*fraction*scale
+end
+local function cornerAxis(iconSize,requested)
+ local size=math.max(0,math.min(iconSize,requested))
+ return size,math.min(2,(iconSize-size)/2)
 end
 function M.PaintActionCorners(entry,rangeShown,manaShown,fraction,strength,iconSize,referenceWidth,referenceHeight)
  if rangeShown or manaShown then
   local icon=entry.icon;local w,h=iconSize or icon:GetWidth(),iconSize or icon:GetHeight()
-  local width=cornerLength(w,referenceWidth or w*fraction)
-  local height=cornerLength(h,referenceHeight or h*fraction)
-  if entry.width~=width or entry.height~=height then
-   entry.range:ClearAllPoints();entry.range:SetPoint('TOPRIGHT',icon,'TOPRIGHT',-2,-2);entry.range:SetWidth(width);entry.range:SetHeight(height)
-   entry.mana:ClearAllPoints();entry.mana:SetPoint('TOPLEFT',icon,'TOPLEFT',2,-2);entry.mana:SetWidth(width);entry.mana:SetHeight(height)
-   entry.width=width;entry.height=height
+  -- At full coverage, use the local icon even when a ring has a reference action button.
+  local width,x=cornerAxis(w,fraction>=1 and w or referenceWidth or w*fraction)
+  local height,y=cornerAxis(h,fraction>=1 and h or referenceHeight or h*fraction)
+  if entry.width~=width or entry.height~=height or entry.insetX~=x or entry.insetY~=y then
+   entry.range:ClearAllPoints();entry.range:SetPoint('TOPRIGHT',icon,'TOPRIGHT',-x,-y);entry.range:SetWidth(width);entry.range:SetHeight(height)
+   entry.mana:ClearAllPoints();entry.mana:SetPoint('TOPLEFT',icon,'TOPLEFT',x,-y);entry.mana:SetWidth(width);entry.mana:SetHeight(height)
+   entry.width,entry.height,entry.insetX,entry.insetY=width,height,x,y
   end
   if rangeShown then alpha(entry.range,strength)end
   if manaShown then alpha(entry.mana,strength)end

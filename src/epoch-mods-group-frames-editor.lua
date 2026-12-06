@@ -3,6 +3,8 @@ local E=EpochModsStormscion
 local C,G,L,S=E.CPA,E.GroupFrames,E.GroupFramesLoader,E.SpellRules
 local arrange,tracking,draft
 local editorBlock,activeEditor
+local arrangementStatusHeight=17
+local layoutNames={party='Party',raid='Raid',solo='Solo'}
 local function widgets()return E.ConfigWidgets end
 local function window(name,width,height,arrangementPanel)
  local f=CreateFrame('Frame',name,UIParent);f:SetSize(width,height)
@@ -171,7 +173,6 @@ local function finish(save)
  if save then
   local cfg=L.Settings()
   cfg.party,cfg.raid,cfg.tanks=draft.party,draft.raid,draft.tanks
-  cfg.hideNameInCombat=draft.hideNameInCombat
   L.ApplySettings()
   if E.Profiles and not E.Profiles.draft and E.Profiles.SaveCustom then E.Profiles.SaveCustom()end
  end
@@ -253,6 +254,7 @@ local function mover(label,lookup,tanks)
  return f
 end
 local function field(panel,label,key,y)
+ y=y-arrangementStatusHeight
  local W=widgets()
  local edit=W.editBox(panel,68,24);edit:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-13,y)
  edit.label=W.text(panel,label,13,y-4,10,182)
@@ -266,23 +268,54 @@ local function field(panel,label,key,y)
  panel.fields[key]=edit
 end
 local function switch(panel,key,label,y)
- local b=widgets().checkbox(panel,label,y,false,function(value)
-  if key=='hideNameInCombat'then
-   draft.hideNameInCombat=value
-   if draft.shared then L.Settings().hideNameInCombat=value end
-  else
-   draft[draft.context][key]=value
-  end
+ local b=widgets().checkbox(panel,label,y-arrangementStatusHeight,false,function(value)
+  draft[draft.context][key]=value
   refresh()
  end)
  panel.fields[key]=b
 end
+local function nameVisibilityField(panel,y)
+ local W=widgets()
+ local options={}
+ for value,label in ipairs(L.NameVisibilityLabels)do options[value]={value=value,label=label}end
+ local selector=W.dropdown(panel,'',157,function(button)
+  if not draft or InCombatLockdown()then return end
+  local layout=draft[draft.context]
+  E.ResourceChoiceMenu(button,options,layout.nameVisibility,function(value)
+   if not draft or InCombatLockdown()or draft[draft.context]~=layout then return end
+   layout.nameVisibility=value
+   refresh()
+  end)
+ end)
+ y=y-arrangementStatusHeight
+ selector:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-13,y)
+ selector.label=W.text(panel,'Show player names',13,y-4,10,99)
+ panel.fields.nameVisibility=selector
+end
+local function updateLayoutStatus(panel)
+ local context=G.Context()
+ local label=layoutNames[context]
+ local cfg=L.Settings()
+ local conflict=L.Conflict()
+ local custom
+ if context=='solo'then custom=cfg.enabled and cfg.solo and not conflict
+ else custom=G.UsesLiveArrangement(context)end
+ if custom then
+  local preset=L.RolePresetNames[G.ResolveRolePreset(cfg)]
+  label='Storm UI '..label..(preset and ' · '..preset or '')
+ elseif context~='solo'then
+  label=(conflict and 'Grid2 ' or 'Blizzard ')..label
+ end
+ panel.layoutStatus:SetText('Active layout: '..label)
+end
 local function makeOptions()
- local p=window('StormUIGroupArrangeOptions',276,394,true)
+ local p=window('StormUIGroupArrangeOptions',276,394+arrangementStatusHeight,true)
  p:SetPoint('TOP',arrange,'BOTTOM',0,-6);p.fields={}
  p.title=widgets().text(p,'',12,-7,16,218)
  p.title:SetHeight(23);p.title:SetTextColor(1,.86,.56,1)
- if E.ResourceConfigUI and E.ResourceConfigUI.Divider then E.ResourceConfigUI.Divider(p,'TOP',-33,8,.72)end
+ p.layoutStatus=widgets().text(p,'',13,-30,10,249)
+ p.layoutStatus:SetTextColor(.75,.78,.81,1)
+ if E.ResourceConfigUI and E.ResourceConfigUI.Divider then E.ResourceConfigUI.Divider(p,'TOP',-33-arrangementStatusHeight,8,.72)end
  p:SetMovable(true);p:RegisterForDrag('LeftButton')
  if p.SetDontSavePosition then p:SetDontSavePosition(true)end
  p:SetScript('OnDragStart',function(self)self.moving=true;self:StartMoving()end)
@@ -292,22 +325,24 @@ local function makeOptions()
  p:SetScript('OnDragStop',stopMoving)
  p:SetScript('OnHide',function(self)
   stopMoving(self)
+  if E.HideChoiceMenu then E.HideChoiceMenu()end
   if E.HideConfigTooltip then E.HideConfigTooltip(self)end
  end)
+ p:SetScript('OnShow',updateLayoutStatus)
  field(p,'Tile width','width',-39)
  field(p,'Tile height','height',-67)
  field(p,'Spacing','gap',-95)
  field(p,'Scale (%)','scale',-123)
  switch(p,'horizontal','Members grow horizontally',-157)
  switch(p,'hidePortrait','Hide native player portrait',-182)
- switch(p,'hideNameInCombat','Hide player names in combat',-207)
+ nameVisibilityField(p,-205)
  switch(p,'pets','Show party pets',-232)
  switch(p,'groupsVertical','Raid groups grow vertically',-232)
  field(p,'Power bar height (0 = off)','powerHeight',-258)
  field(p,'Raid group spacing','groupGap',-258)
  switch(p,'tanks','Separate assigned tanks',-289)
  switch(p,'keepTanks','Keep tanks in raid subgroups',-314)
- p.tankDirection=action(p,'',241,15,-347,function()draft.tanks.horizontal=not draft.tanks.horizontal;refresh()end)
+ p.tankDirection=action(p,'',241,15,-347-arrangementStatusHeight,function()draft.tanks.horizontal=not draft.tanks.horizontal;refresh()end)
  local close=CreateFrame('Button',nil,p,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',-3,-4)
  return p
 end
@@ -392,6 +427,7 @@ local function renderTankSamples(t,l,opts,role,hots,now)
 end
 function G.UpdateArrangementBounds()
  if not draft or InCombatLockdown()then return end
+ if arrange.options:IsShown()then updateLayoutStatus(arrange.options)end
  if G.UsesLiveArrangement(draft.context)~=draft.live then refresh();return end
  if not draft.live then return end
  liveBounds(arrange.mover,draft.context)
@@ -420,7 +456,7 @@ refresh=function()
  else
   arrange.mover.liveScale,t.liveScale=nil,nil
   position(arrange.mover,l.x,l.y);arrange.mover:SetScale(l.scale/100)
-  local cfg=setmetatable({hideNameInCombat=draft.hideNameInCombat},{__index=L.Settings()})
+  local cfg=setmetatable({party=draft.party,raid=draft.raid},{__index=L.Settings()})
   local now=GetTime()
   local role,hots=G.ResolveRolePreset(cfg),draft.preview and previewHots(cfg,now)
   renderSamples(arrange.mover,l,raid,cfg,role,hots,now);arrange.mover:Show()
@@ -434,15 +470,16 @@ refresh=function()
  arrange:SetScript('OnUpdate',(next(arrange.hotTargets) or next(arrange.threatTargets)) and tickPreview or nil)
  local panel=arrange.options
  panel.title:SetText(raid and 'Raid layout'or 'Party layout')
- panel:SetHeight(raid and 394 or 295)
+ panel:SetHeight((raid and 394 or 295)+arrangementStatusHeight)
+ if panel:IsShown()then updateLayoutStatus(panel)end
  panel.fields.height.label:SetText(raid and 'Tile height' or 'Health tile height')
  for key,control in pairs(panel.fields)do
   local value=l[key]
-  if key=='hideNameInCombat'then value=draft.hideNameInCombat end
   local shown=value~=nil and (key~='keepTanks' or l.tanks)
   G.Show(control,shown)
   if control.label then G.Show(control.label,shown)end
-  if type(value)=='boolean'then control:SetChecked(value)
+  if key=='nameVisibility'then control:SetText(L.NameVisibilityLabels[value])
+  elseif type(value)=='boolean'then control:SetChecked(value)
   elseif type(value)=='number'then control:SetText(tostring(value))end
  end
  panel.tankDirection:SetText(draft.tanks.horizontal and 'Tanks grow horizontally' or 'Tanks grow vertically')
@@ -459,6 +496,7 @@ function G.RefreshPreviews()
 end
 local function selectContext(context)
  if not draft or draft.context==context or InCombatLockdown()then return end
+ if E.HideChoiceMenu then E.HideChoiceMenu()end
  closeMoverMenu(arrange.mover);closeMoverMenu(arrange.tankMover)
  draft.context=context;refresh()
 end
@@ -471,7 +509,7 @@ function G.OpenArrange(shared)
  draft={shared=shared,party=shared and cfg.party or C.Copy(cfg.party),raid=shared and cfg.raid or C.Copy(cfg.raid),
   tanks=shared and cfg.tanks or C.Copy(cfg.tanks),
   context=setup and setup.groupArrangeContext or(G.Context()=='raid'and'raid'or'party'),
-  preview=not setup or setup.groupPreview~=false,hideNameInCombat=cfg.hideNameInCombat,previewStart=GetTime()}
+  preview=not setup or setup.groupPreview~=false,previewStart=GetTime()}
  if not arrange then
   local f=window('StormUIGroupArrange',600,65,true);arrange=f;f:SetPoint('TOP',UIParent,'TOP',0,-12)
   f.hotTargets={};f.threatTargets={};f.hotElapsed=0

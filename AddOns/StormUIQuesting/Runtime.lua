@@ -12,7 +12,7 @@ local active,provider,settings,hooks
 local job,dirty,snapshotDirty,pendingFocus,tooltipRequest,offerRequest
 local logFocus
 local miniPoints,miniToken={},nil
-local positionAttempt,miniElapsed
+local positionAttempt,miniElapsed,miniRemote
 local completedRequested,historyPaused
 local historyAt,historyDue
 local changedAt,buildingSnapshot,readAt,combatSnapshotDirty
@@ -158,6 +158,12 @@ local function replayCombatWorld(scope)
   V.ReplayWorld(scope,R.focus,settings.trackedOnly,scope and pinsHidden(scope),settings.worldMap~=false,L.MapPinScale(settings))
  end
 end
+local function hideRemoteMini()
+ if not miniRemote then
+  miniRemote=true
+  V.HideMini()
+ end
+end
 local function worldChanged()
  if not active then return end
  local scope=V.WorldScope()
@@ -165,7 +171,8 @@ local function worldChanged()
  local localMap=miniToken and miniToken==V.Token()
  if not opened and not pendingFocus and localMap and V.PlayerPosition(miniToken)then
   miniElapsed=.125
-  if combatMiniDirty then combatMiniDeferred=nil;wake()end
+  if combatMiniDirty then combatMiniDeferred=nil;wake()
+  elseif miniRemote then wake()end
   return
  end
  if scope~=lastWorldScope or pendingFocus or not opened then
@@ -173,7 +180,7 @@ local function worldChanged()
   lastWorldScope=scope
   -- Browsing another map can invalidate the projection, but the local pins
   -- can be reused when the client returns to their map, even during combat.
-  if not localMap then V.HideMini()end
+  if miniToken and not localMap then hideRemoteMini()end
   miniElapsed=.125
   redraw(true)
  elseif opened and not onTaxi()then
@@ -933,7 +940,7 @@ local function buildMini(token,tracked,showOffers,reuseTracking)
  entries.guideTargets=guideTargets
  entries.focusedGuideTargets=focusedGuideTargets
  if openMini()and V.PlayerPosition(token)then
-  miniPoints,miniToken=entries,token
+  miniPoints,miniToken,miniRemote=entries,token,nil
   V.PaintMini(miniPoints,miniToken,L.MapPinScale(settings,'minimap'),mode)
  end
 end
@@ -986,9 +993,9 @@ local function prepare()
   if V.InitMini()then
    if position then
     buildMini(token,tracked,showMiniOffers)
-   else miniPoints={};miniToken=nil;V.HideMini()end
+   else miniPoints,miniToken,miniRemote={},nil,nil;V.HideMini()end
   end
- else miniPoints={};miniToken=nil;V.HideMini()end
+ else miniPoints,miniToken,miniRemote={},nil,nil;V.HideMini()end
  local scope,mapToken,overview=V.WorldScope()
  if not openWorld()then V.HideWorld();return end
  local controlsEnabled=settings.worldMap~=false
@@ -1089,10 +1096,13 @@ function R.Tick(_,elapsed)
   end
   if not job then combatMiniJob=nil end
  end
- if miniToken and (#miniPoints>0 or miniOffers()and V.HasNativeMiniTooltip())and openMini()then
+ local miniOpen=miniToken and openMini()
+ local localMini=miniOpen and miniToken==V.Token()
+ if localMini then miniRemote=nil
+ elseif miniOpen then hideRemoteMini()end
+ if localMini and (#miniPoints>0 or miniOffers()and V.HasNativeMiniTooltip())then
   miniElapsed=(miniElapsed or 0)+elapsed
-  if miniToken~=V.Token()then V.HideMini()
-  elseif miniElapsed>=.125 or V.MiniZoomChanged()then
+  if miniElapsed>=.125 or V.MiniZoomChanged()then
    miniElapsed=0
    V.PaintMini(miniPoints,miniToken,L.MapPinScale(settings,'minimap'),L.MapClustering(settings,'minimap'))
   else
@@ -1100,7 +1110,7 @@ function R.Tick(_,elapsed)
    V.MoveMini(miniToken)
   end
  else
-  V.HideMini()
+  if not miniRemote then V.HideMini()end
   if not job and not historyDue
      and (not combatMiniDirty or combatMiniDeferred or not combat or not openMini())
      and (not combat or not combatSnapshotDirty or not wantsBackgroundSnapshot())
@@ -1326,7 +1336,7 @@ function R.ApplySettings(enabled,nextProvider)
   combatSnapshotDirty=nil
   combatMiniDirty,combatMiniJob,combatMiniDeferred=nil,nil,nil
   offerRequest=nil
-  miniToken,miniPoints=nil,{};buildingSnapshot=nil;historyDue=nil
+  miniToken,miniPoints,miniRemote=nil,{},nil;buildingSnapshot=nil;historyDue=nil
   badgeZoneToken=nil
   nameplateCache={}
   objectOfferZone,objectOffers,objectOfferRequest=nil,nil,nil
@@ -1368,7 +1378,7 @@ function R.ApplySettings(enabled,nextProvider)
  snapshotDirty,combatSnapshotDirty=true,true
  combatMiniDirty,combatMiniJob,combatMiniDeferred=nil,nil,nil
  job=nil;buildingSnapshot=nil
- V.ClearWorldCache();V.Hide();miniPoints,miniToken={},nil
+ V.ClearWorldCache();V.Hide();miniPoints,miniToken,miniRemote={},nil,nil
  redraw(false)
 end
 driver:SetScript('OnEvent',function(_,event)
@@ -1422,12 +1432,12 @@ driver:SetScript('OnEvent',function(_,event)
  elseif event=='PLAYER_CONTROL_GAINED'then
   positionAttempt=nil;miniElapsed=.125;redraw(false)
  elseif (event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED')and samePlayerZone(miniToken)then
-  if miniToken~=V.Token()then V.HideMini()end
+  if miniToken~=V.Token()then hideRemoteMini()elseif miniRemote then wake()end
   miniElapsed=.125
  elseif event=='PLAYER_ENTERING_WORLD'or event=='ZONE_CHANGED_NEW_AREA'or event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED'then
   local entering=event=='PLAYER_ENTERING_WORLD'
   if entering or not samePlayerZone(badgeZoneToken)then badgeZoneToken=nil end
-  positionAttempt=nil;miniToken=nil;V.HideMini()
+  positionAttempt,miniToken,miniRemote=nil,nil,nil;V.HideMini()
   -- Flight can change the player's zone without changing the open map.
   if entering then lastWorldScope=nil;redraw(true);if InCombatLockdown()then replayCombatWorld(V.WorldScope())end
   elseif openWorld()and V.WorldScope()~=lastWorldScope then worldChanged()

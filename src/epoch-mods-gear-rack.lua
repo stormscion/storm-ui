@@ -10,8 +10,7 @@ local slots={13,14}
 local examples={[[Interface\Icons\INV_Jewelry_Talisman_08]],[[Interface\Icons\INV_Jewelry_TrinketPVP_01]]}
 local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
-local emptySlot=[[Interface\Buttons\UI-Quickslot]]
-local filledSlot=[[Interface\Buttons\UI-Quickslot2]]
+local actionRim=[[Interface\Buttons\UI-Quickslot2]]
 local defaults={enabled=false,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
  readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105}
 local tooltipDriver
@@ -222,8 +221,8 @@ local function button(parent,index,sample)
  local b=CreateFrame('Button',name,parent,not sample and'SecureActionButtonTemplate'or nil)
  b.slot=slot
  b.icon=b:CreateTexture(nil,'BACKGROUND')
- b.icon:SetAllPoints(b);b.icon:Hide()
- b:SetNormalTexture(emptySlot)
+ b.icon:SetAllPoints(b);b.texture=false
+ b:SetNormalTexture(actionRim)
  b.border=b:GetNormalTexture()
  b:SetPushedTexture([[Interface\Buttons\UI-Quickslot-Depress]])
  b:SetHighlightTexture([[Interface\Buttons\ButtonHilight-Square]],'ADD')
@@ -283,9 +282,9 @@ local function render(b,s,texture,usable,start,duration,enabled,now,sample)
  local cooling=remaining>0
  local ready=usable and not cooling and enabled~=0
  if b.texture~=texture then
-  b.texture=texture;b.icon:SetTexture(texture)
-  b.border:SetTexture(texture and filledSlot or emptySlot)
-  if texture then b.icon:Show()else b.icon:Hide()end
+  b.texture=texture
+  if texture then b.icon:SetTexture(texture)
+  else b.icon:SetTexture(.04,.04,.04,1)end
  end
  local desat=usable and not ready
  if b.desat~=desat then b.desat=desat;b.icon:SetDesaturated(not not desat)end

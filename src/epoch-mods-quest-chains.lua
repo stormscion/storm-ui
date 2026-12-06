@@ -110,10 +110,10 @@ local function stepText(data,id,index)
  return ('%d. %s'):format(index,data.quests[id][1])
 end
 
-local function appendStepLevel(label,data,id,state)
- if state=='Completed'then return label end
- local level=M.QuestLevel(M.active[id])or data.quests[id].level
- return level and ('%s  [%d]'):format(label,level)or label
+local function chainStepText(data,id,prefix,state)
+ local quest=data.quests[id]
+ local level=state~='Completed'and (M.QuestLevel(M.active[id])or quest.level)
+ return prefix..(level and ('[%d] '):format(level)or '')..quest[1]
 end
 
 function C.MarkTitle(title,route)
@@ -437,7 +437,7 @@ local function resetRows(title,color,reading)
  panel.lineCount,panel.rowsHeight=0,4
 end
 
-local function addRow(text,color,spacing,font,questID,item)
+local function addRow(text,color,spacing,font,questID,item,state)
  local index=panel.lineCount+1
  panel.lineCount=index
  local row=panel.lines[index]
@@ -456,15 +456,34 @@ local function addRow(text,color,spacing,font,questID,item)
  local width=panel.scroll:GetWidth()-inset-7
  local left=item and 29 or 0
  row.text:ClearAllPoints();row.text:SetPoint('TOPLEFT',row,'TOPLEFT',left,0)
- row.text:SetWidth(width-left)
  if row.text.SetFontObject then row.text:SetFontObject(_G[font or 'QuestFont'])end
  local path,size=row.text:GetFont()
  if path and size then row.text:SetFont(path,size,'')end
  row.text:SetShadowColor(0,0,0,0);row.text:SetShadowOffset(0,0)
+ local right=0
+ if state then
+  if not row.status then
+   local label=row:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+   label:SetPoint('TOPRIGHT',row,'TOPRIGHT')
+   label:SetJustifyH('RIGHT')
+   label:SetShadowColor(0,0,0,0);label:SetShadowOffset(0,0)
+   if label.SetWordWrap then label:SetWordWrap(false)end
+   row.status=label
+  end
+  if path and size then row.status:SetFont(path,size,'')end
+  row.status:SetText(state);row.status:SetTextColor(unpack(color))
+  right=math.ceil(row.status:GetStringWidth())+10
+  row.status:Show()
+ elseif row.status then row.status:Hide()end
+ row.text:SetWidth(math.max(1,width-left-right))
+ -- Rows are reused for the quest description, where wrapping is necessary.
+ if row.text.SetWordWrap then row.text:SetWordWrap(not questID)end
+ row.text:SetHeight(questID and ((size or 12)+2)or 0)
  if item then paintItem(row);row.icon:Show()else row.text:SetText(text);row.icon:Hide()end
  row.text:SetTextColor(unpack(color))
  local y=panel.rowsHeight+(spacing or 0)
- local height=math.max(item and 25 or 16,row.text:GetStringHeight()+4)
+ local textHeight=questID and row.text:GetHeight()or row.text:GetStringHeight()
+ local height=math.max(item and 25 or 16,textHeight+4)
  row:ClearAllPoints();row:SetPoint('TOPLEFT',panel.content,'TOPLEFT',inset,-y)
  row:SetSize(width,height);row:Show()
  panel.rowsHeight=y+height
@@ -504,15 +523,13 @@ showChain=function(offset)
   for index,member in ipairs(entry.route)do
    for _,optional in ipairs(data.breadcrumbs[member]or {})do
     if allowed(data,optional,context)then
-     local label='Optional: '..data.quests[optional][1]
-     addRow(appendStepLevel(label,data,optional,status(optional,id)),heading,nil,nil,optional)
+     local state=status(optional,id)
+     addRow(chainStepText(data,optional,'Optional: ',state),stateInk[state]or heading,nil,nil,optional,nil,state)
     end
    end
    local state=status(member,id)
-   local label=stepText(data,member,index)..(state and ('  ·  '..state)or '')
-   label=appendStepLevel(label,data,member,state)
-   if member==id and state~='Completed'then label=label..'  <'end
-   addRow(label,stateInk[state]or ink,nil,nil,member)
+   local label=chainStepText(data,member,('%d. '):format(index),state)
+   addRow(label,stateInk[state]or ink,nil,nil,member,nil,state)
   end
  end
  addRoute(route)

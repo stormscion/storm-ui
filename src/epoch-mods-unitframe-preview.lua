@@ -53,7 +53,7 @@ local function makeActions(parent)
  for i,id in ipairs({17,139})do
   local cell=CreateFrame('Frame',nil,box);place(cell,box,(i-1)*40,0,32,32)
   cell.icon=texture(cell,'ARTWORK');cell.icon:SetAllPoints(cell);cell.icon:SetTexture(select(3,GetSpellInfo(id))or[[Interface\Icons\INV_Misc_QuestionMark]])
-  cell.corner=texture(cell,'OVERLAY');cell.corner:SetPoint('BOTTOMRIGHT',cell,'BOTTOMRIGHT',0,0)
+  cell.corners=P.CreateActionCorners(cell,cell.icon)
   box.icons[i]=cell
  end
  return box
@@ -206,11 +206,11 @@ function V.RenderColors(view,bar,power,tint,weight)
  fill:SetStatusBarColor(r+(x-r)*weight,g+(y-g)*weight,b+(z-b)*weight,a)
 end
 local function paintActions(actions,settings,embedded)
- local size=32*(settings.priestRangeSize or 15)/100;local alpha=(settings.priestRangeStrength or 100)/100
+ local fraction=(settings.priestRangeSize or 15)/100;local alpha=(settings.priestRangeStrength or 100)/100
  for i,cell in ipairs(actions.icons)do
   local on=settings[i==1 and'priestRangeTint'or'priestManaTint']~=false
-  cell.corner:SetSize(size,size);cell.corner:SetVertexColor(i==1 and 1 or 0,i==1 and 0 or .35,i==1 and 0 or 1,alpha)
-  shown(cell,embedded or on);shown(cell.corner,on)
+  P.PaintActionCorners(cell.corners,on and i==1,on and i==2,fraction,alpha,32)
+  shown(cell,embedded or on)
  end
  shown(actions,embedded or settings.priestRangeTint~=false or settings.priestManaTint~=false)
 end

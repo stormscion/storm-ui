@@ -219,10 +219,12 @@ local function applyCount(button,state)
     local count=button.Count or name and _G[name..'Count']
     mask(state,'count',count,state.stacks)
 end
-local function updateButton(button,state)
+local function carryingAction()
+    return (E.Macros and E.Macros.dragging) or (GetCursorInfo and actionCursor[GetCursorInfo()])
+end
+local function updateButton(button,state,carrying)
     applyCount(button,state)
     local hasAction=button.action and HasAction and HasAction(button.action)
-    local carrying=GetCursorInfo and actionCursor[GetCursorInfo()]
     local rim=button.GetNormalTexture and button:GetNormalTexture()
     local hiddenGrid=state.grid==false and not hasAction and not carrying
     mask(state,'rim',rim,(state.detached and hasAction) or hiddenGrid)
@@ -246,7 +248,7 @@ local function updateButton(button,state)
 end
 local function refreshLook(button)
     local state=buttonLooks[button]
-    if state then updateButton(button,state)end
+    if state then updateButton(button,state,carryingAction())end
 end
 if hooksecurefunc then
     if ActionButton_UpdateCount then
@@ -275,18 +277,21 @@ function P.ApplyButtonLooks(active,group,buttons,detached)
     local perBar=get(group..'.emptySlots',1)
     if perBar==2 then grid=true elseif perBar==3 then grid=false end
     local stacks=active and get('hideStacks',false)==true
+    local carrying=active and buttons[1] and carryingAction()
     for _,entry in ipairs(buttons)do
         local button=entry[1]
         local state=buttonLooks[button]
         if active then
             state=state or {};buttonLooks[button]=state
             state.grid,state.detached,state.stacks=grid,detached,stacks
-            updateButton(button,state)
+            updateButton(button,state,carrying)
         elseif state then clearButtonLook(button,state)end
     end
 end
 function P.RefreshButtonLooks()
-    for button,state in pairs(buttonLooks)do updateButton(button,state)end
+    if not next(buttonLooks)then return end
+    local carrying=carryingAction()
+    for button,state in pairs(buttonLooks)do updateButton(button,state,carrying)end
 end
 function P.ApplyPager(active,host,vertical,scale)
     if InCombatLockdown()then return end

@@ -729,9 +729,11 @@ local C=E.CPA
 local addon='StormUIGroupFrames'
 local L={}
 E.GroupFramesLoader=L
-local defaults={enabled=false,solo=false,role=1,followGroupRole=false,power=2,threatBar=false,personalThreatWarning=true,showHeals=true,showShields=true,fadeOutOfRange=true,
+L.RolePresetNames={'Generalist','Healer','Damage Dealer','Tank','Auto'}
+L.NameVisibilityLabels={'On','Off','Out of combat only'}
+local defaults={enabled=false,solo=false,role=1,followGroupRole=false,tanksFirst=false,power=2,threatBar=false,personalThreatWarning=true,showHeals=true,showShields=true,fadeOutOfRange=true,
  showHots=true,showDefensives=true,showDispels=true,colorDebuffIcons=true,showMissing=false,showPreparation=true,
- showRoles=true,showLeader=true,showLootMaster=true,showThreat=true,hideNameInCombat=false,
+ showRoles=true,showLeader=true,showLootMaster=true,showThreat=true,
  textOutline=2,rangeDistance=2,rangeOpacity=45,
  party={native=false,showSelf=false,hidePortrait=false,barTexture=1,tooltipsAtFrame=true,width=133,height=33,powerHeight=3,gap=5,scale=100,
   x=26,y=-210,horizontal=false,pets=true},
@@ -740,12 +742,23 @@ local defaults={enabled=false,solo=false,role=1,followGroupRole=false,power=2,th
  tanks={x=26,y=-181,horizontal=true},
 }
 for _,layout in ipairs({defaults.party,defaults.raid})do
- layout.showNames=true;layout.nameSize=9;layout.nameColor={1,1,1}
+ layout.nameVisibility=1;layout.nameSize=9;layout.nameColor={1,1,1}
  layout.healthText=1;layout.healthSize=10;layout.healthColor={1,1,1}
 end
 C.defaults.groupFrames=defaults
+function L.NameVisibility(layout,settings)
+ return layout.nameVisibility or (layout.showNames==false and 2)or (settings.hideNameInCombat and 3)or 1
+end
 function L.Settings()
- return C.MergeMissing(E.Settings('groupFrames'),defaults)
+ local settings=E.Settings('groupFrames')
+ for _,key in ipairs({'party','raid'})do
+  local layout=settings[key]or{}
+  layout.nameVisibility=L.NameVisibility(layout,settings)
+  layout.showNames=nil
+  settings[key]=layout
+ end
+ settings.hideNameInCombat=nil
+ return C.MergeMissing(settings,defaults)
 end
 function L.Conflict()
  return IsAddOnLoaded and not not (IsAddOnLoaded('Grid2') or IsAddOnLoaded('Grid2PriestCompact'))
@@ -828,10 +841,10 @@ local function textureField(key,label)
  return {key=key,label=label,type='select',menu=true,options=barTextureOptions,default=1}
 end
 local function textFields(layout)
- local names={key=layout..'.showNames',equals=true}
+ local names={key=layout..'.nameVisibility',notEquals=2}
  local health={key=layout..'.healthText',notEquals=3}
  return {
-  toggle(layout..'.showNames','Show player names'),
+  {key=layout..'.nameVisibility',label='Show player names',type='select',options=L.NameVisibilityLabels,menu=true,default=1},
   {key=layout..'.nameSize',label='Name text size',type='range',min=6,max=14,step=1,default=9,visibleWhen=names},
   {key=layout..'.nameColor',label='Name text color',type='color',rgbOnly=true,default={1,1,1},visibleWhen=names},
   selectField(layout..'.healthText','Health readout',{'Missing HP','Current HP','Off'}),
@@ -847,16 +860,17 @@ C.RegisterModule('groupFrames',L,{title='Group Frames',focusSections=true,
    toggle('solo','Show a Storm UI self tile when solo'),
    toggle('party.native','Use Blizzard frames in a party'),
    toggle('raid.native','Use Blizzard frames in a raid'),
+   toggle('tanksFirst','Tanks first','Put tanks first in your party and assigned main tanks first within each raid subgroup. Role changes that require moving frames wait until combat ends.'),
    textureField('party.barTexture','Party and solo bar texture'),
    textureField('raid.barTexture','Raid bar texture'),
    toggle('party.tooltipsAtFrame','Anchor party tooltips to frames','Turn this off to use the native bottom-right tooltip position.'),
-   selectField('role','Role preset',{'Generalist','Healer','Damage Dealer','Tank','Auto'}),
+   selectField('role','Role preset',L.RolePresetNames),
    toggle('followGroupRole','Follow my assigned group role','Use the role assigned in your party or raid. Use your selected preset when no role is assigned.'),
    selectField('power','Raid and solo power bars',{'Off','Mana only','All power'}),
    selectField('textOutline','Text outline',{'Normal','Thin','Thick'}),
    toggle('fadeOutOfRange','Dim out-of-range group frames'),
    {key='rangeDistance',label='Range threshold',type='select',options={'10 yards','30 yards','40 yards'},default=2,
-    visibleWhen={key='fadeOutOfRange',equals=true},tooltip='Uses the client’s proximity checks. Distance can vary slightly by character.'},
+    visibleWhen={key='fadeOutOfRange',equals=true},tooltip='Healer uses the client’s 40-yard group range. This setting applies to the other presets.'},
    {key='rangeOpacity',label='Out-of-range opacity (%)',type='range',min=5,max=100,step=5,default=45,
     visibleWhen={key='fadeOutOfRange',equals=true}},
   }),

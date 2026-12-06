@@ -32,6 +32,29 @@ assert(T.bindings['CTRL-R'] and R.driver.events.PLAYER_EQUIPMENT_CHANGED)
 T.tick(3)
 assert(not R.driver:GetScript('OnUpdate'))
 
+do
+ S.trinkets=true
+ host.ApplySettings()
+ local equipped,empty=unpack(host.live.buttons)
+ local rim=equipped.border.texture
+ assert(rim==[[Interface\Buttons\UI-Quickslot2]] and empty.border.texture==rim,
+  'the empty and equipped trinket slots use the same visible rim')
+ assert(equipped.icon.texture=='icon'and type(empty.icon.texture)=='number','the empty rim has a dark center')
+ T.inventory[14]=T.link(1400);host.Refresh(true)
+ assert(empty.icon.texture=='icon'and empty.border.texture==rim)
+ T.inventory[14]=nil;host.Refresh(true)
+ assert(type(empty.icon.texture)=='number'and empty.border.texture==rim)
+ local size,scale,vertical=S.size,S.scale,S.vertical
+ S.size,S.scale,S.vertical=54,1.25,true
+ host.ApplySettings()
+ assert(equipped:GetWidth()==empty:GetWidth() and equipped.border:GetWidth()==empty.border:GetWidth()
+  and equipped.border:GetHeight()==empty.border:GetHeight()
+  and equipped.border.point[5]==empty.border.point[5] and equipped.border.texture==empty.border.texture,
+  'slot sizes and rim alignment match in vertical and scaled layouts')
+ S.trinkets,S.size,S.scale,S.vertical=false,size,scale,vertical
+ host.ApplySettings()
+end
+
 -- A user-issued swap during combat is deferred by the host.
 T.combat=true
 assert(host.EquipMinimapSet('Raid')and host.queuedSet and T.inventory[13]==T.link(1300))

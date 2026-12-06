@@ -62,6 +62,50 @@ else
  assert(not entry.texture:IsShown()and not N.driver.scripts.OnUpdate)
  ending=T.now+2;sent('Friend');assert(entry.texture:IsShown());T.step(2.1)
  assert(not entry.texture:IsShown()and not N.driver.scripts.OnUpdate)
+
+ local oldInfo,oldFrame=GetSpellInfo,CreateFrame
+ local oldCanAssist=UnitCanAssist
+ GetSpellInfo=function(id)
+  if id==5185 then return 'Healing Touch','Rank 1' end
+  if id==8903 then return 'Healing Touch','Rank 7' end
+  return oldInfo(id)
+ end
+ E.SpellRules={Spellbook=function()return {['Healing Touch']={ranks={['Rank 7']=42}}}end}
+ local scans=0
+ CreateFrame=function(kind,...)
+  if kind~='GameTooltip'then return oldFrame(kind,...)end
+  local description
+  StormUIHealingSpellTooltipTextLeft2={GetText=function()return description end}
+  return {SetOwner=function()end,ClearLines=function()description=nil end,NumLines=function()return 2 end,Hide=function()end,
+   SetSpell=function(_,slot)
+    assert(slot==42,'the rank comes from the legacy SENT event when casting info omits it')
+    scans=scans+1;description='Heals a friendly target for 936 to 1,120.'
+   end}
+ end
+ GetSpellLink=function(slot)if slot==42 then return '|Hspell:8903|h[Healing Touch]|h'end end
+ UnitCastingInfo=function()return 'Healing Touch',nil,nil,nil,T.now*1000,(T.now+2)*1000 end
+ local function castTouch(target)
+  fire('UNIT_SPELLCAST_SENT','player','Healing Touch','Rank 7',target)
+  fire('UNIT_SPELLCAST_START','player','Healing Touch','Rank 7',1)
+ end
+ castTouch('Tester')
+ near(query('player-guid'),1028);near(query('target-guid'),0)
+ fire('UNIT_SPELLCAST_INTERRUPTED','player','Healing Touch','Rank 7',1)
+ near(query('player-guid'),0)
+ castTouch('Friend')
+ near(query('target-guid'),1028)
+ fire('COMBAT_LOG_EVENT_UNFILTERED',T.now,'SPELL_HEAL','player-guid','Tester',0,'target-guid','Friend',0,8903,'Healing Touch',8,1100,0,0,false)
+ near(query('target-guid'),0)
+ GetCVar=function(name)if name=='autoSelfCast'then return '1'end end
+ castTouch('')
+ near(query('player-guid'),0);near(query('target-guid'),0)
+ UnitCanAssist=function(_,unit)return unit~='target'and oldCanAssist('player',unit)end
+ castTouch('')
+ near(query('player-guid'),1100);near(query('target-guid'),0)
+ assert(scans==2,'observed heals replace the tooltip estimate and empty hostile targets can auto-self-cast')
+ fire('UNIT_SPELLCAST_STOP','player','Healing Touch','Rank 7',1)
+ GetSpellInfo,CreateFrame,UnitCanAssist=oldInfo,oldFrame,oldCanAssist
+ GetCVar,GetSpellLink=nil,nil
 end
 local callbacks={}
 provider={ALL_HEALS=23,HOT_HEALS=4}

@@ -1,6 +1,6 @@
 do
 local E=EpochModsStormscion
-local C,S=E.CPA,E.SpellRules
+local C,S,L=E.CPA,E.SpellRules,E.GroupFramesLoader
 local G={};E.GroupFrames=G
 local defaultHealColor={.30,1,.43}
 local healColor,healAlpha=defaultHealColor,.43
@@ -33,8 +33,8 @@ function G.PartyGeometry(layout)
  return layout.height+(power>0 and power+powerGap or 0),power
 end
 local stateIcons={
- Dead={[[Interface\TargetingFrame\UI-TargetingFrame-Skull]],1,.77,.72},
- Ghost={[[Interface\CharacterFrame\TemporaryPortrait-Ghost]],.63,.88,1},
+ Dead={path=[[Interface\TargetingFrame\UI-TargetingFrame-Skull]],color={1,.77,.72},crop=0},
+ Ghost={path=[[Interface\Icons\Spell_Holy_GuardianSpirit]],color={.86,.83,1},crop=.10},
 }
 local function show(f,wanted)
  if wanted and not f:IsShown()then f:Show()elseif not wanted and f:IsShown()then f:Hide()end
@@ -116,8 +116,10 @@ function G.Tile(parent)
  f.health=CreateFrame('StatusBar',nil,f);f.health:SetPoint('TOPLEFT',f,'TOPLEFT',2,-2)
  f.health:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-2,2)
  f.health:SetMinMaxValues(0,1)
+ f.health:EnableMouse(false)
  f.power=CreateFrame('StatusBar',nil,f);f.power:SetPoint('BOTTOMLEFT',2,2);f.power:SetPoint('BOTTOMRIGHT',-2,2);f.power:SetHeight(2)
  f.power:SetMinMaxValues(0,1)
+ f.power:EnableMouse(false)
  f.heal=texture(f.health,'OVERLAY');f.absorb=texture(f.health,'OVERLAY');f.overflow=texture(f.health,'OVERLAY')
  f.heal:SetVertexColor(.30,1,.43,.43);f.absorb:SetVertexColor(.54,.8,1,.67);f.overflow:SetVertexColor(.54,.82,1,.86)
  f.overflow:SetPoint('TOPRIGHT',f.health,'TOPRIGHT');f.overflow:SetPoint('BOTTOMRIGHT',f.health,'BOTTOMRIGHT');f.overflow:SetWidth(2)
@@ -135,13 +137,16 @@ function G.Tile(parent)
  for _,slot in ipairs(badgeOrder)do
   local t=texture(f.art,'OVERLAY');t:SetSize(badgeSize,badgeSize);f.badges[slot]=t
  end
- f.mark=texture(f.art,'OVERLAY',[[Interface\TargetingFrame\UI-RaidTargetingIcons]])
+ f.mark=f.art:CreateTexture(nil,'OVERLAY',nil,1)
+ f.mark:SetTexture([[Interface\TargetingFrame\UI-RaidTargetingIcons]])
  f.mark:SetSize(12,12);f.mark:SetPoint('LEFT',f.health,'LEFT',-9,0)
  f.hot=CreateFrame('StatusBar',nil,f.art);f.hot:SetPoint('TOPLEFT',2,-1);f.hot:SetPoint('TOPRIGHT',-2,-1);f.hot:SetHeight(3)
  f.hot:SetMinMaxValues(0,1)
+ f.hot:EnableMouse(false)
  f.threat=CreateFrame('StatusBar',nil,f.art);f.threat:SetPoint('BOTTOMLEFT',f.health,'BOTTOMLEFT',0,3)
  f.threat:SetPoint('BOTTOMRIGHT',f.health,'BOTTOMRIGHT',0,3);f.threat:SetHeight(2)
  f.threat:SetMinMaxValues(0,100)
+ f.threat:EnableMouse(false)
  f.personalThreat=G.CreateThreatBar(f.art,f.health)
  f.groups={hot=icons(f.art,2,'BOTTOMLEFT',1,2,hotSize,1,f.health),
   defensive=icons(f.art,2,'TOPRIGHT',-2,-defensiveOffset,defensiveSize,-1,f.health),
@@ -349,7 +354,7 @@ local function formatHealth(amount)
  if amount>=1000 then return ('%.1fk'):format(amount/1000)end
  return tostring(amount)
 end
-function G.Paint(f,m,cfg,layout,role,now)
+function G.Paint(f,m,cfg,layout,role,now,textLayout)
  local dead=m.dead or m.ghost or m.offline
  local fraction=not dead and m.max>0 and math.min(1,m.hp/m.max)or 0
  f.health:SetValue(fraction)
@@ -375,14 +380,16 @@ function G.Paint(f,m,cfg,layout,role,now)
  clip(f.heal,f.health,fraction,math.min(1,fraction+incoming))
  clip(f.absorb,f.health,fraction,math.min(1,fraction+shield))
  show(f.overflow,shield>0 and fraction+shield>1)
- local textConfig=cfg[layout=='raid'and 'raid'or 'party']or emptyTextConfig
+ local textConfig=textLayout or cfg[layout=='raid'and 'raid'or 'party']or emptyTextConfig
  local outline=textOutlines[cfg.textOutline]or 'OUTLINE'
  local deficit=m.max-m.hp
  local state=m.offline and 'Offline' or m.ghost and 'Ghost' or m.dead and 'Dead'
  local stateIcon=stateIcons[state]
  if f.healthState~=state then
   if stateIcon then
-   f.stateIcon:SetTexture(stateIcon[1]);f.stateIcon:SetVertexColor(unpack(stateIcon,2))
+   local crop=stateIcon.crop
+   f.stateIcon:SetTexture(stateIcon.path);f.stateIcon:SetVertexColor(unpack(stateIcon.color))
+   f.stateIcon:SetTexCoord(crop,1-crop,crop,1-crop)
   end
   f.healthState=state
  end
@@ -392,8 +399,9 @@ function G.Paint(f,m,cfg,layout,role,now)
   elseif textConfig.healthText==2 then healthText=formatHealth(m.hp)
   elseif textConfig.healthText~=3 and deficit>0 then healthText='-'..formatHealth(deficit)end
  end
- local name=not f.pet and not dead and not(cfg.hideNameInCombat and m.combat)and m.name or nil
- if name and textConfig.showNames==false then name=''end
+ local nameMode=L.NameVisibility(textConfig,cfg)
+ local name=not f.pet and not dead and not(nameMode==3 and m.combat)and m.name or nil
+ if name and nameMode==2 then name=''end
  local nameSize,hpSize=textConfig.nameSize or 9,textConfig.healthSize or 10
  if name and name~='' and healthText~=''then
   local height=math.max(12,f:GetParent():GetHeight()-(f.powerInset or 0)-6)

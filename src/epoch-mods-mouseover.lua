@@ -15,11 +15,12 @@ local bars={
 local bindingModifiers={'SHIFT-','CTRL-','ALT-','CTRL-SHIFT-','ALT-SHIFT-','ALT-CTRL-','ALT-CTRL-SHIFT-'}
 local BUTTONS_PER_BAR,LAST_NORMAL_PAGE=12,10
 local bookType=BOOKTYPE_SPELL or 'spell'
-local owner,loggedIn
+local owner,loggedIn,party
 local active=false
-local prowlCondition
+local prowlCondition,rankRouting
+local rankOptions='[mod:alt,nomod:shift,nomod:ctrl] alt; [mod:shift,nomod:alt,nomod:ctrl] shift'
 local buttons,slots,macros={},{},{}
-local slotMacros,macroRanges,spellNames={},{},{}
+local slotMacros,macroRanges,petMacros,spellNames={},{},{},{}
 local driver=CreateFrame('Frame')
 local events={'UPDATE_BINDINGS','UPDATE_MACROS','ACTIONBAR_SLOT_CHANGED','SPELLS_CHANGED',
  'LEARNED_SPELL_IN_TAB','PLAYER_TALENT_UPDATE','PLAYER_ENTERING_WORLD'}
@@ -35,6 +36,13 @@ local secureClick=[=[
  local possess=self:GetFrameRef('possess')
  local vehicleActive=(vehicle and vehicle:IsShown()) or SecureCmdOptionParse('[vehicleui] vehicle')
  local data=self:GetFrameRef('state')
+ local party=data:GetFrameRef('party')
+ local pet=party and party:IsVisible() and party:GetAttribute('hovered-pet')
+ local petFrame=pet and party:GetFrameRef(pet)
+ if not (petFrame and petFrame:IsVisible() and petFrame:IsUnderMouse() and UnitExists(pet)) then pet=nil end
+ local unit=pet or 'mouseover'
+ local rankOnly=self:GetAttribute('rank-only')
+ local nativeRoute=not rankOnly or self:GetAttribute('native-route')
  local prowl=not fixedPage and data:GetAttribute('prowl-condition')
  local prowlPage=prowl and SecureCmdOptionParse(prowl)
  if prowlPage=='blocked' then prowlPage=nil end
@@ -51,15 +59,35 @@ local secureClick=[=[
  if page<1 or vehicleActive or (possess and possess:IsVisible())
      or frame:GetAttribute('type')~='action' or frame:GetAttribute('unit')
      or frame:GetAttribute('*unit*') or frame:GetAttribute('unit1') then
+  if not nativeRoute then return false end
   self:SetAttribute('type','macro')
   self:SetAttribute('macrotext','/click '..frame:GetName())
   return nil,true
  end
 
  local slot=((prowlPage or page)-1)*12+self:GetAttribute('index')
+ if rankOnly then
+  local kind,id,subtype,spell=GetActionInfo(slot)
+  local rankKey='rank:'..slot
+  local matches=kind=='spell' and subtype~='pet' and (spell or id)
+      and data:GetAttribute(rankKey)==(spell or id)
+  local modifier=matches and SecureCmdOptionParse(self:GetAttribute('rank-options'))
+  local rank=modifier and data:GetAttribute(rankKey..':'..modifier)
+  if rank and not (IsModifiedClick('SELFCAST') or IsModifiedClick('FOCUSCAST')) then
+   local target=''
+   if data:GetAttribute('mouseover-enabled') and UnitExists(unit)
+       and PlayerCanAssist(unit) and not UnitIsDead(unit) and not UnitIsGhost(unit) then
+    target='[target='..unit..',help,nodead][] '
+   end
+   self:SetAttribute('type','macro')
+   self:SetAttribute('macrotext','/cast '..target..rank)
+   return nil,true
+  end
+  if not nativeRoute and not rank then return false end
+ end
  self:SetAttribute('type','action')
  self:SetAttribute('action',slot)
- if not data:GetAttribute('mouseover-enabled') or not UnitExists('mouseover') then return nil,true end
+ if not data:GetAttribute('mouseover-enabled') or not UnitExists(unit) then return nil,true end
  local nativeModifier=IsModifiedClick('SELFCAST') or IsModifiedClick('FOCUSCAST')
  local kind,id,subtype,spell=GetActionInfo(slot)
  local mode,cast
@@ -68,6 +96,12 @@ local secureClick=[=[
   if not nativeModifier and data:GetAttribute(key)==(spell or id) then mode=data:GetAttribute(key..':mode') end
  elseif kind=='macro' and id then
   local key='macro:'..id
+  local petCast=pet and data:GetAttribute(key..':pet')
+  if petCast then
+   self:SetAttribute('type','macro')
+   self:SetAttribute('macrotext',(petCast:gsub('([@=])mouseover(%s*[,%]])','%1'..pet..'%2')))
+   return nil,true
+  end
   local options=data:GetAttribute(key)
   if options then
    local branch=SecureCmdOptionParse(options)
@@ -81,25 +115,25 @@ local secureClick=[=[
   end
  end
  if not mode then return nil,true end
- local dead=UnitIsDead('mouseover') or UnitIsGhost('mouseover')
+ local dead=UnitIsDead(unit) or UnitIsGhost(unit)
  local valid
  if mode==4 then
-  valid=dead and PlayerCanAssist('mouseover')
+  valid=dead and PlayerCanAssist(unit)
  elseif not dead then
-  if mode==1 then valid=PlayerCanAssist('mouseover')
-  elseif mode==2 then valid=PlayerCanAttack('mouseover')
-  elseif mode==3 then valid=PlayerCanAssist('mouseover') or PlayerCanAttack('mouseover')
+  if mode==1 then valid=PlayerCanAssist(unit)
+  elseif mode==2 then valid=PlayerCanAttack(unit)
+  elseif mode==3 then valid=PlayerCanAssist(unit) or PlayerCanAttack(unit)
   elseif mode==5 then
-   valid=PlayerCanAssist('mouseover') and
-    (UnitPlayerOrPetInParty('mouseover') or UnitPlayerOrPetInRaid('mouseover'))
+   valid=PlayerCanAssist(unit) and
+    (pet or UnitPlayerOrPetInParty(unit) or UnitPlayerOrPetInRaid(unit))
   end
  end
  if valid then
   if cast then
    self:SetAttribute('type','macro')
-   self:SetAttribute('macrotext',cast)
+   self:SetAttribute('macrotext',pet and (cast:gsub('%[@mouseover%]','[@'..pet..']')) or cast)
   else
-   self:SetAttribute('unit','mouseover')
+   self:SetAttribute('unit',unit)
   end
  end
  return nil,true
@@ -189,6 +223,11 @@ local function compileMacro(body,learned,names)
   end
  end
  if not command then return end
+ for clause in command:gmatch('%[([^%]]+)%]')do
+  if (clause..','):find('[@=]mouseover%s*,')then
+   return nil,nil,(#stops>0 and table.concat(stops,'\n')..'\n' or '')..'/cast '..command
+  end
+ end
  local castPrefix=(#stops>0 and table.concat(stops,'\n')..'\n' or '')..'/cast [@mouseover] '
  local branches,options={},{}
  local useful,unconditional
@@ -219,9 +258,10 @@ local function setSlot(slot,id,mode)
  spellNames[slot]=id and GetSpellInfo(id)or nil
 end
 
-local function setMacro(id,options,branches)
+local function setMacro(id,options,branches,petCast)
  local key='macro:'..id
  owner:SetAttribute(key,options)
+ owner:SetAttribute(key..':pet',petCast)
  for index=1,math.max(macros[id] or 0,branches and #branches or 0) do
   local branch=branches and branches[index]
   owner:SetAttribute(key..':'..index,branch and branch.cast or nil)
@@ -230,6 +270,7 @@ local function setMacro(id,options,branches)
  end
  macros[id]=branches and #branches or nil
  macroRanges[id]=branches and {options=options,branches=branches}or nil
+ petMacros[id]=petCast
 end
 
 local function collectActions()
@@ -248,15 +289,42 @@ local function collectActions()
      if not learned then learned,names=spellbook()end
      local body=GetMacroBody(id)
      if E.ResolveMacroBody then body=E.ResolveMacroBody(body)end
-     local options,branches=compileMacro(body,learned,names)
-     setMacro(id,options,branches)
+     local options,branches,petCast=compileMacro(body,learned,names)
+     setMacro(id,options,branches,petCast)
      seen[id]=true
     end
-    eligible[slot]=macros[id]~=nil
+    eligible[slot]=macros[id]~=nil or petMacros[id]~=nil
    end
   end
  end
  for id in pairs(macros) do if not seen[id] then setMacro(id,nil,nil) end end
+ for id in pairs(petMacros) do if not seen[id] then setMacro(id,nil,nil) end end
+ return eligible
+end
+
+local rankSlots={}
+local function collectRanks(enabled)
+ local eligible={}
+ local heals=enabled and E.Macros.DruidHealRanks() or {}
+ local scanning=next(heals)~=nil
+ if not scanning and not next(rankSlots)then return eligible end
+ for slot=1,LAST_NORMAL_PAGE*BUTTONS_PER_BAR do
+  local id,ranks
+  if scanning then
+   local kind,actionID,subtype,spell=GetActionInfo(slot)
+   id=spell or actionID
+   if kind=='spell' and subtype~='pet' and id then ranks=heals[GetSpellInfo(id)]end
+  end
+  local previous=rankSlots[slot]
+  if ranks or previous then
+   local key='rank:'..slot
+   owner:SetAttribute(key,ranks and id or nil)
+   owner:SetAttribute(key..':alt',ranks and ranks.alt or nil)
+   owner:SetAttribute(key..':shift',ranks and ranks.shift or nil)
+   rankSlots[slot]=ranks
+  end
+  eligible[slot]=ranks
+ end
  return eligible
 end
 
@@ -278,7 +346,11 @@ local function mouseoverRange(slot,button)
   end
  end
  if not(mode and spell)then return end
- local unit='mouseover'
+ local unit=party and party:IsVisible() and party:GetAttribute('hovered-pet')
+ local focus=unit and GetMouseFocus and GetMouseFocus()
+ local pet=focus and focus.GetAttribute and focus:GetAttribute('unit')==unit and UnitExists(unit)
+ unit=pet and unit or 'mouseover'
+ if not UnitExists(unit)then return end
  local dead=UnitIsDead(unit)or UnitIsGhost(unit)
  local friendly=UnitCanAssist('player',unit)
  local valid
@@ -287,21 +359,22 @@ local function mouseoverRange(slot,button)
   if mode==1 then valid=friendly
   elseif mode==2 then valid=UnitCanAttack('player',unit)
   elseif mode==3 then valid=friendly or UnitCanAttack('player',unit)
-  elseif mode==5 then valid=friendly and ((UnitPlayerOrPetInParty and UnitPlayerOrPetInParty(unit))or
+  elseif mode==5 then valid=friendly and (pet or (UnitPlayerOrPetInParty and UnitPlayerOrPetInParty(unit))or
    (UnitPlayerOrPetInRaid and UnitPlayerOrPetInRaid(unit)))end
  end
  if valid then return IsSpellInRange(spell,unit),true end
 end
 function I.ActionMouseoverRangeResolver()
- if not(active and IsSpellInRange and UnitExists('mouseover')and UnitIsDead and UnitIsGhost and UnitCanAssist and UnitCanAttack)then return end
+ if not(active and IsSpellInRange and UnitIsDead and UnitIsGhost and UnitCanAssist and UnitCanAttack)then return end
+ if not UnitExists('mouseover') and not(party and party:IsVisible() and party:GetAttribute('hovered-pet'))then return end
  local vehicle=UnitHasVehicleUI and UnitHasVehicleUI('player')
  if vehicle==true or vehicle==1 then return end
  if PossessBarFrame and PossessBarFrame:IsVisible()then return end
  return mouseoverRange
 end
 
-local function proxy(bar,index,native)
- local name='StormUIMouseover'..bar.binding..index
+local function proxy(bar,index,native,rankOnly)
+ local name=(rankOnly and 'StormUIRank' or 'StormUIMouseover')..bar.binding..index
  local frame=buttons[name]
  if frame then return frame end
  frame=CreateFrame('Button',name,UIParent,'SecureActionButtonTemplate')
@@ -309,6 +382,8 @@ local function proxy(bar,index,native)
  frame:Hide()
  frame:SetAttribute('index',index)
  frame:SetAttribute('page',bar.page)
+ frame:SetAttribute('rank-only',rankOnly)
+ frame:SetAttribute('rank-options',rankOptions)
  frame:SetAttribute('checkselfcast',true)
  frame:SetAttribute('checkfocuscast',true)
  SecureHandlerSetFrameRef(frame,'state',owner)
@@ -354,7 +429,21 @@ local function bindBarKey(bar,index,native,command,key)
  end
 end
 
-local function applyBindings(eligible,prowl)
+local function bindRankKey(bar,index,native,command,key,ranks,nativeRoute)
+ if not key or key:match('^[A-Z]+%-') or not available(GetBindingAction(key,true),command) then return end
+ for _,modifier in ipairs({'alt','shift'})do
+  if ranks[modifier]then
+   local modified=modifier:upper()..'-'..key
+   if available(GetBindingAction(modified,false)) and available(GetBindingAction(modified,true))then
+    local frame=proxy(bar,index,native,true)
+    frame:SetAttribute('native-route',nativeRoute or nil)
+    SetOverrideBindingClick(owner,false,modified,frame:GetName(),'LeftButton')
+   end
+  end
+ end
+end
+
+local function applyBindings(eligible,prowl,ranks)
  ClearOverrideBindings(owner)
  for _,bar in ipairs(bars) do
   for index=1,BUTTONS_PER_BAR do
@@ -366,11 +455,18 @@ local function applyBindings(eligible,prowl)
     end
    end
    local native=_G[bar.base..index]
-   if hasCandidate and native then
+   local rank=ranks[slot]
+   if native and (hasCandidate or rank) then
     local command=bar.binding..index
     local key,secondKey=GetBindingKey(command)
-    bindBarKey(bar,index,native,command,key)
-    bindBarKey(bar,index,native,command,secondKey)
+    if rank then
+     bindRankKey(bar,index,native,command,key,rank,hasCandidate)
+     bindRankKey(bar,index,native,command,secondKey,rank,hasCandidate)
+    end
+    if hasCandidate then
+     bindBarKey(bar,index,native,command,key)
+     bindBarKey(bar,index,native,command,secondKey)
+    end
    end
   end
  end
@@ -387,14 +483,16 @@ local function wanted()
  if not supportsBindings()then return false end
  local pages=I.ActionPages
  return C.Get('interface',setting,false)==true and type(GetActionInfo)=='function',
-  pages and pages.ProwlBindingCondition()
+  pages and pages.ProwlBindingCondition(),
+  type(GetActionInfo)=='function' and E.Macros and E.Macros.HasDruidRankRouting()
 end
 
 local function apply()
  if not loggedIn then return end
- local enabled,prowl=wanted()
+ local enabled,prowl,ranks=wanted()
  enabled=not not enabled
- if not active and not enabled and not prowlCondition and not prowl then
+ ranks=not not ranks
+ if not active and not enabled and not prowlCondition and not prowl and not rankRouting and not ranks then
   driver:UnregisterEvent('PLAYER_REGEN_ENABLED');return
  end
  if InCombatLockdown() then driver:RegisterEvent('PLAYER_REGEN_ENABLED');return end
@@ -403,12 +501,16 @@ local function apply()
   if not E.MouseoverTargetMode then LoadAddOn('StormUIMouseoverData')end
   enabled=not not E.MouseoverTargetMode
  end
- if enabled or prowl then
-  if not owner then owner=CreateFrame('Frame','StormUIMouseoverOwner',UIParent,'SecureHandlerBaseTemplate') end
+ if enabled or prowl or ranks then
+  if not owner then
+   owner=CreateFrame('Frame','StormUIMouseoverOwner',UIParent,'SecureHandlerBaseTemplate')
+   if party then SecureHandlerSetFrameRef(owner,'party',party)end
+  end
   owner:SetAttribute('mouseover-enabled',enabled or nil)
   owner:SetAttribute('prowl-condition',prowl)
-  applyBindings(enabled and collectActions() or {},prowl)
+  applyBindings(enabled and collectActions() or {},prowl,collectRanks(ranks))
  elseif owner then
+  collectRanks(false)
   ClearOverrideBindings(owner)
   owner:SetAttribute('mouseover-enabled',nil)
   owner:SetAttribute('prowl-condition',nil)
@@ -416,16 +518,22 @@ local function apply()
  if active and not enabled then
   for slot in pairs(slots) do setSlot(slot,nil,nil) end
   for id in pairs(macros) do setMacro(id,nil,nil) end
+  for id in pairs(petMacros) do setMacro(id,nil,nil) end
   for slot in pairs(slotMacros)do slotMacros[slot]=nil end
  end
- if active~=enabled or prowlCondition~=prowl then
+ if active~=enabled or prowlCondition~=prowl or rankRouting~=ranks then
   for _,event in ipairs(events) do
-   if enabled or (prowl and (event=='UPDATE_BINDINGS' or event=='PLAYER_ENTERING_WORLD'))then
+   if enabled or ranks or (prowl and (event=='UPDATE_BINDINGS' or event=='PLAYER_ENTERING_WORLD'))then
     driver:RegisterEvent(event)
    else driver:UnregisterEvent(event)end
   end
-  active,prowlCondition=enabled,prowl
+  active,prowlCondition,rankRouting=enabled,prowl,ranks
  end
+end
+
+function I.AttachPartyMouseover(frame)
+ party=frame
+ if owner then SecureHandlerSetFrameRef(owner,'party',party)end
 end
 
 local function applyNextFrame(self)
@@ -433,9 +541,13 @@ local function applyNextFrame(self)
  apply()
 end
 
+function I.RefreshDruidRankActions()
+ if rankRouting then driver:SetScript('OnUpdate',applyNextFrame)end
+end
+
 function I.RefreshActionKeyRouting()
- local enabled,prowl=wanted()
- if enabled~=active or prowl~=prowlCondition then driver:SetScript('OnUpdate',nil);apply()end
+ local enabled,prowl,ranks=wanted()
+ if enabled~=active or prowl~=prowlCondition or (not not ranks)~=rankRouting then driver:SetScript('OnUpdate',nil);apply()end
 end
 if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',I.RefreshActionKeyRouting)
 else
@@ -455,5 +567,5 @@ end)
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='mouseover',title='Mouseover casting',
  icon=[[Interface\Icons\INV_Misc_Spyglass_03]],fields={
   {key=setting,label='Mouseover casting on action-bar keys',type='toggle',default=false,
-   tooltip='Use a valid unit under the cursor when you press a native action-bar key for a compatible spell or a simple modifier cast macro. Supported macros can stop casting or attacking before the cast. Changes apply outside combat.'},
+   tooltip='Press an action-bar key to cast a compatible spell or macro on the unit under your cursor. Hover over a party pet in Group Frames to heal it, even in combat. Supported macros can stop casting or attacking before the cast. Changes to this setting apply outside combat.'},
  }}

@@ -48,6 +48,7 @@ local function line(tooltip,label,id)
   end
  end
  tooltip:AddDoubleLine(label..':',tostring(id),1,.82,0,1,1,1)
+ return true
 end
 local function linkIDs(tooltip,link)
  if not visible()or type(link)~='string'then return end
@@ -84,7 +85,8 @@ local function install()
  hookMethod(GameTooltip,'SetAction',function(tooltip,slot)
   if not visible()then return end
   local kind,id=GetActionInfo(slot)
-  line(tooltip,labels[kind],id)
+  -- SetAction may already have sized the tooltip before this post-hook runs.
+  if line(tooltip,labels[kind],id)and tooltip:IsShown()then tooltip:Show()end
  end)
  for method,query in pairs({SetUnitBuff=UnitBuff,SetUnitDebuff=UnitDebuff,SetUnitAura=UnitAura})do
   local aura=query

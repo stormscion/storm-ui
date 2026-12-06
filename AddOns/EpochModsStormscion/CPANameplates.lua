@@ -745,6 +745,9 @@ local function questSymbol(rec,badges,names,fallback)
 end
 local scanElapsed=0
 local worldChildCount
+local function countWorldChildren()
+ return WorldFrame and WorldFrame.GetNumChildren and WorldFrame:GetNumChildren()
+end
 local function refreshPreview(now,force)
  local rec=N.preview
  if not rec then return end
@@ -762,10 +765,10 @@ local function refreshPreview(now,force)
  end
  render(rec);syncPreviewThreat(rec,true)
 end
-function N.Discover()
+function N.Discover(childCount)
  if WorldFrame and WorldFrame.GetChildren then
   scanElapsed=0
-  if WorldFrame.GetNumChildren then worldChildCount=WorldFrame:GetNumChildren()end
+  worldChildCount=childCount or countWorldChildren()
   for _,plate in ipairs({WorldFrame:GetChildren()})do
    if not N.plates[plate]then N.AddPlate(plate,false)end
   end
@@ -782,12 +785,17 @@ local function rebindShownPlates()
   else pendingPlates[rec]=nil end
  end
 end
-function N.Tick(elapsed)
+function N.Tick(elapsed,worldChecked)
  if not enabled()and not N.preview then return end
  if enabled()then
   refreshUnitFrameBounds()
   scanElapsed=scanElapsed+elapsed
-  if scanElapsed>=.5 then N.Discover()end
+  local childCount=not worldChecked and countWorldChildren()
+  -- The per-frame count check finds newly allocated plates immediately. Retry
+  -- less often on a stable tree to catch late art and same-count replacements.
+  if (childCount and childCount~=worldChildCount)or scanElapsed>=(worldChildCount and 1 or .5)then
+   N.Discover(childCount)
+  end
   rebindShownPlates()
   local quest=E.Questing
   local badges,names,size,fallback
@@ -906,16 +914,17 @@ function N.OnUpdate(_,elapsed)
   -- Native plates may be created or shown between ordinary data refreshes.
   -- Rebuild the visual before the next draw, after the native show callback
   -- has finished rebinding its regions. Enumeration stays off the hot path.
-  local added=WorldFrame and WorldFrame.GetNumChildren and WorldFrame:GetNumChildren()~=worldChildCount
+  local childCount=countWorldChildren()
+  local added=childCount and childCount~=worldChildCount
   local pending=next(pendingPlates)
   if added or pending then
    refreshUnitFrameBounds()
-   if added then N.Discover()end
+   if added then N.Discover(childCount)end
    if pending then rebindShownPlates()end
   end
  end
  total=total+elapsed;if total<.15 and not renderDirty then return end
- local dt=total;total,renderDirty=0,false;N.Tick(dt)
+ local dt=total;total,renderDirty=0,false;N.Tick(dt,true)
 end
 local driver=CreateFrame('Frame');N.driver=driver
 for _,event in ipairs({'PLAYER_LOGIN','PLAYER_ENTERING_WORLD','PLAYER_REGEN_ENABLED'})do driver:RegisterEvent(event)end

@@ -6,6 +6,8 @@ local members,hosts,visible,cache,dirty={},{},{},{},{}
 local active,cfg,compiled,reindex,rangeAt,healAt,role,context,pvp
 local unitListening=false
 local arrangeLayout,restoreLayout
+local assignedRole,tankOrderDirty
+local partyOrder={}
 local heal,healListening,portrait,portraitAlpha
 local native={}
 local personalBar,personalDirty,hasOwnTile
@@ -115,6 +117,7 @@ local function menu(button)
  ToggleDropDownMenu(1,nil,popup,'cursor',0,0)
 end
 local function buttonInit(f)
+ f:EnableMouse(true)
  f:RegisterForClicks('AnyUp')
  f:SetAttribute('*type1','target');f:SetAttribute('*type2','menu');f.menu=menu
  f:SetAttribute('useparent-toggleForVehicle',true)
@@ -133,6 +136,19 @@ function StormUIGroupUnit_Visibility()invalidate()end
 local function partyButton(parent,unit,petOwner)
  local f=CreateFrame('Button',nil,parent,'StormUIGroupUnitTemplate')
  f:SetAttribute('unit',unit);f.pet=petOwner~=nil;f.petOwner=petOwner
+ if petOwner and SecureHandlerWrapScript and SecureHandlerSetFrameRef then
+  SecureHandlerSetFrameRef(parent,unit,f)
+  SecureHandlerWrapScript(f,'OnEnter',parent,[=[
+   control:SetAttribute('hovered-pet',self:GetAttribute('unit'))
+  ]=])
+  local clear=[=[
+   if control:GetAttribute('hovered-pet')==self:GetAttribute('unit') then
+    control:SetAttribute('hovered-pet',nil)
+   end
+  ]=]
+  SecureHandlerWrapScript(f,'OnLeave',parent,clear)
+  SecureHandlerWrapScript(f,'OnHide',parent,clear)
+ end
  if unit~='player' and not petOwner then RegisterUnitWatch(f)end
  return f
 end
@@ -161,6 +177,7 @@ local function create()
   p.buttons[i]=partyButton(p,unit);p.pets[i]=partyButton(p,'partypet'..i,unit)
  end
  s.self=partyButton(s,'player')
+ if E.Interface and E.Interface.AttachPartyMouseover then E.Interface.AttachPartyMouseover(p)end
  for i=1,8 do r.headers[i]=secureHeader(r,'RaidSubgroup'..i,tostring(i))end
  t.header=secureHeader(t,'AssignedTanks','MAINTANK')
 end
@@ -171,12 +188,15 @@ end
 local function styleTile(f)
  G.Style(f.tile,f:GetWidth(),f.pet,f.partyPowerHeight,f:GetParent().barTexture)
 end
+local function positionTile(f,parent,x,y)
+ f:ClearAllPoints();f:SetPoint('TOPLEFT',parent,'TOPLEFT',x,y)
+end
 local function tileAt(f,parent,width,height,x,y,partyPowerHeight)
- f:ClearAllPoints();f:SetPoint('TOPLEFT',parent,'TOPLEFT',x,y);f:SetSize(width,height)
+ positionTile(f,parent,x,y);f:SetSize(width,height)
  f.partyPowerHeight=partyPowerHeight
  if f.tile then styleTile(f)end
 end
-local function placeHeader(f,l,horizontal,x,y)
+local function placeHeader(f,l,horizontal,x,y,tanksFirst)
  f:Hide()
  f:ClearAllPoints();f:SetPoint('TOPLEFT',f:GetParent(),'TOPLEFT',x,y)
  f.tileWidth,f.tileHeight=l.width,l.height
@@ -185,6 +205,13 @@ local function placeHeader(f,l,horizontal,x,y)
  f:SetAttribute('xOffset',horizontal and l.gap or 0)
  f:SetAttribute('yOffset',horizontal and 0 or -l.gap)
  f:SetAttribute('sortMethod','INDEX')
+ if tanksFirst then
+  f:SetAttribute('groupingOrder','MAINTANK')
+  f:SetAttribute('groupBy','ROLE')
+ elseif f:GetAttribute('groupBy')=='ROLE'then
+  f:SetAttribute('groupBy',nil)
+  f:SetAttribute('groupingOrder',nil)
+ end
  local i=1
  while f:GetAttribute('child'..i)do
   local child=f:GetAttribute('child'..i);child:ClearAllPoints()
@@ -241,25 +268,52 @@ local function updatePortrait(want)
   if p:GetAlpha()~=0 then p:SetAlpha(0)end
  end
 end
+local function placePartyTiles(a,resize)
+ local p=hosts.party
+ local height,powerHeight=G.PartyGeometry(a)
+ if resize then anchor(p,a,height)end
+ local strideX=a.horizontal and a.width+a.gap or 0
+ local strideY=a.horizontal and 0 or -(height+a.gap)
+ local petX=a.horizontal and 0 or a.width+3
+ local petY=a.horizontal and -(height+3) or 0
+ local first=a.showSelf and 0 or 1
+ local nextSlot=0
+ wipe(partyOrder)
+ if active and cfg.tanksFirst and not a.native and kind()=='party'then
+  for i=first,4 do
+   local button=i==0 and p.self or p.buttons[i]
+   local unit=button:GetAttribute('unit')
+   if UnitExists(unit) and ((GetPartyAssignment and GetPartyAssignment('MAINTANK',unit)) or assignedRole(unit)=='tank')then
+    partyOrder[i]=nextSlot;nextSlot=nextSlot+1
+   end
+  end
+ end
+ for i=0,4 do
+  local slot=partyOrder[i]
+  if i<first then slot=0
+  elseif slot==nil then slot=nextSlot;nextSlot=nextSlot+1 end
+  local button,pet=i==0 and p.self or p.buttons[i],i==0 and p.selfPet or p.pets[i]
+  local x,y=slot*strideX,slot*strideY
+  if resize then
+   tileAt(button,p,a.width,height,x,y,powerHeight)
+   tileAt(pet,p,a.width*.5,a.height*.5,x+petX,y+petY)
+  elseif button.partySlot~=slot then
+   positionTile(button,p,x,y)
+   positionTile(pet,p,x+petX,y+petY)
+  end
+  button.partySlot=slot
+ end
+end
+local function sortRaidTanks(layout)
+ return cfg.tanksFirst and (not layout.tanks or layout.keepTanks)
+end
 local function layout()
  local p,r,s,t=hosts.party,hosts.raid,hosts.solo,hosts.tanks
  local settings=arrangeLayout or cfg
  local a,b=settings.party,settings.raid
  p.barTexture,s.barTexture=a.barTexture,a.barTexture
- local height,powerHeight=G.PartyGeometry(a)
- anchor(p,a,height);anchor(r,b);anchor(s,a)
- local strideX=a.horizontal and a.width+a.gap or 0
- local strideY=a.horizontal and 0 or -(height+a.gap)
- local petX=a.horizontal and 0 or a.width+3
- local petY=a.horizontal and -(height+3) or 0
- tileAt(p.self,p,a.width,height,0,0,powerHeight)
- tileAt(p.selfPet,p,a.width*.5,a.height*.5,petX,petY)
- for i=1,4 do
-  local j=a.showSelf and i or i-1
-  local x,y=j*strideX,j*strideY
-  tileAt(p.buttons[i],p,a.width,height,x,y,powerHeight)
-  tileAt(p.pets[i],p,a.width*.5,a.height*.5,x+petX,y+petY)
- end
+ anchor(r,b);anchor(s,a)
+ placePartyTiles(a,true)
  visibility(p.self,active and not a.native and a.showSelf and 'show')
  if not p.self.groupDriver then p.self:Hide()end
  visibility(p.selfPet,active and not a.native and a.showSelf and a.pets and '[@pet,exists] show; hide')
@@ -268,7 +322,8 @@ local function layout()
  s.self:Show()
  local dx=b.groupsVertical and 0 or ((b.horizontal and (b.width+b.gap)*5-b.gap or b.width)+b.groupGap)
  local dy=b.groupsVertical and -((b.horizontal and b.height or (b.height+b.gap)*5-b.gap)+b.groupGap)or 0
- for i,h in ipairs(r.headers)do placeHeader(h,b,b.horizontal,(i-1)*dx,(i-1)*dy)end
+ local tanksFirst=sortRaidTanks(b)
+ for i,h in ipairs(r.headers)do placeHeader(h,b,b.horizontal,(i-1)*dx,(i-1)*dy,tanksFirst)end
  local tanks=settings.tanks
  t:ClearAllPoints();t:SetPoint('TOPLEFT',UIParent,'TOPLEFT',tanks.x,tanks.y)
  t:SetSize(b.width,b.height);t:SetScale(b.scale/100);placeHeader(t.header,b,tanks.horizontal,0,0)
@@ -301,7 +356,7 @@ local function groupRole(unit)
   if reported then return reported end
  end
 end
-local function assignedRole(unit)
+assignedRole=function(unit)
  local assigned=groupRole(unit)
  if assigned then return assigned end
  local _,class=UnitClass(unit)
@@ -350,7 +405,6 @@ local function groupInfo(m,unit)
  elseif ready=='notready'then return '|cffff6e65Not ready|r'
  elseif ready=='waiting'then return '?'
  elseif UnitHasIncomingResurrection and UnitHasIncomingResurrection(unit)then return '|cff9befffRes|r' end
- if m.combat and cfg.hideNameInCombat then return end
  m.leader=cfg.showLeader and (rank==2 or not inRaid and UnitIsPartyLeader and UnitIsPartyLeader(unit))
  if cfg.showLootMaster and GetLootMethod then
   local method,party,raid=GetLootMethod()
@@ -395,11 +449,14 @@ local function healing(m,unit,guid,now)
   end
  end
 end
+local function dirtyUnit(guid)
+ if dirty[guid]~='aura'then dirty[guid]=true end
+end
 local function healCallback(_,event,...)
  local first=(event=='HealComm_ModifierChanged'or event=='HealComm_GUIDDisappeared')and 1 or 5
  for i=first,select('#',...)do
   local guid=select(i,...)
-  if visible[guid]and not dirty[guid]then dirty[guid]=true end
+  if visible[guid]then dirtyUnit(guid)end
  end
 end
 local function subscribe(wanted)
@@ -441,9 +498,24 @@ function G.ArrangementBounds(group)
  end
  if left then return left,top,right-left,top-bottom,root:GetEffectiveScale()/uiScale end
 end
+local function refreshTankOrder(mode)
+ if not tankOrderDirty or InCombatLockdown()then return end
+ tankOrderDirty=nil
+ local settings=arrangeLayout or cfg
+ if mode=='party'and not settings.party.native then
+  placePartyTiles(settings.party)
+ elseif mode=='raid'and not settings.raid.native and sortRaidTanks(settings.raid)and SecureGroupHeader_Update then
+  -- Reapply the native roster order when only an assignment changed.
+  for _,header in ipairs(hosts.raid.headers)do
+   if header:IsVisible()then SecureGroupHeader_Update(header)end
+  end
+ end
+end
 local function indexRoster()
  local previousRole=role
- reindex=false;context=kind();role=G.ResolveRolePreset(cfg)
+ context=kind()
+ refreshTankOrder(context)
+ reindex=false;role=G.ResolveRolePreset(cfg)
  local _,instance=IsInInstance()
  pvp=instance=='pvp' or instance=='arena'
  for guid,b in pairs(visible)do visible[guid]=nil;for i=#b,1,-1 do b[i]=nil end end
@@ -522,12 +594,24 @@ function G.Tick()
  local checkHeal=now>=(healAt or 0);if checkHeal then healAt=now+.25 end
  local missing=G.ShowsMissing(cfg,context)
  local fade=cfg.fadeOutOfRange~=false
- local distance=cfg.rangeDistance or 2
+ local distance=role==2 and 3 or cfg.rangeDistance or 2
+ local textLayout=(arrangeLayout or cfg)[context=='raid'and'raid'or'party']
  for guid,frames in pairs(visible)do
   local m=cache[guid];local unit=m.unit
   local change=dirty[guid]
-  local rangeChanged
-  if change then read(m,unit)end
+  local healthChanged,rangeChanged
+  if change=='health'then
+   -- Keep the full read for life-state changes and resurrection indicators.
+   if m.dead or m.dead~=UnitIsDeadOrGhost(unit) or m.ghost~=(UnitIsGhost and UnitIsGhost(unit))
+     or m.offline~=(UnitIsConnected and not UnitIsConnected(unit))then
+    change=true
+   else
+    local hp,max=UnitHealth(unit)or 0,UnitHealthMax(unit)or 0
+    healthChanged=hp~=m.hp or max~=m.max
+    m.hp,m.max=hp,max
+   end
+  end
+  if change and change~='health'then read(m,unit)end
   if (fade or missing)and(checkRange or change=='aura')then
    local self=UnitIsUnit(m.rangeUnit,'player')
    if missing then
@@ -545,13 +629,14 @@ function G.Tick()
   end
   if not m.hot or change=='aura'then G.Scan(m,unit,compiled,cfg,context)end
   local healChanged
+  -- Health events can be the first signal that the absorb total changed.
   if change or checkHeal and ((m.heal or 0)>0 or (m.shield or 0)>0)then
    local previousHeal,previousShield=m.heal,m.shield
    healing(m,unit,guid,now)
    healChanged=m.heal~=previousHeal or m.shield~=previousShield
   end
-  if change or rangeChanged or healChanged or (m.hotExpiry and now>=m.hotExpiry)then
-   for _,f in ipairs(frames)do G.Paint(f.tile,m,cfg,context,role,now)end
+  if (change and change~='health')or healthChanged or rangeChanged or healChanged or (m.hotExpiry and now>=m.hotExpiry)then
+   for _,f in ipairs(frames)do G.Paint(f.tile,m,cfg,context,role,now,textLayout)end
   elseif m.hotKey or checkRange then
    for _,f in ipairs(frames)do
     local tile=f.tile
@@ -563,13 +648,16 @@ function G.Tick()
  end
  if hovered then refreshTooltip(now)end
 end
+local tankOrderEvents={PARTY_MEMBERS_CHANGED=true,RAID_ROSTER_UPDATE=true,PARTY_ASSIGNMENT_UPDATE=true,
+ PLAYER_ROLES_ASSIGNED=true,ROLE_CHANGED_INFORM=true,PLAYER_ENTERING_WORLD=true}
 driver:SetScript('OnEvent',function(_,event,unit)
  if event=='PLAYER_REGEN_DISABLED'then clearTooltip()end
  if event=='PLAYER_REGEN_ENABLED'and restoreLayout then restoreLayout=nil;layout()end
+ if cfg.tanksFirst and tankOrderEvents[event]then tankOrderDirty=true end
  if event=='SPELLS_CHANGED'then compiled=G.Compile(cfg)end
  if event=='PLAYER_TARGET_CHANGED'then
   personalDirty=nil;updatePersonalBar()
-  for guid in pairs(visible)do dirty[guid]=dirty[guid] or true end
+  for guid in pairs(visible)do dirtyUnit(guid)end
   return
  end
  local threatUpdate=event=='UNIT_THREAT_SITUATION_UPDATE' or event=='UNIT_THREAT_LIST_UPDATE'
@@ -579,11 +667,11 @@ driver:SetScript('OnEvent',function(_,event,unit)
   if role==3 then
    personalDirty=true
    local guid=UnitGUID('player')
-   if guid and visible[guid]then dirty[guid]=dirty[guid] or true end
+   if guid and visible[guid]then dirtyUnit(guid)end
    if not next(visible)then personalDirty=nil;updatePersonalBar()end
   end
   if unit=='target' and (threatUpdate and cfg.showThreat or cfg.threatBar and role~=3)then
-   for guid in pairs(visible)do dirty[guid]=dirty[guid] or true end
+   for guid in pairs(visible)do dirtyUnit(guid)end
   end
  end
  if event:sub(1,5)=='UNIT_' and event~='UNIT_PET' then
@@ -591,7 +679,9 @@ driver:SetScript('OnEvent',function(_,event,unit)
    local guid=UnitGUID(unit)
    if guid and visible[guid] then
     if event=='UNIT_AURA'or event=='UNIT_FLAGS'or event=='UNIT_CONNECTION'then dirty[guid]='aura'
-    elseif not dirty[guid] then dirty[guid]=true end
+    elseif event=='UNIT_HEALTH' or event=='UNIT_MAXHEALTH'then
+     if not dirty[guid]then dirty[guid]='health'end
+    else dirtyUnit(guid)end
    end
   end
  else invalidate()end
@@ -600,6 +690,7 @@ function G.Apply(settings,on)
  G.RefreshHealStyle(settings)
  if InCombatLockdown()then return end
  cfg,active=settings,on
+ tankOrderDirty=nil
  if not active then arrangeLayout=nil end
  restoreLayout=nil
  local known=active and E.SpellRules.Spellbook()
