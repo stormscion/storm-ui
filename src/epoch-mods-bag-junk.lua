@@ -170,7 +170,12 @@ if MerchantFrame and MerchantFrame.HookScript and StaticPopupDialogs and StaticP
  StaticPopupDialogs[popup]={text='Sell marked junk for %s?\n\n%s',button1=SELL or'Sell',button2=CANCEL or'Cancel',
   OnAccept=sellMarked,timeout=0,hideOnEscape=true}
  button=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
- button:SetSize(125,22);button:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-29,-29)
+ button:SetSize(138,22)
+ if MerchantFrameCloseButton then
+  button:SetPoint('TOPRIGHT',MerchantFrameCloseButton,'BOTTOMRIGHT',-12,-5)
+ else
+  button:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-42,-45)
+ end
  button:SetText('Review marked junk');button:SetScript('OnClick',reviewMarked);button:Hide()
  MerchantFrame:HookScript('OnShow',updateMerchantButton)
  MerchantFrame:HookScript('OnHide',function()if StaticPopup_Hide then StaticPopup_Hide(popup)end end)

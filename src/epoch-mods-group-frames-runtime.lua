@@ -137,13 +137,17 @@ local function partyButton(parent,unit,petOwner)
  local f=CreateFrame('Button',nil,parent,'StormUIGroupUnitTemplate')
  f:SetAttribute('unit',unit);f.pet=petOwner~=nil;f.petOwner=petOwner
  if petOwner and SecureHandlerWrapScript and SecureHandlerSetFrameRef then
+  -- In Wrath, frame attributes are exposed on frame handles.
   SecureHandlerSetFrameRef(parent,unit,f)
+  SecureHandlerSetFrameRef(f,'party',parent)
   SecureHandlerWrapScript(f,'OnEnter',parent,[=[
-   control:SetAttribute('hovered-pet',self:GetAttribute('unit'))
+   local party=self:GetFrameRef('party')
+   if party then party:SetAttribute('hovered-pet',self:GetAttribute('unit'))end
   ]=])
   local clear=[=[
-   if control:GetAttribute('hovered-pet')==self:GetAttribute('unit') then
-    control:SetAttribute('hovered-pet',nil)
+   local party=self:GetFrameRef('party')
+   if party and party:GetAttribute('hovered-pet')==self:GetAttribute('unit') then
+    party:SetAttribute('hovered-pet',nil)
    end
   ]=]
   SecureHandlerWrapScript(f,'OnLeave',parent,clear)

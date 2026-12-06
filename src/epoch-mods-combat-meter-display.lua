@@ -4,8 +4,7 @@ local E=EpochModsStormscion
 local L,C=E.CombatMeterLoader,E.CPA
 local WHITE=[[Interface\Buttons\WHITE8X8]]
 local max,min=math.max,math.min
-local borders={}
-for size=1,4 do borders[size]={edgeFile=WHITE,edgeSize=size}end
+local borderEdges={'TOP','BOTTOM','LEFT','RIGHT'}
 local defaultBorderColor={.40,.46,.52}
 
 function L.Label(parent,size)
@@ -106,7 +105,12 @@ local function makeRow(frame)
  local art=CreateFrame('Frame',nil,row.fill)
  art:SetAllPoints(row)
  art:SetFrameLevel(row.fill:GetFrameLevel()+2)
- row.border=art
+ row.border={}
+ for _,edge in ipairs(borderEdges)do
+  local line=art:CreateTexture(nil,'OVERLAY')
+  line:SetTexture(WHITE)
+  row.border[edge]=line
+ end
  row.name,row.value=L.Label(art,10),L.Label(art,10)
  row.value:SetJustifyH('RIGHT')
  row.mark=art:CreateTexture(nil,'OVERLAY')
@@ -116,6 +120,30 @@ local function makeRow(frame)
  row.icon:SetPoint('LEFT',row,'LEFT',6,0)
  if frame.onRowCreated then frame.onRowCreated(row,frame)end
  return row
+end
+
+local function layoutBorder(row,inset,topInset,r,g,b)
+ for _,edge in ipairs(borderEdges)do
+  local line=row.border[edge]
+  local size=edge=='TOP'and topInset or inset
+  if size>0 then
+   line:ClearAllPoints()
+   if edge=='TOP'or edge=='BOTTOM'then
+    line:SetPoint(edge..'LEFT',row,edge..'LEFT')
+    line:SetPoint(edge..'RIGHT',row,edge..'RIGHT')
+    line:SetHeight(size)
+   else
+    line:SetPoint('TOP'..edge,row,'TOP'..edge,0,-topInset)
+    line:SetPoint('BOTTOM'..edge,row,'BOTTOM'..edge,0,inset)
+    line:SetWidth(size)
+   end
+   line:SetVertexColor(r,g,b,.9)
+   line:Show()
+  else
+   line:Hide()
+  end
+ end
+ row.borderSize=inset
 end
 
 function L.PaintBackground(frame,cfg)
@@ -139,7 +167,8 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
  end
  local texture=L.Texture(cfg.barTexture,unitTexture)
  local nameIcons=cfg.iconMode and cfg.iconMode>1
- local pitch=rowHeight+L.RowGap(cfg)
+ local gap=L.RowGap(cfg)
+ local pitch=rowHeight+gap
  local inset=cfg.barBorders~=false and math.floor(L.Clamp(cfg.barBorderSize,0,4,1)+.5)or 0
  local contentHeight=rowHeight-2*inset
  local iconSize=min(contentHeight-2,(cfg.textSize or 10)+5)
@@ -147,20 +176,18 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
  for i=1,count do
   local row=frame.rows[i]or makeRow(frame)
   frame.rows[i]=row
+  -- Adjacent rows share the lower edge of the row above.
+  local topInset=(gap>0 or i==1)and inset or 0
   row:SetSize(width-12,rowHeight)
   row:ClearAllPoints();row:SetPoint('TOPLEFT',frame.contentAnchor,'TOPLEFT',6,-(i-1)*pitch)
   row.fill:ClearAllPoints()
-  row.fill:SetPoint('TOPLEFT',row,'TOPLEFT',inset,-inset)
+  row.fill:SetPoint('TOPLEFT',row,'TOPLEFT',inset,-topInset)
   row.fill:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',-inset,inset)
   row.fill:SetStatusBarTexture(texture)
   row.fillR=nil
-  if row.borderSize~=inset then
-   row.border:SetBackdrop(borders[inset])
-   row.borderSize=inset
-  end
-  row.border:SetBackdropBorderColor(r,g,b,inset>0 and .9 or 0)
+  layoutBorder(row,inset,topInset,r,g,b)
   row.mark:ClearAllPoints()
-  row.mark:SetPoint('TOPLEFT',row,'TOPLEFT',inset,-inset)
+  row.mark:SetPoint('TOPLEFT',row,'TOPLEFT',inset,-topInset)
   row.mark:SetPoint('BOTTOMLEFT',row,'BOTTOMLEFT',inset,inset)
   row.icon:SetSize(iconSize,iconSize)
   row.nameLeft=nameIcons and iconSize+10 or 6

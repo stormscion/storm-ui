@@ -431,7 +431,9 @@ paintDetails=function(now)
  local peak=actor and (kind=='damage'and actor.peakDamage or kind=='healing'and actor.peakHealing)
  if peak then
   local art,name=spellText(peak)
-  panel.peak:SetText((kind=='damage'and 'Biggest hit'or 'Biggest heal')..'  '..L.FullNumber(peak.total)..'  |T'..art..':14:14|t '..name)
+  local label=kind=='damage'and 'Biggest hit'or 'Biggest heal'
+  local value=L.FullNumber(peak.total)..(peak.critical and ' (crit)'or '')
+  panel.peak:SetText(label..'  '..value..'  |T'..art..':14:14|t '..name)
  else panel.peak:SetText('')end
  local count=#panel.spells
  panel.offset=max(0,min(panel.offset,count-#panel.rows))

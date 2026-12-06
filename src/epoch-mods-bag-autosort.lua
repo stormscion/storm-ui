@@ -8,6 +8,7 @@ if E.Profiles then E.Profiles.RegisterDefaults('bags',{autoSort=true})end
 local driver=CreateFrame('Frame');A.driver=driver;driver:Hide()
 local bankOpen,merchantOpen=false,false;local profile,unifiedLayout;local elapsed=0;local tick
 local THROTTLE,QUIET=30,.75
+local VENDOR_QUIET=.1
 local storages={'bags','bank'}
 local busyFrames={'LootFrame','TradeFrame','MailFrame','AuctionFrame','ItemSocketingFrame'}
 local hookedFrames={}
@@ -125,7 +126,10 @@ tick=function(_,dt)
   local s=A.states[key]
   if requested(key,s) and not s.waiting then
    if A.CanRun(key=='bank')then
-    local ready=math.max((s.changed or now)+QUIET,(s.last or -math.huge)+THROTTLE,s.cacheNext or 0)
+    local vendorPass=key=='bags'and (s.vendorRequest or merchantOpen and s.merchantRequest)
+    local ready=(s.changed or now)+(vendorPass and VENDOR_QUIET or QUIET)
+    if not vendorPass then ready=math.max(ready,(s.last or -math.huge)+THROTTLE)end
+    ready=math.max(ready,s.cacheNext or 0)
     if not due or ready<due then chosen=key;due=ready end
    else s.waiting=true end
   end

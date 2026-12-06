@@ -47,7 +47,11 @@ local function summon(guid,owner,now)
  links[guid]={owner=owner,time=now}
 end
 
-local function add(seg,owner,kind,spell,name,value,extra,isPet)
+local function higherPeak(peak,amount,critical)
+ return not peak or amount>peak.total or amount==peak.total and critical and not peak.critical
+end
+
+local function add(seg,owner,kind,spell,name,value,extra,isPet,critical)
  seg[kind]=seg[kind]+value
  local guid=owner.guid
  local actor=seg.actors[guid]
@@ -69,11 +73,16 @@ local function add(seg,owner,kind,spell,name,value,extra,isPet)
   if isPet then actor.petHealing=actor.petHealing+value end
   spells,count=actor.healingSpells,'healCount'
  end
- if value<=0 then return end
- local peakKey=kind=='damage'and 'peakDamage'or 'peakHealing'
+ local damage=kind=='damage'
+ local peakKey=damage and 'peakDamage'or 'peakHealing'
+ -- Biggest hit uses the logged damage amount. Totals use effective damage.
+ local peakAmount=damage and value+extra or value
  local peak=actor[peakKey]
- if not peak then peak={total=0};actor[peakKey]=peak end
- if value>peak.total then peak.total,peak.id,peak.name=value,spell,name end
+ if peakAmount>0 and higherPeak(peak,peakAmount,critical)then
+  if not peak then peak={};actor[peakKey]=peak end
+  peak.total,peak.id,peak.name,peak.critical=peakAmount,spell,name,critical
+ end
+ if value<=0 then return end
  local row=spells[spell]
  if not row then
   if actor[count]>=MAX_SPELLS then spell,name=OTHER,nil;row=spells[spell]
@@ -196,7 +205,7 @@ local function mergeSession(total,source)
   if actor.specName then entry.specName,entry.specIcon=actor.specName,actor.specIcon end
   for _,key in ipairs(metrics)do entry[key]=entry[key]+(actor[key]or 0)end
   local hit,heal=actor.peakDamage,actor.peakHealing
-  if hit and (not entry.peakDamage or hit.total>entry.peakDamage.total)then entry.peakDamage=hit end
+  if hit and higherPeak(entry.peakDamage,hit.total,hit.critical)then entry.peakDamage=hit end
   if heal and (not entry.peakHealing or heal.total>entry.peakHealing.total)then entry.peakHealing=heal end
   entry.parts[#entry.parts+1]=actor
  end
@@ -290,7 +299,12 @@ function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFla
  M.lastAction=now
  extra=min(amount,max(0,tonumber(extra)or 0))
  local kind=damage and 'damage'or 'healing'
- add(M.pull,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid)
- add(M.session,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid)
+ local critical
+ if damage then
+  local flag=select(event=='SWING_DAMAGE'and 7 or 10,...)
+  if flag==true or flag==1 then critical=true end
+ end
+ add(M.pull,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid,critical)
+ add(M.session,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid,critical)
  M.Changed()
 end

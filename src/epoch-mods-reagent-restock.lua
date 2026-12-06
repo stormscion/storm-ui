@@ -32,6 +32,7 @@ end
 local function stop()
  local previous=job
  job=nil;driver:SetScript('OnUpdate',nil);driver:UnregisterEvent('UI_ERROR_MESSAGE')
+ driver:UnregisterEvent('BAG_UPDATE')
  local sorter=E.Bags and E.Bags.AutoSort
  if previous and sorter then
   local pending=previous.pending
@@ -90,7 +91,7 @@ end
 local function advance()
  local now=GetTime()
  if not job or now<job.next then return end
- job.next=now+.15
+ job.next=now+.1
  if not permitted() or now>=job.deadline then stop();return end
  local Q=E.Bags.QoL
  if not Q.IsMerchantOpen()then
@@ -104,7 +105,7 @@ local function advance()
    if now>=p.deadline then stop()end
    return
   end
-  job.pending=nil;job.changed=true;driver:UnregisterEvent('UI_ERROR_MESSAGE')
+  job.pending=nil;job.changed=true;driver:UnregisterEvent('UI_ERROR_MESSAGE');driver:UnregisterEvent('BAG_UPDATE')
  end
  if MerchantFrame.selectedTab~=1 then stop();return end
  if not Q.CanRestock()then return end
@@ -138,6 +139,7 @@ local function advance()
         job.money=money-price*lots
         job.pending={id=id,expected=count+bundle*lots,deadline=now+3}
         driver:RegisterEvent('UI_ERROR_MESSAGE')
+        driver:RegisterEvent('BAG_UPDATE')
         if not pcall(BuyMerchantItem,index,lots)then stop()end
         return
        end
@@ -158,17 +160,24 @@ function A.ResetRestocking()
  A.ApplySettings()
 end
 function A.MerchantClosed()stop()end
+function A.MerchantReady()
+ if job and not job.pending then job.next=GetTime()end
+end
 function A.MerchantOpened(now)
  if not permitted()or not GetSpellLink or not GetNumSpellTabs or not GetSpellTabInfo then return end
  local _,class=UnitClass('player')
  for _,entry in ipairs(E.ReagentCatalogue)do
   if entry[1]==class then
-   job={entries=entry[3],next=now+.35,openUntil=now+5,deadline=now+35}
+   job={entries=entry[3],next=now,openUntil=now+5,deadline=now+35}
    driver:SetScript('OnUpdate',advance)
    break
   end
  end
 end
-driver:SetScript('OnEvent',function()
- if job and job.pending then stop()end
+driver:SetScript('OnEvent',function(_,event,bag)
+ if not (job and job.pending)then return end
+ if event=='UI_ERROR_MESSAGE'then stop()
+ elseif event=='BAG_UPDATE'and type(bag)=='number'and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then
+  job.next=GetTime()
+ end
 end)

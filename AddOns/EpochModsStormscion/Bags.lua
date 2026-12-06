@@ -1265,6 +1265,7 @@ if E.Profiles then E.Profiles.RegisterDefaults('bags',{autoSort=true})end
 local driver=CreateFrame('Frame');A.driver=driver;driver:Hide()
 local bankOpen,merchantOpen=false,false;local profile,unifiedLayout;local elapsed=0;local tick
 local THROTTLE,QUIET=30,.75
+local VENDOR_QUIET=.1
 local storages={'bags','bank'}
 local busyFrames={'LootFrame','TradeFrame','MailFrame','AuctionFrame','ItemSocketingFrame'}
 local hookedFrames={}
@@ -1382,7 +1383,10 @@ tick=function(_,dt)
   local s=A.states[key]
   if requested(key,s) and not s.waiting then
    if A.CanRun(key=='bank')then
-    local ready=math.max((s.changed or now)+QUIET,(s.last or -math.huge)+THROTTLE,s.cacheNext or 0)
+    local vendorPass=key=='bags'and (s.vendorRequest or merchantOpen and s.merchantRequest)
+    local ready=(s.changed or now)+(vendorPass and VENDOR_QUIET or QUIET)
+    if not vendorPass then ready=math.max(ready,(s.last or -math.huge)+THROTTLE)end
+    ready=math.max(ready,s.cacheNext or 0)
     if not due or ready<due then chosen=key;due=ready end
    else s.waiting=true end
   end
@@ -1649,7 +1653,12 @@ if MerchantFrame and MerchantFrame.HookScript and StaticPopupDialogs and StaticP
  StaticPopupDialogs[popup]={text='Sell marked junk for %s?\n\n%s',button1=SELL or'Sell',button2=CANCEL or'Cancel',
   OnAccept=sellMarked,timeout=0,hideOnEscape=true}
  button=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
- button:SetSize(125,22);button:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-29,-29)
+ button:SetSize(138,22)
+ if MerchantFrameCloseButton then
+  button:SetPoint('TOPRIGHT',MerchantFrameCloseButton,'BOTTOMRIGHT',-12,-5)
+ else
+  button:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-42,-45)
+ end
  button:SetText('Review marked junk');button:SetScript('OnClick',reviewMarked);button:Hide()
  MerchantFrame:HookScript('OnShow',updateMerchantButton)
  MerchantFrame:HookScript('OnHide',function()if StaticPopup_Hide then StaticPopup_Hide(popup)end end)
@@ -1952,6 +1961,7 @@ function Q.CanRestock()return Q.IsMerchantOpen()and canUseMerchant()and not Q.Is
 local function notifyMerchantIdle()
  if not merchantWasBusy or Q.IsMerchantBusy()then return end
  merchantWasBusy=nil
+ if E.Automation and E.Automation.MerchantReady then E.Automation.MerchantReady()end
  if B.AutoSort then B.AutoSort.VendorActionsFinished()end
 end
 local function tick()
@@ -1961,7 +1971,7 @@ local function tick()
   if merchantShown()then closeAt=nil else closeVisit()end
  end
  if repairAt and now>=repairAt then repairTick(now)end
- if saleAt and now>=saleAt then saleTick(now)end
+ if saleAt and not repairAt and now>=saleAt then saleTick(now)end
  if sale then
   if not Q.Active('vendorSell')or not canUseMerchant()then Q.StopSelling()
   elseif not repairAt and now>=sale.next then updateSale(now)end
@@ -1981,27 +1991,9 @@ local function queueSearchRefresh()
  if searchListening then searchAt=GetTime()+.1;wake()end
 end
 local seller=CreateFrame('Frame');Q.seller=seller
-local function showSaleNotice()
- local notice=Q.sellBanner
- if not notice then
-  notice=CreateFrame('Frame','StormUISaleNotice',UIParent)
-  notice:SetSize(160,22)
-  notice:SetPoint('CENTER',UIParent,'CENTER',0,140)
-  local shade=notice:CreateTexture(nil,'BACKGROUND')
-  shade:SetAllPoints(notice)
-  shade:SetTexture([[Interface\Buttons\WHITE8X8]])
-  shade:SetVertexColor(.04,.04,.06,.88)
-  local label=notice:CreateFontString(nil,'OVERLAY','GameFontNormal')
-  label:SetPoint('CENTER',notice,'CENTER')
-  C.Font(label,13,'OUTLINE');label:SetText('SELLING JUNK')
-  notice.f=label;Q.sellBanner=notice
- end
- notice:Show()
-end
 function Q.StopSelling()
  sale,saleAt,saleUntil=nil,nil,nil
  seller:UnregisterAllEvents()
- if Q.sellBanner then Q.sellBanner:Hide()end
 end
 local function finishSale()
  local total=sale.total
@@ -2023,7 +2015,7 @@ local function isSellable(visit,bag,slot,link,count,locked)
   return price
  end
 end
-local saleInterval,confirmationTime=0.2,1.5
+local saleInterval,confirmationTime=.1,1.5
 updateSale=function(now)
  local visit=sale
  visit.next=now+saleInterval
@@ -2066,22 +2058,24 @@ local function startSelling(now)
  local config=M.Group('bags','vendorSell')
  local exceptions={}
  for id in tostring(config.exclude or ''):gmatch('%d+')do exceptions[tonumber(id)]=true end
- sale={config=config,exceptions=exceptions,attempted={},pending={},total=0,next=now+saleInterval,untilTime=now+5}
+ sale={config=config,exceptions=exceptions,attempted={},pending={},total=0,next=now,untilTime=now+5}
  sale.supplies=Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
  seller:RegisterEvent('ITEM_LOCK_CHANGED')
+ seller:RegisterEvent('BAG_UPDATE')
  wake()
 end
 local RepairFrame=CreateFrame('Frame');Q.repairFrame=RepairFrame
 local repairSettings,merchantOpen,autoUntil,quoteUntil,repairQuote,pendingRepair,issuingRepair,repairHooks
 local nextRepairAttempt,damageAtOpen,lastRepairStatus
 local repairWindow,confirmWindow=1.5,1.25
+local stockedVendorWait=.2
 local merchantWait=5
 local maxRepairAttempts=4
 local function stopSale()
  Q.StopSelling()
 end
 local function beginSale(now)
- saleAt,saleUntil=now,now+merchantWait
+ saleAt=now
  seller:RegisterEvent('UI_ERROR_MESSAGE');wake()
 end
 local function gearDamage()
@@ -2105,8 +2099,9 @@ end
 local function getRepairQuote()
  if not merchantOpen then return end
  local button=MerchantRepairAllButton
- local buttonReady=button and button:IsVisible()and yes(button:IsEnabled())
- if not buttonReady and not yes(CanMerchantRepair())then return end
+ local buttonShown=button and button:IsVisible()
+ local buttonReady=buttonShown and yes(button:IsEnabled())
+ if not buttonShown and not yes(CanMerchantRepair())then return end
  local cost,available=GetRepairAllCost()
  if type(cost)=='number'and cost>=0 then return cost,yes(available)or buttonReady,true end
  return nil,false,true
@@ -2115,7 +2110,7 @@ function Q.RepairStatus()
  return lastRepairStatus or 'Open a repair merchant to check.'
 end
 local function scheduleRepair(now)
- repairAt=now+.1;wake()
+ repairAt=now+.05;wake()
 end
 local function interruptSort()
  if not InCombatLockdown()and B.IsOrganizing()and B.InterruptAutomaticSort then B.InterruptAutomaticSort()end
@@ -2190,7 +2185,7 @@ repairTick=function(now)
    end
    -- Epoch can enable Repair All and return a zero cost while gear is worn.
    -- In that case the native action still works. Verify it by durability.
-   if damageAtOpen==nil or cost==0 and available then
+   if capable and (damageAtOpen==nil or cost==0 and available)then
     local damage,known=gearDamage()
     if damage>0 then damageAtOpen=true
     else damageAtOpen=not known and 'unknown' or false end
@@ -2204,10 +2199,15 @@ repairTick=function(now)
    if cost==0 and damageAtOpen==false then
     autoUntil,nextRepairAttempt=nil,nil;lastRepairStatus='No repair needed.';return
    end
-   -- With damaged gear or a repair-capable vendor, the first zero quote is
-   -- provisional. Give the native quote the full merchant window to settle.
-   if capable or damageAtOpen==true or nextRepairAttempt then quoteUntil=nil
-   else quoteUntil=quoteUntil or now+repairWindow end
+   if capable or nextRepairAttempt then quoteUntil=nil
+   else
+    -- Wait for delayed capability on a loading merchant. A stocked merchant
+    -- with hidden repair controls only needs a short settle period.
+    quoteUntil=quoteUntil or now+repairWindow
+    if GetMerchantNumItems and GetMerchantNumItems()>0 and GetMerchantItemLink and GetMerchantItemLink(1)then
+     quoteUntil=math.min(quoteUntil,now+stockedVendorWait)
+    end
+   end
   end
   if now<math.min(autoUntil,quoteUntil or autoUntil)then scheduleRepair(now)
   else
@@ -2319,18 +2319,18 @@ local function applyMerchant(selling)
  if PickupInventoryItem then hooksecurefunc('PickupInventoryItem',watchSingleRepair)end
 end
 saleTick=function(now)
+ saleUntil=saleUntil or now+merchantWait
  local selling=Q.Active('vendorSell')
- if selling and (autoUntil or pendingRepair)then saleAt,saleUntil=now+.1,now+merchantWait;return end
  if not selling or now>=saleUntil then
   stopSale();return
  end
- if not canUseMerchant()then saleAt=now+.1;return end
+ if not canUseMerchant()then saleAt=now+.05;return end
  saleAt,saleUntil=nil,nil
  startSelling(now)
 end
 seller:SetScript('OnEvent',function(_,event,code,message)
- if event=='ITEM_LOCK_CHANGED'then
-  if sale and #sale.pending>0 then showSaleNotice()end
+ if event=='ITEM_LOCK_CHANGED'or event=='BAG_UPDATE'then
+  if sale then sale.next=GetTime()end
  elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then stopSale()end
 end)
 local inventorySounds={
@@ -13493,6 +13493,7 @@ end
 local function stop()
  local previous=job
  job=nil;driver:SetScript('OnUpdate',nil);driver:UnregisterEvent('UI_ERROR_MESSAGE')
+ driver:UnregisterEvent('BAG_UPDATE')
  local sorter=E.Bags and E.Bags.AutoSort
  if previous and sorter then
   local pending=previous.pending
@@ -13551,7 +13552,7 @@ end
 local function advance()
  local now=GetTime()
  if not job or now<job.next then return end
- job.next=now+.15
+ job.next=now+.1
  if not permitted() or now>=job.deadline then stop();return end
  local Q=E.Bags.QoL
  if not Q.IsMerchantOpen()then
@@ -13565,7 +13566,7 @@ local function advance()
    if now>=p.deadline then stop()end
    return
   end
-  job.pending=nil;job.changed=true;driver:UnregisterEvent('UI_ERROR_MESSAGE')
+  job.pending=nil;job.changed=true;driver:UnregisterEvent('UI_ERROR_MESSAGE');driver:UnregisterEvent('BAG_UPDATE')
  end
  if MerchantFrame.selectedTab~=1 then stop();return end
  if not Q.CanRestock()then return end
@@ -13599,6 +13600,7 @@ local function advance()
         job.money=money-price*lots
         job.pending={id=id,expected=count+bundle*lots,deadline=now+3}
         driver:RegisterEvent('UI_ERROR_MESSAGE')
+        driver:RegisterEvent('BAG_UPDATE')
         if not pcall(BuyMerchantItem,index,lots)then stop()end
         return
        end
@@ -13619,19 +13621,26 @@ function A.ResetRestocking()
  A.ApplySettings()
 end
 function A.MerchantClosed()stop()end
+function A.MerchantReady()
+ if job and not job.pending then job.next=GetTime()end
+end
 function A.MerchantOpened(now)
  if not permitted()or not GetSpellLink or not GetNumSpellTabs or not GetSpellTabInfo then return end
  local _,class=UnitClass('player')
  for _,entry in ipairs(E.ReagentCatalogue)do
   if entry[1]==class then
-   job={entries=entry[3],next=now+.35,openUntil=now+5,deadline=now+35}
+   job={entries=entry[3],next=now,openUntil=now+5,deadline=now+35}
    driver:SetScript('OnUpdate',advance)
    break
   end
  end
 end
-driver:SetScript('OnEvent',function()
- if job and job.pending then stop()end
+driver:SetScript('OnEvent',function(_,event,bag)
+ if not (job and job.pending)then return end
+ if event=='UI_ERROR_MESSAGE'then stop()
+ elseif event=='BAG_UPDATE'and type(bag)=='number'and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then
+  job.next=GetTime()
+ end
 end)
 
 end)()
