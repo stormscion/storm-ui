@@ -37,6 +37,7 @@ choices[#choices+1]={type='action',label='Reset announcement settings',method='R
 section('Announce selected effects',choices,{collapsible=false})
 section('Outgoing interrupts',{
  f('outgoing.enabled','Announce interrupts',nil,nil,nil,nil,nil,false),
+ f('outgoing.icon','Show interrupt and silence icons',nil,nil,nil,nil,nil,true),
  f('outgoing.channel','Announcement channel','select',nil,nil,nil,A.ChannelLabels,4),
  f('outgoing.message','Interrupt message','text',nil,nil,nil,nil,A.defaults.outgoing.message),
  f('outgoing.silence','Announce silences without an interrupted cast',nil,nil,nil,nil,nil,false),
@@ -115,7 +116,8 @@ for _,s in ipairs(sections)do for _,field in ipairs(s.fields)do
  if key=='loc.displayTypeByKind.SCHOOL_INTERRUPT'then field.tooltip='Show the interrupting ability when a spell cast is stopped. If the lockout duration is unknown, the icon appears briefly without a countdown.'end
  if key=='routing.partyOnly'then field.tooltip='Restrict chat announcements to a party. Raid announcements have a separate switch.'
  elseif key=='routing.allowRaid'then field.tooltip='Allow any of the rules to announce while in a raid. Set its channel to Group or Raid for group chat.'
- elseif key=='outgoing.enabled'then field.tooltip='Announce when the combat log confirms that you interrupted another unit. Set the message below using {enemy}, {interrupted} and {ability}.'
+ elseif key=='outgoing.enabled'then field.tooltip='Announce confirmed interrupts from you or your pet. Set the message below using {enemy}, {interrupted} and {ability}.'
+ elseif key=='outgoing.icon'then field.tooltip='Briefly show the ability icon when your interrupt or silence lands. Incoming loss of control takes priority.'
  elseif key=='outgoing.silence'then field.tooltip='Announce when a tracked silence debuff lands without interrupting a cast. If both events occur, only the interrupt is announced.'
  elseif key=='outgoing.silenceMessage'then field.tooltip='Use {enemy} and {ability} in the message.'
  elseif key=='announcements.message'then field.tooltip='Use {type} for the effect, such as stunned or silenced. Use {timer} for the remaining time when Include remaining time is checked.'

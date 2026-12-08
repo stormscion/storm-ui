@@ -8,7 +8,7 @@ local unequipIcon=[[Interface\Buttons\UI-GroupLoot-Pass-Up]]
 local emptyRim=[[Interface\Buttons\UI-Quickslot]]
 local setFlyoutGap=5
 local slotButtons={}
-R.SlotNames={'Head','Neck','Shoulder','Shirt','Chest','Waist','Legs','Feet','Wrist','Hands',
+R.SlotNames={[0]='Ammo','Head','Neck','Shoulder','Shirt','Chest','Waist','Legs','Feet','Wrist','Hands',
  'Ring 1','Ring 2','Trinket 1','Trinket 2','Cloak','Main hand','Off hand','Ranged','Tabard'}
 local function place(frame,point,relative,parentPoint,x,y)
  frame:ClearAllPoints();frame:SetPoint(point,relative,parentPoint,x or 0,y or 0)
@@ -178,9 +178,12 @@ local function row(index)
  button:SetScript('OnLeave',closeTooltip)
  button:SetScript('OnClick',function(self)
   local item=self.item
-  if not item or not R.active or InCombatLockdown()or not owner or not owner:IsVisible()then return end
   local callback,slot=self.choose,self.slot
-  if not callback and item.id~=0 and IsAltKeyDown()and R.Data().options.AllowHidden then R.SetHidden(item.id,true)
+  local combat=InCombatLockdown()
+  if not item or not R.active or not owner or not owner:IsVisible()
+   or combat and (callback or not R.CanSwapInCombat(slot))then return end
+  if not callback and item.id~=0 and IsAltKeyDown()and R.Data().options.AllowHidden then
+   if not combat then R.SetHidden(item.id,true)end
   elseif callback then callback(item.id,item)
   else R.Equip({[slot]=item.id})end
   R.CloseFlyout()
@@ -203,7 +206,8 @@ local function create()
 end
 local ownerHooks=setmetatable({},{__mode='k'})
 function R.ShowFlyout(anchor,slot,pitch,scale,choose,includeEmpty,setEditor)
- if not R.active or InCombatLockdown()or not anchor or not anchor:IsVisible()then return end
+ if not R.active or not anchor or not anchor:IsVisible()
+  or InCombatLockdown()and (choose or not R.CanSwapInCombat(slot))then return end
  if owner==anchor and panel and panel:IsShown()then R.CloseFlyout();return end
  local choices=R.Choices(slot,choose~=nil,includeEmpty)
  if setEditor then choices[#choices+1]={id=0,name='Unequip',hint='Leave this slot empty when you equip the set.'}end

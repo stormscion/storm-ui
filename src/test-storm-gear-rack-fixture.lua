@@ -98,6 +98,9 @@ function GetSubZoneText()return T.subzone end
 function GetActiveTalentGroup()return T.talentGroup end
 function GetShapeshiftForm()return T.form end
 function UnitAura(_,name)return T.buff==name and name or nil end
+function UnitIsDeadOrGhost()return T.dead end
+function UnitAffectingCombat()return T.combat end
+function SpellIsTargeting()return T.targeting end
 function GetSpellInfo(id)return T.spellNames and T.spellNames[id]end
 function GetBindingAction(key,checkOverride)
  if checkOverride then
@@ -109,16 +112,29 @@ end
 function SetOverrideBindingClick(_,_,key,name)T.bindings[key]=name end
 function ClearOverrideBindings()T.bindings={}end
 function GetCursorInfo()return T.held and'item'or T.externalCursor end
-function ClearCursor()T.held=nil end
+function ClearCursor()
+ if T.held and T.ammoOrigin then
+  local origin=T.ammoOrigin
+  T.bags[origin.bag][origin.slot]=T.held
+ end
+ T.held,T.ammoOrigin=nil,nil
+end
 function IsInventoryItemLocked(slot)return T.locked==slot end
 function PickupInventoryItem(slot)
- assert(not T.combat,'protected action attempted from combat')
+ assert(not T.combat or slot==0 or slot==16 or slot==17 or slot==18,'protected equipment slot touched in combat')
  T.moves=(T.moves or 0)+1
+ if slot==0 then T.inventory[0]=T.held;return end
+ if T.combat and T.held and T.enforceWeaponRecovery then
+  assert(T.clock>=(T.weaponRecoveryUntil or 0),'weapon equipped during native weapon recovery')
+  T.weaponRecoveryUntil=T.clock+1.5
+ end
  T.held,T.inventory[slot]=T.inventory[slot],T.held
 end
 function PickupContainerItem(bag,slot)
- assert(not T.combat,'protected action attempted from combat')
  T.moves=(T.moves or 0)+1
+ local item=T.bags[bag][slot]
+ local info=item and T.items[tonumber(item:match('item:(%d+)'))]
+ if info and info[2]=='INVTYPE_AMMO'then T.ammoOrigin={bag=bag,slot=slot}end
  T.held,T.bags[bag][slot]=T.bags[bag][slot],T.held
 end
 function GetItemInfo(item)
@@ -135,5 +151,10 @@ end
 function T.tick(n)
  local root=T.E.GearRackRuntime.driver
  for _=1,n or 1 do T.clock=T.clock+.05;root:Fire('OnUpdate',.05)end
+end
+function T.loadGearRack(file,stage)
+ local sources={Runtime='gear-rack-owned-runtime.lua',Flyout='gear-rack-owned-flyout.lua',Editor='gear-rack-owned-editor.lua'}
+ local package=file=='Editor'and 'StormUIGearRackOptions' or 'StormUIGearRack'
+ return dofile(stage and stage..'/'..package..'/'..file..'.lua' or sources[file])
 end
 return T

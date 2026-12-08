@@ -610,8 +610,17 @@ local function placeGeneral(slots,s,move,checkpoint)
         return rank[a]<rank[b]
     end)
     for i,item in ipairs(items) do rank[item]=i end
-    -- Match the sorted targets against indexed live positions. Equivalent
-    -- stacks can trade destinations in the plan without a cursor move.
+    -- Reserve every stack already in a valid destination before choosing sources.
+    -- Otherwise the first misplaced slot can pull from the middle of a sorted run.
+    for i,wanted in ipairs(items) do
+        if checkpoint then checkpoint() end
+        local placed=slots[i].item
+        if placed~=wanted and matches(placed,wanted) then
+            local other=rank[placed]
+            items[i],items[other]=placed,wanted
+            rank[placed],rank[wanted]=i,other
+        end
+    end
     for i,target in ipairs(slots) do
         if checkpoint then checkpoint() end
         local wanted=items[i]
@@ -684,7 +693,9 @@ local function planContainer(slots,s,keys,unified,checkpoint)
                 item._subgroup=B.Subgroup(item)
                 item._sortName=(item.name or ''):lower()
             end
-            if item and item.maxStack>1 then
+            -- A full source only exchanges counts with a partial destination.
+            -- Merge partials here and let placement put full stacks in order.
+            if item and item.count<item.maxStack then
                 local target=partials[item.link]
                 if target then
                     move(entry,target)

@@ -8,7 +8,7 @@ local editorWidth=323
 local slotNames=R.SlotNames
 local paperDollColumns={{1,2,3,15,5,4,19,9},{10,6,7,8,11,12,13,14}}
 local paperDollSlotSize=37
-local inventoryNames={'Head','Neck','Shoulder','Shirt','Chest','Waist','Legs','Feet','Wrist','Hands',
+local inventoryNames={[0]='Ammo','Head','Neck','Shoulder','Shirt','Chest','Waist','Legs','Feet','Wrist','Hands',
  'Finger0','Finger1','Trinket0','Trinket1','Back','MainHand','SecondaryHand','Ranged','Tabard'}
 local slotChoices={}
 for slot,name in ipairs(slotNames)do slotChoices[slot]={value=slot,label=name}end
@@ -34,11 +34,11 @@ local function names(includeEmpty)
  end
  return entries
 end
-local function entryMenu(parent,width,x,y,label,options,select)
+local function entryMenu(parent,width,x,y,label,options,select,allowInCombat)
  local control
  control=E.ConfigWidgets.dropdown(parent,label,width,function()
   E.ResourceChoiceMenu(control,options(),control.value,function(value)
-   if freeToEdit()then select(value)end
+   if allowInCombat and R.active or freeToEdit()then select(value)end
   end)
  end)
  return place(control,x,y)
@@ -194,7 +194,7 @@ local function setIconPicker(parent,choose)
    if not seen[key]then seen[key]=true;icons[#icons+1]=texture end
   end
   add(current)
-  for slot=1,19 do if type(equipment[slot])=='string'then add(select(5,R.ItemInfo(equipment[slot])))end end
+  for slot=0,19 do if type(equipment[slot])=='string'then add(select(5,R.ItemInfo(equipment[slot])))end end
   if GetNumMacroIcons and GetMacroIconInfo then
    for index=1,GetNumMacroIcons()do add(GetMacroIconInfo(index))end
   end
@@ -247,7 +247,7 @@ local function createSets(frame)
   if not pending and not hovered then frame:SetScript('OnUpdate',nil)end
  end
  local function automaticIcon()
-  for slot=1,19 do
+  for slot=0,19 do
    local id=view.draft[slot]
    if type(id)=='string'then
     local icon=select(5,R.ItemInfo(id))
@@ -286,7 +286,7 @@ local function createSets(frame)
   self.menu.value=self.name
   self.menu:SetText(self.name or 'New set')
   R.PaintItemArt(self.icon,self.texture or automaticIcon()or fallbackItem)
-  for slot,cell in ipairs(self.cells)do cell:Paint(self.draft[slot])end
+  for slot=0,19 do self.cells[slot]:Paint(self.draft[slot])end
   local set=self.name and R.Data().sets[self.name]
   if set then self.equip:Enable();self.unequip:Enable();self.delete:Enable()
   else self.equip:Disable();self.unequip:Disable();self.delete:Disable()end
@@ -295,7 +295,7 @@ local function createSets(frame)
   view.picker:Hide()
   view:Load(name)
   if name and R.Data().options.EquipOnSetPick then R.EquipSet(name)end
- end)
+ end,true)
  tip(view.menu,'Select a saved set or create a new one.')
  view.field=tip(place(W.editBox(frame,105,23),146,6),'Enter the name for this equipment set.')
  if view.field.SetMaxLetters then view.field:SetMaxLetters(40)end
@@ -313,7 +313,7 @@ local function createSets(frame)
   view:StopCapture();closePreview()
   if view.picker:IsShown()then view.picker:Hide()else view.picker:Open(view.draft,view.texture)end
  end)
- local function putSlot(slot,x,y)
+ local function putSlot(slot,x,y,size)
   local cell=itemButton(frame,slot,x,y,function(owner,mouse)
    if mouse~='RightButton'then showChoices(owner);return end
    closePreview()
@@ -326,7 +326,7 @@ local function createSets(frame)
    end
    owner:Paint(view.draft[slot])
    R.PaintItemArt(view.icon,view.texture or automaticIcon()or fallbackItem)
-  end,paperDollSlotSize,1)
+  end,size or paperDollSlotSize,1)
   if GetInventorySlotInfo then
    local ok,_,icon=pcall(GetInventorySlotInfo,inventoryNames[slot]..'Slot')
    if ok then cell.placeholder=icon end
@@ -351,6 +351,7 @@ local function createSets(frame)
   for row,slot in ipairs(slots)do putSlot(slot,column==1 and 1 or 285,-5+(row-1)*41)end
  end
  for slot=16,18 do putSlot(slot,102+(slot-16)*42,306)end
+ putSlot(0,238,311,27)
  view.bind=tip(button(frame,'Set key',142,54,142,function()
   if view.capturing then view:StopCapture();return end
   view.field:ClearFocus();view.picker:Hide();closePreview()
@@ -393,9 +394,10 @@ local function createSets(frame)
   if not ok and bindingMessage then note(bindingMessage)end
   view:Load(name)
  end),'Save the set’s slots, icon, key binding, and options.')
- view.equip=tip(button(frame,'Equip',104,54,96,function()
-  if not view.name or not R.EquipSet(view.name)then note('Choose a saved set to equip.');return end
- end),'Equip the saved set. Ignored slots keep their current equipment.')
+ view.equip=tip(place(W.button(frame,'Equip',104,function()
+  if view.name and R.Data().sets[view.name]then R.EquipSet(view.name)
+  else note('Choose a saved set to equip.')end
+ end),54,96),'Equip the saved set. In combat, remaining gear waits until combat ends.')
  view.unequip=tip(button(frame,'Unequip set',104,164,96,function()
   local ok,message=R.UnequipSet(view.name)
   if not ok and message then note(message)end

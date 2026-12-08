@@ -610,8 +610,17 @@ local function placeGeneral(slots,s,move,checkpoint)
         return rank[a]<rank[b]
     end)
     for i,item in ipairs(items) do rank[item]=i end
-    -- Match the sorted targets against indexed live positions. Equivalent
-    -- stacks can trade destinations in the plan without a cursor move.
+    -- Reserve every stack already in a valid destination before choosing sources.
+    -- Otherwise the first misplaced slot can pull from the middle of a sorted run.
+    for i,wanted in ipairs(items) do
+        if checkpoint then checkpoint() end
+        local placed=slots[i].item
+        if placed~=wanted and matches(placed,wanted) then
+            local other=rank[placed]
+            items[i],items[other]=placed,wanted
+            rank[placed],rank[wanted]=i,other
+        end
+    end
     for i,target in ipairs(slots) do
         if checkpoint then checkpoint() end
         local wanted=items[i]
@@ -684,7 +693,9 @@ local function planContainer(slots,s,keys,unified,checkpoint)
                 item._subgroup=B.Subgroup(item)
                 item._sortName=(item.name or ''):lower()
             end
-            if item and item.maxStack>1 then
+            -- A full source only exchanges counts with a partial destination.
+            -- Merge partials here and let placement put full stacks in order.
+            if item and item.count<item.maxStack then
                 local target=partials[item.link]
                 if target then
                     move(entry,target)
@@ -8335,7 +8346,7 @@ A.Kinds={'SCHOOL_INTERRUPT','STUN','SILENCE','INCAP','FEAR','HORROR','CYCLONE','
 A.StatusNames={SCHOOL_INTERRUPT='interrupted',STUN='stunned',SILENCE='silenced',INCAP='incapacitated',FEAR='feared',HORROR='horrified',CYCLONE='cycloned',BANISH='banished',POLYMORPH='polymorphed',SAP='sapped',CHARM='charmed',DISORIENT='disoriented',FREEZE='frozen',SHACKLE='shackled',SLEEP='asleep',ROOT='rooted',DISARM='disarmed'}
 local defaults={enabled=true,ccEnabled=false,announcements={types={},channel=4,message='I am {type}{timer}',timer=true},
  routing={partyOnly=true,allowRaid=false},
- outgoing={enabled=false,channel=4,message='Interrupted {enemy}: {interrupted} ({ability})',silence=false,
+ outgoing={enabled=false,icon=true,channel=4,message='Interrupted {enemy}: {interrupted} ({ability})',silence=false,
   silenceMessage='Silenced {enemy} ({ability})'},
  casts={resurrections=false,utility=false,channel=4,presets={},spellIds='',
   resurrectionMessage='Resurrecting {target} ({spell})',utilityMessage='Cast {spell}{onTarget}'},
@@ -8422,7 +8433,7 @@ end
 function A.Throttled(now)
  return now<nextSendAt
 end
-function A.Send(channel,message,preview,feedback)
+function A.Send(channel,message,preview,feedback,confirmedControl)
  message=plain(message)
  if preview then
   if message==''then return false end
@@ -8436,7 +8447,7 @@ function A.Send(channel,message,preview,feedback)
  local canEmote=emote~=''and effects.EmoteLabels[emote]and DoEmote
  if not(text or canSound or canEmote)then return false end
  local now=GetTime()
- if A.Throttled(now)then return false,true end
+ if not confirmedControl and A.Throttled(now)then return false,true end
  local sent=canEmote and effects.PlayEmote(emote)
  if not sent and text then
   if channel=='LOCAL'then E.Print(message);sent=true
@@ -8489,38 +8500,100 @@ function A.OnEffects(_,_,baseline)
  if (not A.VisualActive()or not A.controller or not A.controller.frame:IsShown())and api.HasTimedEffects()then A.Wake()end
 end
 function A.VisualActive()return A.cfg and E.ModuleEnabled('alerts')and A.cfg.loc.enabled~=false and not A.cfg.loc.layoutHidden and not A.failed end
-function A.CheckLow(baseline)
+local function manaPool()
+ local current,maximum
+ if UnitPower and UnitPowerMax then
+  current,maximum=UnitPower('player',0),UnitPowerMax('player',0)
+  if type(current)=='number' and type(maximum)=='number' and maximum>0 then return current,maximum end
+ end
+ if not UnitPowerType or UnitPowerType('player')==0 then return UnitMana('player'),UnitManaMax('player') end
+ -- The native Druid bar exposes the hidden pool on clients without typed mana.
+ local bar=PlayerFrameAlternateManaBar
+ if bar and bar:IsShown() then return bar:GetValue(),select(2,bar:GetMinMaxValues()) end
+end
+local function potionItems(state,manaRule)
+ if state.potionSource==A.potions and state.manaRule==manaRule then return state.potionItems,state.potionSet end
+ local items,set={},{}
+ for _,id in ipairs(A.potions)do items[#items+1]=id;set[id]=true end
+ if manaRule and #items==7 then
+  local stock=true
+  for token in defaults.low.potionIds:gmatch('%d+')do if not set[tonumber(token)]then stock=false;break end end
+  if stock then
+   local catalogue=E.ConsumableCatalogue
+   local rejuvenation='2456 18253 22850 40087 44728'
+   local additional=(catalogue and catalogue.mppot or ''):gsub(':%d+','')..' '..rejuvenation
+   for token in additional:gmatch('%d+')do
+    local id=tonumber(token)
+    if not set[id]then items[#items+1]=id;set[id]=true end
+   end
+  end
+ end
+ state.potionSource,state.manaRule,state.potionItems,state.potionSet=A.potions,manaRule,items,set
+ return items,set
+end
+local function coolingPotion(state,manaRule,now,fighting)
+ local items,set=potionItems(state,manaRule)
+ if #items==0 then return end
+ local gcdStart,gcdDuration
+ if GetSpellCooldown then gcdStart,gcdDuration=GetSpellCooldown(61304)end
+ local function active(start,duration,enabled)
+  if type(duration)~='number' or duration<=1.5 or type(start)~='number' then return false end
+  if start==gcdStart and duration==gcdDuration then return false end
+  -- The client can lock out another dose until combat ends before the timer starts.
+  if fighting and (enabled==0 or enabled==false)then return true end
+  return start>0 and start<=now and start+duration>now
+ end
+ if GetItemCooldown then
+  for _,id in ipairs(items)do if active(GetItemCooldown(id))then return id end end
+ end
+ -- The carried slot can show a lockout when the item-ID query does not.
+ if not(GetContainerNumSlots and GetContainerItemCooldown and (GetContainerItemID or GetContainerItemLink))then return end
+ for bag=0,NUM_BAG_SLOTS or 4 do
+  for slot=1,GetContainerNumSlots(bag)or 0 do
+   local id=GetContainerItemID and GetContainerItemID(bag,slot)
+   if not id and GetContainerItemLink then
+    local link=GetContainerItemLink(bag,slot);id=link and tonumber(link:match('item:(%d+)'))
+   end
+   if id and set[id]and active(GetContainerItemCooldown(bag,slot))then return id end
+  end
+ end
+end
+function A.CheckLow(baseline,fromWatch)
  if not A.cfg then return end
  local s=A.cfg.low;local state=A.lowState or{last=-math.huge};A.lowState=state
- if A.failed or A.waiting or not E.ModuleEnabled('alerts')or not s.enabled or A.previewUntil then state.wasLow=false;return end
- local dead=UnitIsDeadOrGhost('player');local fighting=s.combatOnly and UnitAffectingCombat('player')
- if dead==true or dead==1 or(s.combatOnly and fighting~=true and fighting~=1)then state.wasLow=false;return end
- local channel=A.Channel(s.channel)
+ local manaRule=s.resource~=2 and s.resource~=3
+ local channel,fighting
+ if not(A.failed or A.waiting or not E.ModuleEnabled('alerts')or not s.enabled or A.previewUntil)then
+  local dead=UnitIsDeadOrGhost('player');local combat=UnitAffectingCombat('player')
+  fighting=combat==true or combat==1
+  if dead~=true and dead~=1 and (not s.combatOnly or fighting)then channel=A.Channel(s.channel)end
+ end
+ if A.WatchMana then A.WatchMana(manaRule and channel~=nil,fighting,fromWatch)end
  if not channel then state.wasLow=false;return end
  local current,maximum,label
- local manaRule=s.resource~=2 and s.resource~=3
  local threshold=manaRule and math.max(1,math.min(99,tonumber(s.manaThreshold)or 5))or s.threshold
  if s.resource==2 then current,maximum,label=UnitHealth('player'),UnitHealthMax('player'),'Health'
  elseif s.resource==3 then current,maximum=UnitMana('player'),UnitManaMax('player');label=select(2,UnitPowerType('player'))or'Power'
- else
-  if UnitPower and UnitPowerMax then current,maximum=UnitPower('player',0),UnitPowerMax('player',0)
-  elseif not UnitPowerType or UnitPowerType('player')==0 then current,maximum=UnitMana('player'),UnitManaMax('player')end
-  label='Mana'
+ else current,maximum=manaPool();label='Mana'
  end
  if type(current)~='number'or type(maximum)~='number'or maximum<=0 or current*100>=maximum*threshold then state.wasLow=false;return end
  local now=GetTime();local potion
  if manaRule or s.requirePotion then
-  for _,id in ipairs(A.potions)do local start,duration=GetItemCooldown(id)
-   if type(start)=='number'and start>0 and type(duration)=='number'and duration>1.5 and start+duration>now then potion=id;break end
-  end
+  potion=coolingPotion(state,manaRule,now,fighting)
   if not potion then state.wasLow=false;return end
  end
- if baseline then if not state.initialized then state.wasLow=true end;state.initialized=true;return end
+ if baseline then
+  -- The mana observer will sample again after startup and after casts settle.
+  if not manaRule and not state.initialized then state.wasLow=true end
+  state.initialized=true
+  return
+ end
  if not state.wasLow and now>=state.last+math.max(minimumInterval,tonumber(s.cooldown)or 60)then
   local v={resource=label,percent=math.floor(current/maximum*100),potion=potion and(GetItemInfo(potion)or tostring(potion))or'',type='Low resource'}
   local sent,suppressed=A.Send(channel,A.Format(s.message,v,false),false,s)
   if sent then state.last=now end
-  if sent or suppressed then state.wasLow=true end
+  if sent or suppressed and not manaRule then state.wasLow=true end
+  if suppressed and manaRule and A.WatchMana then A.WatchMana(true,fighting,false,nextSendAt)end
  end
 end
 function A.Wake()
@@ -8579,6 +8652,25 @@ local auraIds={}
 for _,kind in ipairs(A.Kinds)do
  for _,id in ipairs(auraFamilies[kind]or{})do auraIds[id]=kind end
 end
+-- Client Spell.dbc effects MOD_SILENCE and MOD_PACIFY_SILENCE, including
+-- NPC and Epoch spell IDs. Keep existing categories for combined effects.
+for _,id in ipairs({
+ 228,851,1330,3589,3651,4243,4320,5205,6726,6942,7074,8041,8281,8359,8988,9552,10093,10576,11412,12528,
+ 12943,12946,15471,15487,16470,16838,17446,18278,18327,18425,18469,18498,19393,19821,22666,23010,23207,
+ 23417,23918,24110,24259,24619,24687,24732,24740,24753,25046,25161,25656,26053,26069,27559,27620,27814,
+ 28516,28618,28619,28620,28621,28730,28786,29505,29512,29904,29943,30225,30501,30504,30506,30756,
+ 30849,31015,31069,31117,31344,31797,32053,32690,32913,33390,33499,33686,33810,33897,33913,34087,
+ 34190,34490,34922,35334,35892,36022,36297,36887,36940,37031,37160,37450,37748,38146,38177,38318,
+ 38456,38491,38634,38850,38913,39052,39331,39810,40268,40823,41084,41168,41247,41621,42201,42205,
+ 42354,42398,42671,43442,43489,43523,43906,44465,44554,44565,44603,44848,44957,45602,45665,45839,
+ 46182,46631,47476,47585,47779,49172,49288,49439,49721,49735,49913,49914,49915,49916,50437,50613,
+ 51131,51316,51514,51609,51788,51897,52151,53070,53095,54022,54093,54166,55021,55314,55334,55663,
+ 55844,56117,56777,57490,58526,58530,58551,58891,58893,58992,59010,60778,61716,61734,61819,61834,
+ 62532,62826,63529,64046,64047,64048,64049,64052,64140,64189,64616,64663,64697,65542,65544,65813,
+ 65985,66018,66054,66490,67691,68157,68158,68159,68922,69242,71103,71441,72649,72650,73800,73801,
+ 73802,74347,81027,81173,81311,81344,81738,82224,82550,82563,83071,83072,83084,83634,83651,83652,
+ 83757,83954,84150,85598,85709,85748,86285,86471,87658,150249,150450,
+})do auraIds[id]=auraIds[id]or'SILENCE'end
 local lockouts={
  [1766]=5,[2139]=8,[6552]=4,[72]=6,[19647]=6,[47528]=4,[57994]=2,
  [8042]=2,[34490]=3,[15487]=5,[31935]=3,
@@ -8791,7 +8883,7 @@ function A.CreateEngine()
   local f=self.frame
   f.Icon:SetTexture(effect.iconTexture or fallback)
   f.Icon:ClearAllPoints();f.Icon:SetPoint('LEFT',f,'LEFT',6,0)
-  local name=E.Alerts.KindLabels and E.Alerts.KindLabels[effect.locType]or effect.locType
+  local name=effect.label or E.Alerts.KindLabels and E.Alerts.KindLabels[effect.locType]or effect.locType
   if effect.locType=='SCHOOL_INTERRUPT'and effect.lockoutSchool and CombatLog_String_SchoolString then
    name=name..' ('..CombatLog_String_SchoolString(effect.lockoutSchool)..')'
   end
@@ -8828,6 +8920,7 @@ function A.CreateEngine()
     if (not displayEnd or displayEnd>now)and(not chosen or effect.priority>chosen.priority
      or effect.priority==chosen.priority and effect.startTime>=chosen.startTime)then chosen=effect end
    end
+   if not chosen and A.OutgoingIndicator then chosen=A.OutgoingIndicator(now)end
   end
   if not chosen then
    self:DisableUpdate()
@@ -8958,20 +9051,35 @@ end)()
 do
 local E=EpochModsStormscion
 local A=E.Alerts
-local pending,recent={},{}
+local pending,recent,silenceChat={}, {}, {}
 local pairWindow=.35
+local indicator={duration=0,displayType=1}
 -- These silence debuffs and interrupt ranks are logged with separate IDs.
 local family={
  [18425]=1766,[1767]=1766,[1768]=1766,[1769]=1766,[38768]=1766,
  [18469]=2139,[55021]=2139,[29443]=2139,
  [18498]=72,[1671]=72,[1672]=72,[29704]=72,
- [24259]=19647,
+ [19244]=19647,[24259]=19647,
 }
+function A.ParseControlLog(_,_,third,...)
+ if type(third)~='boolean'then
+  return third,select(3,...),select(4,...),select(6,...),select(7,...),
+   select(9,...),select(10,...),select(11,...)
+ end
+ -- Clients with hideCaster can report flags with or without raid flags.
+ if type(select(4,...))=='string'then
+  return select(1,...),select(4,...),select(5,...),select(7,...),select(8,...),
+   select(10,...),select(11,...),select(12,...)
+ end
+ return select(1,...),select(5,...),select(6,...),select(9,...),select(10,...),
+  select(12,...),select(13,...),select(14,...)
+end
 local function active()
  return A.cfg and A.cfg.outgoing.enabled and E.ModuleEnabled('alerts')and not A.failed and not A.waiting
 end
 function A.ConfigureOutgoing()
- wipe(pending);wipe(recent)
+ wipe(pending);wipe(recent);wipe(silenceChat)
+ indicator.expirationTime=nil
  if active()then A.driver:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED')
  else A.driver:UnregisterEvent('COMBAT_LOG_EVENT_UNFILTERED')end
 end
@@ -8984,50 +9092,64 @@ end
 function A.OutgoingMessage(channel,isSilence,data,preview)
  local cfg=A.cfg.outgoing
  local template=isSilence and cfg.silenceMessage or cfg.message
- return A.Send(channel,A.Format(template,data,false),preview)
+ return A.Send(channel,A.Format(template,data,false),preview,nil,true)
 end
 local function prune(now)
  for key,event in pairs(recent)do if now-event.time>pairWindow then recent[key]=nil end end
+ for spell,time in pairs(silenceChat)do if now-time>2*pairWindow then silenceChat[spell]=nil end end
 end
-local function handle(_,event,third,...)
+local function confirm(id,group,silence,now)
+ local kind=silence and 'SILENCE'or'SCHOOL_INTERRUPT'
+ if not A.cfg.outgoing.icon or not A.VisualActive()or A.cfg.loc.displayTypeByKind[kind]==0 then return end
+ if indicator.expirationTime and indicator.group==group and now-indicator.startTime<=pairWindow
+  and (silence or not indicator.silence)then return end
+ local _,icon=A.engine.Compat:GetSpellInfo(id)
+ indicator.group,indicator.silence=group,silence
+ indicator.iconTexture=icon or A.engine.Compat.FALLBACK_ICON
+ indicator.label=silence and 'Silenced target'or'Interrupted target'
+ indicator.startTime,indicator.expirationTime=now,now+1.3
+ indicator.revision=(indicator.revision or 0)+1
+ A.controller:UpdateDisplay(false)
+end
+function A.OutgoingIndicator(now)
+ if indicator.expirationTime and now<indicator.expirationTime then return indicator end
+end
+local function handle(timestamp,event,...)
  if not active()or A.previewUntil then return end
- local silence=event=='SPELL_AURA_APPLIED'
- local source,dest,enemy,id,ability,extraID,extraName
- if type(third)=='boolean'then
-  source,dest,enemy=select(1,...),select(5,...),select(6,...)
-  id,ability,extraID,extraName=select(9,...),select(10,...),select(12,...),select(13,...)
- else
-  source,dest,enemy=third,select(3,...),select(4,...)
-  id,ability,extraID,extraName=select(6,...),select(7,...),select(9,...),select(10,...)
- end
- local self=UnitGUID('player')
- if not self or source~=self or not dest or dest==self or type(id)~='number'then return end
+ local silence=event~='SPELL_INTERRUPT'
+ local source,dest,enemy,id,ability,extraID,extraName=A.ParseControlLog(timestamp,event,...)
+ if not source or not dest or type(id)~='number'or id<=0 then return end
  if silence then
   if extraID and extraID~='DEBUFF'then return end
   local category=A.cfg.loc.customAuras[id]or A.engine.Data.AURA_CC[id]
-  if category~='SILENCE'and not(category==nil and id==34490)then return end
+  if category~='SILENCE'then return end
  end
+ local self=UnitGUID('player')
+ if not self or dest==self then return end
+ if source~=self and not(UnitExists and UnitExists('pet')and source==UnitGUID('pet'))then return end
  local now=GetTime()
  prune(now)
- local key=dest..':'..(family[id]or id)
+ local group=family[id]or id
+ local key=dest..':'..group
  local previous=recent[key]
  if silence and (previous or pending[key])then return end
  if not silence then
   pending[key]=nil -- prefer the confirmed interrupted spell to its silence aura
   if previous and(previous.silence or previous.extraID==extraID)then return end
  end
- if A.Throttled(now)then return end
  local channel=A.Channel(A.cfg.outgoing.channel)
- if not channel then return end
  local data=values(id,ability,enemy,not silence and extraID or nil,not silence and extraName or nil,silence)
  if silence then
-  pending[key]={time=now,channel=channel,data=data};A.Wake()
- elseif A.OutgoingMessage(channel,false,data,false)then
+  pending[key]={time=now,channel=channel,data=data,id=id,group=group};A.Wake()
+ else
   recent[key]={time=now,extraID=extraID}
+  confirm(id,group,false,now)
+  if channel and A.OutgoingMessage(channel,false,data,false)then silenceChat[group]=now end
  end
 end
 local function dispatch(timestamp,event,...)
- if event=='SPELL_INTERRUPT'or(event=='SPELL_AURA_APPLIED'and A.cfg.outgoing.silence)then
+ if event=='SPELL_INTERRUPT'or((event=='SPELL_AURA_APPLIED'or event=='SPELL_AURA_REFRESH')
+   and (A.cfg.outgoing.silence or A.cfg.outgoing.icon))then
   local ok,err=pcall(handle,timestamp,event,...)
   if not ok then A.Fail(err)end
  end
@@ -9037,12 +9159,19 @@ function A.OnOutgoingLog(...)
  return dispatch(...)
 end
 function A.TickOutgoing(now)
+ if not next(pending)then return false end
+ prune(now)
  for key,event in pairs(pending)do
   if now-event.time>=pairWindow then
    pending[key]=nil
-   if active()and not A.previewUntil and A.cfg.outgoing.silence and A.Channel(A.cfg.outgoing.channel)==event.channel
-    and A.OutgoingMessage(event.channel,true,event.data,false)then
-    prune(now);recent[key]={time=now,silence=true}
+   if active()and not A.previewUntil then
+    recent[key]={time=now,silence=true}
+    confirm(event.id,event.group,true,now)
+    -- A group silence can apply to several mobs in a single cast.
+    local previous=silenceChat[event.group]
+    if A.cfg.outgoing.silence and event.channel and(not previous or math.abs(previous-event.time)>pairWindow)
+     and A.Channel(A.cfg.outgoing.channel)==event.channel
+     and A.OutgoingMessage(event.channel,true,event.data,false)then silenceChat[event.group]=event.time end
    end
   end
  end
@@ -9212,8 +9341,32 @@ local combatEvents={'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED'}
 local potionEvents={'BAG_UPDATE','BAG_UPDATE_COOLDOWN','SPELL_UPDATE_COOLDOWN'}
 local healthEvents={'UNIT_HEALTH','UNIT_MAXHEALTH'}
 local manaEvents={'UNIT_MANA','UNIT_MAXMANA'}
+local formEvents={'UNIT_DISPLAYPOWER','UPDATE_SHAPESHIFT_FORM'}
 local powerEvents={'UNIT_ENERGY','UNIT_MAXENERGY','UNIT_RAGE','UNIT_MAXRAGE','UNIT_FOCUS','UNIT_MAXFOCUS',
- 'UNIT_RUNIC_POWER','UNIT_MAXRUNIC_POWER','UNIT_DISPLAYPOWER','UPDATE_SHAPESHIFT_FORM'}
+ 'UNIT_RUNIC_POWER','UNIT_MAXRUNIC_POWER'}
+local manaObserver,nextManaCheck,manaSettleUntil
+local function sampleMana()
+ local now=GetTime()
+ if now<nextManaCheck then return end
+ nextManaCheck=now+.5
+ A.CheckLow(false,true)
+end
+function A.WatchMana(eligible,fighting,fromWatch,retryAt)
+ if not manaObserver then return end
+ local now=GetTime()
+ if eligible and not fighting and not fromWatch then
+  manaSettleUntil=math.max(manaSettleUntil or 0,now+1,(retryAt or now)+.5)
+ end
+ if eligible and (fighting or manaSettleUntil and now<manaSettleUntil)then
+  if not nextManaCheck then
+   nextManaCheck=now+.5
+   manaObserver:SetScript('OnUpdate',sampleMana)
+  end
+ elseif nextManaCheck then
+  nextManaCheck,manaSettleUntil=nil,nil
+  manaObserver:SetScript('OnUpdate',nil)
+ end
+end
 function A.ConfigureResourceEvents()
  local low=A.cfg and A.cfg.low
  local enabled=low and low.enabled and E.ModuleEnabled('alerts')and not A.failed and not A.waiting
@@ -9224,11 +9377,27 @@ function A.ConfigureResourceEvents()
   end
  end
  watch(resourceEvents,enabled)
- watch(combatEvents,enabled and low.combatOnly)
+ watch(combatEvents,enabled and (mana or low.combatOnly))
  watch(potionEvents,enabled and (mana or low.requirePotion))
  watch(healthEvents,enabled and low.resource==2)
  watch(manaEvents,mana or enabled and low.resource==3)
+ watch(formEvents,mana or enabled and low.resource==3)
  watch(powerEvents,enabled and low.resource==3)
+ if mana and not manaObserver then
+  -- Cast announcements have their own registrations on the shared driver.
+  manaObserver=CreateFrame('Frame')
+  manaObserver:SetScript('OnEvent',function(_,_,unit)
+   if unit=='player'then A.CheckLow(true)end
+  end)
+ end
+ if manaObserver then
+  manaObserver:UnregisterAllEvents()
+  if mana then
+   manaObserver:RegisterEvent('UNIT_SPELLCAST_START')
+   manaObserver:RegisterEvent('UNIT_SPELLCAST_CHANNEL_START')
+   manaObserver:RegisterEvent('UNIT_SPELLCAST_SUCCEEDED')
+  else A.WatchMana(false)end
+ end
 end
 -- Additional interrupt ranks verified in Epoch's Spell and SpellDuration DBCs.
 local epochLockouts={
@@ -9236,14 +9405,9 @@ local epochLockouts={
  [1671]=6,[1672]=6,[29704]=6,[6554]=4,[19244]=5, -- Shield Bash, Pummel, Spell Lock
  [8042]=2,[8044]=2,[8045]=2,[8046]=2,[10412]=2,[10413]=2,[10414]=2,[25454]=2, -- Earth Shock
 }
-local function parseInterrupt(_,_,_,third,...)
- local destIndex,spellIndex=3,6
- if type(third)=='boolean'then
-  if type(select(4,...))=='string'then destIndex,spellIndex=4,7
-  else destIndex,spellIndex=5,9 end
- end
- return select(destIndex,...),select(spellIndex,...),select(spellIndex+1,...),
-  select(spellIndex+3,...),select(spellIndex+5,...)
+local function parseInterrupt(_,...)
+ local _,dest,_,id,name,interrupted,_,school=A.ParseControlLog(...)
+ return dest,id,name,interrupted,school
 end
 local function installInterruptTracking(engine,tracker)
  local compat,api,data=engine.Compat,engine.API.C_LossOfControl,engine.Data
@@ -9492,7 +9656,10 @@ A.driver:SetScript('OnEvent',function(_,event,...)
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then A.OnOutgoingLog(...);return end
  if event:find('^UNIT_SPELLCAST_')then A.OnCastAnnouncement(event,...);return end
  if event=='ADDON_LOADED'then if unit=='LossOfControl'then A.ApplySettings()end;return end
- if event=='PLAYER_ENTERING_WORLD'then if A.failed or A.waiting then A.ApplySettings()end;A.CheckLow(true);return end
+ if event=='PLAYER_ENTERING_WORLD'then
+  if A.failed or A.waiting then A.ApplySettings()else A.ConfigureOutgoing()end
+  A.CheckLow(true);return
+ end
  if event:sub(1,5)=='UNIT_'and unit~='player'then return end
  A.CheckLow(false)
 end)
@@ -9545,6 +9712,7 @@ choices[#choices+1]={type='action',label='Reset announcement settings',method='R
 section('Announce selected effects',choices,{collapsible=false})
 section('Outgoing interrupts',{
  f('outgoing.enabled','Announce interrupts',nil,nil,nil,nil,nil,false),
+ f('outgoing.icon','Show interrupt and silence icons',nil,nil,nil,nil,nil,true),
  f('outgoing.channel','Announcement channel','select',nil,nil,nil,A.ChannelLabels,4),
  f('outgoing.message','Interrupt message','text',nil,nil,nil,nil,A.defaults.outgoing.message),
  f('outgoing.silence','Announce silences without an interrupted cast',nil,nil,nil,nil,nil,false),
@@ -9623,7 +9791,8 @@ for _,s in ipairs(sections)do for _,field in ipairs(s.fields)do
  if key=='loc.displayTypeByKind.SCHOOL_INTERRUPT'then field.tooltip='Show the interrupting ability when a spell cast is stopped. If the lockout duration is unknown, the icon appears briefly without a countdown.'end
  if key=='routing.partyOnly'then field.tooltip='Restrict chat announcements to a party. Raid announcements have a separate switch.'
  elseif key=='routing.allowRaid'then field.tooltip='Allow any of the rules to announce while in a raid. Set its channel to Group or Raid for group chat.'
- elseif key=='outgoing.enabled'then field.tooltip='Announce when the combat log confirms that you interrupted another unit. Set the message below using {enemy}, {interrupted} and {ability}.'
+ elseif key=='outgoing.enabled'then field.tooltip='Announce confirmed interrupts from you or your pet. Set the message below using {enemy}, {interrupted} and {ability}.'
+ elseif key=='outgoing.icon'then field.tooltip='Briefly show the ability icon when your interrupt or silence lands. Incoming loss of control takes priority.'
  elseif key=='outgoing.silence'then field.tooltip='Announce when a tracked silence debuff lands without interrupting a cast. If both events occur, only the interrupt is announced.'
  elseif key=='outgoing.silenceMessage'then field.tooltip='Use {enemy} and {ability} in the message.'
  elseif key=='announcements.message'then field.tooltip='Use {type} for the effect, such as stunned or silenced. Use {timer} for the remaining time when Include remaining time is checked.'
@@ -19550,9 +19719,13 @@ end
 local function provider()
  return E.GearRackRuntime
 end
+function M.GetSwapProfile()
+ local s=E.Settings(id)
+ if s.enabled then return s,E.Profiles and E.Profiles.activeName end
+end
 local function activeProvider()
  local r=provider()
- if r and r.active and E.Settings(id).enabled then return r end
+ if r and r.active and M.GetSwapProfile()then return r end
 end
 local function equipmentSet(name,set)
  return type(name)=='string'and name~=''and name:sub(1,1)~='~'
@@ -19645,22 +19818,13 @@ function M.AppendMinimapSets(options)
  if M.queuedSet then options[#options+1]={value='gearCancel',label='Cancel queued swap'}end
 end
 function M.CancelMinimapSet()
- if not M.queuedSet then return false end
- M.queuedSet=nil
- if not M.pending then driver:UnregisterEvent('PLAYER_REGEN_ENABLED')end
- return true
+ local r=provider()
+ return r and r.CancelQueuedSet()or false
 end
 local function equipSet(name,includeHidden)
  local r=activeProvider()
  local set=r and r.Data().sets[name]
  if not r or not canListSet(r,name,set,includeHidden)then return false end
- if InCombatLockdown()then
-  M.queuedSet={name=name,set=set,profile=E.Settings(id),includeHidden=includeHidden}
-  driver:RegisterEvent('PLAYER_REGEN_ENABLED')
-  if E.Print then E.Print(name..' queued until combat ends.')end
-  return true
- end
- M.CancelMinimapSet()
  return r.EquipSet(name)
 end
 function M.EquipMinimapSet(name)return equipSet(name)end
@@ -19872,7 +20036,8 @@ function M.Refresh(gearChanged)
 end
 function M.ApplySettings()
  local s=settings();M.config=s
- if M.queuedSet and (not s.enabled or M.queuedSet.profile~=s)then M.CancelMinimapSet()end
+ local profile,profileName=M.GetSwapProfile()
+ if M.queuedSet and (M.queuedSet.profile~=profile or M.queuedSet.profileName~=profileName)then M.CancelMinimapSet()end
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
   if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
@@ -19903,13 +20068,6 @@ function M.ApplySettings()
   else M.previewing=nil;M.sample:Hide()end
  end
  if M.RefreshTrinketEditor then M.RefreshTrinketEditor()end
- local queued=M.queuedSet
- if queued then
-  M.CancelMinimapSet()
-  if r and r.Data().sets[queued.name]==queued.set and canListSet(r,queued.name,queued.set,queued.includeHidden)then
-   r.EquipSet(queued.name)
-  end
- end
  if M.ApplyCharacterSheet then M.ApplyCharacterSheet(s.enabled)end
  if not s.enabled then
   local engine=provider()

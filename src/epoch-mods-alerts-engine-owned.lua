@@ -25,6 +25,25 @@ local auraIds={}
 for _,kind in ipairs(A.Kinds)do
  for _,id in ipairs(auraFamilies[kind]or{})do auraIds[id]=kind end
 end
+-- Client Spell.dbc effects MOD_SILENCE and MOD_PACIFY_SILENCE, including
+-- NPC and Epoch spell IDs. Keep existing categories for combined effects.
+for _,id in ipairs({
+ 228,851,1330,3589,3651,4243,4320,5205,6726,6942,7074,8041,8281,8359,8988,9552,10093,10576,11412,12528,
+ 12943,12946,15471,15487,16470,16838,17446,18278,18327,18425,18469,18498,19393,19821,22666,23010,23207,
+ 23417,23918,24110,24259,24619,24687,24732,24740,24753,25046,25161,25656,26053,26069,27559,27620,27814,
+ 28516,28618,28619,28620,28621,28730,28786,29505,29512,29904,29943,30225,30501,30504,30506,30756,
+ 30849,31015,31069,31117,31344,31797,32053,32690,32913,33390,33499,33686,33810,33897,33913,34087,
+ 34190,34490,34922,35334,35892,36022,36297,36887,36940,37031,37160,37450,37748,38146,38177,38318,
+ 38456,38491,38634,38850,38913,39052,39331,39810,40268,40823,41084,41168,41247,41621,42201,42205,
+ 42354,42398,42671,43442,43489,43523,43906,44465,44554,44565,44603,44848,44957,45602,45665,45839,
+ 46182,46631,47476,47585,47779,49172,49288,49439,49721,49735,49913,49914,49915,49916,50437,50613,
+ 51131,51316,51514,51609,51788,51897,52151,53070,53095,54022,54093,54166,55021,55314,55334,55663,
+ 55844,56117,56777,57490,58526,58530,58551,58891,58893,58992,59010,60778,61716,61734,61819,61834,
+ 62532,62826,63529,64046,64047,64048,64049,64052,64140,64189,64616,64663,64697,65542,65544,65813,
+ 65985,66018,66054,66490,67691,68157,68158,68159,68922,69242,71103,71441,72649,72650,73800,73801,
+ 73802,74347,81027,81173,81311,81344,81738,82224,82550,82563,83071,83072,83084,83634,83651,83652,
+ 83757,83954,84150,85598,85709,85748,86285,86471,87658,150249,150450,
+})do auraIds[id]=auraIds[id]or'SILENCE'end
 local lockouts={
  [1766]=5,[2139]=8,[6552]=4,[72]=6,[19647]=6,[47528]=4,[57994]=2,
  [8042]=2,[34490]=3,[15487]=5,[31935]=3,
@@ -237,7 +256,7 @@ function A.CreateEngine()
   local f=self.frame
   f.Icon:SetTexture(effect.iconTexture or fallback)
   f.Icon:ClearAllPoints();f.Icon:SetPoint('LEFT',f,'LEFT',6,0)
-  local name=E.Alerts.KindLabels and E.Alerts.KindLabels[effect.locType]or effect.locType
+  local name=effect.label or E.Alerts.KindLabels and E.Alerts.KindLabels[effect.locType]or effect.locType
   if effect.locType=='SCHOOL_INTERRUPT'and effect.lockoutSchool and CombatLog_String_SchoolString then
    name=name..' ('..CombatLog_String_SchoolString(effect.lockoutSchool)..')'
   end
@@ -274,6 +293,7 @@ function A.CreateEngine()
     if (not displayEnd or displayEnd>now)and(not chosen or effect.priority>chosen.priority
      or effect.priority==chosen.priority and effect.startTime>=chosen.startTime)then chosen=effect end
    end
+   if not chosen and A.OutgoingIndicator then chosen=A.OutgoingIndicator(now)end
   end
   if not chosen then
    self:DisableUpdate()

@@ -5,10 +5,14 @@ E.GearRackRuntime=R
 local driver=CreateFrame('Frame')
 R.driver=driver
 local slotTypes={
+ [0]='AMMO',
  [1]='HEAD',[2]='NECK',[3]='SHOULDER',[4]='BODY',[5]='CHEST',[6]='WAIST',[7]='LEGS',
  [8]='FEET',[9]='WRIST',[10]='HAND',[11]='FINGER',[12]='FINGER',[13]='TRINKET',[14]='TRINKET',
  [15]='CLOAK',[16]='WEAPON',[17]='WEAPON',[18]='RANGED',[19]='TABARD',
 }
+-- Wrath permits ammo and the three weapon slots to change during combat.
+local combatSlots={[0]=true,[16]=true,[17]=true,[18]=true}
+function R.CanSwapInCombat(slot)return combatSlots[slot]==true end
 local booleanDefaults={
  AllowEmpty=true,ShowTooltips=true,AllowHidden=true,CharacterSheetMenus=true,EquipToggle=false,
  EquipOnSetPick=false,EnableQueues=true,EnableEvents=true,HideTradables=false,MenuOnShift=false,
@@ -142,7 +146,7 @@ function R.Data()
 end
 function R.CanFloatSlot(slot)
  slot=slotNumber(slot)
- return not not (slot and slot~=13 and slot~=14)
+ return not not (slot and slot~=0 and slot~=13 and slot~=14)
 end
 function R.SetSlotButton(slot,shown)
  slot=slotNumber(slot)
@@ -161,7 +165,7 @@ function R.SetHidden(item,hidden)
 end
 local function slots()
  local found={}
- for slot=1,19 do found[slot]=R.GetID(slot)end
+ for slot=0,19 do found[slot]=R.GetID(slot)end
  return found
 end
 R.Worn=slots
@@ -177,63 +181,78 @@ local function carried()
  end
  return found
 end
-local function find(id,worn,bags,target,exact)
+local function find(id,worn,bags,target,exact,combat)
  for _,entry in ipairs(bags)do
   if not entry.locked and (entry.id==id or not exact and R.BaseID(entry.id)==R.BaseID(id))then
-   if not entry.special or worn[target]==0 then return entry end
+   if target==0 or not entry.special or worn[target]==0 then return entry end
   end
  end
+ if target==0 then return end
  for slot,value in ipairs(worn)do
-  if slot~=target and (value==id or not exact and R.BaseID(value)==R.BaseID(id))then return {slot=slot,id=value}end
+  if slot~=target and (not combat or combatSlots[slot])
+   and (value==id or not exact and R.BaseID(value)==R.BaseID(id))then return {slot=slot,id=value}end
  end
 end
-local function planMoves(equip)
- local worn,bags,moves,before=slots(),carried(),{},{}
+local function planMoves(equip,combat,partial)
+ local worn,bags,moves=slots(),carried(),{}
  local function unequip(target)
   local empty
   for _,entry in ipairs(bags)do if entry.id==0 and not entry.special and not entry.locked then empty=entry;break end end
   if not empty then return false end
-  before[target]=before[target]or worn[target]
   moves[#moves+1]={target=target,to=empty,expect=0,displaced=worn[target]}
   empty.id=worn[target];worn[target]=0
   return true
  end
- -- Keep an explicitly empty offhand clear before equipping a two-handed weapon.
- if equip[16]and equip[16]~=0 and equip[17]==0 and worn[17]~=0 and GetItemInfo then
-  local kind=select(4,R.ItemInfo(equip[16]))
-  if kind=='INVTYPE_2HWEAPON'and not unequip(17)then return nil,'Free a bag slot before removing the off hand.'end
- end
  for target=1,19 do
   local id=equip[target]
   if id and id~=0 then
-   local exact=find(id,worn,bags,target,true)
+   local exact=find(id,worn,bags,target,true,combat)
    if worn[target]~=id and (exact or R.BaseID(worn[target])~=R.BaseID(id))then
-    local from=exact or find(id,worn,bags,target,false)
-    if not from then return nil,'A saved item is missing or locked.'end
-    if from.slot and from.slot<target and equip[from.slot]and equip[from.slot]~=0 then
-     return nil,'This set needs another copy of an item.'
+    local from=exact or find(id,worn,bags,target,false,combat)
+    local problem
+    if not from then problem='A saved item is missing or locked.'
+    elseif from.slot and from.slot<target and equip[from.slot]and equip[from.slot]~=0 then
+     problem='This set needs another copy of an item.'
+    -- Clear an explicitly empty off hand before replacing the main hand with a two-hander.
+    elseif target==16 and equip[17]==0 and worn[17]~=0 and from.slot~=17
+     and select(4,R.ItemInfo(from.id))=='INVTYPE_2HWEAPON'and not unequip(17)then
+     problem='Free a bag slot before removing the off hand.'
     end
-    before[target]=before[target]or worn[target]
-    if from.slot then
-     before[from.slot]=before[from.slot]or worn[from.slot]
-     worn[from.slot]=worn[target]
-    end
-    moves[#moves+1]={target=target,from=from,expect=from.id,displaced=worn[target]}
-    worn[target]=from.id
-    if from.bag then
-     for i,entry in ipairs(bags)do
-      if entry==from then bags[i]={bag=entry.bag,index=entry.index,id=moves[#moves].displaced,special=entry.special};break end
+    if problem then
+     if not partial then return nil,problem end
+    else
+     local displaced=worn[target]
+     moves[#moves+1]={target=target,from=from,expect=from.id,displaced=displaced}
+     worn[target]=from.id
+     if from.slot then worn[from.slot]=displaced
+     else
+      for i,entry in ipairs(bags)do
+       if entry==from then bags[i]={bag=entry.bag,index=entry.index,id=displaced,special=entry.special};break end
+      end
      end
     end
    end
   end
  end
  for target=1,19 do
-  if equip[target]==0 and worn[target]~=0 and not unequip(target)then
+  if equip[target]==0 and worn[target]~=0 and not unequip(target)and not partial then
    return nil,'Free a bag slot before removing equipment.'
   end
  end
- return moves,before
+ -- Ammo selects a carried stack. Its previous selection is not displaced into a bag.
+ local ammo=equip[0]
+ if ammo~=nil and worn[0]~=ammo then
+  local from=ammo~=0 and (find(ammo,worn,bags,0,true)or find(ammo,worn,bags,0,false))
+  local problem
+  if ammo~=0 and not from then problem='A saved item is missing or locked.'
+  elseif from and select(4,R.ItemInfo(from.id))~='INVTYPE_AMMO'then problem='The selected item cannot be equipped as ammo.'end
+  if problem then
+   if not partial then return nil,problem end
+  elseif not from or R.BaseID(worn[0])~=R.BaseID(ammo)then
+   moves[#moves+1]={target=0,from=from,expect=from and from.id or 0,displaced=worn[0]}
+  end
+ end
+ return moves
 end
 local function cursorOccupied()
  if GetCursorInfo and GetCursorInfo()then return true end
@@ -244,13 +263,34 @@ local function bagLocked(source)
  local _,_,locked=GetContainerItemInfo(source.bag,source.index)
  return flag(locked)
 end
+local function swapProfile()
+ local host=E.GearRack
+ if host and host.GetSwapProfile then return host.GetSwapProfile()end
+ return R
+end
+local function equipBlocked()
+ if not R.active or not swapProfile()then return 'Gear Rack is disabled.'end
+ if UnitIsDeadOrGhost and flag(UnitIsDeadOrGhost('player'))then return 'You cannot swap equipment while dead.','dead'end
+ if cursorOccupied()or SpellIsTargeting and flag(SpellIsTargeting())then return 'Clear the cursor before swapping equipment.','cursor'end
+ if not PickupInventoryItem or not PickupContainerItem then return 'Equipment swapping is unavailable.'end
+end
 local function canEquip()
- return R.active and not InCombatLockdown()and not cursorOccupied()and
-  not(UnitIsDeadOrGhost and flag(UnitIsDeadOrGhost('player')))
+ return not InCombatLockdown()and not equipBlocked()
 end
 local function moveItem(change)
  local target,source=change.target,change.from
+ if InCombatLockdown()and (not combatSlots[target]or source and source.slot and not combatSlots[source.slot])then return false end
  if invLocked(target)or R.GetID(target)~=change.displaced then return false end
+ if target==0 then
+  if source then
+   if bagLocked(source)or R.GetID(source.bag,source.index)~=source.id then return false end
+   PickupContainerItem(source.bag,source.index)
+   if not cursorOccupied()then return false end
+  end
+  PickupInventoryItem(0)
+  if cursorOccupied()and ClearCursor then ClearCursor()end
+  return not cursorOccupied()
+ end
  if source then
   if source.slot then
    if invLocked(source.slot)or R.GetID(source.slot)~=source.id then return false end
@@ -260,6 +300,10 @@ local function moveItem(change)
    PickupContainerItem(source.bag,source.index)
   end
   if not cursorOccupied()then return false end
+  if CursorCanGoInSlot and not flag(CursorCanGoInSlot(target))then
+   if ClearCursor then ClearCursor()end
+   return false
+  end
   PickupInventoryItem(target)
   if cursorOccupied()then
    if source.slot then PickupInventoryItem(source.slot)
@@ -285,67 +329,202 @@ function R.Paint()
 end
 local function notify(text)if E.Print then E.Print(text)end end
 local nextWork,scheduled
-local function finish(ok,message)
- local tx=R.transaction
- R.transaction=nil
- driver:SetScript('OnUpdate',scheduled and nextWork or nil)
- if ok then
-  if tx.name~=nil then R.current=tx.name or nil end
-  if tx.old and next(tx.old)then R.previous=tx.old end
- else notify(message or'The equipment swap stopped. Check the equipped items before retrying.')end
- R.Paint()
-end
-local function step()
- local tx=R.transaction
- if not tx then return end
- if not canEquip()then finish(false);return end
- if tx.wait then
-  if R.GetID(tx.wait.target)==tx.wait.expect then tx.wait=nil
-  elseif GetTime()>=tx.deadline then finish(false);return
-  else return end
- end
- local change=tx.moves[tx.index]
- if not change then finish(true);return end
- tx.index=tx.index+1
- tx.wait=change;tx.deadline=GetTime()+2
- if not moveItem(change)then finish(false);return end
-end
-function R.Equip(equip,name)
- if not canEquip()or R.transaction then return false end
- if not PickupInventoryItem or not PickupContainerItem then return false end
- local moves,old=planMoves(importItems(equip))
- if not moves then notify(old);return false end
- R.transaction={moves=moves,index=1,old=old,name=name}
- driver:SetScript('OnUpdate',nextWork)
- step()
- return true
-end
-function R.IsSetEquipped(name)
- local set=R.Data().sets[name]
- if not set then return false end
+local weaponSwapUntil=0
+local stopped='The equipment swap stopped. Check the equipped items before retrying.'
+local function matchesEquip(equip,protectedOnly)
  local worn,bags=slots()
- for target,id in pairs(set.equip)do
-  if worn[target]~=id then
+ for target,id in pairs(equip)do
+  if (not protectedOnly or not combatSlots[target])and worn[target]~=id then
    if id==0 or R.BaseID(worn[target])~=R.BaseID(id)then return false end
    bags=bags or carried()
    if find(id,worn,bags,target,true)then return false end
   end
  end
- return next(set.equip)~=nil
+ return true
+end
+local function setQueued(request)
+ R.queuedSet=request
+ if E.GearRack then E.GearRack.queuedSet=request end
+ driver:UnregisterEvent('CURSOR_UPDATE')
+end
+function R.CancelQueuedSet()
+ if not R.queuedSet then return false end
+ setQueued(nil)
+ return true
+end
+local function announceQueued(request)
+ if request.announced then return end
+ request.announced=true
+ notify(request.name..' queued until combat ends.')
+end
+local function validRequest(request)
+ local set=R.Data().sets[request.name]
+ local profile,profileName=swapProfile()
+ return set and set.equip==request.source and request.profile==profile and request.profileName==profileName
+end
+local function releaseTransaction()
+ R.transaction=nil
+ driver:SetScript('OnUpdate',scheduled and nextWork or nil)
+end
+local function finish(ok,message)
+ local tx=R.transaction
+ local request=tx.request
+ releaseTransaction()
+ if tx.combat and request then
+  if R.queuedSet~=request then R.Paint();return end
+  if not ok or not matchesEquip(request.equip)then
+   announceQueued(request)
+   R.Paint()
+   return
+  end
+  setQueued(nil)
+ end
+ if ok then
+  if tx.name~=nil then R.current=tx.name or nil end
+  if next(tx.old)then R.previous=tx.old end
+ else notify(message or stopped)end
+ R.Paint()
+end
+local function pauseForCombat(tx)
+ -- Replan from current inventory once combat ends, keeping the original undo gear.
+ if not R.queuedSet and validRequest(tx.request)then
+  setQueued(tx.request)
+  announceQueued(tx.request)
+ end
+ releaseTransaction()
+ R.Paint()
+end
+local function step()
+ local tx=R.transaction
+ if not tx then return end
+ if tx.wait then
+  if R.GetID(tx.wait.target)==tx.wait.expect then
+   local change=tx.wait
+   tx.old[change.target]=tx.old[change.target]or change.displaced
+   if change.from and change.from.slot then
+    local source=change.from
+    tx.old[source.slot]=tx.old[source.slot]or source.id
+   end
+   if tx.offhand and R.GetID(17)~=tx.offhand then tx.old[17]=tx.old[17]or tx.offhand end
+   if tx.combat and InCombatLockdown()and change.target~=0 and change.expect~=0 then
+    -- The 3.3.5 weapon switch recovery is 1s for rogues and 1.5s otherwise.
+    local class=UnitClass and select(2,UnitClass('player'))
+    weaponSwapUntil=GetTime()+(class=='ROGUE'and 1 or 1.5)
+   end
+   tx.wait=nil
+  elseif GetTime()>=tx.deadline then
+   if tx.request and not tx.combat and InCombatLockdown()then pauseForCombat(tx)else finish(false)end
+   return
+  else return end
+ end
+ if tx.request and (not validRequest(tx.request)or tx.combat and R.queuedSet~=tx.request)then
+  if R.queuedSet==tx.request then setQueued(nil)end
+  releaseTransaction()
+  R.Paint()
+  return
+ end
+ local change=tx.moves[tx.index]
+ if not change then finish(true);return end
+ if InCombatLockdown()and not tx.combat and tx.request then
+  pauseForCombat(tx)
+  return
+ end
+ local blocked=equipBlocked()
+ if blocked or InCombatLockdown()and not tx.combat then finish(false,blocked);return end
+ if tx.combat and InCombatLockdown()and change.target~=0 and change.expect~=0 and GetTime()<weaponSwapUntil then return end
+ local bag=change.to or change.from and change.from.bag and change.from
+ local sourceSlot=change.from and change.from.slot
+ if invLocked(change.target)or sourceSlot and invLocked(sourceSlot)or bag and bagLocked(bag)then
+  tx.lockDeadline=tx.lockDeadline or GetTime()+2
+  if GetTime()>=tx.lockDeadline then finish(false)end
+  return
+ end
+ tx.lockDeadline=nil
+ tx.index=tx.index+1
+ tx.wait=change;tx.deadline=GetTime()+2
+ tx.offhand=change.target==16 and R.GetID(17)
+ if not moveItem(change)then finish(false);return end
+end
+local function startEquip(equip,name,combat,request)
+ if R.transaction then return false,'An equipment swap is already in progress.'end
+ local blocked=equipBlocked()
+ if blocked then return false,blocked end
+ local moves,message=planMoves(equip,combat,combat and request)
+ if not moves then return false,message end
+ R.transaction={moves=moves,index=1,old=request and request.old or {},name=name,combat=combat,request=request}
+ driver:SetScript('OnUpdate',nextWork)
+ step()
+ return true
+end
+function R.Equip(equip,name)
+ equip=importItems(equip)
+ local combat=InCombatLockdown()
+ if combat then
+  for slot in pairs(equip)do
+   if not combatSlots[slot]then return false end
+  end
+ end
+ if equipBlocked()or R.transaction then return false end
+ local ok,message=startEquip(equip,name,combat)
+ if not ok then notify(message)end
+ return ok
+end
+function R.IsSetEquipped(name)
+ local set=R.Data().sets[name]
+ return not not (set and next(set.equip)and matchesEquip(set.equip))
 end
 local function pvpRestricted(set)
  if not set.noPvP or not IsInInstance then return false end
  local _,kind=IsInInstance()
  return kind=='arena'or kind=='pvp'
 end
+local function startCombatSet(request)
+ request.tryCombat=nil
+ local equip={}
+ for slot,id in pairs(request.equip)do if combatSlots[slot]then equip[slot]=id end end
+ if matchesEquip(request.equip)then
+  if not startEquip(equip,request.resultName,true,request)then R.CancelQueuedSet()end
+  return
+ end
+ if matchesEquip(equip)or not startEquip(equip,request.resultName,true,request)
+  or not matchesEquip(request.equip,true)then announceQueued(request)end
+end
 function R.EquipSet(name,automatic)
  local saved=R.Data()
  local set=saved.sets[name]
- if not set or automatic and pvpRestricted(set)then return false end
- if not automatic and saved.options.EquipToggle and R.current==name and R.previous and R.IsSetEquipped(name)then
-  return R.Equip(R.previous,false)
+ if not set then return false end
+ if automatic then
+  if not canEquip()or R.queuedSet or pvpRestricted(set)then return false end
+  return R.Equip(set.equip,name)
  end
- return R.Equip(set.equip,name)
+ local profile,profileName=swapProfile()
+ if not R.active or not profile then notify('Gear Rack is disabled.');return false end
+ local queued=R.queuedSet
+ if queued and queued.name==name and validRequest(queued)then return true end
+ local equip,resultName=importItems(set.equip),name
+ if saved.options.EquipToggle and R.current==name and R.previous and R.IsSetEquipped(name)then
+  equip,resultName=importItems(R.previous),false
+ end
+ local request={name=name,source=set.equip,equip=equip,resultName=resultName,profile=profile,profileName=profileName,old={}}
+ if InCombatLockdown()then
+  setQueued(request)
+  if R.transaction then
+   request.tryCombat=true
+   if not matchesEquip(request.equip,true)then announceQueued(request)end
+   R.Schedule()
+  else startCombatSet(request)end
+  return true
+ end
+ if queued and R.transaction then
+  request.ready=true
+  setQueued(request)
+  R.Schedule()
+  return true
+ end
+ R.CancelQueuedSet()
+ local ok,message=startEquip(equip,resultName,false,request)
+ if not ok then notify(message)end
+ return ok
 end
 function R.UnequipSet(name)
  local set=R.Data().sets[name]
@@ -362,6 +541,7 @@ function R.SaveSet(name,items,icon)
  if not name or not next(equip)then return false end
  local sets=R.Data().sets
  local before=sets[name]or{}
+ if R.queuedSet and R.queuedSet.name==name then R.CancelQueuedSet()end
  before.equip,before.icon=equip,safeText(icon)
  sets[name]=before
  R.Paint()
@@ -370,6 +550,7 @@ end
 function R.DeleteSet(name)
  local saved=R.Data()
  if not saved.sets[name]then return end
+ if R.queuedSet and R.queuedSet.name==name then R.CancelQueuedSet()end
  saved.sets[name]=nil
  for trigger,rule in pairs(saved.rules)do if rule.set==name then saved.rules[trigger]=nil end end
  for index=#saved.customRules,1,-1 do
@@ -501,7 +682,7 @@ function R.BindSet(name,key)
 end
 function R.BindSlot(slot,key)
  slot=slotNumber(slot);key=bindingKey(key)
- if not slot or not key or not R.active or InCombatLockdown()then return false end
+ if not slot or slot==0 or not key or not R.active or InCombatLockdown()then return false end
  local data=R.Data()
  if key~=''then
   if boundElsewhere(key)then return false,'That key is already used by another action.'end
@@ -611,25 +792,25 @@ function R.DeleteCustomRule(index)
   table.remove(rules,index)
  end
 end
-local function evaluateRule(saved,key,rule,matches)
+local function evaluateRule(saved,key,rule,matches,observe)
  if matches and not previousRules[key]then
-  if not saved.sets[rule.set]or R.IsSetEquipped(rule.set)or pvpRestricted(saved.sets[rule.set])then
+  if observe or not saved.sets[rule.set]or R.IsSetEquipped(rule.set)or pvpRestricted(saved.sets[rule.set])then
    previousRules[key]=true
   elseif canEquip()and R.EquipSet(rule.set,true)then previousRules[key]=true;return true end
  elseif not matches then previousRules[key]=nil end
 end
-local function runRules(saved)
+local function runRules(saved,observe)
  if not saved.options.EnableEvents then
   if next(previousRules)then previousRules={}end
   return
  end
  for _,name in ipairs(ruleOrder)do
   local rule=saved.rules[name]
-  if evaluateRule(saved,name,rule,rule and rule.enabled and ruleTests[name]())then return true end
+  if evaluateRule(saved,name,rule,rule and rule.enabled and ruleTests[name](),observe)then return true end
  end
  for _,rule in ipairs(saved.customRules)do
   local condition=customTests[rule.kind]
-  if evaluateRule(saved,rule,rule,rule.enabled and condition and condition(rule.value))then return true end
+  if evaluateRule(saved,rule,rule,rule.enabled and condition and condition(rule.value),observe)then return true end
  end
 end
 nextWork=function()
@@ -637,6 +818,30 @@ nextWork=function()
  driver:SetScript('OnUpdate',nil)
  if not scheduled or not R.active then return end
  scheduled=false
+ local request=R.queuedSet
+ if request then
+  if not validRequest(request)then R.CancelQueuedSet()
+  elseif InCombatLockdown()then
+   if request.tryCombat then startCombatSet(request)end
+   return
+  elseif request.ready then
+   local blocked,retry=equipBlocked()
+   if retry then
+    if retry=='cursor'then driver:RegisterEvent('CURSOR_UPDATE')
+    else driver:UnregisterEvent('CURSOR_UPDATE')end
+    if request.blocked~=retry then
+     request.blocked=retry
+     notify(blocked..' '..request.name..' is still queued.')
+    end
+    return
+   end
+   R.CancelQueuedSet()
+   local ok,message=startEquip(request.equip,request.resultName,false,request)
+   if ok then runRules(R.Data(),true)
+   else notify(message)end
+   return
+  else return end
+ end
  local saved=R.Data()
  if not runRules(saved)and canEquip()then applyQueues(saved)end
 end
@@ -646,7 +851,7 @@ local function schedule()
  driver:SetScript('OnUpdate',nextWork)
 end
 R.Schedule=schedule
-local events={'BAG_UPDATE','BAG_UPDATE_COOLDOWN','PLAYER_REGEN_ENABLED','PLAYER_REGEN_DISABLED',
+local events={'BAG_UPDATE','BAG_UPDATE_COOLDOWN','PLAYER_REGEN_ENABLED','PLAYER_REGEN_DISABLED','PLAYER_ALIVE','PLAYER_UNGHOST',
  'PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_MOUNT_DISPLAY_CHANGED','UPDATE_SHAPESHIFT_FORM',
  'UNIT_AURA','PLAYER_CONTROL_GAINED','ZONE_CHANGED','ZONE_CHANGED_INDOORS','ZONE_CHANGED_NEW_AREA',
  'ACTIVE_TALENT_GROUP_CHANGED','UPDATE_BINDINGS'}
@@ -659,6 +864,7 @@ function R.SetActive(value)
   for _,event in ipairs(events)do driver:RegisterEvent(event)end
   schedule()
  else
+  R.CancelQueuedSet()
   R.transaction=nil;scheduled=false;previousRules={}
   driver:UnregisterAllEvents();driver:SetScript('OnUpdate',nil)
   if R.CloseFlyout then R.CloseFlyout()end
@@ -671,6 +877,7 @@ driver:SetScript('OnEvent',function(_,event,unit)
  if not R.active or event=='UNIT_AURA'and unit~='player'then return end
  if event=='PLAYER_EQUIPMENT_CHANGED'and not R.transaction then R.Paint()end
  if event=='PLAYER_REGEN_ENABLED'or event=='UPDATE_BINDINGS'then R.RefreshBindings()end
+ if event=='PLAYER_REGEN_ENABLED'and R.queuedSet then R.queuedSet.ready=true end
  if (event=='BAG_UPDATE_COOLDOWN'or event=='PLAYER_ENTERING_WORLD')and R.PaintSlotButtons then R.PaintSlotButtons()end
  schedule()
 end)

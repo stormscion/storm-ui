@@ -1,6 +1,6 @@
 local T=dofile('test-storm-gear-rack-fixture.lua')
 UIMenus={}
-local folder=(arg[1]or 'staging-companion')..'/'
+local stage=arg[1]
 local settings={trinkets=false}
 T.E.Settings=function()return settings end
 local optionUpdates=0
@@ -47,11 +47,11 @@ GameTooltip={
  GetEffectiveScale=function()return 1 end, GetWidth=function(self)return self.width or 160 end, GetHeight=function()return 180 end,
  HookScript=function(self,event,callback)self[event]=callback end,
 }
-dofile(folder..'StormUIGearRack/Runtime.lua')
-dofile(folder..'StormUIGearRack/Flyout.lua')
+T.loadGearRack('Runtime',stage)
+T.loadGearRack('Flyout',stage)
 local R=T.E.GearRackRuntime
 assert(R.SetActive(true)and not R.editor and not _G.ItemRack)
-dofile(folder..'StormUIGearRackOptions/Editor.lua')
+T.loadGearRack('Editor',stage)
 assert(not R.editor and not _G.ItemRackOptFrame)
 
 local function find(parent,caption,kind,index)
@@ -298,10 +298,27 @@ assert(trinkets.point[4]>0 and trinkets.label.point[2]==trinkets)
 find(editor.views[1],'Show equipped trinkets'):Fire('OnClick',true)
 assert(settings.trinkets and optionUpdates==1)
 R.SelectEditorTab(2)
+T.items[1500],T.items[1600]={'Dagger','INVTYPE_WEAPON'},{'New arrows','INVTYPE_AMMO'}
+T.bags[0][2],T.bags[0][3]=T.link(1500),T.link(1600)
+assert(slots[0].icon.texture=='paperdoll/AmmoSlot')
+slots[16]:Fire('OnClick','LeftButton')
+assert(option(R.ItemID(1500))):Fire('OnClick')
+slots[0]:Fire('OnClick','LeftButton')
+assert(option(R.ItemID(1600))):Fire('OnClick')
+find(sets,'Save'):Fire('OnClick')
+assert(R.Data().sets.Raid.equip[16]==R.ItemID(1500)and R.Data().sets.Raid.equip[0]==R.ItemID(1600))
+T.inventory[13],T.bags[0][1]=T.link(1200),T.link(1300)
 T.combat=true
+find(sets,'Raid','Dropdown'):Fire('OnClick')
+T.menu.choose('Raid')
+find(sets,'Equip'):Fire('OnClick');T.tick(6)
+assert(T.inventory[16]==T.link(1500)and T.inventory[0]==T.link(1600)and T.inventory[13]==T.link(1200))
+assert(R.queuedSet.name=='Raid'and T.messages[#T.messages]=='Raid queued until combat ends.')
 find(sets,'Delete'):Fire('OnClick')
 assert(not T.confirm and R.Data().sets.Raid)
 T.combat=false
+R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(6)
+assert(T.inventory[13]==T.link(1300)and not R.queuedSet)
 find(sets,'Delete'):Fire('OnClick');assert(T.confirm)
 T.confirm.OnAccept()
 assert(not R.Data().sets.Raid and not R.Data().rules.mounted)

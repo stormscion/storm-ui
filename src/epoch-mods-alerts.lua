@@ -16,7 +16,7 @@ A.Kinds={'SCHOOL_INTERRUPT','STUN','SILENCE','INCAP','FEAR','HORROR','CYCLONE','
 A.StatusNames={SCHOOL_INTERRUPT='interrupted',STUN='stunned',SILENCE='silenced',INCAP='incapacitated',FEAR='feared',HORROR='horrified',CYCLONE='cycloned',BANISH='banished',POLYMORPH='polymorphed',SAP='sapped',CHARM='charmed',DISORIENT='disoriented',FREEZE='frozen',SHACKLE='shackled',SLEEP='asleep',ROOT='rooted',DISARM='disarmed'}
 local defaults={enabled=true,ccEnabled=false,announcements={types={},channel=4,message='I am {type}{timer}',timer=true},
  routing={partyOnly=true,allowRaid=false},
- outgoing={enabled=false,channel=4,message='Interrupted {enemy}: {interrupted} ({ability})',silence=false,
+ outgoing={enabled=false,icon=true,channel=4,message='Interrupted {enemy}: {interrupted} ({ability})',silence=false,
   silenceMessage='Silenced {enemy} ({ability})'},
  casts={resurrections=false,utility=false,channel=4,presets={},spellIds='',
   resurrectionMessage='Resurrecting {target} ({spell})',utilityMessage='Cast {spell}{onTarget}'},
@@ -103,7 +103,7 @@ end
 function A.Throttled(now)
  return now<nextSendAt
 end
-function A.Send(channel,message,preview,feedback)
+function A.Send(channel,message,preview,feedback,confirmedControl)
  message=plain(message)
  if preview then
   if message==''then return false end
@@ -117,7 +117,7 @@ function A.Send(channel,message,preview,feedback)
  local canEmote=emote~=''and effects.EmoteLabels[emote]and DoEmote
  if not(text or canSound or canEmote)then return false end
  local now=GetTime()
- if A.Throttled(now)then return false,true end
+ if not confirmedControl and A.Throttled(now)then return false,true end
  local sent=canEmote and effects.PlayEmote(emote)
  if not sent and text then
   if channel=='LOCAL'then E.Print(message);sent=true
@@ -170,38 +170,100 @@ function A.OnEffects(_,_,baseline)
  if (not A.VisualActive()or not A.controller or not A.controller.frame:IsShown())and api.HasTimedEffects()then A.Wake()end
 end
 function A.VisualActive()return A.cfg and E.ModuleEnabled('alerts')and A.cfg.loc.enabled~=false and not A.cfg.loc.layoutHidden and not A.failed end
-function A.CheckLow(baseline)
+local function manaPool()
+ local current,maximum
+ if UnitPower and UnitPowerMax then
+  current,maximum=UnitPower('player',0),UnitPowerMax('player',0)
+  if type(current)=='number' and type(maximum)=='number' and maximum>0 then return current,maximum end
+ end
+ if not UnitPowerType or UnitPowerType('player')==0 then return UnitMana('player'),UnitManaMax('player') end
+ -- The native Druid bar exposes the hidden pool on clients without typed mana.
+ local bar=PlayerFrameAlternateManaBar
+ if bar and bar:IsShown() then return bar:GetValue(),select(2,bar:GetMinMaxValues()) end
+end
+local function potionItems(state,manaRule)
+ if state.potionSource==A.potions and state.manaRule==manaRule then return state.potionItems,state.potionSet end
+ local items,set={},{}
+ for _,id in ipairs(A.potions)do items[#items+1]=id;set[id]=true end
+ if manaRule and #items==7 then
+  local stock=true
+  for token in defaults.low.potionIds:gmatch('%d+')do if not set[tonumber(token)]then stock=false;break end end
+  if stock then
+   local catalogue=E.ConsumableCatalogue
+   local rejuvenation='2456 18253 22850 40087 44728'
+   local additional=(catalogue and catalogue.mppot or ''):gsub(':%d+','')..' '..rejuvenation
+   for token in additional:gmatch('%d+')do
+    local id=tonumber(token)
+    if not set[id]then items[#items+1]=id;set[id]=true end
+   end
+  end
+ end
+ state.potionSource,state.manaRule,state.potionItems,state.potionSet=A.potions,manaRule,items,set
+ return items,set
+end
+local function coolingPotion(state,manaRule,now,fighting)
+ local items,set=potionItems(state,manaRule)
+ if #items==0 then return end
+ local gcdStart,gcdDuration
+ if GetSpellCooldown then gcdStart,gcdDuration=GetSpellCooldown(61304)end
+ local function active(start,duration,enabled)
+  if type(duration)~='number' or duration<=1.5 or type(start)~='number' then return false end
+  if start==gcdStart and duration==gcdDuration then return false end
+  -- The client can lock out another dose until combat ends before the timer starts.
+  if fighting and (enabled==0 or enabled==false)then return true end
+  return start>0 and start<=now and start+duration>now
+ end
+ if GetItemCooldown then
+  for _,id in ipairs(items)do if active(GetItemCooldown(id))then return id end end
+ end
+ -- The carried slot can show a lockout when the item-ID query does not.
+ if not(GetContainerNumSlots and GetContainerItemCooldown and (GetContainerItemID or GetContainerItemLink))then return end
+ for bag=0,NUM_BAG_SLOTS or 4 do
+  for slot=1,GetContainerNumSlots(bag)or 0 do
+   local id=GetContainerItemID and GetContainerItemID(bag,slot)
+   if not id and GetContainerItemLink then
+    local link=GetContainerItemLink(bag,slot);id=link and tonumber(link:match('item:(%d+)'))
+   end
+   if id and set[id]and active(GetContainerItemCooldown(bag,slot))then return id end
+  end
+ end
+end
+function A.CheckLow(baseline,fromWatch)
  if not A.cfg then return end
  local s=A.cfg.low;local state=A.lowState or{last=-math.huge};A.lowState=state
- if A.failed or A.waiting or not E.ModuleEnabled('alerts')or not s.enabled or A.previewUntil then state.wasLow=false;return end
- local dead=UnitIsDeadOrGhost('player');local fighting=s.combatOnly and UnitAffectingCombat('player')
- if dead==true or dead==1 or(s.combatOnly and fighting~=true and fighting~=1)then state.wasLow=false;return end
- local channel=A.Channel(s.channel)
+ local manaRule=s.resource~=2 and s.resource~=3
+ local channel,fighting
+ if not(A.failed or A.waiting or not E.ModuleEnabled('alerts')or not s.enabled or A.previewUntil)then
+  local dead=UnitIsDeadOrGhost('player');local combat=UnitAffectingCombat('player')
+  fighting=combat==true or combat==1
+  if dead~=true and dead~=1 and (not s.combatOnly or fighting)then channel=A.Channel(s.channel)end
+ end
+ if A.WatchMana then A.WatchMana(manaRule and channel~=nil,fighting,fromWatch)end
  if not channel then state.wasLow=false;return end
  local current,maximum,label
- local manaRule=s.resource~=2 and s.resource~=3
  local threshold=manaRule and math.max(1,math.min(99,tonumber(s.manaThreshold)or 5))or s.threshold
  if s.resource==2 then current,maximum,label=UnitHealth('player'),UnitHealthMax('player'),'Health'
  elseif s.resource==3 then current,maximum=UnitMana('player'),UnitManaMax('player');label=select(2,UnitPowerType('player'))or'Power'
- else
-  if UnitPower and UnitPowerMax then current,maximum=UnitPower('player',0),UnitPowerMax('player',0)
-  elseif not UnitPowerType or UnitPowerType('player')==0 then current,maximum=UnitMana('player'),UnitManaMax('player')end
-  label='Mana'
+ else current,maximum=manaPool();label='Mana'
  end
  if type(current)~='number'or type(maximum)~='number'or maximum<=0 or current*100>=maximum*threshold then state.wasLow=false;return end
  local now=GetTime();local potion
  if manaRule or s.requirePotion then
-  for _,id in ipairs(A.potions)do local start,duration=GetItemCooldown(id)
-   if type(start)=='number'and start>0 and type(duration)=='number'and duration>1.5 and start+duration>now then potion=id;break end
-  end
+  potion=coolingPotion(state,manaRule,now,fighting)
   if not potion then state.wasLow=false;return end
  end
- if baseline then if not state.initialized then state.wasLow=true end;state.initialized=true;return end
+ if baseline then
+  -- The mana observer will sample again after startup and after casts settle.
+  if not manaRule and not state.initialized then state.wasLow=true end
+  state.initialized=true
+  return
+ end
  if not state.wasLow and now>=state.last+math.max(minimumInterval,tonumber(s.cooldown)or 60)then
   local v={resource=label,percent=math.floor(current/maximum*100),potion=potion and(GetItemInfo(potion)or tostring(potion))or'',type='Low resource'}
   local sent,suppressed=A.Send(channel,A.Format(s.message,v,false),false,s)
   if sent then state.last=now end
-  if sent or suppressed then state.wasLow=true end
+  if sent or suppressed and not manaRule then state.wasLow=true end
+  if suppressed and manaRule and A.WatchMana then A.WatchMana(true,fighting,false,nextSendAt)end
  end
 end
 function A.Wake()

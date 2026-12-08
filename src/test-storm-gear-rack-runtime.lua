@@ -1,5 +1,5 @@
 local T=dofile('test-storm-gear-rack-fixture.lua')
-local folder=(arg[1]or 'staging-companion')..'/StormUIGearRack/'
+local stage=arg[1]
 ItemRackUser={Sets={Raid={equip={[13]='1400:0:0'},key='CTRL-R'}},Queues={[13]={'1400:0:0'}},
  QueuesEnabled={[13]=1},EnableQueues='ON',Events={Set={Mounted='Raid'},Enabled={Mounted=1}},MenuScale=1.2}
 ItemRackSettings={EquipToggle='ON',AllowEmpty='ON'}
@@ -18,7 +18,7 @@ local loads={}
 function LoadAddOn(name)
  loads[#loads+1]=name
  assert(name=='StormUIGearRack')
- dofile(folder..'Runtime.lua');dofile(folder..'Flyout.lua')
+ T.loadGearRack('Runtime',stage);T.loadGearRack('Flyout',stage)
  return true
 end
 dofile('epoch-mods-gear-rack.lua')
@@ -98,12 +98,15 @@ do
  host.ApplySettings()
 end
 
--- A user-issued swap during combat is deferred by the host.
+-- A protected-only set sleeps until the runtime receives the regen event.
 T.combat=true
 assert(host.EquipMinimapSet('Raid')and host.queuedSet and T.inventory[13]==T.link(1300))
-assert(not R.EquipSet('Raid')and not T.moves)
+local notices=#T.messages
+assert(R.EquipSet('Raid')and #T.messages==notices and not T.moves)
 T.combat=false
-host.ApplySettings()
+host.ApplySettings();T.tick(3)
+assert(host.queuedSet and not T.moves)
+R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
 T.tick(4)
 assert(T.inventory[13]==T.link(1400)and T.bags[0][1]==T.link(1300))
 assert(host.GetEquippedSet()=='Raid'and not host.queuedSet and not R.transaction and not T.held)
@@ -209,11 +212,174 @@ assert(#loads==1)
 local fresh=dofile('test-storm-gear-rack-fixture.lua')
 StormUIGearRackDB=saved
 ItemRackEvents={Different={Script='this is original addon data'}}
-dofile(folder..'Runtime.lua');dofile(folder..'Flyout.lua')
+fresh.loadGearRack('Runtime',stage);fresh.loadGearRack('Flyout',stage)
 local reload=fresh.E.GearRackRuntime
 assert(reload.SetActive(true))
 assert(fresh.bindings['ALT-H']=='StormUIGearSlotBinding16')
 assert(StormUIGearSlot16:IsShown()and StormUIGearSlot16.point[4]==131)
 assert(not reload.Data().legacyScripts.Different)
 assert(reload.BindSlot(16,'')and not fresh.bindings['ALT-H'])
-print('Storm UI Gear Rack migration, exact swaps, rules, secure slot bindings, layout, and cleanup passed')
+
+do
+ local T=dofile('test-storm-gear-rack-fixture.lua')
+ local settings={enabled=true}
+ T.E.Settings=function()return settings end
+ T.E.CPA.RegisterModule=function()end
+ T.E.ResourceChoiceMenu=function(_,entries,_,choose)T.menu={entries=entries,choose=choose}end
+ dofile('epoch-mods-gear-rack.lua')
+ dofile('epoch-mods-minimap.lua')
+ T.loadGearRack('Runtime',stage);T.loadGearRack('Flyout',stage)
+ local host,R=T.E.GearRack,T.E.GearRackRuntime
+ host.ApplySettings()
+ T.items={
+  [2100]={'Sword','INVTYPE_WEAPON'},[2101]={'Axe','INVTYPE_WEAPON'},
+  [2102]={'Shield','INVTYPE_SHIELD'},[2103]={'Buckler','INVTYPE_SHIELD'},
+  [2104]={'Bow','INVTYPE_RANGED'},[2105]={'Gun','INVTYPE_RANGEDRIGHT'},
+  [2106]={'Arrows','INVTYPE_AMMO'},[2107]={'Bullets','INVTYPE_AMMO'},
+  [2108]={'Hat','INVTYPE_HEAD'},[2109]={'Helm','INVTYPE_HEAD'},
+ }
+ T.slotCount=6
+ T.inventory[16],T.inventory[17],T.inventory[18]=T.link(2100),T.link(2102),T.link(2104)
+ T.inventory[0],T.inventory[1]=T.link(2106),T.link(2108)
+ T.bags[0]={T.link(2101,2),T.link(2103),T.link(2105),T.link(2107),T.link(2109),T.link(2106)}
+ T.enforceWeaponRecovery=true
+ local function regen()
+  T.combat=false
+  R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+  T.tick(10)
+ end
+ local function selectMenu(value)
+  T.E.OpenQuickMenu(UIParent,true)
+  for _,item in ipairs(T.menu.entries)do
+   if item.value==value then T.menu.choose(item.value);return item.label end
+  end
+ end
+ local function bind(key)
+  assert(T.bindings[key])
+  _G[T.bindings[key]]:Fire('OnClick')
+ end
+ local loadout={[0]=2107,[1]=2109,[16]=T.link(2101,2),[17]=2103,[18]=2105}
+ assert(R.SaveSet('Raid',loadout)and R.BindSet('Raid','ALT-R'))
+ assert(R.SaveSet('Travel',{[1]=2108,[16]=2100}))
+ assert(R.SaveSet('Only helm',{[1]=2109})and R.BindSet('Only helm','ALT-H'))
+ assert(R.SaveSet('Ammo clear',{[0]=0}))
+ assert(R.SaveSet('Invalid source',{[16]=2108}))
+ local data=R.Data()
+ data.options.EquipToggle=true
+ data.rules.mounted={set='Travel',enabled=true}
+
+ T.combat=true
+ assert(selectMenu('gear:Raid')=='Raid' and host.queuedSet.name=='Raid')
+ assert(T.inventory[16]==T.link(2101,2)and T.inventory[1]==T.link(2108))
+ local messages=#T.messages
+ local firstMoves=T.moves
+ bind('ALT-R')
+ assert(selectMenu('gear:Raid')=='Raid (queued)'and #T.messages==messages and T.moves==firstMoves)
+ assert(T.messages[messages]=='Raid queued until combat ends.')
+ T.tick(85)
+ assert(T.inventory[17]==T.link(2103)and T.inventory[18]==T.link(2105))
+ assert(T.inventory[0]==T.link(2107)and T.bags[0][4]==T.link(2107)and T.bags[0][6]==T.link(2106))
+ assert(T.inventory[1]==T.link(2108)and not R.current and not R.transaction and not R.driver:GetScript('OnUpdate'))
+ T.mounted=true
+ R.driver:Fire('OnEvent','PLAYER_MOUNT_DISPLAY_CHANGED');T.tick(4)
+ assert(not R.EquipSet('Travel',true)and T.inventory[16]==T.link(2101,2))
+ regen()
+ R.driver:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED',1);T.tick(5)
+ assert(T.inventory[1]==T.link(2109)and R.current=='Raid'and not host.queuedSet and not T.held)
+ assert(T.inventory[16]==T.link(2101,2),'a rule that became true during combat yields to the manual set')
+ bind('ALT-R');T.tick(12)
+ assert(T.inventory[1]==T.link(2108)and T.inventory[16]==T.link(2100)and T.inventory[17]==T.link(2102)
+  and T.inventory[18]==T.link(2104)and T.inventory[0]==T.link(2106),'toggle restores gear from before both phases')
+ T.tick(35)
+
+ -- Replace an in-flight mixed set with a protected-only set using another entry point.
+ assert(R.SaveSet('Other',{[1]=2108,[16]=T.link(2101,2),[18]=2105}))
+ T.combat=true
+ T.weaponRecoveryUntil=0
+ selectMenu('gear:Other')
+ assert(T.inventory[16]==T.link(2101,2))
+ bind('ALT-H')
+ T.tick(60)
+ assert(host.queuedSet.name=='Only helm'and T.inventory[18]==T.link(2104))
+ regen()
+ assert(T.inventory[1]==T.link(2109)and R.current=='Only helm'and not host.queuedSet)
+ local moves=T.moves
+ regen()
+ assert(T.moves==moves)
+
+ -- Ammo can be cleared in a full inventory without changing either carried stack.
+ T.combat=true
+ selectMenu('gear:Ammo clear');T.tick(5)
+ assert(not T.inventory[0]and T.bags[0][6]==T.link(2106)and not host.queuedSet and not T.held)
+ T.inventory[1],T.bags[0][5]=T.bags[0][5],T.inventory[1]
+ assert(R.EquipSet('Invalid source'));T.tick(5)
+ assert(T.inventory[16]==T.link(2101,2)and not T.held)
+ selectMenu('gearCancel')
+ regen()
+ assert(T.inventory[1]==T.link(2108)and not host.queuedSet)
+
+ -- A stale, canceled, or blocked request never moves protected slots later.
+ T.combat=true
+ bind('ALT-H')
+ R.DeleteSet('Only helm')
+ assert(not host.queuedSet)
+ assert(R.SaveSet('Only helm',{[1]=2109})and R.EquipSet('Only helm'))
+ assert(R.SaveSet('Only helm',{[1]=2108})and not host.queuedSet)
+ assert(R.SaveSet('Only helm',{[1]=2109})and R.EquipSet('Only helm'))
+ settings={enabled=true}
+ regen()
+ assert(T.inventory[1]==T.link(2108)and not host.queuedSet)
+ T.E.Profiles={activeName='First'}
+ T.combat=true
+ assert(R.EquipSet('Only helm'))
+ T.E.Profiles.activeName='Second'
+ regen()
+ assert(T.inventory[1]==T.link(2108)and not host.queuedSet,'a named profile change can reuse the settings table')
+ T.combat,T.externalCursor=true,'spell'
+ local before=T.moves
+ assert(R.EquipSet('Only helm'))
+ regen()
+ assert(T.moves==before and T.externalCursor=='spell'and host.queuedSet)
+ assert(T.messages[#T.messages]=='Clear the cursor before swapping equipment. Only helm is still queued.')
+ T.externalCursor=nil
+ R.driver:Fire('OnEvent','CURSOR_UPDATE');T.tick(5)
+ assert(T.inventory[1]==T.link(2109)and not host.queuedSet)
+ assert(R.EquipSet('Only helm'));T.tick(5)
+ assert(T.inventory[1]==T.link(2108))
+ T.combat,T.dead=true,true
+ assert(R.EquipSet('Only helm'))
+ before=T.moves
+ regen()
+ assert(T.moves==before and host.queuedSet and T.messages[#T.messages]=='You cannot swap equipment while dead. Only helm is still queued.')
+ T.dead=false
+ R.driver:Fire('OnEvent','PLAYER_ALIVE');T.tick(5)
+ assert(T.inventory[1]==T.link(2109)and not host.queuedSet)
+ assert(R.EquipSet('Only helm'));T.tick(5)
+ assert(T.inventory[1]==T.link(2108))
+
+ -- Entering combat mid-swap pauses the original manual request before its next slot.
+ T.inventory[2],T.bags[0][1]=T.link(2112),T.link(2113)
+ T.items[2112],T.items[2113]={'Necklace','INVTYPE_NECK'},{'Pendant','INVTYPE_NECK'}
+ assert(R.SaveSet('Armor',{[1]=2109,[2]=2113}))
+ assert(R.EquipSet('Armor')and T.inventory[1]==T.link(2109))
+ T.combat=true
+ R.driver:Fire('OnEvent','PLAYER_REGEN_DISABLED');T.tick(5)
+ assert(T.inventory[2]==T.link(2112)and host.queuedSet.name=='Armor')
+ regen()
+ assert(T.inventory[2]==T.link(2113)and not host.queuedSet)
+ assert(R.EquipSet('Armor'));T.tick(7)
+ assert(T.inventory[1]==T.link(2108)and T.inventory[2]==T.link(2112))
+
+ -- Missing ammo defers that selection without blocking a valid two-handed swap.
+ T.slotCount=8
+ T.items[2114]={'Staff','INVTYPE_2HWEAPON'}
+ T.bags[0][7]=T.link(2114)
+ assert(R.SaveSet('Two hands',{[0]=9999,[1]=2109,[16]=2114,[17]=0}))
+ T.combat=true
+ assert(R.EquipSet('Two hands'));T.tick(10)
+ assert(T.inventory[16]==T.link(2114)and not T.inventory[17]and T.bags[0][8]==T.link(2102))
+ assert(T.inventory[1]==T.link(2108)and host.queuedSet.name=='Two hands')
+ regen()
+ assert(T.inventory[1]==T.link(2108)and not host.queuedSet and T.messages[#T.messages]=='A saved item is missing or locked.')
+end
+print('Storm UI Gear Rack migration, combat swaps and queue, exact swaps, rules, secure slot bindings, layout, and cleanup passed')

@@ -6,8 +6,32 @@ local combatEvents={'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED'}
 local potionEvents={'BAG_UPDATE','BAG_UPDATE_COOLDOWN','SPELL_UPDATE_COOLDOWN'}
 local healthEvents={'UNIT_HEALTH','UNIT_MAXHEALTH'}
 local manaEvents={'UNIT_MANA','UNIT_MAXMANA'}
+local formEvents={'UNIT_DISPLAYPOWER','UPDATE_SHAPESHIFT_FORM'}
 local powerEvents={'UNIT_ENERGY','UNIT_MAXENERGY','UNIT_RAGE','UNIT_MAXRAGE','UNIT_FOCUS','UNIT_MAXFOCUS',
- 'UNIT_RUNIC_POWER','UNIT_MAXRUNIC_POWER','UNIT_DISPLAYPOWER','UPDATE_SHAPESHIFT_FORM'}
+ 'UNIT_RUNIC_POWER','UNIT_MAXRUNIC_POWER'}
+local manaObserver,nextManaCheck,manaSettleUntil
+local function sampleMana()
+ local now=GetTime()
+ if now<nextManaCheck then return end
+ nextManaCheck=now+.5
+ A.CheckLow(false,true)
+end
+function A.WatchMana(eligible,fighting,fromWatch,retryAt)
+ if not manaObserver then return end
+ local now=GetTime()
+ if eligible and not fighting and not fromWatch then
+  manaSettleUntil=math.max(manaSettleUntil or 0,now+1,(retryAt or now)+.5)
+ end
+ if eligible and (fighting or manaSettleUntil and now<manaSettleUntil)then
+  if not nextManaCheck then
+   nextManaCheck=now+.5
+   manaObserver:SetScript('OnUpdate',sampleMana)
+  end
+ elseif nextManaCheck then
+  nextManaCheck,manaSettleUntil=nil,nil
+  manaObserver:SetScript('OnUpdate',nil)
+ end
+end
 function A.ConfigureResourceEvents()
  local low=A.cfg and A.cfg.low
  local enabled=low and low.enabled and E.ModuleEnabled('alerts')and not A.failed and not A.waiting
@@ -18,11 +42,27 @@ function A.ConfigureResourceEvents()
   end
  end
  watch(resourceEvents,enabled)
- watch(combatEvents,enabled and low.combatOnly)
+ watch(combatEvents,enabled and (mana or low.combatOnly))
  watch(potionEvents,enabled and (mana or low.requirePotion))
  watch(healthEvents,enabled and low.resource==2)
  watch(manaEvents,mana or enabled and low.resource==3)
+ watch(formEvents,mana or enabled and low.resource==3)
  watch(powerEvents,enabled and low.resource==3)
+ if mana and not manaObserver then
+  -- Cast announcements have their own registrations on the shared driver.
+  manaObserver=CreateFrame('Frame')
+  manaObserver:SetScript('OnEvent',function(_,_,unit)
+   if unit=='player'then A.CheckLow(true)end
+  end)
+ end
+ if manaObserver then
+  manaObserver:UnregisterAllEvents()
+  if mana then
+   manaObserver:RegisterEvent('UNIT_SPELLCAST_START')
+   manaObserver:RegisterEvent('UNIT_SPELLCAST_CHANNEL_START')
+   manaObserver:RegisterEvent('UNIT_SPELLCAST_SUCCEEDED')
+  else A.WatchMana(false)end
+ end
 end
 -- Additional interrupt ranks verified in Epoch's Spell and SpellDuration DBCs.
 local epochLockouts={
@@ -30,14 +70,9 @@ local epochLockouts={
  [1671]=6,[1672]=6,[29704]=6,[6554]=4,[19244]=5, -- Shield Bash, Pummel, Spell Lock
  [8042]=2,[8044]=2,[8045]=2,[8046]=2,[10412]=2,[10413]=2,[10414]=2,[25454]=2, -- Earth Shock
 }
-local function parseInterrupt(_,_,_,third,...)
- local destIndex,spellIndex=3,6
- if type(third)=='boolean'then
-  if type(select(4,...))=='string'then destIndex,spellIndex=4,7
-  else destIndex,spellIndex=5,9 end
- end
- return select(destIndex,...),select(spellIndex,...),select(spellIndex+1,...),
-  select(spellIndex+3,...),select(spellIndex+5,...)
+local function parseInterrupt(_,...)
+ local _,dest,_,id,name,interrupted,_,school=A.ParseControlLog(...)
+ return dest,id,name,interrupted,school
 end
 local function installInterruptTracking(engine,tracker)
  local compat,api,data=engine.Compat,engine.API.C_LossOfControl,engine.Data
@@ -286,7 +321,10 @@ A.driver:SetScript('OnEvent',function(_,event,...)
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then A.OnOutgoingLog(...);return end
  if event:find('^UNIT_SPELLCAST_')then A.OnCastAnnouncement(event,...);return end
  if event=='ADDON_LOADED'then if unit=='LossOfControl'then A.ApplySettings()end;return end
- if event=='PLAYER_ENTERING_WORLD'then if A.failed or A.waiting then A.ApplySettings()end;A.CheckLow(true);return end
+ if event=='PLAYER_ENTERING_WORLD'then
+  if A.failed or A.waiting then A.ApplySettings()else A.ConfigureOutgoing()end
+  A.CheckLow(true);return
+ end
  if event:sub(1,5)=='UNIT_'and unit~='player'then return end
  A.CheckLow(false)
 end)

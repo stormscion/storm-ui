@@ -58,9 +58,13 @@ end
 local function provider()
  return E.GearRackRuntime
 end
+function M.GetSwapProfile()
+ local s=E.Settings(id)
+ if s.enabled then return s,E.Profiles and E.Profiles.activeName end
+end
 local function activeProvider()
  local r=provider()
- if r and r.active and E.Settings(id).enabled then return r end
+ if r and r.active and M.GetSwapProfile()then return r end
 end
 local function equipmentSet(name,set)
  return type(name)=='string'and name~=''and name:sub(1,1)~='~'
@@ -153,22 +157,13 @@ function M.AppendMinimapSets(options)
  if M.queuedSet then options[#options+1]={value='gearCancel',label='Cancel queued swap'}end
 end
 function M.CancelMinimapSet()
- if not M.queuedSet then return false end
- M.queuedSet=nil
- if not M.pending then driver:UnregisterEvent('PLAYER_REGEN_ENABLED')end
- return true
+ local r=provider()
+ return r and r.CancelQueuedSet()or false
 end
 local function equipSet(name,includeHidden)
  local r=activeProvider()
  local set=r and r.Data().sets[name]
  if not r or not canListSet(r,name,set,includeHidden)then return false end
- if InCombatLockdown()then
-  M.queuedSet={name=name,set=set,profile=E.Settings(id),includeHidden=includeHidden}
-  driver:RegisterEvent('PLAYER_REGEN_ENABLED')
-  if E.Print then E.Print(name..' queued until combat ends.')end
-  return true
- end
- M.CancelMinimapSet()
  return r.EquipSet(name)
 end
 function M.EquipMinimapSet(name)return equipSet(name)end
@@ -380,7 +375,8 @@ function M.Refresh(gearChanged)
 end
 function M.ApplySettings()
  local s=settings();M.config=s
- if M.queuedSet and (not s.enabled or M.queuedSet.profile~=s)then M.CancelMinimapSet()end
+ local profile,profileName=M.GetSwapProfile()
+ if M.queuedSet and (M.queuedSet.profile~=profile or M.queuedSet.profileName~=profileName)then M.CancelMinimapSet()end
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
   if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
@@ -411,13 +407,6 @@ function M.ApplySettings()
   else M.previewing=nil;M.sample:Hide()end
  end
  if M.RefreshTrinketEditor then M.RefreshTrinketEditor()end
- local queued=M.queuedSet
- if queued then
-  M.CancelMinimapSet()
-  if r and r.Data().sets[queued.name]==queued.set and canListSet(r,queued.name,queued.set,queued.includeHidden)then
-   r.EquipSet(queued.name)
-  end
- end
  if M.ApplyCharacterSheet then M.ApplyCharacterSheet(s.enabled)end
  if not s.enabled then
   local engine=provider()
