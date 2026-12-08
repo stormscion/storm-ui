@@ -1,7 +1,7 @@
 do
 local E=EpochModsStormscion
 local D=E.QuestData
-local M={active={},order={},units={},items={},itemGoals={},objects={},badges={},zoneBadges={},namedBadges={},inferred={},componentStock={},complete=nil}
+local M={active={},order={},units={},items={},bagItems={},itemGoals={},objects={},badges={},zoneBadges={},namedBadges={},inferred={},componentStock={},complete=nil}
 E.QuestModel=M
 local function truth(value)return value==true or value==1 end
 local function greenRange(level)
@@ -12,7 +12,7 @@ local function parse(line)
  local name,current,total=line:match('^%s*(.-)%s*:%s*(%d+)%s*/%s*(%d+)%s*$')
  return name or line,tonumber(current),tonumber(total)
 end
-local function capture(expanded)
+local function capture(expanded,itemTooltips)
  local active,order={},{}
  local entries,total=GetNumQuestLogEntries()
  local collapsed
@@ -24,6 +24,10 @@ local function capture(expanded)
    local category=type(tag)=='string'and tag~=''and (tag=='PVP'and 'PvP'or tag)or nil
    local record={id=id,title=title,logLevel=level,logCategory=category,logDaily=truth(daily),
     done=truth(complete),failed=complete==-1,watched=IsQuestWatched and truth(IsQuestWatched(index)),lines={}}
+   if itemTooltips and GetQuestLogSpecialItemInfo then
+    local link=GetQuestLogSpecialItemInfo(index)
+    record.specialItem=link and tonumber(link:match('item:(%d+)'))
+   end
    for slot=1,GetNumQuestLeaderBoards(index)or 0 do
     local text,kind,done=GetQuestLogLeaderBoard(slot,index)
     if text then
@@ -37,7 +41,7 @@ local function capture(expanded)
  if collapsed and not expanded and #order<(total or #order)then return active,order,total end
  return active,order
 end
-local function expandSnapshot()
+local function expandSnapshot(itemTooltips)
  local closed={}
  local selection=GetQuestLogSelection and GetQuestLogSelection()
  local selected=selection and selection>0 and select(9,GetQuestLogTitle(selection))
@@ -45,7 +49,7 @@ local function expandSnapshot()
   local name,_,_,_,header,collapsed=GetQuestLogTitle(index)
   if name and header and truth(collapsed)then closed[name]=true;ExpandQuestHeader(index)end
  end
- local active,order=capture(true)
+ local active,order=capture(true,itemTooltips)
  for index=GetNumQuestLogEntries(),1,-1 do
   local name,_,_,_,header=GetQuestLogTitle(index)
   if header and closed[name]then CollapseQuestHeader(index)end
@@ -534,10 +538,11 @@ local function rememberPrerequisites(quest)
  end
 end
 function M.Snapshot(yield,settings)
- local active,order,total=capture()
+ local itemTooltips=not settings or settings.itemTooltips~=false
+ local active,order,total=capture(false,itemTooltips)
  if total and not InCombatLockdown()and not(QuestLogFrame and QuestLogFrame:IsShown())
     and ExpandQuestHeader and CollapseQuestHeader then
-  active,order=expandSnapshot()
+  active,order=expandSnapshot(itemTooltips)
  elseif total then
   -- Retain the last known state of hidden rows until a full read is possible.
   for _,id in ipairs(M.order)do
@@ -545,13 +550,13 @@ function M.Snapshot(yield,settings)
    if not active[id]then
     local old=M.active[id]
     active[id]={id=id,title=old.title,logLevel=old.logLevel,logCategory=old.logCategory,logDaily=old.logDaily,
-     done=old.done,failed=old.failed,watched=old.watched,lines=old.lines}
+     done=old.done,failed=old.failed,watched=old.watched,lines=old.lines,specialItem=old.specialItem}
     order[#order+1]=id
    end
   end
  end
  local units,items,badges,zoneBadges,namedBadges={}, {}, {}, {}, {}
- local objects,itemGoals,componentStock={},{},{}
+ local objects,itemGoals,componentStock,bagItems={},{},{},{}
  local completionChanged
  for _,id in ipairs(M.order)do
   local old=M.active[id]
@@ -567,7 +572,8 @@ function M.Snapshot(yield,settings)
   row.lowLevel=level and level<lowestGreen
   rememberPrerequisites(row.data)
   row.draw={}
-  if row.data and M.QuestVisible(row,settings)then
+  local visible=M.QuestVisible(row,settings)
+  if row.data and visible then
    local handoffs,needsComponents,finishedObjects
    for _,ref in ipairs(row.data.refs)do
     local requiredObjects=ref.requiredObjects
@@ -611,7 +617,10 @@ function M.Snapshot(yield,settings)
       row.objectiveNames=row.objectiveNames or {}
       row.objectiveNames[line]=objectiveName(ref)
      end
-     if (ref.kind=='I'or ref.kind=='R')and not itemGoals[ref.id]and not row.failed then itemGoals[ref.id]=detail end
+     if ref.kind=='I'or ref.kind=='R'then
+      if not itemGoals[ref.id]and not row.failed then itemGoals[ref.id]=detail end
+      if itemTooltips then append(bagItems,ref.id,detail)end
+     end
      if not row.failed then indexObjects(objects,detail)end
      local done=not row.done and objectiveDone(ref,line)
      if done and ref.role=='A'and ref.kind=='O'then
@@ -663,9 +672,11 @@ function M.Snapshot(yield,settings)
     end
    end
   end
+  if itemTooltips and visible and row.specialItem then append(bagItems,row.specialItem,{quest=row})end
   yield()
  end
  M.active,M.order,M.units,M.items=active,order,units,items
+ M.bagItems=bagItems
  M.objects,M.itemGoals=objects,itemGoals
  M.componentStock=componentStock
  M.badges,M.zoneBadges,M.namedBadges=badges,zoneBadges,namedBadges
@@ -795,6 +806,7 @@ function M.ReadCompleted()
 end
 function M.Clear()
  M.active,M.order,M.units,M.items={}, {}, {}, {}
+ M.bagItems={}
  M.objects,M.itemGoals={},{}
  M.badges,M.zoneBadges,M.namedBadges={}, {}, {}
  M.inferred,M.componentStock={},{}

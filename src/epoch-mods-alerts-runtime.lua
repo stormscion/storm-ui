@@ -10,6 +10,11 @@ local formEvents={'UNIT_DISPLAYPOWER','UPDATE_SHAPESHIFT_FORM'}
 local powerEvents={'UNIT_ENERGY','UNIT_MAXENERGY','UNIT_RAGE','UNIT_MAXRAGE','UNIT_FOCUS','UNIT_MAXFOCUS',
  'UNIT_RUNIC_POWER','UNIT_MAXRUNIC_POWER'}
 local manaObserver,nextManaCheck,manaSettleUntil
+local function observePotionLog(timestamp,event,...)
+ if event~='SPELL_CAST_SUCCESS'and event~='SPELL_ENERGIZE'then return end
+ local source,_,_,spell=A.ParseControlLog(timestamp,event,...)
+ if source then A.ObserveManaPotion(spell,source)end
+end
 local function sampleMana()
  local now=GetTime()
  if now<nextManaCheck then return end
@@ -51,17 +56,29 @@ function A.ConfigureResourceEvents()
  if mana and not manaObserver then
   -- Cast announcements have their own registrations on the shared driver.
   manaObserver=CreateFrame('Frame')
-  manaObserver:SetScript('OnEvent',function(_,_,unit)
-   if unit=='player'then A.CheckLow(true)end
+  manaObserver:SetScript('OnEvent',function(_,event,...)
+   if event=='BAG_UPDATE'then A.RefreshManaPotionSpells();return end
+   if event=='COMBAT_LOG_EVENT_UNFILTERED'then
+    if select('#',...)==0 and CombatLogGetCurrentEventInfo then observePotionLog(CombatLogGetCurrentEventInfo())
+    else observePotionLog(...)end
+    return
+   end
+   local unit,_,rank,_,id=...
+   if unit~='player'then return end
+   if event=='UNIT_SPELLCAST_SUCCEEDED'then A.ObserveManaPotion(type(rank)=='number'and rank or id)end
+   A.CheckLow(true)
   end)
  end
  if manaObserver then
   manaObserver:UnregisterAllEvents()
   if mana then
+   A.RefreshManaPotionSpells()
    manaObserver:RegisterEvent('UNIT_SPELLCAST_START')
    manaObserver:RegisterEvent('UNIT_SPELLCAST_CHANNEL_START')
    manaObserver:RegisterEvent('UNIT_SPELLCAST_SUCCEEDED')
-  else A.WatchMana(false)end
+   manaObserver:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED')
+   manaObserver:RegisterEvent('BAG_UPDATE')
+  else A.WatchMana(false);A.ClearManaPotion()end
  end
 end
 -- Additional interrupt ranks verified in Epoch's Spell and SpellDuration DBCs.
@@ -325,6 +342,7 @@ A.driver:SetScript('OnEvent',function(_,event,...)
   if A.failed or A.waiting then A.ApplySettings()else A.ConfigureOutgoing()end
   A.CheckLow(true);return
  end
+ if event=='PLAYER_REGEN_ENABLED'or event=='PLAYER_DEAD'then A.ClearManaPotion()end
  if event:sub(1,5)=='UNIT_'and unit~='player'then return end
  A.CheckLow(false)
 end)

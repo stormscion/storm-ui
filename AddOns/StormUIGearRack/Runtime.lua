@@ -289,7 +289,7 @@ local function moveItem(change)
   end
   PickupInventoryItem(0)
   if cursorOccupied()and ClearCursor then ClearCursor()end
-  return not cursorOccupied()
+  return true
  end
  if source then
   if source.slot then
@@ -318,7 +318,6 @@ local function moveItem(change)
  end
  if cursorOccupied()then
   if ClearCursor then ClearCursor()end
-  return false
  end
  return true
 end
@@ -394,27 +393,50 @@ local function pauseForCombat(tx)
  releaseTransaction()
  R.Paint()
 end
+local function recordMove(tx,change,worn)
+ if worn~=change.displaced then tx.old[change.target]=tx.old[change.target]or change.displaced end
+ local source=change.from
+ if source and source.slot and R.GetID(source.slot)~=source.id then
+  tx.old[source.slot]=tx.old[source.slot]or source.id
+ end
+ if tx.offhand and R.GetID(17)~=tx.offhand then tx.old[17]=tx.old[17]or tx.offhand end
+end
+local function reconcile(tx,target)
+ if matchesEquip(tx.equip)then finish(true);return end
+ if tx.request and not tx.combat and InCombatLockdown()then pauseForCombat(tx);return end
+ local blocked=equipBlocked()
+ if blocked then finish(false,blocked);return end
+ if not tx.replanned then
+  tx.replanned=true
+  local combat=tx.combat and InCombatLockdown()
+  local moves,message=planMoves(tx.equip,combat,combat and tx.request)
+  if not moves then finish(false,message);return end
+  if #moves>0 then
+   tx.moves,tx.index,tx.lockDeadline=moves,1,nil
+   return
+  end
+ end
+ finish(false,target and ('Gear Rack could not confirm the swap in equipment slot '..target..'.'))
+end
 local function step()
  local tx=R.transaction
  if not tx then return end
+ local reconcileTarget
  if tx.wait then
-  if R.GetID(tx.wait.target)==tx.wait.expect then
-   local change=tx.wait
-   tx.old[change.target]=tx.old[change.target]or change.displaced
-   if change.from and change.from.slot then
-    local source=change.from
-    tx.old[source.slot]=tx.old[source.slot]or source.id
-   end
-   if tx.offhand and R.GetID(17)~=tx.offhand then tx.old[17]=tx.old[17]or tx.offhand end
-   if tx.combat and InCombatLockdown()and change.target~=0 and change.expect~=0 then
+  local change=tx.wait
+  local worn=R.GetID(change.target)
+  local confirmed=worn==change.expect
+  local updated=worn~=change.displaced and worn~=0 and R.BaseID(worn)==R.BaseID(change.expect)
+   and not invLocked(change.target)
+  if confirmed or updated or GetTime()>=tx.deadline then
+   recordMove(tx,change,worn)
+   if (confirmed or updated)and tx.combat and InCombatLockdown()and change.target~=0 and change.expect~=0 then
     -- The 3.3.5 weapon switch recovery is 1s for rogues and 1.5s otherwise.
     local class=UnitClass and select(2,UnitClass('player'))
     weaponSwapUntil=GetTime()+(class=='ROGUE'and 1 or 1.5)
    end
    tx.wait=nil
-  elseif GetTime()>=tx.deadline then
-   if tx.request and not tx.combat and InCombatLockdown()then pauseForCombat(tx)else finish(false)end
-   return
+   if not confirmed then reconcileTarget=change.target end
   else return end
  end
  if tx.request and (not validRequest(tx.request)or tx.combat and R.queuedSet~=tx.request)then
@@ -423,8 +445,9 @@ local function step()
   R.Paint()
   return
  end
+ if reconcileTarget then reconcile(tx,reconcileTarget);return end
  local change=tx.moves[tx.index]
- if not change then finish(true);return end
+ if not change then reconcile(tx);return end
  if InCombatLockdown()and not tx.combat and tx.request then
   pauseForCombat(tx)
   return
@@ -436,14 +459,17 @@ local function step()
  local sourceSlot=change.from and change.from.slot
  if invLocked(change.target)or sourceSlot and invLocked(sourceSlot)or bag and bagLocked(bag)then
   tx.lockDeadline=tx.lockDeadline or GetTime()+2
-  if GetTime()>=tx.lockDeadline then finish(false)end
+  if GetTime()>=tx.lockDeadline then reconcile(tx,change.target)end
   return
  end
  tx.lockDeadline=nil
  tx.index=tx.index+1
  tx.wait=change;tx.deadline=GetTime()+2
  tx.offhand=change.target==16 and R.GetID(17)
- if not moveItem(change)then finish(false);return end
+ if not moveItem(change)then
+  tx.wait=nil
+  reconcile(tx,change.target)
+ end
 end
 local function startEquip(equip,name,combat,request)
  if R.transaction then return false,'An equipment swap is already in progress.'end
@@ -451,7 +477,7 @@ local function startEquip(equip,name,combat,request)
  if blocked then return false,blocked end
  local moves,message=planMoves(equip,combat,combat and request)
  if not moves then return false,message end
- R.transaction={moves=moves,index=1,old=request and request.old or {},name=name,combat=combat,request=request}
+ R.transaction={moves=moves,index=1,equip=equip,old=request and request.old or {},name=name,combat=combat,request=request}
  driver:SetScript('OnUpdate',nextWork)
  step()
  return true
@@ -501,6 +527,8 @@ function R.EquipSet(name,automatic)
  if not R.active or not profile then notify('Gear Rack is disabled.');return false end
  local queued=R.queuedSet
  if queued and queued.name==name and validRequest(queued)then return true end
+ local running=R.transaction and R.transaction.request
+ if running and running.name==name and validRequest(running)then return true end
  local equip,resultName=importItems(set.equip),name
  if saved.options.EquipToggle and R.current==name and R.previous and R.IsSetEquipped(name)then
   equip,resultName=importItems(R.previous),false

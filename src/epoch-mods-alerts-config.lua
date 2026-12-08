@@ -124,7 +124,7 @@ for _,s in ipairs(sections)do for _,field in ipairs(s.fields)do
  elseif key=='low.message'then field.tooltip='Use {resource} for the resource name, {percent} for the current percentage, or {potion} for the potion name.'
  elseif key=='low.channel'then field.tooltip='Choose No chat message for a sound-only alert.'
  elseif key=='low.sound'then field.tooltip='Play a local sound when the resource alert fires.'
- elseif key=='low.emote'then field.tooltip='Use a native voiced emote in place of the chat message. The alert uses the same combat and group rules.'
+ elseif key=='low.emote'then field.tooltip='Play a native voiced emote. Mana alerts still send their message to Party or Raid when selected.'
  elseif key=='outgoing.message'then field.tooltip='Use {enemy} for the target, {interrupted} for their cast, and {ability} for your interrupt.'
  elseif key=='low.resource'then field.tooltip='Mana checks the real mana pool, including while shapeshifted. The mana rule also requires a potion on cooldown.'
  elseif key=='low.manaThreshold'then field.visibleWhen={key='low.resource',equals=1};field.tooltip='Announce only when mana is strictly below this percentage and a mana potion is on cooldown.'

@@ -118,10 +118,15 @@ function A.Send(channel,message,preview,feedback,confirmedControl)
  if not(text or canSound or canEmote)then return false end
  local now=GetTime()
  if not confirmedControl and A.Throttled(now)then return false,true end
- local sent=canEmote and effects.PlayEmote(emote)
+ local groupMana=text and feedback and feedback.resource==1 and (channel=='PARTY'or channel=='RAID')
+ local sent=not groupMana and canEmote and effects.PlayEmote(emote)
  if not sent and text then
   if channel=='LOCAL'then E.Print(message);sent=true
   else sent=pcall(SendChatMessage,message,channel)end
+ end
+ if groupMana then
+  if not sent then return false end
+  if canEmote then effects.PlayEmote(emote)end
  end
  if canSound and effects.PlaySound(sound)then sent=true end
  if sent then nextSendAt=now+minimumInterval end
@@ -181,6 +186,11 @@ local function manaPool()
  local bar=PlayerFrameAlternateManaBar
  if bar and bar:IsShown() then return bar:GetValue(),select(2,bar:GetMinMaxValues()) end
 end
+local function lowState()
+ local state=A.lowState
+ if not state then state={last=-math.huge};A.lowState=state end
+ return state
+end
 local function potionItems(state,manaRule)
  if state.potionSource==A.potions and state.manaRule==manaRule then return state.potionItems,state.potionSet end
  local items,set={},{}
@@ -201,9 +211,50 @@ local function potionItems(state,manaRule)
  state.potionSource,state.manaRule,state.potionItems,state.potionSet=A.potions,manaRule,items,set
  return items,set
 end
+-- Stock Wrath item effects for clients that expose only a spell name.
+local manaPotionSpells={
+ [2455]=437,[2456]=2370,[3385]=438,[3827]=2023,[6149]=11903,[13443]=17530,[13444]=17531,
+ [18253]=22729,[18841]=17530,[22832]=28499,[22850]=28517,[23823]=67487,[28101]=17531,
+ [31677]=38929,[31840]=17531,[31841]=17531,[31854]=17531,[31855]=17531,[32948]=28499,
+ [33093]=67487,[33448]=43186,[33935]=28499,[34440]=45051,[40067]=28499,[40077]=53750,
+ [40087]=53761,[42545]=67490,[43530]=28499,[43570]=28499,[44728]=61371,
+}
+function A.RefreshManaPotionSpells()
+ local state=lowState()
+ if state.spellSource~=A.potions then
+  state.spellSource,state.potionSpells,state.mappedPotions=A.potions,{},{}
+ end
+ local items=potionItems(state,true)
+ for _,id in ipairs(items)do
+  if not state.mappedPotions[id]then
+   local _,spell
+   if GetItemSpell then _,spell=GetItemSpell(id)end
+   spell=tonumber(spell)
+   if not spell or spell<=0 then spell=manaPotionSpells[id]end
+   if spell then
+    state.potionSpells[spell]=state.potionSpells[spell]or id
+    state.mappedPotions[id]=true
+   end
+  end
+ end
+end
+local function playerInCombat()
+ local combat=UnitAffectingCombat('player')
+ return combat==true or combat==1
+end
+function A.ObserveManaPotion(spell,source)
+ local state=A.lowState
+ local item=state and state.potionSpells and state.potionSpells[spell]
+ if item and (not source or source==UnitGUID('player'))and playerInCombat()then state.combatPotion=item end
+end
+function A.ClearManaPotion()
+ if A.lowState then A.lowState.combatPotion=nil end
+end
 local function coolingPotion(state,manaRule,now,fighting)
  local items,set=potionItems(state,manaRule)
  if #items==0 then return end
+ -- Wrath can hold a used potion on combat lockout before exposing its timer.
+ if manaRule and fighting and set[state.combatPotion]then return state.combatPotion end
  local gcdStart,gcdDuration
  if GetSpellCooldown then gcdStart,gcdDuration=GetSpellCooldown(61304)end
  local function active(start,duration,enabled)
@@ -230,12 +281,12 @@ local function coolingPotion(state,manaRule,now,fighting)
 end
 function A.CheckLow(baseline,fromWatch)
  if not A.cfg then return end
- local s=A.cfg.low;local state=A.lowState or{last=-math.huge};A.lowState=state
+ local s=A.cfg.low;local state=lowState()
  local manaRule=s.resource~=2 and s.resource~=3
  local channel,fighting
  if not(A.failed or A.waiting or not E.ModuleEnabled('alerts')or not s.enabled or A.previewUntil)then
-  local dead=UnitIsDeadOrGhost('player');local combat=UnitAffectingCombat('player')
-  fighting=combat==true or combat==1
+  local dead=UnitIsDeadOrGhost('player')
+  fighting=playerInCombat()
   if dead~=true and dead~=1 and (not s.combatOnly or fighting)then channel=A.Channel(s.channel)end
  end
  if A.WatchMana then A.WatchMana(manaRule and channel~=nil,fighting,fromWatch)end

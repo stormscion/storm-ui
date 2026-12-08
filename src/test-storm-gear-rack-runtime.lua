@@ -382,4 +382,49 @@ do
  regen()
  assert(T.inventory[1]==T.link(2108)and not host.queuedSet and T.messages[#T.messages]=='A saved item is missing or locked.')
 end
+do
+ local T=dofile('test-storm-gear-rack-fixture.lua')
+ local settings={enabled=true}
+ T.E.Settings=function()return settings end
+ T.E.CPA.RegisterModule=function()end
+ local icon,name
+ T.E.SetGearRackMinimapIcon=function(set,texture)name,icon=set,texture end
+ dofile('epoch-mods-gear-rack.lua')
+ T.loadGearRack('Runtime',stage)
+ local host,R=T.E.GearRack,T.E.GearRackRuntime
+ host.ApplySettings()
+ T.items={
+  [2200]={'Old hat','INVTYPE_HEAD'},[2201]={'New hat','INVTYPE_HEAD'},
+  [2202]={'Old necklace','INVTYPE_NECK'},[2203]={'New necklace','INVTYPE_NECK'},
+ }
+ T.inventory[1],T.inventory[2]=T.link(2200),T.link(2202)
+ T.bags[0]={T.link(2201),T.link(2203)}
+ assert(R.SaveSet('Old gear',{[1]=2200,[2]=2202},'old icon'))
+ assert(R.SaveSet('New gear',{[1]=2201,[2]=2203},'new icon')and name=='Old gear')
+ R.Data().options.EquipToggle=true
+ T.combat=true
+ assert(R.EquipSet('New gear')and host.queuedSet and name=='Old gear')
+ T.combat=false
+ R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+ local pickup=PickupInventoryItem
+ PickupInventoryItem=function(slot)
+  pickup(slot)
+  if slot==2 and T.inventory[2]==T.link(2203)then
+   T.inventory[2]=(T.inventory[2]:gsub(':0:80|h',':42:80|h'))
+  end
+ end
+ T.tick(1)
+ assert(T.inventory[1]==T.link(2201)and R.transaction)
+ -- An inventory update can move a source after the initial plan was built.
+ T.bags[0][2],T.bags[0][3]=nil,T.bags[0][2]
+ assert(R.EquipSet('New gear')and R.EquipSet('New gear')and #T.messages==1)
+ T.tick(8)
+ assert(R.BaseID(R.GetID(2))==2203 and R.GetID(2)~=R.ItemID(T.link(2203)),
+  'fixture reports the equipped item with a different link')
+ assert(name=='New gear'and icon=='new icon'and R.current=='New gear'and not host.queuedSet and not R.transaction
+  and not T.held and #T.messages==1,'settled live equipment commits the queued set and updates the icon')
+ assert(R.EquipSet('New gear'));T.tick(8)
+ assert(T.inventory[1]==T.link(2200)and T.inventory[2]==T.link(2202)and name=='Old gear',
+  'the corrected confirmation retains both original items for undo')
+end
 print('Storm UI Gear Rack migration, combat swaps and queue, exact swaps, rules, secure slot bindings, layout, and cleanup passed')

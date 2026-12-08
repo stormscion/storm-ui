@@ -817,6 +817,59 @@ local function appendActiveObjectGivers(tooltip,name,token,rows)
  end
  if count>0 then tooltip:Show()end
 end
+local function itemStarter(starts,nativeID)
+ local id,title
+ if starts then id,title=starts:match('^(%d+)|(.*)$')end
+ id=tonumber(id)or nativeID
+ if not id or M.active[id]or M.complete and M.complete[id]then return end
+ local known=D.Quest(id)
+ local quest=known or title and {id=id,title=title}
+ if quest and M.QuestVisible(quest,settings)
+  and (not known or M.CharacterCanAccept(known,M.EligibilityContext(settings)))then return quest end
+end
+local function tooltipBagSlot(tooltip)
+ local owner=tooltip==GameTooltip and tooltip:GetOwner()
+ local name=owner and owner.GetName and owner:GetName()
+ if not name then return end
+ if name:match('^ContainerFrame%d+Item%d+$')then return owner:GetParent():GetID(),owner:GetID()end
+ if name:match('^BankFrameItem%d+$')then return BANK_CONTAINER or -1,owner:GetID()end
+end
+local function appendBagItemQuests(tooltip,id,name,bag,slot)
+ local rows=M.bagItems[id]
+ local isQuest,nativeID
+ if GetContainerItemQuestInfo then
+  isQuest,nativeID=GetContainerItemQuestInfo(bag,slot)
+  if type(nativeID)~='number'or nativeID<=0 then nativeID=nil end
+ end
+ local nativeQuest=nativeID and M.active[nativeID]
+ local starter=itemStarter(D.ItemStarters(id),nativeID)
+ if not(rows or nativeQuest or starter or isQuest==true or isQuest==1)then return end
+ local seen,count={},0
+ local function add(quest,line,label)
+  if count==4 or seen[quest.id]or not quest.title or not M.QuestVisible(quest,settings)then return end
+  seen[quest.id]=true;count=count+1
+  local text=label..quest.title
+  local progress=line and line.current and line.count and line.count>0 and line.current..'/'..line.count
+  if progress then
+   local r,g,b=M.ProgressColor(progress)
+   M.AddTooltipRow(tooltip,text,progress,r,g,b,1,.83,.49,true)
+  else tooltip:AddLine(text,1,.83,.49,true)end
+ end
+ if rows then
+  for _,detail in ipairs(rows)do add(detail.quest,detail.line,'Quest: ')end
+ elseif name and (isQuest==true or isQuest==1)then
+  -- The quest log identifies a required item by name if the data pack lacks its ID.
+  for _,questID in ipairs(M.order)do
+   local quest=M.active[questID]
+   for _,line in ipairs(quest.lines)do
+    if line.kind=='item'and line.name==name then add(quest,line,'Quest: ');break end
+   end
+  end
+ end
+ if nativeQuest then add(nativeQuest,nil,'Quest: ')end
+ if starter then add(starter,nil,'Starts quest: ')end
+ if count>0 then tooltip:Show()end
+end
 local function appendTooltip(surface,tooltip,rows)
  if not tooltip or not D.selected then return end
  local id,starts,guid,canOffer
@@ -827,8 +880,13 @@ local function appendTooltip(surface,tooltip,rows)
   rows=settings.npcTooltips~=false and id and M.units[id]
   canOffer=id and (not UnitCanAttack or not UnitCanAttack('player',unit))
  elseif surface=='item'then
-  local _,link=tooltip:GetItem()
+  local name,link=tooltip:GetItem()
   id=link and tonumber(link:match('item:(%d+)'))
+  local bag,slot=tooltipBagSlot(tooltip)
+  if bag then
+   if id then appendBagItemQuests(tooltip,id,name,bag,slot)end
+   return
+  end
   rows=id and M.items[id]
   starts=id and D.ItemStarters(id)
  end
@@ -853,19 +911,12 @@ local function appendTooltip(surface,tooltip,rows)
    if count>=4 then break end
   end
  end
- if starts and count<4 then
-  local id,title=starts:match('^(%d+)|(.*)$')
-  local qid=tonumber(id)
-  if qid and not(M.complete and M.complete[qid])and not M.active[qid]then
-   local known=D.Quest(qid)
-   local quest=known or {id=qid,title=title}
-   if M.QuestVisible(quest,settings)and (not known or M.CharacterCanAccept(known,M.EligibilityContext(settings)))then
-    local r,g,b=M.TitleColor(quest)
-    tooltip:AddLine(M.TitleWithLevel(quest),r,g,b,true)
-    tooltip:AddLine('Starts a quest',.85,.93,1,true)
-    M.AppendOffer(tooltip,quest,nil,true)
-   end
-  end
+ local starter=starts and count<4 and itemStarter(starts)
+ if starter then
+  local r,g,b=M.TitleColor(starter)
+  tooltip:AddLine(M.TitleWithLevel(starter),r,g,b,true)
+  tooltip:AddLine('Starts a quest',.85,.93,1,true)
+  M.AppendOffer(tooltip,starter,nil,true)
  end
  if canOffer then giverOffers(tooltip,id,guid,math.min(3,4-count))end
  tooltip:Show()

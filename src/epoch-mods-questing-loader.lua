@@ -511,7 +511,7 @@ local schema={title='Questing',description='Find objectives, quest givers and tu
   {key='npcTooltips',label='Active quests on world tooltips',type='toggle',default=true},
   {key='npcOffers',label='Quest offers on giver tooltips',type='toggle',default=true},
   {key='itemTooltips',label='Quest details on item tooltips',type='toggle',default=true,
-   tooltip='Shows the quests an item starts or advances and the current progress for active objectives.'},
+   tooltip='Shows quest names and objective progress on bag items, including collected items that are ready to turn in.'},
  }},
  {id='quest_ignored',title='Ignored Quests',fields={
   {type='action',label='Restore an ignored quest',menu=ignoredOptions,choose=restoreIgnoredQuest,
