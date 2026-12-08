@@ -139,12 +139,15 @@ local references = {[117]='consumables', [17031]='profession', [2770]='professio
     [2512]='equipment', [2101]='equipment', [2794]='quest'}
 local consumableSubgroups={Potion='potion',Elixir='elixir',Flask='flask',Bandage='bandage'}
 local consumableReferences={[118]='potion',[5996]='elixir',[13510]='flask',[1251]='bandage'}
-local equipmentOrder={INVTYPE_HEAD=1,INVTYPE_NECK=2,INVTYPE_SHOULDER=3,INVTYPE_CHEST=4,INVTYPE_ROBE=4,
-    INVTYPE_WAIST=5,INVTYPE_LEGS=6,INVTYPE_FEET=7,INVTYPE_WRIST=8,INVTYPE_HAND=9,
-    INVTYPE_FINGER=10,INVTYPE_TRINKET=11,INVTYPE_CLOAK=12,INVTYPE_WEAPONMAINHAND=13,
-    INVTYPE_WEAPON=13,INVTYPE_2HWEAPON=13,INVTYPE_WEAPONOFFHAND=14,INVTYPE_SHIELD=14,
-    INVTYPE_HOLDABLE=14,INVTYPE_RANGED=15,INVTYPE_RANGEDRIGHT=15,INVTYPE_THROWN=15,
-    INVTYPE_RELIC=16,INVTYPE_BODY=17,INVTYPE_TABARD=18,INVTYPE_AMMO=19,INVTYPE_QUIVER=20}
+-- Character sheet: left column, right column, then the bottom weapon slots.
+local equipmentOrder={
+    INVTYPE_HEAD=1,INVTYPE_NECK=2,INVTYPE_SHOULDER=3,INVTYPE_CLOAK=4,INVTYPE_CHEST=5,INVTYPE_ROBE=5,
+    INVTYPE_BODY=6,INVTYPE_TABARD=7,INVTYPE_WRIST=8,
+    INVTYPE_HAND=9,INVTYPE_WAIST=10,INVTYPE_LEGS=11,INVTYPE_FEET=12,INVTYPE_FINGER=13,INVTYPE_TRINKET=14,
+    INVTYPE_WEAPONMAINHAND=15,INVTYPE_WEAPON=15,INVTYPE_2HWEAPON=15,
+    INVTYPE_WEAPONOFFHAND=16,INVTYPE_SHIELD=16,INVTYPE_HOLDABLE=16,
+    INVTYPE_RANGED=17,INVTYPE_RANGEDRIGHT=17,INVTYPE_THROWN=17,INVTYPE_RELIC=17,
+    INVTYPE_AMMO=18,INVTYPE_QUIVER=19}
 local function refreshClasses()
     for id, category in pairs(references) do
         local _, _, _, _, _, class = GetItemInfo(id)
@@ -220,9 +223,10 @@ end
 function B.ItemLess(a,b,s)
     local ac,bc=categoryOrder[a.category] or 9,categoryOrder[b.category] or 9
     if ac~=bc then return ac<bc end
+    local ag,bg=B.Subgroup(a),B.Subgroup(b)
+    if a.category=='equipment' and ag~=bg then return ag<bg end
     local aq,bq=a.quality or 1,b.quality or 1
     if (not s or s.qualityFirst~=false) and aq~=bq then return aq>bq end
-    local ag,bg=B.Subgroup(a),B.Subgroup(b)
     if ag~=bg then return ag<bg end
     -- Preserve the previous vendor-junk ordering when quality-first is off.
     if ag=='01vendor' and aq~=bq then return aq<bq end
@@ -244,7 +248,7 @@ end
 
 local function groupAcrossBags(slots,s,placementOnly,checkpoint)
     -- Affinity placement has already stabilized. Same-category swaps preserve its
-    -- total score, while ordering quality/subgroups/value across eligible bags.
+    -- total score while applying the item order across eligible bags.
     local priority=s.qualityFirst~=false
     for _,source in ipairs(slots) do
         if checkpoint then checkpoint() end
@@ -1224,9 +1228,9 @@ schema.sections[1]={title='Hearthstone position',fields={{key='hearthstoneCorner
 schema.sections[2]={title='Sorting',fields={{key='autoSort',label='Automatically organize bags and bank',type='toggle',default=true,
     tooltip='Opening a bag, bank, or merchant requests one automatic sort, at most once every 30 seconds per inventory. Merchants wait for repairs and junk sales to finish. Loot never starts a sort by itself. Manual Organize remains available.'},
     {key='groupSimilar',label='Group similar items',type='toggle',default=true,
-    tooltip='Group carried items by category, quality when enabled, and subtype. The unified window groups across the entire inventory. Separate bags follow bag affinities and overflow rules.'},
+    tooltip='Group carried items by category and keep equipment for the same character-sheet slot together. The unified window groups across the entire inventory. Separate bags follow bag affinities and overflow rules.'},
     {key='qualityFirst',label='Higher quality first',type='toggle',default=true,
-    tooltip='While grouping, higher rarity comes before subtype and vendor value in each category. Equipment wins affinity ties against Miscellaneous in shared preferred bags, even with grouping off. Disable to restore the previous ordering.'},
+    tooltip='Within each equipment slot, sort higher rarity first. For other categories, rarity comes before subtype. Equipment wins affinity ties against Miscellaneous in shared preferred bags, even with grouping off.'},
     {key='sortByValue',label='Sort by value within each group',type='toggle',default=true,
     tooltip='Within equal-quality subgroups when quality sorting is enabled: highest vendor value per item first, then item level and required level, then name. Stack size does not change an item tier. This does not use auction-house prices.'}}}
 schema.sections[3]={title='Equipment quality borders',fields={{key='equipmentQualityBorders',label='Equipment quality borders',type='toggle',default=true,

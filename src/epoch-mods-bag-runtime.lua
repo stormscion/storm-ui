@@ -422,21 +422,83 @@ end
 local lootDriver=CreateFrame('Frame');Q.autoLoot=lootDriver
 local lootEvents={'LOOT_OPENED','LOOT_CLOSED','LOOT_BIND_CONFIRM','OPEN_MASTER_LOOT_LIST','UI_ERROR_MESSAGE','CVAR_UPDATE'}
 local openLoot,showingLoot,playedInventorySound
-local function showNativeLoot()
+local lootX,lootY,revealAt,cursorLoot,lootHideHooked
+local function restoreLootPlacement(frame)
+ local saved=cursorLoot
+ if not saved then return end
+ cursorLoot=nil
+ frame:ClearAllPoints()
+ for _,point in ipairs(saved.points)do frame:SetPoint(unpack(point,1,5))end
+ frame:SetAttribute('UIPanelLayout-enabled',saved.enabled)
+ frame:SetAttribute('UIPanelLayout-defined',saved.defined)
+ if saved.special then
+  for i,name in ipairs(saved.special)do
+   if name=='LootFrame'then table.remove(saved.special,i);break end
+  end
+ end
+end
+local function useCursorPlacement(frame)
+ if frame:IsShown()or InCombatLockdown()and frame:IsProtected()then return end
+ if not lootHideHooked then
+  frame:HookScript('OnHide',restoreLootPlacement)
+  lootHideHooked=true
+ end
+ local saved={defined=frame:GetAttribute('UIPanelLayout-defined'),enabled=frame:GetAttribute('UIPanelLayout-enabled'),points={}}
+ for i=1,frame:GetNumPoints()do saved.points[i]={frame:GetPoint(i)}end
+ if UISpecialFrames then
+  local exists
+  for _,name in ipairs(UISpecialFrames)do if name=='LootFrame'then exists=true;break end end
+  if not exists then UISpecialFrames[#UISpecialFrames+1]='LootFrame';saved.special=UISpecialFrames end
+ end
+ cursorLoot=saved
+ -- Keep the native loot lifecycle without letting the side-panel manager move it.
+ frame:SetAttribute('UIPanelLayout-defined',true)
+ frame:SetAttribute('UIPanelLayout-enabled',false)
+ return true
+end
+local function stopLootReveal()
+ if revealAt then revealAt=nil;lootDriver:SetScript('OnUpdate',nil)end
+end
+local function showNativeLoot(atCursor)
  if not openLoot or showingLoot then return end
+ stopLootReveal()
  showingLoot=true
- LootFrame.page=1
- if LootFrame_Show then LootFrame_Show(LootFrame)else LootFrame:Show()end
+ local frame=LootFrame
+ local floating=lootX and (atCursor or GetCVar('lootUnderMouse')=='1')and useCursorPlacement(frame)
+ frame.page=1
+ if LootFrame_Show then LootFrame_Show(frame)
+ elseif ShowUIPanel then ShowUIPanel(frame)
+ else frame:Show()end
+ if not frame:IsShown()then
+  showingLoot=nil
+  if floating then restoreLootPlacement(frame)end
+ elseif floating and cursorLoot and openLoot then
+  local scale=frame:GetEffectiveScale()
+  frame:ClearAllPoints()
+  frame:SetPoint('TOPLEFT',UIParent,'BOTTOMLEFT',lootX/scale-40,lootY/scale+95)
+  frame:Raise()
+ end
+end
+local function checkRemainingLoot()
+ if not revealAt or GetTime()<revealAt then return end
+ stopLootReveal()
+ if not openLoot or showingLoot then return end
+ for slot=1,GetNumLootItems()do
+  if select(2,GetLootSlotInfo(slot))then showNativeLoot(true);return end
+ end
 end
 local function lootBlocked(code,message,key)
  return key and (code==key or message==key)
 end
 lootDriver:SetScript('OnEvent',function(_,event,code,message)
  if event=='LOOT_CLOSED'then
+  stopLootReveal()
   openLoot,showingLoot,playedInventorySound=nil,nil,nil
+  lootX,lootY=nil,nil
  elseif event=='LOOT_OPENED'then
   if openLoot then return end
   openLoot=true
+  lootX,lootY=GetCursorPosition()
   if IsModifiedClick('AUTOLOOTTOGGLE')or code==0 or code==false then showNativeLoot();return end
   local method=GetLootMethod and GetLootMethod()
   local threshold=method=='master'and GetLootThreshold and GetLootThreshold()
@@ -448,14 +510,17 @@ lootDriver:SetScript('OnEvent',function(_,event,code,message)
     if not openLoot or showingLoot then return end
    end
   end
+  -- A server can leave a slot untouched without emitting an inventory error.
+  revealAt=GetTime()+.6
+  lootDriver:SetScript('OnUpdate',checkRemainingLoot)
  elseif event=='CVAR_UPDATE'then
   if (code=='AUTO_LOOT_DEFAULT'or code=='autoLootDefault')and GetCVar('autoLootDefault')~='1'then SetCVar('autoLootDefault','1')end
  elseif event=='UI_ERROR_MESSAGE'and openLoot then
-  if lootBlocked(code,message,ERR_INV_FULL)or lootBlocked(code,message,ERR_ITEM_MAX_COUNT)then
+  if lootBlocked(code,message,ERR_INV_FULL)or lootBlocked(code,message,ERR_BAG_FULL)or lootBlocked(code,message,ERR_ITEM_MAX_COUNT)then
    if not playedInventorySound then
     playedInventorySound=true;Q.PreviewInventorySound(M.Group('bags','fastLoot').inventorySound)
    end
-   showNativeLoot()
+   showNativeLoot(true)
   elseif lootBlocked(code,message,ERR_LOOT_ROLL_PENDING)then showNativeLoot()end
  elseif event=='LOOT_BIND_CONFIRM'or event=='OPEN_MASTER_LOOT_LIST'then showNativeLoot()end
 end)
@@ -566,8 +631,10 @@ local function fastApply(enabled)
   for _,event in ipairs(lootEvents)do lootDriver:RegisterEvent(event)end
  else
   showNativeLoot()
+  stopLootReveal()
   lootDriver:UnregisterAllEvents()
   openLoot,showingLoot,playedInventorySound=nil,nil,nil
+  lootX,lootY=nil,nil
   if originalLootEvent then LootFrame:RegisterEvent('LOOT_OPENED')end
   if originalAutoLoot then SetCVar('autoLootDefault',originalAutoLoot)end
   local control=InterfaceOptionsControlsPanelAutoLootCorpse
