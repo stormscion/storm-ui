@@ -297,6 +297,7 @@ function X.Finish()
    textPoint(r,r.name,'BOTTOM',bar,'TOP',0,3,'CENTER')
   end
  end end
+ if E.Interface and E.Interface.RefreshXPReadoutAnchor then E.Interface.RefreshXPReadoutAnchor()end
 end
 local function hookArt(r)
  hook(r,r.art,'SetVertexColor',function()tint(r)end)

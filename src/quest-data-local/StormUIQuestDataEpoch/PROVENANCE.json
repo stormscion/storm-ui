@@ -7,7 +7,8 @@
     "WorldMapArea": "574fea5f6e2c10552b16d8c4aa1b0b760e44ba86090381dd175f14726be344f0",
     "WorldMapTransforms": "08aed1600bd10652ff75b6a42f21677eaaeb8a91c25bda22be272dc04aaa751f",
     "FactionTemplate": "acfefd72a7fef8676168612ae46b0c0d43409f4d646aef635070b88c9aa69317",
-    "AreaTrigger": "c8ff97d2ae6735a6f7bfb3e01b9301941fecb8ba91fa8c0cf2c57b71d4d33f1e"
+    "AreaTrigger": "c8ff97d2ae6735a6f7bfb3e01b9301941fecb8ba91fa8c0cf2c57b71d4d33f1e",
+    "Lock": "76ad6cf860104404329383c2bce41dc980326b07c2f27bd3c5a2b7338aa5feb5"
   },
   "inputs": {
     "db/areatrigger-epoch.lua": "b10363ae4c76675d6e6614fb897bf9a71ad2ac3e4d656c1d1fcec4e89126063a",

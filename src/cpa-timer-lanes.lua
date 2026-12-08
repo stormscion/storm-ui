@@ -129,7 +129,7 @@ function L.WidthFor(source,items,c)
 end
 function L.ContentOffset(slot,width)
  -- Compacted positions already account for the active timer's width.
- if L.config.compact or not slot.reservedWidth then return slot.offset end
+ if L.config.compact or not slot.reservedWidth or slot.independentAnchor==slot.key then return slot.offset end
  local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
  return slot.offset+side*(width-slot.reservedWidth)/2
 end
@@ -314,7 +314,7 @@ local function restoreCast(c,db)
  end
  API.RefreshCast()
 end
-local function placementsFor(c,db,meters)
+local function placementsFor(c,db,meters,useSettings)
  meters=meters or R.meters
  local cfg=db.shield
  local merged=cfg.enabled and db.health.enabled and cfg.displayMode==2
@@ -322,7 +322,8 @@ local function placementsFor(c,db,meters)
  local anchor=meters[attach==2 and'mana'or'health']
  local other=meters[attach==2 and'health'or'mana']
  if not anchor or not other or not anchor.geometry or not other.geometry then return end
- local integrated=R.Shield.IsActive()
+ local integrated
+ if useSettings then integrated=cfg.enabled else integrated=R.Shield.IsActive()end
  local side=anchor.geometry.offset>=0 and -1 or 1;if cfg.outside and not merged then side=-side end
  local function width(key)return L.WidthFor(c[key..'Source'],c[key..'Items'],c)end
  local gap=math.max(cfg.gap,width('shared')+2*c.gap)
@@ -386,7 +387,7 @@ function L.Apply()
   slot.source=tonumber(c[key..'Source'])or 1;slot.entries=L.Parse(c[key..'Ids'])or{}
   slot.items=slot.source==8 and L.GetItems(key)or nil;slot.playingSource=nil
   slot.reservedWidth=slot.source==8 and L.WidthFor(slot.source,slot.items,c)or nil
-  local p=placements[key];slot.available=p[3];slot.meter=p[1];slot.offset=p[2];slot.owner=p[4];slot.ownerEdge=p[5];slot.ownerCenter=p[6];slot.physicalOwner=p[7]
+  local p=placements[key];slot.available=p[3];slot.meter=p[1];slot.offset=p[2];slot.owner=p[4];slot.ownerEdge=p[5];slot.ownerCenter=p[6];slot.physicalOwner=p[7];slot.independentAnchor=p[8]
   if slot.source==2 and slot.available and not castSlot and(not L.BarAllowed or L.BarAllowed(2,nil,nil,key))then castSlot=slot
   elseif slot.source~=1 and slot.source~=2 and slot.available and(slot.source~=8 or L.ListNeedsFill(slot.items))then
    make(slot,p[1]);local host,proxy=slot.host,slot.proxy
@@ -526,7 +527,7 @@ function L.GetLayout(useSettings)
     spacing=db.parallelSpacing*19/(R.SegmentCount(db.segmentCount)-1),horizontal=db.parallelHorizontal}}
   end
  end
- local p,anchor,other,info=placementsFor(c,db,meters)
+ local p,anchor,other,info=placementsFor(c,db,meters,useSettings)
  local model={left={items={}},right={items={}},horizontal=db.parallelHorizontal,enabled=c.enabled,
   background=c.backdropColor,backgroundOpacity=c.backdropOpacity/100,fillOpacity=c.opacity/100}
  if not p then return model end

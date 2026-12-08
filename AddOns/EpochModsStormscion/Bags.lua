@@ -1128,35 +1128,26 @@ local function attach(frame)
         GameTooltip:Hide()
     end)
     icon:SetScript('OnHide',function(self)if self.portraitGlow then self.portraitGlow:Hide()end end)
-    local broom=CreateFrame('Button',nil,frame)
-    broom:SetSize(18,18)
+    local organize=E.CreateToolbarButton(frame,'sort')
     -- The original 3.3.5 bank uses BankCloseButton, unlike bag frames.
     local close=(frame==BankFrame and BankCloseButton) or _G[frame:GetName()..'CloseButton']
     -- Native BankFrame title is centered 23px below its top (335 XML).
     -- Anchor to that header band, independently of the oversized close button.
-    if frame==BankFrame then broom:SetPoint('RIGHT',frame,'TOPRIGHT',-62,-23)
-    elseif close then broom:SetPoint('RIGHT',close,'LEFT',-1,0)
-    else broom:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-33,-8) end
-    broom:SetFrameLevel(frame:GetFrameLevel()+3)
-    broom:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',
-        edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
-    broom:SetBackdropColor(.04,.04,.035,.95)
-    broom:SetBackdropBorderColor(.65,.57,.38,1)
-    broom:SetNormalTexture('Interface\\Icons\\INV_Staff_08')
-    local art=broom:GetNormalTexture()
-    art:ClearAllPoints();art:SetPoint('TOPLEFT',broom,'TOPLEFT',2,-2)
-    art:SetPoint('BOTTOMRIGHT',broom,'BOTTOMRIGHT',-2,2);art:SetTexCoord(.08,.92,.08,.92)
-    broom:SetHighlightTexture('Interface\\Buttons\\ButtonHilight-Square','ADD')
-    broom:RegisterForClicks('LeftButtonUp','RightButtonUp')
-    broom:SetScript('OnClick',function(_,mouse)if mouse=='RightButton' then B.OpenSettings() else B.Organize(frameBag(frame)==-1 or frameBag(frame)>4) end end)
-    broom:SetScript('OnEnter',function(self)
+    if frame==BankFrame then organize:SetPoint('RIGHT',frame,'TOPRIGHT',-62,-23)
+    elseif close then organize:SetPoint('RIGHT',close,'LEFT',-2,0)
+    else organize:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-33,-8) end
+    organize:SetFrameLevel(frame:GetFrameLevel()+3)
+    organize:RegisterForClicks('LeftButtonUp','RightButtonUp')
+    organize:SetScript('OnClick',function(_,mouse)if mouse=='RightButton' then B.OpenSettings() else B.Organize(frameBag(frame)==-1 or frameBag(frame)>4) end end)
+    organize:SetScript('OnEnter',function(self)
         local bank=frameBag(frame)==-1
         local detail='Left-click: organize this storage only.\nRight-click: bag and bank settings.'
         if not bank and showAffinities() then detail=detail..'\nClick each portrait to choose affinities.' end
         tooltip(self,job and 'Organizing...' or (bank and 'Organize bank' or 'Organize bags'),detail)
     end)
-    broom:SetScript('OnLeave',function()GameTooltip:Hide()end)
-    frame.epochBagAffinity=icon;frame.epochBagOrganize=broom
+    organize:SetScript('OnLeave',function()GameTooltip:Hide()end)
+    organize:SetScript('OnHide',function(self)if GameTooltip:GetOwner()==self then GameTooltip:Hide()end end)
+    frame.epochBagAffinity=icon;frame.epochBagOrganize=organize
     frame:HookScript('OnHide',function()
         if menu and menu.anchor==icon then CloseDropDownMenus() end
     end)
@@ -1561,7 +1552,11 @@ local button
 local function updateMerchantButton()
  if not button then return end
  local marked=markedItems()
- if E.ModuleEnabled('bags')and marked and next(marked)then button:Show()else button:Hide()end
+ if MerchantFrame:IsShown()and MerchantFrame.selectedTab~=2 and E.ModuleEnabled('bags')and marked and next(marked)then
+  button:Show()
+ else
+  button:Hide()
+ end
 end
 
 local function markClick(item,mouse)
@@ -1652,15 +1647,24 @@ end
 if MerchantFrame and MerchantFrame.HookScript and StaticPopupDialogs and StaticPopup_Show then
  StaticPopupDialogs[popup]={text='Sell marked junk for %s?\n\n%s',button1=SELL or'Sell',button2=CANCEL or'Cancel',
   OnAccept=sellMarked,timeout=0,hideOnEscape=true}
- button=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
- button:SetSize(138,22)
+ button=E.CreateToolbarButton(MerchantFrame,'junk','Review junk',104,22)
  if MerchantFrameCloseButton then
   button:SetPoint('TOPRIGHT',MerchantFrameCloseButton,'BOTTOMRIGHT',-12,-5)
  else
   button:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-42,-45)
  end
- button:SetText('Review marked junk');button:SetScript('OnClick',reviewMarked);button:Hide()
+ button:SetScript('OnClick',reviewMarked)
+ button:SetScript('OnEnter',function(self)
+  GameTooltip:SetOwner(self,'ANCHOR_BOTTOMRIGHT')
+  GameTooltip:SetText('Review marked junk')
+  GameTooltip:AddLine('Review marked items and their vendor value before selling.',1,1,1,true)
+  GameTooltip:Show()
+ end)
+ button:SetScript('OnLeave',function()GameTooltip:Hide()end)
+ button:SetScript('OnHide',function(self)if GameTooltip:GetOwner()==self then GameTooltip:Hide()end end)
+ button:Hide()
  MerchantFrame:HookScript('OnShow',updateMerchantButton)
+ if MerchantFrame_Update and hooksecurefunc then hooksecurefunc('MerchantFrame_Update',updateMerchantButton)end
  MerchantFrame:HookScript('OnHide',function()if StaticPopup_Hide then StaticPopup_Hide(popup)end end)
 end
 end
@@ -2460,17 +2464,7 @@ local function createSearch()
  local clear=CreateFrame('Button',nil,search,'UIPanelButtonTemplate')
  clear:SetPoint('RIGHT',search,'RIGHT',0,0);clear:SetSize(20,20);clear:SetText('X')
  C.Font(clear:GetFontString(),12,'')
- clear:Hide();search.clearButton=clear
- local function clearSearch()
-  search:SetText('');search:ClearFocus()
- end
- clear:SetScript('OnClick',clearSearch)
- search:SetScript('OnEscapePressed',clearSearch)
- search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- search:SetScript('OnTextChanged',function(self)
-  if self:GetText():find('%S')then clear:Show()else clear:Hide()end
-  searchStorage()
- end)
+ E.UISearch.Attach(search,{placeholder='Search bags',placeholderX=14,clear=clear,onChange=searchStorage})
  Q.searchBox=search
  if not searchHooked and hooksecurefunc then
   searchHooked=true
@@ -4123,7 +4117,10 @@ local rowHeight=16 -- Matches the native FauxScrollFrame scroll increment.
 local rows=math.floor((contentBottom-listTop)/rowHeight)
 local listHeight=rows*rowHeight
 local detailsHeight=contentBottom-detailsTop
-local artwork=[[Interface\AddOns\EpochModsStormscion\Media\Professions\]]
+local trainerDetailsHeight=contentBottom-listTop
+-- The native trainer footer recess runs from atlas y=155 to y=173 in the
+-- slice ending at y=184. Its center is 20 units above the frame bottom.
+local trainerFooterCenter,trainerFooterButtonHeight=20,18
 local states={trainers={root='ClassTrainerFrame',rowPrefix='ClassTrainerSkill',count='CLASS_TRAINER_SKILLS_DISPLAYED'},professions={root='TradeSkillFrame',rowPrefix='TradeSkillSkill',count='TRADE_SKILLS_DISPLAYED'}}
 P.states=states
 local hooks={};local nativeHook=hooksecurefunc
@@ -4144,7 +4141,7 @@ local function ScopedHookScript(group,id,frame,event,fn)
 end
 local function Inset(group,id,parent,layer)
  local st=states[group];st.insets=st.insets or{}
- local t=st.insets[id];if not t then t=(parent or _G[st.root]):CreateTexture(nil,layer or'ARTWORK');st.insets[id]=t end
+ local t=st.insets[id];if not t then t=(parent or _G[st.root]):CreateTexture(nil,layer or 'BACKGROUND');st.insets[id]=t end
  t:Show();return t
 end
 local function capture(st,obj,mask)
@@ -4166,7 +4163,7 @@ local function capture(st,obj,mask)
 end
 local panelKeys={'defined','enabled','area','pushable','xoffset','yoffset','bottomClampOverride','width','height','whileDead','showFailedFunc'}
 local specifications={
- trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points scale',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
+ trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points size',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points scale',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
  professions={TradeSkillFrame='size',TradeSkillFrameTitleText='points',TradeSkillListScrollFrame='points size',TradeSkillDetailScrollFrame='points size',TradeSkillDetailScrollFrameTop='alpha',TradeSkillDetailScrollFrameBottom='alpha',TradeSkillExpandTabLeft='shown',TradeSkillHorizontalBarLeft='size shown',TradeSkillFrameBottomLeftTexture='shown',TradeSkillFrameBottomRightTexture='shown',TradeSkillRankFrameSkillRank='points',TradeSkillCreateButton='points',TradeSkillCancelButton='size points text',TradeSkillFrameCloseButton='points',TradeSkillInvSlotDropDown='points',TradeSkillSubClassDropDown='points',TradeSkillFrameEditBox='points level',TradeSkillFrameAvailableFilterCheckButton='points',TradeSkillFrameAvailableFilterCheckButtonText='width wrap justify',TradeSkillHighlightFrame='width'},
 }
 -- GetRegions order is not a texture contract: fonts and later artwork can
@@ -4203,6 +4200,10 @@ local function begin(group)
  for name,mask in pairs(specifications[group])do capture(st,_G[name],mask)end
  if group=='professions'then capture(st,TradeSkillRankFrame,'points')end
  local name=group=='trainers'and'ClassTrainer'or'TradeSkill'
+ if group=='professions'then
+  capture(st,TradeSkillListScrollFrameScrollBar,'points')
+  capture(st,TradeSkillDetailScrollFrameScrollBar,'points')
+ end
  capture(st,_G[name..'ExpandButtonFrame'],'points')
  st.listScrollArt={}
  for _,region in ipairs({_G[name..'ListScrollFrame']:GetRegions()})do
@@ -4258,48 +4259,91 @@ end
 local function place(frame,point,other,relative,x,y)
  if frame then frame:ClearAllPoints();frame:SetPoint(point,other,relative,x,y)end
 end
-local function setInset(group,id,path,width,height,x,y)
- local texture=Inset(group,id)
- texture:SetTexture(path)
- texture:SetSize(width,height)
- place(texture,'TOPLEFT',_G[states[group].root],'TOPLEFT',x,y)
- return texture
-end
-local function applyTrainerArt(group,root,art)
- for _,region in pairs(art)do region:Hide()end
- -- The center and right slices of the expanded atlas fit the original portrait,
- -- window trim and both scroll wells. The portrait region keeps its native art.
- local left,right=art.topLeft,art.topRight
- left:SetTexture(artwork..'Panel')
- left:SetTexCoord(.25,.75,0,1)
- left:SetSize(512,panelHeight)
- place(left,'TOPLEFT',root,'TOPLEFT',0,0)
- left:Show()
- right:SetTexture(artwork..'Panel')
- right:SetTexCoord(.75,1,0,1)
- right:SetSize(256,panelHeight)
- place(right,'TOPLEFT',left,'TOPRIGHT',0,0)
- right:Show()
- setInset(group,'recipe',[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],302,406,19,-76)
- setInset(group,'details',artwork..'Parchment',300,406,349,-76)
-end
 local trainerArt=[[Interface\ClassTrainerFrame\UI-ClassTrainer-]]
 local tradeBottom=[[Interface\TradeSkillFrame\UI-TradeSkill-BotLeft]]
 local listBackdrop=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]]
-local function professionSlice(id,path,x,y,w,h,u,v,uw,vh,sourceWidth,sourceHeight,parent)
- local texture=Inset('professions',id,parent,'BACKGROUND')
+local function windowSlice(group,id,path,x,y,w,h,u,v,uw,vh,sourceWidth,sourceHeight,parent,layer)
+ local texture=Inset(group,id,parent,layer)
  texture:SetTexture(path)
  texture:SetTexCoord(u/sourceWidth,(u+uw)/sourceWidth,v/sourceHeight,(v+vh)/sourceHeight)
  texture:SetSize(w,h)
- place(texture,'TOPLEFT',TradeSkillFrame,'TOPLEFT',x,-y)
+ place(texture,'TOPLEFT',_G[states[group].root],'TOPLEFT',x,-y)
 end
-local function professionTrack(name,x,y,height)
+local function scrollTrack(group,name,x,y,height)
  local scrollbar=_G[name..'ScrollBar']
  if not scrollbar then return end
  local path=trainerArt..'ScrollBar'
- professionSlice(name..'TrackTop',path,x,y,30,24,0,0,30,24,64,128,scrollbar)
- professionSlice(name..'TrackMiddle',path,x,y+24,30,height-48,0,24,30,80,64,128,scrollbar)
- professionSlice(name..'TrackBottom',path,x,y+height-24,30,24,34,104,30,24,64,128,scrollbar)
+ windowSlice(group,name..'TrackTop',path,x,y,30,24,0,0,30,24,64,128,scrollbar)
+ windowSlice(group,name..'TrackMiddle',path,x,y+24,30,height-48,0,24,30,80,64,128,scrollbar)
+ windowSlice(group,name..'TrackBottom',path,x,y+height-24,30,24,34,104,30,24,64,128,scrollbar)
+end
+local function trainerSlice(...)
+ windowSlice('trainers',...)
+end
+local function applyTrainerArt(root,art)
+ for _,region in pairs(art)do region:Hide()end
+
+ -- The stock atlas leaves 34px of transparent space beyond the close button.
+ -- Keep both caps at native size and extend the two center sections together.
+ local topLeft,topRight=trainerArt..'TopLeft',trainerArt..'TopRight'
+ local bottomLeft,bottomRight=trainerArt..'BotLeft',trainerArt..'BotRight'
+ local portraitWidth,rightCap=76,panelWidth-62
+ local headerSplit=portraitWidth+math.floor((rightCap-portraitWidth)*180/(180+66)+.5)
+ art.topLeft:SetTexCoord(0,portraitWidth/256,0,listTop/256)
+ art.topLeft:SetSize(portraitWidth,listTop)
+ place(art.topLeft,'TOPLEFT',root,'TOPLEFT',0,0);art.topLeft:Show()
+ art.topRight:SetTexCoord(66/128,1,0,listTop/256)
+ art.topRight:SetSize(62,listTop)
+ place(art.topRight,'TOPRIGHT',root,'TOPRIGHT',0,0);art.topRight:Show()
+ trainerSlice('headerLeft',topLeft,portraitWidth,0,headerSplit-portraitWidth,listTop,76,0,180,96,256,256)
+ trainerSlice('headerRight',topRight,headerSplit,0,rightCap-headerSplit,listTop,0,0,66,96,128,256)
+
+ -- Both side-by-side wells use dark client art, matching the native trainer
+ -- fonts and requirement colors. Sample the backdrop at a uniform scale.
+ local wellHeight,divider,rightEdge=trainerDetailsHeight,341,panelWidth-44
+ local detailEdge=divider+8
+ local leftWidth,rightWidth=divider-17,rightEdge-detailEdge
+ local detailSample=256*rightWidth/wellHeight
+ trainerSlice('recipe',listBackdrop,17,listTop,leftWidth,wellHeight,0,0,256*leftWidth/wellHeight,256,256,256)
+ trainerSlice('details',listBackdrop,detailEdge,listTop,rightWidth,wellHeight,256-detailSample,0,detailSample,256,256,256)
+ trainerSlice('divider',topLeft,divider,listTop,8,wellHeight,12,96,8,160,256,256)
+ local halfHeight=wellHeight/2
+ trainerSlice('leftEdgeTop',topLeft,0,listTop,17,halfHeight,0,96,17,160,256,256)
+ trainerSlice('leftEdgeBottom',bottomLeft,0,listTop+halfHeight,17,halfHeight,0,0,17,154,256,256)
+ trainerSlice('rightEdgeTop',topRight,rightEdge,listTop,44,halfHeight,84,96,44,160,128,256)
+ trainerSlice('rightEdgeBottom',bottomRight,rightEdge,listTop+halfHeight,44,halfHeight,84,0,44,154,128,256)
+
+ -- Retain the stock wallet recess around the expanded wallet's x=71 center.
+ local footerHeight=panelHeight-contentBottom
+ trainerSlice('footerLeft',bottomLeft,0,contentBottom,17,footerHeight,0,154,17,30,256,256)
+ trainerSlice('wallet',bottomLeft,17,contentBottom,108,footerHeight,17,154,167,30,256,256)
+ trainerSlice('footerJoin',bottomLeft,125,contentBottom,13,footerHeight,184,154,13,30,256,256)
+ trainerSlice('footer',bottomLeft,138,contentBottom,rightEdge-138,footerHeight,197,154,59,30,256,256)
+ trainerSlice('footerRight',bottomRight,rightEdge,contentBottom,44,footerHeight,84,154,44,30,128,256)
+
+ scrollTrack('trainers','ClassTrainerListScrollFrame',316,listTop-2,listHeight+4)
+ scrollTrack('trainers','ClassTrainerDetailScrollFrame',646,listTop-5,wellHeight+6)
+end
+local function professionSlice(...)
+ windowSlice('professions',...)
+end
+local questLogArt=[[Interface\QuestFrame\UI-QuestLogDualPane-Left]]
+local function professionWellSlice(id,x,y,w,h,u,v,uw,vh)
+ professionSlice(id,questLogArt,x,y,w,h,u,v,uw,vh,512,512,nil,'BORDER')
+end
+local function professionScrollTrack(name,x,top,height)
+ -- Use the Quest Log's opaque gutter, keeping the arrow recesses at native size.
+ local cap=22
+ professionWellSlice(name..'TrackTop',x,top,24,cap,322,70,24,cap)
+ professionWellSlice(name..'TrackMiddle',x,top+cap,24,height-2*cap,322,92,24,298)
+ professionWellSlice(name..'TrackBottom',x,top+height-cap,24,cap,322,390,24,cap)
+
+ local viewport,slider=_G[name],_G[name..'ScrollBar']
+ if slider then
+  -- The 16px slider and its arrows sit in the center of the gutter.
+  place(slider,'TOPLEFT',viewport,'TOPRIGHT',4,-16)
+  slider:SetPoint('BOTTOMLEFT',viewport,'BOTTOMRIGHT',4,16)
+ end
 end
 local function applyProfessionArt(root,art)
  for _,region in pairs(art)do region:Hide()end
@@ -4324,10 +4368,12 @@ local function applyProfessionArt(root,art)
  professionSlice('bottom',tradeBottom,17,504,panelWidth-61,8,24,177,211,8,256,256)
  professionSlice('bottomRight',trainerArt..'BotRight',panelWidth-44,504,44,8,84,176,44,8,128,256)
 
- professionSlice('recipe',listBackdrop,19,94,322,388,0,0,256,256,256,256)
- professionSlice('details',listBackdrop,349,detailsTop,318,detailsHeight,0,0,256,256,256,256)
- professionTrack('TradeSkillListScrollFrame',316,listTop-2,listHeight+4)
- professionTrack('TradeSkillDetailScrollFrame',646,detailsTop-5,detailsHeight+6)
+ local listWellTop,detailWellTop=listTop-2,detailsTop-2
+ professionWellSlice('recipe',17,listWellTop,302,listHeight+4,13,70,309,342)
+ professionSlice('details',listBackdrop,349,detailWellTop,299,detailsHeight+4,
+  0,0,256*299/(detailsHeight+4),256,256,256,nil,'BORDER')
+ professionScrollTrack('TradeSkillListScrollFrame',319,listWellTop,listHeight+4)
+ professionScrollTrack('TradeSkillDetailScrollFrame',648,detailWellTop,detailsHeight+4)
 end
 local function expandWindow(group)
  local st=states[group]
@@ -4337,11 +4383,12 @@ local function expandWindow(group)
  local left,right=_G[name..'ListScrollFrame'],_G[name..'DetailScrollFrame']
  UIPanelWindows[st.root]={area='override',pushable=0,xoffset=0,yoffset=12,width=panelWidth,height=panelHeight,whileDead=1}
  root:SetSize(panelWidth,panelHeight)
- if trainer then applyTrainerArt(group,root,st.art)else applyProfessionArt(root,st.art)end
+ if trainer then applyTrainerArt(root,st.art)else applyProfessionArt(root,st.art)end
  place(_G[trainer and 'ClassTrainerNameText'or'TradeSkillFrameTitleText'],'TOP',root,'TOP',0,-16)
  place(_G[name..'FrameCloseButton'],'TOPRIGHT',root,'TOPRIGHT',-30,-8)
  place(left,'TOPLEFT',root,'TOPLEFT',24,-listTop);left:SetSize(295,listHeight)
- place(right,'TOPLEFT',root,'TOPLEFT',352,-detailsTop);right:SetSize(296,detailsHeight)
+ place(right,'TOPLEFT',root,'TOPLEFT',352,-(trainer and listTop or detailsTop))
+ right:SetSize(296,trainer and trainerDetailsHeight or detailsHeight)
  place(_G[name..'ExpandButtonFrame'],'TOPLEFT',root,'TOPLEFT',19,-70)
  _G[name..'DetailScrollFrameTop']:SetAlpha(0)
  _G[name..'DetailScrollFrameBottom']:SetAlpha(0)
@@ -4358,19 +4405,19 @@ local function expandWindow(group)
  highlight:SetWidth(290)
  ScopedHook(group,'highlight',highlight,'Show',function()highlight:SetWidth(290)end)
  local close=_G[name..'CancelButton']
- close:SetSize(80,22);close:SetText(CLOSE or'Close')
- place(close,'BOTTOMRIGHT',root,'BOTTOMRIGHT',-42,5)
+ close:SetSize(80,trainer and trainerFooterButtonHeight or 22);close:SetText(CLOSE or'Close')
  if trainer then
-  place(ClassTrainerTrainButton,'BOTTOMLEFT',root,'BOTTOMLEFT',252,5)
+  ClassTrainerTrainButton:SetHeight(trainerFooterButtonHeight)
+  place(ClassTrainerTrainButton,'LEFT',root,'BOTTOMLEFT',252,trainerFooterCenter)
+  place(close,'RIGHT',root,'BOTTOMRIGHT',-42,trainerFooterCenter)
   local money=ClassTrainerMoneyFrame
   local originalScale=money:GetScale()
   local function fitTrainerMoney()
-   -- The first footer recess is centered at (71, 17) from the frame's lower left.
    -- MoneyFrame_Update includes a blank 13px after the visible denominations.
    local padding=13
    local scale=math.min(originalScale,98/math.max(1,money:GetWidth()-padding))
    if money:GetScale()~=scale then money:SetScale(scale)end
-   place(money,'CENTER',root,'BOTTOMLEFT',71/scale+padding/2,17/scale)
+   place(money,'CENTER',root,'BOTTOMLEFT',71/scale+padding/2,trainerFooterCenter/scale)
   end
   fitTrainerMoney()
   ScopedHookScript(group,'moneyWidth',money,'OnSizeChanged',fitTrainerMoney)
@@ -4378,7 +4425,7 @@ local function expandWindow(group)
   ClassTrainerGreetingText:Hide()
   local function preserveTrainerRows()
    _G[st.count]=rows
-   left:SetHeight(listHeight);right:SetHeight(detailsHeight)
+   left:SetHeight(listHeight);right:SetHeight(trainerDetailsHeight)
   end
   for _,method in ipairs({'ClassTrainer_SetToClassTrainer','ClassTrainer_SetToTradeSkillTrainer'})do
    ScopedHook(group,method,method,preserveTrainerRows)
@@ -4387,6 +4434,7 @@ local function expandWindow(group)
    for i=1,rows do _G[st.rowPrefix..i]:SetWidth(293)end
   end)
  else
+  place(close,'BOTTOMRIGHT',root,'BOTTOMRIGHT',-42,5)
   place(TradeSkillCreateButton,'BOTTOMLEFT',root,'BOTTOMLEFT',508,5)
   local rank=TradeSkillRankFrame
   if rank then
@@ -4410,8 +4458,8 @@ local function CanTrainLayout()return states.trainers.owned and active('trainers
 local function CanTrain()return CanTrainLayout()and M.Group('interface','trainers').trainAll and ClassTrainerFrame:IsShown()and not InCombatLockdown()end
 local function createTraining()
  local button=CreateFrame('Button','StormUITrainAllButton',ClassTrainerFrame,'UIPanelButtonTemplate')
- button:SetSize(94,22);button:SetText('Train All')
- place(button,'BOTTOMLEFT',ClassTrainerFrame,'BOTTOMLEFT',344,5)
+ button:SetSize(94,trainerFooterButtonHeight);button:SetText('Train All')
+ place(button,'LEFT',ClassTrainerFrame,'BOTTOMLEFT',344,trainerFooterCenter)
  local watcher=CreateFrame('Frame')
  local running,scanning,dirty=false,false,false
  local budget,count,deadline=0,0,0
@@ -5146,6 +5194,7 @@ local function repaint(frame)
  if entry then E.PaintMover(frame,entry.label,entry.module,entry.hidden)end
 end
 function E.SelectLayoutMover(frame)
+ E.CPA.SelectArrangementOwner(frame)
  local previous=active
  active=frame
  repaint(previous)
@@ -5188,11 +5237,15 @@ function E.TrackLayoutMover(frame,label,module)
   frame:SetFrameStrata('DIALOG')
   frame:HookScript('OnEnter',function(self)entry.hover=true;repaint(self)end)
   frame:HookScript('OnLeave',function(self)entry.hover=nil;repaint(self)end)
-  frame:HookScript('OnMouseDown',function(self,button)if button=='LeftButton'then E.SelectLayoutMover(self)end end)
+  frame:HookScript('OnMouseDown',function(self,button)
+   if button=='LeftButton'or button=='RightButton'then E.SelectLayoutMover(self)end
+  end)
   frame:HookScript('OnShow',E.QueueLayoutMoverOrder)
   frame:HookScript('OnHide',function(self)
    entry.hover=nil
-   if active==self then E.SelectLayoutMover(nil)else repaint(self)end
+   E.CPA.CloseArrangementPanel(self)
+   if active==self then active=nil end
+   repaint(self)
    E.QueueLayoutMoverOrder()
   end)
  end
@@ -6404,6 +6457,7 @@ local function build(owner)
   self.refreshAt=nil;self.waiting=nil
  end)
  f:Hide()
+ C.RegisterEscapeWindow(f)
  return f
 end
 function D.ApplyBackgroundOpacity(opacity)
@@ -6462,14 +6516,11 @@ function D.UpdateBackpackButton(frame,wanted)
  local button=frame.epochBagDestroy
  if wanted and not button then
   local name=frame:GetName()
-  local portrait,title=_G[name..'Portrait'],_G[name..'Name']
-  if not portrait or not title then return end
-  button=CreateFrame('Button',nil,frame)
-  button:SetSize(16,16)
-  button:SetPoint('TOPLEFT',portrait,'TOPRIGHT',1,-3)
-  button:SetNormalTexture([[Interface\Icons\INV_Misc_Bone_01]])
-  button:GetNormalTexture():SetTexCoord(.07,.93,.07,.93)
-  button:SetHighlightTexture([[Interface\Buttons\ButtonHilight-Square]],'ADD')
+  local title=_G[name..'Name']
+  local organize=frame.epochBagOrganize
+  if not title or not organize then return end
+  button=E.CreateToolbarButton(frame,'junk')
+  button:SetPoint('RIGHT',organize,'LEFT',-2,0)
   button.title=title
   frame.epochBagDestroy=button
   D.SetButtonActions(button,frame)
@@ -6478,22 +6529,23 @@ function D.UpdateBackpackButton(frame,wanted)
  if not button then return end
  local title=button.title
  if wanted then
-  if not button.titlePoints then
-   button.titlePoints={}
-   for index=1,title:GetNumPoints()do button.titlePoints[index]={title:GetPoint(index)}end
-   button.titleWidth=title:GetWidth()
-   title:ClearAllPoints();title:SetPoint('LEFT',button,'RIGHT',3,0)
-   title:SetWidth(math.max(1,button.titleWidth-20))
-  end
   button:SetFrameLevel(frame:GetFrameLevel()+3)
   if InCombatLockdown()then button:Disable()else button:Enable()end
   button:Show()
+  local left,limit=title:GetLeft(),button:GetLeft()
+  if left and limit then
+   local original=button.titleWidth or title:GetWidth()
+   local width=math.max(1,math.min(original,limit-left-3))
+   if width~=title:GetWidth()then
+    button.titleWidth=original
+    -- Keep the title on the stock header baseline above the search box.
+    title:SetWidth(width)
+   end
+  end
  else
-  if button.titlePoints then
-   title:ClearAllPoints()
-   for _,point in ipairs(button.titlePoints)do title:SetPoint(unpack(point,1,5))end
+  if button.titleWidth then
    title:SetWidth(button.titleWidth)
-   button.titlePoints=nil
+   button.titleWidth=nil
   end
   button:Hide()
   D.Close(frame)
@@ -6857,19 +6909,21 @@ local function build()
  local ring=f:CreateTexture(nil,'OVERLAY');ring:SetSize(58,58);ring:SetPoint('CENTER',portrait,'CENTER',1,-2)
  ring:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]]);ring:SetTexCoord(0,40/64,0,40/64)
  local title=f:CreateFontString(nil,'OVERLAY');C.Font(title,13,'OUTLINE')
- title:SetPoint('LEFT',portrait,'RIGHT',8,4);title:SetText((GetBagName and GetBagName(0))or'Backpack');title:SetTextColor(1,.82,.15,1)
+ title:SetPoint('TOPLEFT',portrait,'RIGHT',8,12);title:SetText((GetBagName and GetBagName(0))or'Backpack');title:SetTextColor(1,.82,.15,1)
+ title:SetJustifyH('LEFT')
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-5)
  close:SetScript('OnClick',U.Close)
- local sort=iconButton(f,[[Interface\Icons\INV_Staff_08]],true);sort:SetPoint('RIGHT',close,'LEFT',-3,0)
+ local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',close,'LEFT',-2,0)
  sort:RegisterForClicks('LeftButtonUp','RightButtonUp')
  sort:SetScript('OnClick',function(_,button)if button=='RightButton'then B.OpenSettings()else B.Organize(false)end end)
  sort:SetScript('OnEnter',function(self)tip(self,'Organize bags','Left-click to sort the entire carried inventory. Right-click for Bags settings.')end)
  if B.DestroyItems then
-  local destroy=iconButton(f,[[Interface\Icons\INV_Misc_Bone_01]],true)
-  destroy:SetPoint('RIGHT',sort,'LEFT',-3,0)
+  local destroy=E.CreateToolbarButton(f,'junk')
+  destroy:SetPoint('RIGHT',sort,'LEFT',-2,0)
   B.DestroyItems.SetButtonActions(destroy,f)
   f.destroy=destroy
  end
+ title:SetPoint('BOTTOMRIGHT',f.destroy or sort,'LEFT',-5,-15)
  f.sort=sort;f.bagIcons={}
  for id=0,LAST do
   local bag=id
@@ -7165,6 +7219,7 @@ local M={feeds={},preview={}}
 E.TextDisplays=M
 C.modules.displays=M
 local WHITE=[[Interface\Buttons\WHITE8X8]]
+local iconLeft=3
 M.unknownIcon=[[Interface\Icons\INV_Misc_QuestionMark]]
 local defaults={
  loot={enabled=false,items=true,money=true,professions=true,skills=true,quests=true,
@@ -7201,7 +7256,7 @@ local function createRow(feed,index)
  local row=CreateFrame('Frame',nil,feed.root);row:SetSize(feed.width,feed.step)
  row:SetPoint('TOPLEFT',feed.root,'TOPLEFT',0,-(index-1)*feed.step)
  row.back=texture(row,'BACKGROUND');row.back:SetPoint('TOPLEFT',row,'TOPLEFT',0,-1);row.back:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',0,1)
- row.icon=texture(row,'ARTWORK');row.icon:SetPoint('LEFT',row,'LEFT',3,0);row.icon:SetSize(feed.iconSize,feed.iconSize)
+ row.icon=texture(row,'ARTWORK');row.icon:SetPoint('LEFT',row,'LEFT',iconLeft,0);row.icon:SetSize(feed.iconSize,feed.iconSize)
  row.icon:SetTexCoord(.08,.92,.08,.92)
  row.name=text(row,'LEFT',8,feed.width-15,'LEFT',feed.fontSize)
  row.amount=text(row,'RIGHT',-6,55,'RIGHT',feed.fontSize)
@@ -7268,7 +7323,7 @@ function M.SetFeedHidden(feed,hidden)
  cfg.hiddenFeeds[feed.key]=hidden or nil
  if hidden then for _,row in ipairs(feed.rows)do row:Hide()end end
 end
-function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace)
+function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace,itemQuality)
  local hidden=M.FeedHidden(feed)
  if hidden and not sample then return end
  local index,oldest,oldTime
@@ -7309,8 +7364,15 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
  end
  row.amount:SetText(amount or '')
  if icon then row.icon:SetTexture(icon);row.icon:Show()else row.icon:Hide()end
- if quest and icon and E.PaintItemBorder then
-  E.PaintItemBorder(row.icon,row,1,true);E.SetItemBorderAlpha(row.icon,1)
+ if icon and (quest or itemQuality~=nil) and E.PaintItemBorder then
+  local geometry=row.itemBorderGeometry
+  if not geometry then
+   -- The bag painter's foreground rim shares the icon's row and inherited alpha.
+   geometry={anchor=row,drawWidth=feed.iconSize,drawHeight=feed.iconSize,
+    offsetX=iconLeft+(feed.iconSize-feed.width)/2,offsetY=0}
+   row.itemBorderGeometry=geometry
+  end
+  E.PaintItemBorder(row.icon,row,itemQuality,quest,geometry);E.SetItemBorderAlpha(row.icon,1)
  elseif E.HideItemBorder then E.HideItemBorder(row.icon)end
  updateRow(feed,row,index,row.started)
  if hidden then row:Hide()else row:Show()end
@@ -7620,14 +7682,14 @@ local function finish(job,now)
  local quest=isQuest(class)
  local model=E.QuestModel
  local goal=model and model.itemGoals and model.itemGoals[job.id]
- local progress=(quest or goal)and itemProgress(name,goal)
- quest=quest or progress~=nil and progress~=false
+ local progress=itemProgress(name,goal)
+ quest=quest or progress~=nil
  if (quest and not cfg.quests)or(not quest and not cfg.items)then return true end
  local minimum=math.max(0,tonumber(cfg.minValue)or 0)
  if not quest and minimum>0 and (value or 0)*job.count<minimum then return true end
  local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality or 1]
  M.Show(feed,name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
-  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress)
+  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,nil,quality or 1)
  return true
 end
 function M.SkillNoticeOwnsOutput()return enabled end
@@ -7638,7 +7700,7 @@ function M.ApplyLoot(settings)
  professionsDirty=true;nextTokens=0
  M.Clear(feed);M.Place(feed,cfg.x,cfg.y,cfg.scale,cfg.backdrop)
  M.Register(lootEvents,enabled)
- M.Register(questEvents,enabled and cfg.quests~=false)
+ M.Register(questEvents,enabled)
  questItemsDirty=true
  if not enabled then wipe(questItems)end
  if enabled then initFormats();refreshTokens(false)end
@@ -7672,8 +7734,8 @@ function M.LootEvent(event,message)
 end
 function M.PreviewLoot()
  M.Clear(feed)
- M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true)
- M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true)
+ M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true,nil,nil,1)
+ M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true,nil,nil,3)
  M.Show(feed,'Quest Relic',[[Interface\Icons\INV_Misc_Gem_Pearl_05]],'x2',.98,.89,.57,true,nil,true,'3/10')
  M.Show(feed,moneyText(1205),nil,nil,.98,.85,.50,nil,nil,true,nil,true)
  M.Show(feed,'Alchemy',[[Interface\Icons\Trade_Alchemy]],'259',.47,.84,.68,nil,nil,true)
@@ -9001,6 +9063,27 @@ local castEvents={'UNIT_SPELLCAST_SENT','UNIT_SPELLCAST_START','UNIT_SPELLCAST_S
  'UNIT_SPELLCAST_FAILED','UNIT_SPELLCAST_INTERRUPTED'}
 local byName,byID={},{}
 local targetMemory=20
+local corpseLabel='^'..(CORPSE_TOOLTIP or 'Corpse of %s'):gsub('(%W)','%%%1'):gsub('%%%%s','(.+)')..'$'
+
+local function knownName(name)
+ if type(name)~='string'then return end
+ name=name:match('^%s*(.-)%s*$')
+ if name~='' and name~=UNKNOWN and name~=UNKNOWNOBJECT and name:lower()~='unknown'then return name end
+end
+
+local function resurrectionTarget(target)
+ local name=knownName(target)
+ if name then
+  name=knownName(name:match(corpseLabel)or name)
+  if name then return name end
+ end
+ -- Released corpses can have a tooltip even when the spell event has no unit name.
+ local title=GameTooltipTextLeft1
+ if title and title:IsVisible()then
+  local text=title:GetText()
+  if text then return knownName(text:match(corpseLabel)) end
+ end
+end
 
 function A.ClassCastSpells()
  local preset=E.ClassBaseline and E.ClassBaseline()
@@ -9080,7 +9163,11 @@ function A.OnCastAnnouncement(event,unit,...)
  if not rule then return end
  local now=GetTime()
  if event=='UNIT_SPELLCAST_SENT'then
-  rule.target=rule.targeted and type(target)=='string'and target~=''and target or nil
+  if rule.resurrection then
+   rule.target=resurrectionTarget(target)
+  else
+   rule.target=rule.targeted and type(target)=='string'and target~=''and target or nil
+  end
   rule.sentAt=rule.target and now or nil
   return
  end
@@ -10935,16 +11022,13 @@ local function searchHeaders(restore)
 end
 function Q.SetQuery(value)
  value=value or''
+ if value==''and Q.box and (Q.box:GetText()or'')~=''then Q.box:SetText('')end
  local normalized=string.lower(value):match('^%s*(.-)%s*$')
  if normalized==Q.query then return end
  local previous=Q.query
  if previous==''and normalized~=''then Q.originalScroll=QuestLogScrollFrameScrollBar:GetValue()end
  Q.query=normalized;Q.dirty=true;Q.autoSelected=nil;clear(Q.tokens)
  for token in string.gmatch(normalized,'%S+')do Q.tokens[#Q.tokens+1]=token end
- if Q.box then
-  if value==''and Q.box:GetText()~=''then Q.box:SetText('')end
-  if normalized==''then Q.placeholder:Show();Q.clear:Hide()else Q.placeholder:Hide();Q.clear:Show()end
- end
  if Q.empty then Q.empty:Hide()end
  if not supported()then return end
  if normalized~=''then
@@ -10966,16 +11050,14 @@ local function makeBox()
  local box=CreateFrame('EditBox','StormUIQuestSearchBox',QuestLogFrame,'InputBoxTemplate');Q.box=box
  box:SetHeight(20);box:SetPoint('LEFT',QuestLogCount,'RIGHT',10,0)
  box:SetAutoFocus(false);box:SetMaxLetters(120);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
- local placeholder=box:CreateFontString(nil,'OVERLAY','GameFontDisableSmall');Q.placeholder=placeholder
- placeholder:SetPoint('LEFT',box,'LEFT',6,0);placeholder:SetText(SEARCH or'Search')
- local close=CreateFrame('Button',nil,box,'UIPanelCloseButton');Q.clear=close
- close:SetWidth(20);close:SetHeight(20);close:SetPoint('RIGHT',box,'RIGHT',2,0);close:Hide()
- close:SetScript('OnClick',function()Q.SetQuery('');box:ClearFocus()end)
+ local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
+ close:SetWidth(20);close:SetHeight(20);close:SetPoint('RIGHT',box,'RIGHT',2,0)
+ E.UISearch.Attach(box,{placeholder='Search quests',clear=close,
+  onChange=function(value)if enabled()then Q.SetQuery(value)end end,
+  onClear=Q.SetQuery})
+ Q.placeholder,Q.clear=box.placeholder,close
  local empty=QuestLogScrollFrame:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall');Q.empty=empty
  empty:SetPoint('TOP',QuestLogScrollFrame,'TOP',0,-12);empty:SetText('No matching quests');empty:Hide()
- box:SetScript('OnTextChanged',function(self)if enabled()then Q.SetQuery(self:GetText())end end)
- box:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- box:SetScript('OnEscapePressed',function(self)Q.SetQuery('');self:ClearFocus()end)
  box:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:AddLine('Search quests')
   GameTooltip:AddLine('Filter quest titles or category names, including collapsed categories. Escape or X clears the filter.',1,1,1,true)
@@ -11132,23 +11214,16 @@ local function queryMatches(query,...)
  return true
 end
 
-local function newSearch(frame,onQuery)
+local function newSearch(frame,placeholder,onQuery)
  local U=E.ResourceConfigUI
  local box=U and U.EditBox(frame,113,18)or CreateFrame('EditBox',nil,frame,'InputBoxTemplate')
  box:SetSize(113,18);box:SetAutoFocus(false);box:SetMaxLetters(100)
  box:SetFontObject(GameFontHighlightSmall);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
- local placeholder=box:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
- placeholder:SetPoint('LEFT',6,0);placeholder:SetText(SEARCH or'Search')
  local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
- close:SetSize(17,17);close:SetPoint('RIGHT',-1,0);close:Hide()
- local function clear()box:SetText('');box:ClearFocus()end
- close:SetScript('OnClick',clear);box:SetScript('OnEscapePressed',clear)
- box:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- box:SetScript('OnTextChanged',function(self)
-  local value=self:GetText():lower():match('^%s*(.-)%s*$')
-  if value~=''then close:Show();placeholder:Hide()else close:Hide();placeholder:Show()end
-  onQuery(value)
- end)
+ close:SetSize(17,17);close:SetPoint('RIGHT',-1,0)
+ E.UISearch.Attach(box,{placeholder=placeholder,clear=close,onChange=function(value)
+  onQuery(value:lower():match('^%s*(.-)%s*$'))
+ end})
  return box
 end
 
@@ -11505,21 +11580,19 @@ local function openCatalogue(state)
   local frame=CreateFrame('Frame',nil,root)
   state.pane=frame;frame.query='';frame:SetSize(303,430);frame:SetPoint('TOPLEFT',root,'TOPRIGHT',-31,-8)
   frame:SetClampedToScreen(true);frame:EnableMouse(true);frame:SetFrameLevel(root:GetFrameLevel()+12)
-  frame:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],
-   edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=20,insets={left=4,right=4,top=4,bottom=4}})
-  frame:SetBackdropColor(.045,.033,.025,1)
-  local backing=frame:CreateTexture(nil,'BACKGROUND',nil,-8)
-  backing:SetPoint('TOPLEFT',5,-5);backing:SetPoint('BOTTOMRIGHT',-5,5)
-  backing:SetTexture(.045,.033,.025,1)
+  E.CPA.SetPanelAppearance(frame,'window')
   local title=frame:CreateFontString(nil,'OVERLAY','GameFontNormal')
   title:SetPoint('TOPLEFT',14,-14);title:SetText('Unlearned recipes')
   local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',-3,-3)
   close:SetScript('OnClick',function()frame:Hide()end)
-  frame.search=newSearch(frame,function(value)frame.query=value;frame.list:ResetScroll();recipeList(state)end)
+  frame.search=newSearch(frame,'Search unlearned recipes',function(value)frame.query=value;frame.list:ResetScroll();recipeList(state)end)
   frame.search:SetPoint('TOPLEFT',14,-36);frame.search:SetWidth(185)
   local skill=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   skill:SetPoint('TOPRIGHT',-25,-40);skill:SetText('Skill')
   frame.list=makeList(frame);frame.list:SetSize(279,357);frame.list:SetPoint('TOPLEFT',12,-62);frame.list:Show()
+  frame:Hide()
+  frame:HookScript('OnHide',function(self)self.open=nil;self.search:ClearFocus()end)
+  E.CPA.RegisterEscapeWindow(frame)
  end
  local frame=state.pane
  if frame:IsShown()and frame.open then frame:Hide();frame.open=nil
@@ -11841,7 +11914,8 @@ local function prepare(state)
  if not root or not _G[state.scroll]or not _G[state.info]or not _G[state.update]then return end
  local craft=state==configs.craft
  if not state.box then
-  state.query='';state.list=makeList(root);state.box=newSearch(root,function(value)setQuery(state,value)end)
+  state.query='';state.list=makeList(root)
+  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
    state.open=open;open:SetSize(144,20);open:SetText('Unlearned recipes')
@@ -12221,6 +12295,7 @@ function X.Finish()
    textPoint(r,r.name,'BOTTOM',bar,'TOP',0,3,'CENTER')
   end
  end end
+ if E.Interface and E.Interface.RefreshXPReadoutAnchor then E.Interface.RefreshXPReadoutAnchor()end
 end
 local function hookArt(r)
  hook(r,r.art,'SetVertexColor',function()tint(r)end)
@@ -12944,11 +13019,14 @@ function V.RenderEmbedded(view,section)
   local I=E.Interface
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
   local player=panel.player
-  scene:SetSize(232,100);scene:SetScale(math.min(1.45,(view:GetWidth()-20)/232,(view:GetHeight()-14)/100))
+  local levelCircle=C.Get('interface','experience.levelCircle',false)
+  local besideName=not levelCircle and settings.expandedHealth and not settings.hideExpandedPlayerName
+  local width=besideName and 272 or 232
+  scene:SetSize(width,100);scene:SetScale(math.min(1.45,(view:GetWidth()-20)/width,(view:GetHeight()-14)/100))
   paintSample(player,settings,0,title,false)
   player.caption:Hide();player.glow:Hide()
   local progress,rested=I.XPSampleProgress()
-  if C.Get('interface','experience.levelCircle',false)then
+  if levelCircle then
    local r,g,b=I.XPCircleColor(progress)
    local manaRing=player.labels.stormPreviewManaRing
    if manaRing then manaRing:Hide()end
@@ -12967,8 +13045,11 @@ function V.RenderEmbedded(view,section)
   else
    if not panel.xp then panel.xp=text(player.labels,9);panel.xp:SetSize(47,13)end
    local pos=C.Get('interface','experience.readoutPosition',{})
+   local offset=besideName and I.XPNameReadoutOffset(player.name)
    panel.xp:ClearAllPoints()
-   if type(pos)=='table'and pos.x and pos.y then panel.xp:SetPoint('CENTER',player,'CENTER',pos.x,pos.y)
+   panel.xp:SetJustifyH(offset and'LEFT'or'CENTER')
+   if offset then panel.xp:SetPoint('LEFT',player.name,'CENTER',offset,0)
+   elseif type(pos)=='table'and pos.x and pos.y then panel.xp:SetPoint('CENTER',player,'CENTER',pos.x,pos.y)
    else panel.xp:SetPoint('TOPLEFT',player,'TOPLEFT',62,-77)end
    if rested>0 then panel.xp:SetTextColor(.52,.78,1,1)else panel.xp:SetTextColor(.83,.61,1,1)end
    panel.xp:SetText(('%0.1f%%'):format(progress*100));panel.xp:Show()
@@ -14947,21 +15028,17 @@ local function install()
   hookButton(MacroEditButton,function()return selectedStored~=nil end)
  end
  if MacroButtonContainer and MacroButtonScrollFrame then
-  search=CreateFrame('EditBox',nil,MacroFrame,'InputBoxTemplate')
+  search=CreateFrame('EditBox','StormUIMacroSearch',MacroFrame,'InputBoxTemplate')
   search:SetSize(76,19)
   search:SetPoint('RIGHT',MacroFrameCloseButton,'LEFT',-1,0)
   search:SetAutoFocus(false)
-  local hint=search:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
-  hint:SetPoint('LEFT',search,'LEFT',3,0);hint:SetText('Search')
-  search:SetScript('OnTextChanged',function(self)
-   if self:GetText()==''then hint:Show()else hint:Hide()end
+  search:SetTextInsets(3,18,0,0)
+  E.UISearch.Attach(search,{placeholder=SEARCH or'Search',placeholderX=3,onChange=function()
    if MacroFrame:IsShown()then
     MacroButtonScrollFrame:SetVerticalScroll(0)
     updateGrid()
    end
-  end)
-  search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
-  search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
+  end})
   storedLabel=MacroFrame:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
   storedLabel:SetPoint('TOPRIGHT',MacroButtonScrollFrame,'BOTTOMRIGHT',-1,-10);storedLabel:SetText('Stored')
  end
@@ -16099,12 +16176,12 @@ if not C or not I then return end
 local frame,handle,bar,restBand,readout,readoutHandle,driver
 local native,stockParts
 local reputationBar,nativeReputation,nativeReputationState
-local nativeLevel,placedInCircle
+local nativeLevel,placedInCircle,placedName,placedNameOffset
 local levelEffect
 local paintedProgress,progressTween
 local useCircle,xpAvailable
 local editingXP,movingXP,anchorX,anchorY,editor
-local combat,manaCircleVisible
+local combat,manaCircleVisible,manaCirclePriority
 local previousXP,previousMax,previousLevel,started,gained,kills
 local killTrackingSince,killTrackingSeconds=nil,0
 local updateRestedBar,update
@@ -16290,6 +16367,7 @@ local function dragHandle(widget,anchor,key)
  mover:RegisterForClicks('LeftButtonUp','RightButtonUp')
  mover:SetScript('OnClick',function(_,button)
   if InCombatLockdown()then return end
+  if E.SelectLayoutMover then E.SelectLayoutMover(mover)end
   if button=='RightButton'then
    C.Set('interface','experience.hidden',not get('hidden',false));update()
    if editor and editor:IsShown()then editor.refresh()end
@@ -16490,15 +16568,20 @@ local function updateCircleProgress(progress,animate,ding)
  end
  readout:SetScript('OnUpdate',tickProgressTween)
 end
-function I.IsXPInLevelCircle()
+function I.IsXPInLevelCircle(manaPriority)
  if mode~=3 or not useCircle or not xpAvailable or not levelAnchor()then return false end
+ if manaPriority==nil then manaPriority=manaCirclePriority end
+ if manaPriority then return false end
  local timers=E.PlayerTimers
  local inCombat=combat
  if inCombat==nil then inCombat=InCombatLockdown()end
  return not (inCombat and timers and timers.UsesLevelCircleInCombat and timers.UsesLevelCircleInCombat())
 end
-function I.SetManaLevelCircleVisible(visible)
- if manaCircleVisible==visible then return end
+function I.SetManaLevelCircleVisible(visible,manaPriority)
+ manaPriority=visible and manaPriority==true or false
+ local priorityChanged=manaCirclePriority~=manaPriority
+ if manaCircleVisible==visible and not priorityChanged then return end
+ manaCirclePriority=manaPriority
  manaCircleVisible=visible
  if visible then
   stopProgressTween()
@@ -16509,21 +16592,39 @@ function I.SetManaLevelCircleVisible(visible)
  end
  if readout and placedInCircle then readout.text:SetAlpha(visible and 0 or 1)end
  updateDingSpark()
+ if priorityChanged then I.RefreshXPLevelCircle()end
 end
 local function levelVisibility(anchor)
  if readout then C.SetLevelCircleNative(readout,anchor)end
  nativeLevel=anchor
 end
-local function placeReadout(inCircle)
+function I.XPNameReadoutOffset(name)
+ local width=name:GetStringWidth()
+ if width<=0 then return end
+ local boxWidth=name:GetWidth()
+ return (boxWidth>0 and math.min(width,boxWidth)or width)/2+5
+end
+local function expandedPlayerName()
+ local expanded=E.PlayerFrame and E.PlayerFrame.ExpandedHealth
+ local name=PlayerName
+ if expanded and expanded.active and name and name:IsShown()and name:GetAlpha()>0 then
+  return name
+ end
+end
+local function placeReadout(inCircle,name,nameOffset)
  local pos=get('readoutPosition',{})
  local timers=E.PlayerTimers
  local level=inCircle and timers and timers.LevelCircleFrameLevel and timers.LevelCircleFrameLevel(PlayerFrame)
  readout:SetFrameLevel(level or PlayerFrame:GetFrameLevel()+(inCircle and 600 or 6))
  if inCircle then C.FontLevelCircle(readout.text)else C.Font(readout.text,9,'OUTLINE')end
  readout:ClearAllPoints()
+ readout.text:SetJustifyH(name and'LEFT'or'CENTER')
  if inCircle then
   readout:SetSize(22,13);readout:SetPoint('CENTER',levelAnchor(),'CENTER',0,0)
   readout.text:SetTextColor(1,.82,0,1)
+ elseif name then
+  readout:SetSize(47,13);readout:SetPoint('LEFT',name,'CENTER',nameOffset,0)
+  if readoutHandle:IsShown()then readout:StopMovingOrSizing();readoutHandle:Hide()end
  elseif pos.x and pos.y then
   readout:SetSize(47,13);readout:SetPoint('CENTER',PlayerFrame,'CENTER',pos.x,pos.y)
  else
@@ -16531,7 +16632,17 @@ local function placeReadout(inCircle)
  end
  if not inCircle then readout.text:SetTextColor(.83,.61,1,1)end
  readout.text:SetAlpha(inCircle and manaCircleVisible and 0 or 1)
- placedInCircle=inCircle
+ placedInCircle,placedName,placedNameOffset=inCircle,name,nameOffset
+end
+local function refreshReadoutAnchor(inCircle)
+ local name=mode==3 and not useCircle and expandedPlayerName()
+ local offset=name and I.XPNameReadoutOffset(name)
+ if not offset then name=nil end
+ if placedInCircle~=inCircle then stopProgressTween();paintedProgress=nil end
+ if placedInCircle~=inCircle or placedName~=name or placedNameOffset~=offset then placeReadout(inCircle,name,offset)end
+end
+function I.RefreshXPReadoutAnchor()
+ if mode==3 and not useCircle and readout then refreshReadoutAnchor(false)end
 end
 local function updateBarSize()
  local scale=barScale()
@@ -16668,10 +16779,7 @@ update=function(event,announcedLevel)
  end
  if readout then
   local inCircle=I.IsXPInLevelCircle()
-  if placedInCircle~=inCircle then
-   stopProgressTween();paintedProgress=nil
-   placeReadout(inCircle)
-  end
+  refreshReadoutAnchor(inCircle)
   if visible and not hidden and mode==3 and (not useCircle or inCircle or not levelAnchor())then
    local progress=math.max(0,math.min(1,xp/maximum))
    if inCircle then
@@ -16760,7 +16868,7 @@ local login=CreateFrame('Frame');login:RegisterEvent('PLAYER_LOGIN')
 login:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_LOGIN');apply()end)
 function I.ToggleXPPosition()
  if InCombatLockdown()then return end
- local mover=mode==2 and handle or mode==3 and not useCircle and readoutHandle
+ local mover=mode==2 and handle or mode==3 and not useCircle and not expandedPlayerName()and readoutHandle
  if not mover then return end
  if E.Setup and E.Setup.StartArrangement then
   local ok,message=E.Setup.StartArrangement('experience');if not ok and message then E.Print(message)end
@@ -16770,7 +16878,7 @@ function I.SetSetupXPMover(value)
  if not value and readoutHandle and readoutHandle:IsShown()then
   readout:StopMovingOrSizing();readoutHandle:Hide()
  end
- if mode==3 and not useCircle and readoutHandle then
+ if mode==3 and not useCircle and not expandedPlayerName()and readoutHandle then
   if value then readoutHandle:Show()end
   return not not value
  end
@@ -16794,7 +16902,7 @@ end
 local barOnly={key='experience.mode',equals=2}
 local function movable()
  local selected=get('mode',1)
- return selected==2 or selected==3 and not get('levelCircle',false)
+ return selected==2 or selected==3 and not get('levelCircle',false)and not expandedPlayerName()
 end
 local barFields={
  {key='experience.hidden',label='Hide XP and reputation bars',type='toggle',default=false,visibleWhen=barOnly},
@@ -16823,11 +16931,10 @@ function I.OpenXPEditor(anchor)
  if not editor then
   local w=CreateFrame('Frame',nil,UIParent);editor=w
   w.controls={};w.uiPopupBounds=true;w:SetFrameStrata('FULLSCREEN_DIALOG');w:SetFrameLevel(80)
-  w:SetWidth(356);w:EnableMouse(true);w:SetClampedToScreen(true)
+  w:SetWidth(356)
   C.SetArrangementPanelAppearance(w)
+  C.ConfigureArrangementPanel(w)
   U.Text(w,'Compact experience bar',12,-8,14,212)
-  local close=CreateFrame('Button',nil,w,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',w,'TOPRIGHT',2,2)
-  close:SetScript('OnClick',function()w:Hide()end)
   w.openSettings=E.ConfigReturnButton(w,function()return 'interface','experience'end)
   w.openSettings:SetPoint('TOPRIGHT',w,'TOPRIGHT',-28,-7)
   local rows,y={},-36
@@ -16838,10 +16945,10 @@ function I.OpenXPEditor(anchor)
   local reset=E.ConfigWidgets.resetButton(w,'Reset the compact bar to its automatic position.',I.ResetXPDock)
   reset:SetPoint('TOPRIGHT',w,'TOPRIGHT',-12,y-3);w:SetHeight(-y+36)
   w.refresh=function()for _,row in ipairs(rows)do row.refresh()end end
-  w:SetScript('OnHide',function()E.HideConfigTooltip(w);E.HideChoiceMenu()end)
  end
- editor:SetScale(E.GetConfigScale());editor.refresh();editor:Show()
- E.PlaceConfigPopup(editor,anchor,editor:GetWidth(),editor:GetHeight())
+ editor:SetScale(E.GetConfigScale());editor.refresh()
+ C.ShowArrangementPanel(editor,anchor)
+ if not editor.userPlaced then E.PlaceConfigPopup(editor,anchor,editor:GetWidth(),editor:GetHeight())end
  return editor
 end
 end
@@ -17873,11 +17980,17 @@ local hiddenPanel
 local emptySlots={}
 local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
  'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
-local instruction='Hover an action slot and press a key.'
+local instruction='Hover a slot and press a key.'
 local function visible(frame)
     return frame:IsVisible() and (frame.GetEffectiveAlpha and frame:GetEffectiveAlpha() or frame:GetAlpha())>0
 end
 local function binding(frame)
+    local rack=E.GearRack
+    if rack and rack.TrinketBinding then
+        local key,name=rack.TrinketBinding(frame)
+        if key then return key,name end
+    end
+    if not E.ModuleEnabled('actionBars')then return end
     local name=frame:GetName()
     if not name then return end
     local prefix,index=name:match('^(%a+)(%d+)$')
@@ -17991,20 +18104,22 @@ local function refreshHiddenSlots()
             for index=used+1,#row.buttons do row.buttons[index]:Hide()end
         end
     end
-    for _,bar in ipairs(bars)do
-        local prefix=bar[1]
-        if prefix=='ActionButton'then
-            local prowl=I.ActionPages and I.ActionPages.prowlFrame
-            if prowl and prowl:IsVisible()then prefix='StormUIProwlButton'
-            elseif BonusActionBarFrame and BonusActionBarFrame:IsVisible()then prefix='BonusActionButton'end
+    if E.ModuleEnabled('actionBars')then
+        for _,bar in ipairs(bars)do
+            local prefix=bar[1]
+            if prefix=='ActionButton'then
+                local prowl=I.ActionPages and I.ActionPages.prowlFrame
+                if prowl and prowl:IsVisible()then prefix='StormUIProwlButton'
+                elseif BonusActionBarFrame and BonusActionBarFrame:IsVisible()then prefix='BonusActionButton'end
+            end
+            addBar(prefix,bar[3],bar[4],bar[5])
         end
-        addBar(prefix,bar[3],bar[4],bar[5])
-    end
-    local pages=I.ActionPages
-    if pages then
-        for page=2,6 do
-            local parent=pages.pages[page]
-            if parent and parent.pageActive then addBar('StormUIActionPage'..page..'Button','Page '..page,12)end
+        local pages=I.ActionPages
+        if pages then
+            for page=2,6 do
+                local parent=pages.pages[page]
+                if parent and parent.pageActive then addBar('StormUIActionPage'..page..'Button','Page '..page,12)end
+            end
         end
     end
     if not hiddenPanel then return end
@@ -18099,7 +18214,9 @@ local function build()
     banner:Hide()
 end
 function I.CanStartQuickBind()
-    return not InCombatLockdown() and E.ModuleEnabled('actionBars') and SetBinding~=nil
+    local rack=E.GearRack
+    return not InCombatLockdown() and SetBinding~=nil and (E.ModuleEnabled('actionBars')
+        or rack and rack.CanQuickBindTrinkets and rack.CanQuickBindTrinkets())
 end
 function I.CancelQuickBind()stop(false)end
 function I.StartQuickBind(onClose)
@@ -18132,7 +18249,8 @@ function I.StartQuickBind(onClose)
     return true
 end
 local function bindSettings()
-    if not E.ModuleEnabled('actionBars')then stop(false)end
+    if not I.CanStartQuickBind()then stop(false)
+    elseif banner and banner:IsShown()then banner.refreshSlots=true end
 end
 if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',bindSettings)
 else
@@ -18232,32 +18350,28 @@ local function install()
     frame=KeyBindingFrame
     search=CreateFrame('EditBox','StormUIKeyBindingSearch',frame,'InputBoxTemplate')
     search:SetSize(152,20);search:SetPoint('TOPLEFT',frame,'TOPLEFT',26,-9)
-    search:SetAutoFocus(false);search:SetTextInsets(18,4,0,0)
+    search:SetAutoFocus(false);search:SetTextInsets(18,18,0,0)
     search:SetScript('OnEditFocusGained',function()
         KeyBindingFrame_SetSelected(nil);KeyBindingFrameOutputText:SetText('')
-        nativeKeyboard=frame.IsKeyboardEnabled and frame:IsKeyboardEnabled()
+        local state=frame.IsKeyboardEnabled and frame:IsKeyboardEnabled()
+        nativeKeyboard=not frame.IsKeyboardEnabled or state==true or state==1
         frame:EnableKeyboard(false)
         KeyBindingFrame_Update()
     end)
-    search:SetScript('OnEditFocusLost',function()frame:EnableKeyboard(nativeKeyboard~=false)end)
-    search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
-    search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+    search:SetScript('OnEditFocusLost',function()frame:EnableKeyboard(nativeKeyboard)end)
     local glass=search:CreateTexture(nil,'ARTWORK')
     glass:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);glass:SetSize(14,14);glass:SetPoint('LEFT',search,'LEFT',0,0)
-    local prompt=search:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
-    prompt:SetText(SEARCH or'Search');prompt:SetPoint('LEFT',search,'LEFT',18,0);prompt:Show()
     empty=frame:CreateFontString(nil,'OVERLAY','GameFontHighlight')
     empty:SetText('No matching bindings');empty:SetPoint('TOPLEFT',frame,'TOPLEFT',28,-58);empty:Hide()
     filteredUpdate=paint
-    search:SetScript('OnTextChanged',function(self)
-        if self:GetText()==''then prompt:Show()else prompt:Hide()end
+    E.UISearch.Attach(search,{placeholder='Search bindings',placeholderX=18,onChange=function()
         if KeyBindingFrame_Update~=filteredUpdate then return end
         local scroll=KeyBindingFrameScrollFrame
         local slider=_G[scroll:GetName()..'ScrollBar']
         if slider then slider:SetValue(0)end
         scroll.offset=0
         filteredUpdate()
-    end)
+    end})
     frame:HookScript('OnShow',startSearch)
     frame:HookScript('OnHide',stopSearch)
     search:Hide()
@@ -18859,6 +18973,7 @@ local function buildMover(group)
  frame:SetScript('OnDragStop',function()stopDrag();refreshMovers()end)
  frame:SetScript('OnClick',function(self,button)
   if moving or InCombatLockdown()then return end
+  if E.SelectLayoutMover then E.SelectLayoutMover(self)end
   if button=='LeftButton'then self.grabX,self.grabY=nil,nil;selectBar(group,self,true);return end
   if button~='RightButton'or not prepare(group,self)then return end
   C.Set('interface','actionLayout.'..group.id..'.hidden',not groupSettings(group).hidden)
@@ -18906,7 +19021,11 @@ local function buildMover(group)
   end)
   grip:SetScript('OnDragStop',function(self)self:SetScript('OnUpdate',nil)end)
   grip:SetScript('OnHide',function(self)self:SetScript('OnUpdate',nil)end)
-  grip:SetScript('OnClick',function()selectBar(group,frame,true)end)
+  grip:SetScript('OnClick',function()
+   if InCombatLockdown()then return end
+   if E.SelectLayoutMover then E.SelectLayoutMover(frame)end
+   selectBar(group,frame,true)
+  end)
  end
  if E.TrackLayoutMover then E.TrackLayoutMover(frame,frame.text,'actionbars')end
  frame:Hide();movers[group.id]=frame
@@ -19554,6 +19673,16 @@ end
 function M.CanPreview()return M.Available()and settings().trinkets end
 function M.TrinketsHidden()return settings().trinketsHidden==true end
 function M.SetTrinketsHidden(value)settings().trinketsHidden=value or nil end
+function M.CanQuickBindTrinkets()
+ local s=M.config
+ return M.live~=nil and s and s.enabled and s.trinkets and not s.trinketsHidden
+end
+function M.TrinketBinding(button)
+ if not M.CanQuickBindTrinkets()then return end
+ for index,trinket in ipairs(M.live.buttons)do
+  if trinket==button then return 'CLICK '..trinket:GetName()..':LeftButton','Trinket '..index end
+ end
+end
 local function ensureRuntime()
  local r=provider()
  if not r and LoadAddOn then LoadAddOn(engineName);r=provider()end
@@ -19673,13 +19802,11 @@ local function render(b,s,texture,usable,start,duration,enabled,now,sample)
  if opacity~=b.swipeOpacity then b.cooldown:SetAlpha(opacity);b.swipeOpacity=opacity end
  local numbers=policy and policy.text or not policy and s.showText
  local text=''
- if usable then
-  if cooling and numbers then
-   text=policy and D.Format(remaining)or (remaining>=60 and ('%dm'):format(math.ceil(remaining/60))or tostring(math.ceil(remaining)))
-  elseif ready and s.showText then text='Ready'end
+ if cooling and numbers then
+  text=policy and D.Format(remaining)or (remaining>=60 and ('%dm'):format(math.ceil(remaining/60))or tostring(math.ceil(remaining)))
  end
  if b.label~=text then b.label=text;b.text:SetText(text)end
- if text~=''and D and D.SetCountdownColor then D.SetCountdownColor(b.text,cooling and remaining or nil)end
+ if text~=''and D and D.SetCountdownColor then D.SetCountdownColor(b.text,remaining)end
  local goal=s.fadeNearReady and cooling and remaining>s.readySeconds and not b.hover and .22 or 1
  local alpha=b.alphaValue
  local animating
@@ -19921,6 +20048,11 @@ local function view(key,label,kind,min,max,step,tooltip)
  return {key=key,label=label,type=kind or'toggle',default=defaults[key],min=min,max=max,step=step,tooltip=tooltip,
   visible=function()return M.Available()and (key=='trinkets'or settings().trinkets)end}
 end
+local function startTrinketBind()
+ local I=E.Interface
+ if I and I.StartQuickBind and M.CanQuickBindTrinkets()and I.StartQuickBind()then return true end
+ return false,'Show your trinkets and start Bind Mode outside combat.'
+end
 M.TrinketEditorFields={
  view('vertical','Vertical layout'),
  view('trinketScale','Bar scale (%)','range',25,200,5,'100% matches the stock action-button size with the default icon size.'),
@@ -19934,7 +20066,9 @@ local schema={title='Gear Rack',description='Manage equipment sets, swaps, and q
  focusSections=true,actions={{method='Unlock',label='Arrange trinkets',ownArrange=true,visible=function()return M.CanPreview()end}},sections={
  {id='trinket_mode',title='Trinket Mode',fields={
   view('trinkets','Show equipped trinkets',nil,nil,nil,nil,'Left-click to use the equipped item. Right-click opens its swap menu.'),
-  view('showText','Show Ready label'),view('readyGlow','Glow when ready'),
+  {type='action',label='Bind Mode',visible=M.CanQuickBindTrinkets,action=startTrinketBind,
+   tooltip='Hover an equipped trinket slot and press a key to use the item in that slot.'},
+  view('readyGlow','Glow when ready'),
   view('fadeNearReady','Fade in near readiness',nil,nil,nil,nil,'Dim a trinket while its cooldown is above the configured threshold.'),
   view('readySeconds','Fade in below (seconds)','range',1,60,1),
  }},
@@ -19958,14 +20092,12 @@ do
 local E=EpochModsStormscion
 local M=E.GearRack
 if not M then return end
+local C=E.CPA
 
 local PANE='StormUIGearRackCharacterPane'
 local pane,content,characterTab,watched
 local buttons={}
 local views={{2,'Sets',50},{5,'Slots',50},{4,'Queues',58},{3,'Events',55},{1,'Options',61}}
-local editorBackdrop={bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],
- edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],tile=true,tileSize=32,edgeSize=20,
- insets={left=3,right=3,top=3,bottom=3}}
 
 local function hideFloatingEditor()
  local runtime=E.GearRackRuntime
@@ -20035,10 +20167,7 @@ local function createPane(editor)
  if frame.SetHitRectInsets then frame:SetHitRectInsets(0,30,0,84)end
  stockBackdrop(frame)
  frame:HookScript('OnHide',hideFloatingEditor)
- E.CPA.RegisterEscapeWindow(frame,'StormUIGearRackEscape',function()
-  hideFloatingEditor()
-  M.CloseCharacterSheet()
- end)
+ C.RegisterEscapeWindow(frame,M.CloseCharacterSheet)
  CHARACTERFRAME_SUBFRAMES[#CHARACTERFRAME_SUBFRAMES+1]=PANE
 
  local body=CreateFrame('Frame',nil,frame)
@@ -20050,7 +20179,7 @@ local function createPane(editor)
   local id,label,width=unpack(view)
   local button=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
   buttons[id]=button
-  button:SetSize(width,20);button:SetText(label)
+  button:SetSize(width,20);button:SetText(label);C.StyleActionButton(button,10)
   button:SetFrameLevel(frame:GetFrameLevel()+5)
   if index==1 then button:SetPoint('TOPLEFT',frame,'TOPLEFT',55,-51)
   else button:SetPoint('LEFT',buttons[views[index-1][1]],'RIGHT',4,0)end
@@ -20112,8 +20241,7 @@ function M.OpenCharacterOptions(editor,tab)
   if tab==2 then
    content:SetBackdrop(nil)
   else
-   content:SetBackdrop(editorBackdrop)
-   content:SetBackdropColor(.76,.76,.76,1)
+   C.SetPanelAppearance(content,'inset')
   end
   content.selected=tab
  end
@@ -20955,8 +21083,10 @@ local function build()
  buyInset:SetPoint('TOPLEFT',container,'TOPLEFT',9,-8)
  buyInset:SetPoint('BOTTOMRIGHT',container,'BOTTOMRIGHT',-9,4)
  local box=U.EditBox(buyInset,245,24);box:SetPoint('TOPLEFT',13,-10);box:SetMaxLetters(63)
- local function search()box:ClearFocus();A.Query(box:GetText(),0)end
- box:SetScript('OnEnterPressed',search)
+ box:SetTextInsets(8,20,2,0)
+ local search=E.UISearch.Attach(box,{placeholder='Search auctions',placeholderX=8,onSubmit=function(term)
+  A.Query(term,0)
+ end})
  local function chooseName(name)box:SetText(name);search()end
  btn(buyInset,'Search',77,266,-10,search)
  btn(buyInset,'Shopping',93,352,-10,function(self)choice(self,shopping(settings()),chooseName)end)
@@ -21223,6 +21353,7 @@ function A.BuildSell(parent,buyPanel)
  local bagInset=A.Inset(panel)
  bagInset:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8);bagInset:SetPoint('BOTTOMRIGHT',panel,'BOTTOMLEFT',262,LIST_BOTTOM)
  local search=U.EditBox(panel,230,23);search:SetPoint('TOPLEFT',20,-33);search:SetMaxLetters(60)
+ search:SetTextInsets(8,20,2,0)
  local heading=U.Text(panel,'Items in your bags',20,-15,11,230);heading:SetTextColor(.98,.84,.55)
  local prompt=U.Text(panel,'Select an item from your bags to sell.',287,-21,12,340)
  local portrait=form:CreateTexture(nil,'ARTWORK');portrait:SetSize(34,34);portrait:SetPoint('TOPLEFT',14,-12)
@@ -21528,8 +21659,7 @@ function A.BuildSell(parent,buyPanel)
   row:SetScript('OnLeave',GameTooltip_Hide)
   rows[i]=row
  end
- search:SetScript('OnTextChanged',function()filter(true)end)
- search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+ E.UISearch.Attach(search,{placeholder='Filter bag items',placeholderX=8,onChange=function()filter(true)end})
  local function scroll(_,delta)
   offset=offset-delta*3;showRows()
  end

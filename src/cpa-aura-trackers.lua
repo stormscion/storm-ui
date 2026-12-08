@@ -3,6 +3,7 @@ do
 local E=EpochModsStormscion;local M=E.PlayerAuras
 local T={groups={},models={},order={},known={},learnedSpells={},auraPool={},byName={},byID={},ready=false};M.Trackers=T
 local WHITE=[[Interface\Buttons\WHITE8X8]]
+local missingRim={edgeFile=WHITE,edgeSize=1}
 local WHITE_COLOR={1,1,1}
 local groupKeys={'missing','procs','priorityDebuffs','triggers','cooldowns'}
 local auraGroups={'missing','procs'}
@@ -695,11 +696,25 @@ function T.Scan(baseline,changed)
  T.Render(now)
 end
 local function show(f,value)if value then if not f:IsShown()then f:Show()end elseif f:IsShown()then f:Hide()end end
-local function icon(h)
- local b=CreateFrame('Button',nil,h);b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints(b)
+local function icon(h,key)
+ local b=CreateFrame('Button',nil,h);b.icon=b:CreateTexture(nil,'ARTWORK')
+ if key=='missing'then
+  b.icon:SetPoint('TOPLEFT',b,'TOPLEFT',1,-1);b.icon:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',-1,1)
+  b.icon:SetTexCoord(.07,.93,.07,.93)
+  b:SetBackdrop(missingRim)
+  b:SetBackdropBorderColor(1,.78,.32,1)
+  b.goldEffect=false
+ else
+  b.icon:SetAllPoints(b)
+  b.glow=b:CreateTexture(nil,'OVERLAY')
+  b.glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
+  b.glow:SetBlendMode('ADD')
+  b.glow:SetPoint('TOPLEFT',b,'TOPLEFT',-5,5);b.glow:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',5,-5)
+  b.glow:SetVertexColor(1,.8,.25,.65)
+  b.glow:Hide()
+ end
  b.count=b:CreateFontString(nil,'OVERLAY');b.count:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',0,0)
  b.time=b:CreateFontString(nil,'OVERLAY');b.time:SetPoint('CENTER',b,'CENTER',0,0)
- b.glow=b:CreateTexture(nil,'OVERLAY');b.glow:SetTexture('Interface\\Buttons\\UI-ActionButton-Border');b.glow:SetBlendMode('ADD');b.glow:SetPoint('TOPLEFT',b,'TOPLEFT',-5,5);b.glow:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',5,-5);b.glow:Hide()
  b:SetScript('OnEnter',function(self)if T.ShowTooltip then T.ShowTooltip(self,self.model)elseif self.model and GameTooltip then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');if GameTooltip.SetHyperlink then GameTooltip:SetHyperlink('spell:'..self.model.id)else GameTooltip:SetText(self.model.name)end;GameTooltip:Show()end end)
  b:SetScript('OnLeave',function()if GameTooltip then GameTooltip:Hide()end end);b:Hide();return b
 end
@@ -833,7 +848,7 @@ function T.Render(now)
   end
   for i=#display,n+1,-1 do display[i]=nil end
   for i,model in ipairs(display)do
-   local b=h.buttons[i]or icon(h);h.buttons[i]=b;b.model=model
+   local b=h.buttons[i]or icon(h,key);h.buttons[i]=b;b.model=model
    local path=model.texture or model.icon or'Interface\\Icons\\INV_Misc_QuestionMark';if b.texturePath~=path then b.icon:SetTexture(path);b.texturePath=path end
    local tint=model.item.color or WHITE_COLOR
    local dim=model.cooling and .58 or 1
@@ -860,8 +875,11 @@ function T.Render(now)
    if bucket>0 and colorCountdown then colorCountdown(b.time,remaining)end
    local effect=not model.cooling and model.item.flash~=false and(key~='missing'or T.cfg.missing.flashEnabled~=false)and T.cfg.effect or 1;local pulse=1
    if effect==2 and not static then pulse=.55+.45*(.5+.5*math.cos(now*math.pi*2));alive=true end
-   local glow=effect==3 or needsBuff
-   show(b.glow,glow);if glow and not b.glowStyled then b.glow:SetVertexColor(1,.8,.25,.65);b.glowStyled=true end
+   if b.glow then show(b.glow,effect==3 or needsBuff)
+   elseif b.goldEffect~=(effect==3)then
+    b.goldEffect=effect==3
+    b:SetBackdropBorderColor(1,b.goldEffect and .91 or .78,b.goldEffect and .56 or .32,1)
+   end
    local alpha=hidden and 0 or model.alpha*g.opacity/100*pulse
    if b.appliedAlpha~=alpha then b:SetAlpha(alpha);b.appliedAlpha=alpha end
    show(b,not hidden and alpha>0)

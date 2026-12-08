@@ -199,6 +199,49 @@ local function rootMeter(root,db)
  local side=root=='health'and-1 or 1;if db.parallelSwapped then side=-side end
  return{geometry={offset=side*db.parallelDistance/2}}
 end
+-- A side without a visible segment still owns its saved health/power
+-- position. Let an enabled bar occupy that position and make its width the
+-- boundary for the other bars.
+local function arrangeIndependent(m,c,db,p)
+ local ordered={}
+ local anchor,anchorDistance,anchorUsable
+ local horizontal=R.HorizontalTimers
+ for _,key in ipairs(L.keys)do
+  local placement=p[key]
+  if placement and placement[1]==m and placement[3]then
+   ordered[#ordered+1]=key
+   local source=c[key..'Source']
+   if source~=1 then
+    local distance=math.abs(placement[2])
+    local first=source==8 and c[key..'Items'] and c[key..'Items'][1]
+    local timer=first and(first.type=='timer'and first.source or 7)or source
+    local mode=horizontal and horizontal.Placement and horizontal.Placement(timer)
+    local usable=(not mode or mode==3)and(source~=8 or first~=nil)
+    if not anchor or (usable and not anchorUsable)or(usable==anchorUsable and distance<anchorDistance)then
+     anchor,anchorDistance,anchorUsable=key,distance,usable
+    end
+   end
+  end
+ end
+ if not anchor then return end
+ table.sort(ordered,function(a,b)
+  if p[a][2]==p[b][2]then return a<b end
+  return p[a][2]<p[b][2]
+ end)
+ local index
+ for i,key in ipairs(ordered)do if key==anchor then index=i;break end end
+ p[anchor][2],p[anchor][8]=0,anchor
+ for _,direction in ipairs({-1,1})do
+  local edge=widthOf(c,anchor,db)/2
+  for i=index+direction,direction<0 and 1 or #ordered,direction do
+   local key=ordered[i];local half=widthOf(c,key,db)/2
+   edge=edge+c.gap+half
+   local placement=p[key]
+   placement[2],placement[5],placement[6],placement[7],placement[8]=direction*edge,direction,m.geometry.offset,m.kind,anchor
+   edge=edge+half
+  end
+ end
+end
 function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
  -- Ownership matters for limits even on the original, unmodified layout.
  for _,key in ipairs(base)do
@@ -242,9 +285,15 @@ function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
   end
  end
  arrangeSequences(c,db,meters,p,anchor,info)
+ for _,m in ipairs({anchor,other})do
+  if db[m.kind].enabled==false and not(m==anchor and db.shield.enabled and not info.merged)then
+   arrangeIndependent(m,c,db,p)
+  end
+ end
 end
 local layout=L.GetLayout
 local textFlags={'','OUTLINE','THICKOUTLINE',none='',outline='OUTLINE',thick='THICKOUTLINE'}
+local previewRoutes={[1]='Native',[2]='Horizontal',[4]='Hidden'}
 local function previewReadout(item,s,db)
  local shield=item.key=='shield'
  local color=db.statusTextInherit~=false and item.color or s.textColor or item.color
@@ -308,6 +357,11 @@ function L.GetLayout(useSettings)
      local items=L.GetItems(item.key)or{};local first=items[1]
      local source=first and(first.type=='timer'and first.source or 7)or item.source
      item.previewVisible=item.enabled and L.BarAllowed(source,first,nil,item.key)
+     local horizontal=R.HorizontalTimers
+     if item.enabled and not item.previewVisible and horizontal and horizontal.Placement then
+      local placement=horizontal.Placement(source)
+      item.previewRoute=previewRoutes[placement]
+     end
      item.statusText=(source==2 or source==9 or source==10)and'1'or nil
      local owner=item.segment=='shield'and(db.shield.attach==2 and'mana'or'health')or item.segment
      item.showStatus=owner and db[owner].textEnabled
@@ -335,19 +389,26 @@ function L.GetLayout(useSettings)
  end
  return model
 end
-function L.ActiveCount(segment,ignore)
- local model=L.GetLayout();local n=0
+function L.ActiveCount(segment,ignore,model)
+ model=model or L.GetLayout(true)
+ local n=0
  for _,side in ipairs({'left','right'})do for _,item in ipairs(model[side].items)do
   if item.kind=='lane'and item.segment==segment and item.key~=ignore and item.source~=1 then n=n+1 end
  end end
  return n
 end
-function L.AddTargets(side)
- local model=L.GetLayout();local group=model[side];local result={}
+function L.AddTargets(side,model)
+ model=model or L.GetLayout(true)
+ local group=model[side];local result={}
  if not group then return result end
  for _,item in ipairs(group.items)do if item.kind=='meter'and item.enabled then
-  result[#result+1]={key=item.key,label=item.label,count=L.ActiveCount(item.key),max=5}
+  result[#result+1]={key=item.key,label=item.label,count=L.ActiveCount(item.key,nil,model),max=5}
  end end
+ if #result==0 then
+  local _,db=L.GetSettings()
+  local key=((side=='left')~=(db.parallelSwapped==true))and'health'or'mana'
+  result[1]={key=key,label='Independent',count=L.ActiveCount(key,nil,model),max=5,independent=true}
+ end
  return result
 end
 function L.SetSegmentEnabled(kind,wanted,side)
@@ -372,18 +433,15 @@ end
 local setEnabled=L.SetLaneEnabled
 function L.CanActivate(key)
  local c=L.GetSettings();if c[key..'Source']~=1 then return true end
- for _,side in ipairs({'left','right'})do for _,i in ipairs(L.GetLayout()[side].items)do
-  if i.key==key and i.segment and L.ActiveCount(i.segment,key)>=5 then return false,'Five bars are active for this segment. Turn one off before adding another.'end
+ local model=L.GetLayout(true)
+ for _,side in ipairs({'left','right'})do for _,i in ipairs(model[side].items)do
+  if i.key==key and i.segment and L.ActiveCount(i.segment,key,model)>=5 then return false,'Five bars are active for this anchor. Turn one off before adding another.'end
  end end
  return true
 end
 function L.SetLaneEnabled(key,wanted)
  local c=L.GetSettings();if not valid(key)then return false,'Unknown bar.'end
- if wanted and c[key..'Source']==1 then
-  local owner
-  for _,side in ipairs({'left','right'})do for _,i in ipairs(L.GetLayout()[side].items)do if i.key==key then owner=i.segment end end end
-  if owner and L.ActiveCount(owner,key)>=5 then return false,'Five bars are active for this segment. Turn one off before adding another.'end
- end
+ if wanted then local ok,message=L.CanActivate(key);if not ok then return ok,message end end
  c[key..'Reveal']=wanted and L.DisplayMode('timer')~='all'or nil
  return setEnabled(key,wanted)
 end
@@ -411,10 +469,10 @@ end
 function L.AddLane(side,segment,source,items)
  local targets=L.AddTargets(side);local chosen
  for _,t in ipairs(targets)do if(not segment or segment==t.key)and t.count<t.max then chosen=t;break end end
- if not chosen then return false,'Choose a segment with fewer than five active bars. Turn a bar off to make room.'end
+ if not chosen then return false,'Choose an anchor with fewer than five active bars. Turn a bar off to make room.'end
  source=source or 8
  if source~=7 and source~=8 and not(L.BuiltinTimers and L.BuiltinTimers[source])then return false,'Choose a generic buff / debuff bar or a built-in bar.'end
- local c=L.GetSettings();c.extraLanes=c.extraLanes or{}
+ local c,db=L.GetSettings();c.extraLanes=c.extraLanes or{}
  -- A bounded pool of fifteen definitions, with five active per segment. Add
  -- a disabled extra container, but always clears it before making a NEW bar.
  local key
@@ -433,14 +491,14 @@ function L.AddLane(side,segment,source,items)
  elseif items then c[key..'Items']=copy(items)end
  c.extraLanes[#c.extraLanes+1]={key=key,segment=chosen.key,edge=side=='left'and-1 or 1,rank=#c.extraLanes+1}
  L.RefreshKeys(c);if L.EnsureEditorSection then L.EnsureEditorSection(key)end
- local model=L.GetLayout();local group=model[side].items
- local root=ownerRoot(chosen.key,L.db)
+ local model=L.GetLayout(true);local group=model[side].items
+ local root=ownerRoot(chosen.key,db)
  local seq=sequenceFor(c,root,group)
  for i=#seq,1,-1 do if seq[i]==key then table.remove(seq,i)end end
  local at
  for i,k in ipairs(seq)do if k==chosen.key then at=i;break end end
  if not at then for i,k in ipairs(seq)do if k==root then at=i;break end end end
- local flipped=sequenceFlipped(c,root,L.db,rootMeter(root,L.db),{center=model.shieldPlacement.position,merged=model.shieldPlacement.merged})
+ local flipped=sequenceFlipped(c,root,db,rootMeter(root,db),{center=model.shieldPlacement.position,merged=model.shieldPlacement.merged})
  local after=(side=='right')~=flipped
  table.insert(seq,at and(at+(after and 1 or 0))or(#seq+1),key)
  local ok,message=R.ApplySettings();if ok==false then return ok,message end;return true,key
@@ -448,15 +506,15 @@ end
 function L.SendLane(key,side,segment)
  local c,db=L.GetSettings();if not valid(key)or c[key..'Deleted']then return false,'Unknown bar.'end
  if side~='left'and side~='right'then return false,'Choose the destination side.'end
- local model=L.GetLayout();local from
+ local model=L.GetLayout(true);local from
  for _,s in ipairs({'left','right'})do for _,item in ipairs(model[s].items)do if item.kind=='lane'and item.key==key then from=s;break end end end
  if not from then return false,'This bar is unavailable in the current layout.'end
  if from==side then return false,'This bar is already on that side.'end
  local target
- for _,candidate in ipairs(L.AddTargets(side))do
+ for _,candidate in ipairs(L.AddTargets(side,model))do
   if(not segment or candidate.key==segment)and(c[key..'Source']==1 or candidate.count<candidate.max)then target=candidate;break end
  end
- if not target then return false,'Choose a segment with fewer than five active bars.'end
+ if not target then return false,'Choose an anchor with fewer than five active bars.'end
  -- Move the existing key and its settings. Never swap payloads, create a new
  -- bar, or overwrite any source already configured at the destination.
  for _,seq in pairs(c.layoutSequences or EMPTY)do for i=#seq,1,-1 do if seq[i]==key then table.remove(seq,i)end end end
@@ -474,14 +532,15 @@ function L.SendLane(key,side,segment)
 end
 function L.MoveLane(key,step)
  if step~=-1 and step~=1 then return false,'Choose left or right.'end
- local c=L.GetSettings();local group,index
- for _,side in ipairs({'left','right'})do local g={};for _,v in ipairs(L.GetLayout()[side].items)do if not v.controlOnly then g[#g+1]=v end end
+ local c,db=L.GetSettings();local group,index
+ local model=L.GetLayout(true)
+ for _,side in ipairs({'left','right'})do local g={};for _,v in ipairs(model[side].items)do if not v.controlOnly then g[#g+1]=v end end
   for i,item in ipairs(g)do if item.kind=='lane'and item.key==key then group,index=g,i;break end end
  end
  local neighbor=group and group[index+step]
  if not neighbor then return false,'This bar is already at the edge.'end
  local current=group[index]
- local root=ownerRoot(current.segment,L.db)
+ local root=ownerRoot(current.segment,db)
  local seq=sequenceFor(c,root,group)
  local at,otherAt;for i,k in ipairs(seq)do if k==key then at=i elseif k==neighbor.key then otherAt=i end end
  if not at or not otherAt then return false,'The layout changed. Try moving the bar again.'end

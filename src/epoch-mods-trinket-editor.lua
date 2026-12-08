@@ -7,7 +7,7 @@ local WIDTH=356
 local editor
 
 function M.ScaleTrinketEditor()
- if editor and not editor.moving then editor:SetScale(E.GetConfigScale())end
+ if editor and not editor.arrangementMoving then editor:SetScale(E.GetConfigScale())end
 end
 
 function M.CloseTrinketEditor()
@@ -34,15 +34,11 @@ local function build()
  frame.uiPopupBounds=true
  frame:SetFrameStrata('FULLSCREEN_DIALOG')
  frame:SetWidth(WIDTH)
- frame:SetMovable(true);frame:SetDontSavePosition(true)
- frame:EnableMouse(true);frame:SetClampedToScreen(true)
- E.CPA.SetArrangementPanelAppearance(frame)
+ E.CPA.SetPanelAppearance(frame,'window')
+ E.CPA.ConfigureArrangementPanel(frame,{onMoved=M.ScaleTrinketEditor})
  local title=U.Text(frame,'Gear Rack trinkets',12,-7,14)
  title:SetHeight(23);title:SetTextColor(1,.86,.56,1)
  if title.SetWordWrap then title:SetWordWrap(false)end
- local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton')
- close:SetPoint('TOPRIGHT',frame,'TOPRIGHT',2,2)
- close:SetScript('OnClick',M.CloseTrinketEditor)
  local link=E.ConfigReturnButton(frame,function()return 'itemrack','trinket_mode'end,86)
  link:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-29,-7)
  local lock=U.Button(frame,'Lock layout',79,function()
@@ -70,17 +66,6 @@ local function build()
   icon:SetTexCoord(.08,.92,.08,.92)
   frame.icons[i]=icon
  end
- frame:RegisterForDrag('LeftButton')
- frame:SetScript('OnDragStart',function(self)self.moving=true;self:StartMoving()end)
- local function stopMoving(self)
-  if not self.moving then return end
-  self:StopMovingOrSizing();self.moving=nil;self.userPlaced=true
-  M.ScaleTrinketEditor()
- end
- frame:SetScript('OnDragStop',stopMoving)
- frame:SetScript('OnHide',function(self)stopMoving(self);E.HideConfigTooltip(self)end)
- UISpecialFrames=UISpecialFrames or {}
- UISpecialFrames[#UISpecialFrames+1]=frame:GetName()
  frame:Hide()
  return frame
 end
@@ -91,7 +76,7 @@ function M.OpenTrinketEditor(anchor)
  local frame=editor or build()
  frame:SetFrameLevel(58)
  M.ScaleTrinketEditor()
- frame:Show()
+ E.CPA.ShowArrangementPanel(frame,anchor)
  M.RefreshTrinketEditor()
  if not frame.userPlaced then E.PlaceConfigPopup(frame,anchor,WIDTH,frame:GetHeight())end
  return frame

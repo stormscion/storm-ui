@@ -157,7 +157,7 @@ end
 
 local function field(key,label,kind,default,options,min,max,step,tooltip)
  return {key=key,label=label,type=kind,default=default,options=options,min=min,max=max,step=step,tooltip=tooltip,
-  stableDrag=kind=='range'}
+  applyMode=kind=='range'and'live'or nil}
 end
 local schema={
  title='Combat Meter',focusSections=true,hidePreview=true,
@@ -176,7 +176,7 @@ local schema={
    field('barBorders','Show bar borders','toggle',true),
    {key='barBorderColor',label='Bar border color',type='color',rgbOnly=true,default={.40,.46,.52},
     visibleWhen={key='barBorders',notEquals=false}},
-   {key='barBorderSize',label='Border thickness (px)',type='range',default=1,min=0,max=4,step=1,stableDrag=true,
+   {key='barBorderSize',label='Border thickness (px)',type='range',default=1,min=0,max=4,step=1,applyMode='live',
     tooltip='Set to 0 to hide the bar border.',visibleWhen={key='barBorders',notEquals=false}},
    field('iconMode','Icon next to name','select',1,{'None','Class','Role','Specialization'}),
    field('numberFormat','Number format','select',1,{'Compact','Full'}),
@@ -209,7 +209,7 @@ for _,section in ipairs(schema.sections)do
   defaults[option.key]=option.default
   fields[option.key]=option
   visualSettings[option.key]=section.id~='meter_sessions'
-  if option.key=='background'or option.key=='idleOpacity'or option.key=='combatOpacity'then option.stableDrag=true end
+  if option.key=='background'or option.key=='idleOpacity'or option.key=='combatOpacity'then option.applyMode='live' end
  end
 end
 function L.ApplyVisualSetting(key)
@@ -241,19 +241,25 @@ local function setAppearance(panel,key,value)
 end
 local function addRange(panel,key,y)
  local W,field=E.ConfigWidgets,fields[key]
- local label=W.text(panel,field.label,12,-y-3,10,125)
- local slider=CreateFrame('Slider',nil,panel)
- slider:SetSize(85,17);slider:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-65,-y-2)
- slider:SetOrientation('HORIZONTAL');slider:EnableMouse(true)
- slider:SetMinMaxValues(field.min,field.max);slider:SetValueStep(1)
- local track=slider:CreateTexture(nil,'BACKGROUND')
- track:SetTexture([[Interface\Buttons\WHITE8X8]])
- track:SetPoint('LEFT',slider,'LEFT');track:SetPoint('RIGHT',slider,'RIGHT')
- track:SetHeight(4);track:SetVertexColor(.25,.35,.4,1)
- W.sliderThumb(slider,6,14)
- local box=W.editBox(panel,46,20);box:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-y)
+ local controls=E.UIControls
+ local caption,unit=field.label:match('^(.-) %((%%)%)$')
+ if not unit then caption,unit=field.label:match('^(.-) %((px)%)$') end
+ local label=W.text(panel,caption or field.label,12,-y-3,10,115)
+ local slider=controls.Slider(panel)
+ slider:SetSize(72,17);slider:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-83,-y-2)
+ slider:SetMinMaxValues(field.min,field.max);slider:SetValueStep(field.step or 1)
+ local box=W.editBox(panel,46,20);box:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-28,-y)
+ if unit then
+  local suffix=W.text(panel,unit,0,0,9,16)
+  suffix:ClearAllPoints();suffix:SetPoint('LEFT',box,'RIGHT',3,0)
+ end
+ if W.tip and E.ConfigTooltip then
+  local content=E.ConfigTooltip('combatMeter',field)
+  W.tip(slider,content);W.tip(box,content)
+ end
  panel.edits[#panel.edits+1]=box
  local function refresh()
+  if not panel.cfg then return end
   local value=clamp(panel.cfg[key],field.min,field.max,field.default)
   panel.sync=true
   slider:SetValue(value);box:SetText(tostring(value))
@@ -272,13 +278,11 @@ local function addRange(panel,key,y)
   box:SetText(tostring(value))
   setAppearance(panel,key,value)
  end)
- box:SetScript('OnEnterPressed',function(self)
-  if not panel.cfg then return end
-  local value=tonumber(self:GetText())
-  if value then setAppearance(panel,key,math.floor(clamp(value,field.min,field.max,field.default)+.5))end
-  self:ClearFocus();refresh()
- end)
- box:SetScript('OnEscapePressed',function(self)self:ClearFocus();if panel.cfg then refresh()end end)
+ controls.BindNumber(box,function(value)
+  if not panel.cfg then return false end
+  setAppearance(panel,key,math.floor(clamp(value,field.min,field.max,field.default)+.5))
+  refresh()
+ end,refresh)
  panel.refreshers[key]=refresh
 end
 local function addChoice(panel,key,y)
@@ -361,27 +365,16 @@ local function addColor(panel,key,y,enabled)
  if U.Tip then U.Tip(control,'Choose '..field.label:lower())end
  panel.refreshers[key]=refresh
 end
-local function stopAppearanceDrag(panel)
- if not panel.moving then return end
- panel:StopMovingOrSizing()
- panel.moving=nil;panel.moved=true
- if panel.SetUserPlaced then panel:SetUserPlaced(false)end
-end
 local function createAppearance()
  local W=E.ConfigWidgets
  local panel=CreateFrame('Frame','StormUICombatMeterAppearance',UIParent)
  panel:SetSize(286,480);panel:SetFrameStrata('FULLSCREEN_DIALOG');panel:SetClampedToScreen(true);panel:EnableMouse(true)
- C.SetArrangementPanelAppearance(panel)
- panel:SetMovable(true)
+ C.SetPanelAppearance(panel,'window')
  local header=CreateFrame('Frame',nil,panel);panel.header=header
  header:SetPoint('TOPLEFT',panel,'TOPLEFT',1,-1)
  header:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-28,-1)
- header:SetHeight(28);header:EnableMouse(true);header:RegisterForDrag('LeftButton')
- header:SetScript('OnDragStart',function()panel.moving=true;panel:StartMoving()end)
- header:SetScript('OnDragStop',function()stopAppearanceDrag(panel);placeColorPicker(panel)end)
+ header:SetHeight(28)
  W.text(header,'Combat Meter',11,-8,12,225)
- local close=CreateFrame('Button',nil,panel,'UIPanelCloseButton')
- close:SetSize(24,24);close:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-2,-2);close:SetScript('OnClick',function()panel:Hide()end)
  panel.refreshers,panel.edits={},{}
  for index,key in ipairs({'scale','width','rowHeight','rowGap','rows','textSize'})do addRange(panel,key,32+(index-1)*24)end
  addToggle(panel,'showBackground',176)
@@ -400,22 +393,20 @@ local function createAppearance()
   settings:SetPoint('BOTTOMRIGHT',panel,'BOTTOMRIGHT',-12,10)
  end
  panel:SetScript('OnHide',function(self)
-  stopAppearanceDrag(self)
-  if self.menu and self.menu.anchor and self.menu.anchor:GetParent()==self then E.HideChoiceMenu()end
   if ColorPickerFrame and ColorPickerFrame.stormColorOwner==self then
    ColorPickerFrame.stormColorOwner=nil;ColorPickerFrame:Hide()
   end
   for _,box in ipairs(self.edits)do box:ClearFocus()end
   local visibility=self.visibility
-  self.owner,self.cfg,self.apply,self.visibility,self.menu=nil,nil,nil,nil,nil
+  self.owner,self.cfg,self.apply,self.visibility,self.menu,self.layoutMover=nil,nil,nil,nil,nil,nil
   if visibility then visibility(false)end
  end)
- UISpecialFrames=UISpecialFrames or {}
- UISpecialFrames[#UISpecialFrames+1]='StormUICombatMeterAppearance'
+ C.ConfigureArrangementPanel(panel,{grip=header,onMoved=placeColorPicker,
+  canDrag=function(self)return not self.layoutMover or not InCombatLockdown()end})
  panel:Hide()
  return panel
 end
-function L.ToggleAppearance(owner,cfg,apply,visibility)
+function L.ToggleAppearance(owner,cfg,apply,visibility,mover)
  if not E.ConfigWidgets then return end
  local panel=appearance or createAppearance();appearance=panel
  if panel:IsShown()then
@@ -424,10 +415,11 @@ function L.ToggleAppearance(owner,cfg,apply,visibility)
   if same then return end
  end
  panel.owner,panel.cfg,panel.apply,panel.visibility=owner,cfg,apply,visibility
+ panel.layoutMover=mover
  for _,refresh in pairs(panel.refreshers)do refresh()end
  panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
- if not panel.moved then L.PlaceBeside(panel,owner,nil,8)end
- panel:Show()
+ if not panel.userPlaced then L.PlaceBeside(panel,owner,nil,8)end
+ C.ShowArrangementPanel(panel,mover or owner)
  if visibility then visibility(true)end
 end
 function L.CloseAppearance(owner)

@@ -7,6 +7,27 @@ local castEvents={'UNIT_SPELLCAST_SENT','UNIT_SPELLCAST_START','UNIT_SPELLCAST_S
  'UNIT_SPELLCAST_FAILED','UNIT_SPELLCAST_INTERRUPTED'}
 local byName,byID={},{}
 local targetMemory=20
+local corpseLabel='^'..(CORPSE_TOOLTIP or 'Corpse of %s'):gsub('(%W)','%%%1'):gsub('%%%%s','(.+)')..'$'
+
+local function knownName(name)
+ if type(name)~='string'then return end
+ name=name:match('^%s*(.-)%s*$')
+ if name~='' and name~=UNKNOWN and name~=UNKNOWNOBJECT and name:lower()~='unknown'then return name end
+end
+
+local function resurrectionTarget(target)
+ local name=knownName(target)
+ if name then
+  name=knownName(name:match(corpseLabel)or name)
+  if name then return name end
+ end
+ -- Released corpses can have a tooltip even when the spell event has no unit name.
+ local title=GameTooltipTextLeft1
+ if title and title:IsVisible()then
+  local text=title:GetText()
+  if text then return knownName(text:match(corpseLabel)) end
+ end
+end
 
 function A.ClassCastSpells()
  local preset=E.ClassBaseline and E.ClassBaseline()
@@ -86,7 +107,11 @@ function A.OnCastAnnouncement(event,unit,...)
  if not rule then return end
  local now=GetTime()
  if event=='UNIT_SPELLCAST_SENT'then
-  rule.target=rule.targeted and type(target)=='string'and target~=''and target or nil
+  if rule.resurrection then
+   rule.target=resurrectionTarget(target)
+  else
+   rule.target=rule.targeted and type(target)=='string'and target~=''and target or nil
+  end
   rule.sentAt=rule.target and now or nil
   return
  end

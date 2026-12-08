@@ -133,8 +133,8 @@ local function build()
  local viewport=CreateFrame('ScrollFrame',nil,f)
  viewport:SetPoint('TOPLEFT',f,'TOPLEFT',20,-162);viewport:SetSize(330,391)
  local content=CreateFrame('Frame',nil,viewport);content:SetSize(330,391);viewport:SetScrollChild(content)
- local scrollbar=CreateFrame('Slider',nil,f);scrollbar:SetSize(10,391);scrollbar:SetPoint('TOPLEFT',viewport,'TOPRIGHT',4,0)
- scrollbar:SetOrientation('VERTICAL');scrollbar:SetValueStep(1);W.sliderThumb(scrollbar,10,24)
+ local scrollbar=CreateFrame('Slider',nil,f);E.UIControls.Scrollbar(scrollbar,10,391)
+ scrollbar:SetPoint('TOPLEFT',viewport,'TOPRIGHT',4,0);scrollbar:SetValueStep(1)
  local y=0
  for _,item in ipairs(S.items)do
   local id=item.id
@@ -188,10 +188,7 @@ local function build()
    if S.autoWelcome and not S.WelcomeUIReady()then S.SuspendWelcome()else S.Cancel(true)end
   end
  end)
- local menus=UIMenus or UISpecialFrames or{}
- if not UIMenus then UISpecialFrames=menus end
- menus[#menus+1]='StormUISetup'
- f:Hide();return f
+ f:Hide();E.CPA.RegisterEscapeWindow(f);return f
 end
 function S.Refresh()
  local f=S.window;if not f then return end
@@ -289,8 +286,8 @@ function S.ShowPreviewBack(id)
  if not S.previewBack then
   local f=CreateFrame('Frame',nil,UIParent);S.previewBack=f;f:SetWidth(TOOLBAR_WIDTH);f:SetPoint('TOP',UIParent,'TOP',0,-16);f:SetFrameStrata('FULLSCREEN_DIALOG')
   E.CPA.SetArrangementPanelAppearance(f)
-  E.CPA.RegisterEscapeWindow(f,'StormUIArrangeEscape',function()
-   if S.active then S.Cancel(false)end
+  E.CPA.RegisterEscapeWindow(f,function(self)
+   if S.active then S.Cancel(false)else self:Hide()end
   end)
   local back=W.button(f,'Back to setup',170,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
   back:SetSize(170,30);W.font(back:GetFontString(),13)
@@ -328,7 +325,7 @@ function S.ShowPreviewBack(id)
  toolbar.feature=id
  toolbar.back:SetText(S.globalLayout and'Lock layout'or'Back to setup')
  local I=E.Interface
- local bind=(S.layoutOverview or S.editingActions)and I and I.CanStartQuickBind and I.CanStartQuickBind()
+ local bind=(S.layoutOverview or S.editingActions or S.editingGearRack)and I and I.CanStartQuickBind and I.CanStartQuickBind()
  local choices=S.editingActions and I and I.ActionBarAddChoices and I.ActionBarAddChoices()
  local right=S.globalLayout and toolbar.cancel or id and toolbar.settings
  local width=toolbar.back:GetWidth()

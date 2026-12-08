@@ -22,7 +22,7 @@ local function fieldVisible(field)
 end
 
 function I.ApplyActionBarEditorScale()
-    if editor and not editor.moving then editor:SetScale(E.GetConfigScale()) end
+    if editor and not editor.arrangementMoving then editor:SetScale(E.GetConfigScale()) end
 end
 
 function I.CloseActionBarEditor()
@@ -69,42 +69,16 @@ local function build()
     w.uiPopupBounds=true
     w:SetFrameStrata('FULLSCREEN_DIALOG')
     w:SetWidth(WIDTH)
-    w:SetMovable(true)
-    w:SetDontSavePosition(true)
-    w:EnableMouse(true)
-    w:SetClampedToScreen(true)
     E.CPA.SetArrangementPanelAppearance(w)
+    E.CPA.ConfigureArrangementPanel(w,{onMoved=I.ApplyActionBarEditorScale})
     w.title=U.Text(w,'',12,-7,16)
     w.title:SetHeight(23)
     w.title:SetTextColor(1,.86,.56,1)
     if w.title.SetWordWrap then w.title:SetWordWrap(false)end
     U.Divider(w,'TOP',-33,8,.72)
-    w.close=CreateFrame('Button',nil,w,'UIPanelCloseButton')
-    w.close:SetPoint('TOPRIGHT',w,'TOPRIGHT',2,2)
-    w.close:SetScript('OnClick',I.CloseActionBarEditor)
     w.openSettings=E.ConfigReturnButton(w,function()return 'actionBars','action_layout'end)
     w.openSettings:SetPoint('TOPRIGHT',w,'TOPRIGHT',-65,-7)
     w.title:SetWidth(WIDTH-12-65-w.openSettings:GetWidth()-6)
-    w:RegisterForDrag('LeftButton')
-    w:SetScript('OnDragStart',function(self)
-        self.moving=true
-        self:StartMoving()
-    end)
-    local function stopMoving(self)
-        if not self.moving then return end
-        self:StopMovingOrSizing()
-        self.moving=nil
-        self.userPlaced=true
-        I.ApplyActionBarEditorScale()
-    end
-    w:SetScript('OnDragStop',stopMoving)
-    w:SetScript('OnHide',function(self)
-        stopMoving(self)
-        E.HideChoiceMenu()
-        E.HideConfigTooltip(self)
-    end)
-    UISpecialFrames=UISpecialFrames or {}
-    UISpecialFrames[#UISpecialFrames+1]=w:GetName()
     w:Hide()
     return w
 end
@@ -116,7 +90,7 @@ function I.OpenActionBarEditor(anchor)
     local foreground=main and (main.content or main):GetFrameLevel() or 0
     w:SetFrameLevel(math.max(46,foreground+40))
     I.ApplyActionBarEditorScale()
-    w:Show()
+    E.CPA.ShowArrangementPanel(w,anchor)
     I.RefreshActionBarEditor()
     if not w.userPlaced then
         if anchor and anchor:IsShown() then

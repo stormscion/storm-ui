@@ -200,12 +200,15 @@ end
 local function cachedItem(item)
  if item.id>0 and GetItemInfo then return GetItemInfo(item.id)end
 end
-local function slotTexture(slot)
+local function slotTexture(slot,quality,icon)
  local item=slot.item
- local _,_,quality,_,_,_,_,_,_,icon=cachedItem(item)
  local r,g,b=GetItemQualityColor(quality or item.quality)
  slot.rim:SetVertexColor(r,g,b)
  slot.icon:SetTexture(icon or iconPath..item.icon)
+end
+local function cachedSlotTexture(slot)
+ local _,_,quality,_,_,_,_,_,_,icon=cachedItem(slot.item)
+ slotTexture(slot,quality,icon)
 end
 local function stopTooltipWait(tip)
  if not tip.waitSlot then return end
@@ -239,9 +242,9 @@ local function refreshItemTooltip(id)
   return
  end
  if id and id~=item.id then return end
- local _,link=cachedItem(item)
+ local _,link,quality,_,_,_,_,_,_,icon=cachedItem(item)
  if link and paintItemTooltip(slot,link)then
-  slotTexture(slot)
+  slotTexture(slot,quality,icon)
   stopTooltipWait(itemTip)
  end
 end
@@ -259,8 +262,9 @@ local function showTooltip(slot)
  local item=slot.item
  if not item or not itemTip then return end
  stopTooltipWait(itemTip)
- local _,link=cachedItem(item)
+ local _,link,quality,_,_,_,_,_,_,icon=cachedItem(item)
  itemTip:SetOwner(slot,slot.source and 'ANCHOR_LEFT'or 'ANCHOR_RIGHT')
+ if link then slotTexture(slot,quality,icon)end
  if paintItemTooltip(slot,link,true)or item.id<=0 or not GetItemInfo then return end
  itemTip.waitSlot,itemTip.waitItem=slot,item
  itemTip.waitStep,itemTip.waitNext=.2,.2
@@ -300,16 +304,20 @@ local function hideSlot(slot)
  hideTooltip(slot)
  slot:Hide();slot.item,slot.source=nil,nil
 end
-local function setSlot(slot,item,boss)
+local function setSlot(slot,item,boss,fromSearchInput)
  local changed=slot.item~=item or slot.source~=boss
  slot.item,slot.source=item,boss
- if changed or not slot:IsShown()then slotTexture(slot);slot:Show()end
+ if changed or not slot:IsShown()then
+  -- The data pack supplies the result art while a query is being edited.
+  if fromSearchInput then slotTexture(slot)else cachedSlotTexture(slot)end
+  slot:Show()
+ end
  if changed and itemTip:IsOwned(slot)then
-  if slot:IsMouseOver()then showTooltip(slot)else hideTooltip(slot)end
+  if not fromSearchInput and slot:IsMouseOver()then showTooltip(slot)else hideTooltip(slot)end
  end
 end
 
-local function paintResults(view)
+local function paintResults(view,fromSearchInput)
  local list=view.results
  if not list or not list:IsShown()then return end
  local visible,maximum=list.visible,list.maximum
@@ -332,7 +340,7 @@ local function paintResults(view)
    local item,boss=match.item,match.boss.name
    row.name:SetText(item.name);row.name:SetTextColor(GetItemQualityColor(item.quality))
    row.from:SetText(boss);row.from:SetTextColor(.69,.72,.77)
-   setSlot(row,item,boss)
+   setSlot(row,item,boss,fromSearchInput)
   elseif row then hideSlot(row)end
  end
  for i=visible+1,#list.rows do hideSlot(list.rows[i])end
@@ -400,7 +408,7 @@ local function makePane(canvas)
  itemTip=CreateFrame('GameTooltip','StormUIDungeonLootTooltip',view,'GameTooltipTemplate')
  itemTip:SetFrameStrata('TOOLTIP');itemTip:SetClampedToScreen(true);itemTip:EnableMouse(false);itemTip:Hide()
  itemTip:HookScript('OnHide',stopTooltipWait)
- view:SetBackdrop(backdrop);view:SetBackdropColor(.055,.064,.078,.92)
+ C.SetPanelAppearance(view,'window',.92)
  view:EnableMouse(true);view:EnableMouseWheel(true)
  view.slots,view.headings,view.query,view.offset={},{},'',0
  view.title=text(view,14);view.title:SetPoint('TOPLEFT',view,'TOPLEFT',13,-11)
@@ -416,21 +424,15 @@ local function makePane(canvas)
  view.search:SetHeight(20);view.search:SetAutoFocus(false);view.search:SetMaxLetters(80)
  view.search:SetFontObject(GameFontHighlightSmall);view.search:SetTextInsets(6,19,0,0)
  local hint=text(view.search,10)
- hint:SetPoint('LEFT',view.search,'LEFT',6,0);hint:SetText('Search loot');hint:SetTextColor(.65,.69,.74)
- local clear=CreateFrame('Button',nil,view.search,'UIPanelCloseButton')
- clear:SetSize(18,18);clear:SetPoint('RIGHT',view.search,'RIGHT',0,0);clear:Hide()
- local function clearSearch()view.search:SetText('');view.search:ClearFocus()end
- clear:SetScript('OnClick',clearSearch);view.search:SetScript('OnEscapePressed',clearSearch)
- view.search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- view.search:SetScript('OnTextChanged',function(self)
-  local value=self:GetText():lower()
+ hint:SetPoint('LEFT',view.search,'LEFT',6,0);hint:SetTextColor(.65,.69,.74)
+ E.UISearch.Attach(view.search,{placeholder='Search loot',hint=hint,onChange=function(value)
+  value=value:lower()
   if not value:find('%w')then value=''end
-  if self:GetText()==''then hint:Show();clear:Hide()else hint:Hide();clear:Show()end
   if value~=view.query then
    view.query,view.matches,view.offset=value,nil,0
-   if view:IsVisible()and view.data then paint(view)end
+   if view:IsVisible()and view.data then paint(view,true)end
   end
- end)
+ end})
  view.bossChoice=CreateFrame('Frame','StormUIDungeonLootBossDropDown',view,'UIDropDownMenuTemplate')
  view.bossChoice:SetPoint('TOPLEFT',view,'TOPLEFT',2,-56)
  local function pickBoss(_,index)setBoss(view,index)end
@@ -475,7 +477,7 @@ local function makePane(canvas)
  local function updateCached(slots,id)
   for _,slot in ipairs(slots)do
    if slot.item and (not id or slot.item.id==id)then
-    slotTexture(slot)
+    cachedSlotTexture(slot)
    end
   end
  end
@@ -499,10 +501,11 @@ local function makePane(canvas)
   if view:IsShown()and view.context then paint(view)end
  end)
  view:Hide()
+ C.RegisterEscapeWindow(view,R.Close)
  return view
 end
 
-paint=function(view)
+paint=function(view,fromSearchInput)
  local canvas=view:GetParent()
  local canvasWidth,canvasHeight=canvas:GetWidth(),canvas:GetHeight()
  local inset,top=questInset,controlsHeight or 41
@@ -565,7 +568,7 @@ paint=function(view)
   if list.maximum>0 then list.scroll:Show()else list.scroll:Hide()end
   view.resultCount:SetText(found==0 and 'No matching loot'or ('%d %s from all bosses'):format(found,found==1 and 'drop'or 'drops'))
   view.resultCount:Show();list:Show()
-  paintResults(view)
+  paintResults(view,fromSearchInput)
   return
  end
  hideResults(view)
@@ -599,7 +602,7 @@ paint=function(view)
     local slot=view.slots[itemCount]
     if not slot then slot=itemSlot(view);view.slots[itemCount]=slot end
     slot:SetPoint('TOPLEFT',view,'TOPLEFT',13+(i-row.first)*step,y)
-    setSlot(slot,items[i])
+    setSlot(slot,items[i],nil,fromSearchInput)
    end
   end
  end

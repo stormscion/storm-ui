@@ -9,8 +9,11 @@ T.items={[1100]={'Ring A','INVTYPE_FINGER'},[1200]={'Ring B','INVTYPE_FINGER'},
  [1500]={'Wooden staff','INVTYPE_WEAPON'},[1600]={'Iron staff','INVTYPE_WEAPON'}}
 T.inventory[13]=T.link(1300)
 T.bags[0][1]=T.link(1400)
-local S={enabled=false}
+local S={enabled=false,showText=true}
 T.E.Settings=function()return S end
+local schemas={interface={sections={}}}
+T.E.CPA.schemas=schemas
+T.E.CPA.RegisterModule=function(id,_,schema)schemas[id]=schema end
 local loads={}
 function LoadAddOn(name)
  loads[#loads+1]=name
@@ -51,6 +54,46 @@ do
   and equipped.border:GetHeight()==empty.border:GetHeight()
   and equipped.border.point[5]==empty.border.point[5] and equipped.border.texture==empty.border.texture,
   'slot sizes and rim alignment match in vertical and scaled layouts')
+ T.spells={[T.inventory[13]]='Trinket use'}
+ host.Refresh(true)
+ assert(equipped.text:GetText()==''and equipped.glow:IsShown(),'a ready trinket glows without a Ready label even for an existing showText profile')
+ local getCooldown=GetInventoryItemCooldown
+ GetInventoryItemCooldown=function(_,slot)if slot==13 then return T.clock,34,1 end;return 0,0,1 end
+ host.Refresh()
+ assert(equipped.text:GetText()=='34'and not equipped.glow:IsShown(),'active trinket cooldowns still display the countdown')
+ GetInventoryItemCooldown=getCooldown
+
+ local focus,savedBindingSet
+ local handle=CreateFrame('Frame',nil,equipped)
+ function GetMouseFocus()return focus end
+ function GetCurrentBindingSet()return 2 end
+ function SetBinding(key,command)
+  T.nativeBindings=T.nativeBindings or {}
+  T.nativeBindings[key]=command
+  return true
+ end
+ function SaveBindings(set)savedBindingSet=set end
+ local I={ApplySettings=function()end}
+ T.E.Interface=I;T.E.ModuleEnabled=function(module)return module=='itemrack'end
+ dofile('epoch-mods-ui-search.lua')
+ dofile('epoch-mods-action-bindings.lua')
+ local bind
+ for _,field in ipairs(schemas.itemrack.sections[1].fields)do
+  if field.label=='Bind Mode'then bind=field end
+  assert(field.label~='Show Ready label')
+ end
+ assert(bind and bind.visible()and bind.action(),'Trinket Mode opens Bind Mode with action bars disabled')
+ local binder=assert(StormUIQuickBinding)
+ focus=handle;T.shift=true
+ binder:Fire('OnUpdate',.05);binder:Fire('OnKeyDown','Q')
+ assert(binder.keyboard and T.nativeBindings['SHIFT-Q']=='CLICK StormUITrinket13:LeftButton'and savedBindingSet==2)
+ assert(equipped.template=='SecureActionButtonTemplate'and equipped.attributes.type1=='item'and equipped.attributes.slot==13)
+ focus=empty;T.shift=false
+ binder:Fire('OnUpdate',.05);binder:Fire('OnKeyDown','R')
+ assert(T.nativeBindings.R=='CLICK StormUITrinket14:LeftButton','an empty slot can be bound before equipping a trinket')
+ T.combat=true;binder:Fire('OnEvent','PLAYER_REGEN_DISABLED');T.combat=false
+ assert(not binder:IsShown()and not binder.keyboard)
+ T.E.Interface,T.E.ModuleEnabled,T.spells,T.nativeBindings=nil,nil,nil,nil
  S.trinkets,S.size,S.scale,S.vertical=false,size,scale,vertical
  host.ApplySettings()
 end

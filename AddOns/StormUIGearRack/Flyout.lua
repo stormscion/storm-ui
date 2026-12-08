@@ -192,24 +192,20 @@ local function create()
  local frame=CreateFrame('Frame','StormUIGearFlyout',UIParent)
  frame:Hide();frame:SetFrameStrata('DIALOG');frame:SetClampedToScreen(true)
  frame:EnableMouse(true)
- frame:SetBackdrop({bgFile=texture,edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=13,
-  insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.055,.047,.043,.96)
- frame:SetBackdropBorderColor(.43,.35,.24,1)
+ E.CPA.SetPanelAppearance(frame,'popup')
  frame:HookScript('OnHide',function()
   stopFade()
   for _,button in ipairs(buttons)do closeTooltip(button)end
   owner=nil
  end)
- local menus=UIMenus or UISpecialFrames
- if menus then menus[#menus+1]='StormUIGearFlyout'end
+ E.CPA.RegisterEscapeWindow(frame)
  return frame
 end
 local ownerHooks=setmetatable({},{__mode='k'})
 function R.ShowFlyout(anchor,slot,pitch,scale,choose,includeEmpty,setEditor)
  if not R.active or InCombatLockdown()or not anchor or not anchor:IsVisible()then return end
  if owner==anchor and panel and panel:IsShown()then R.CloseFlyout();return end
- local choices=R.Choices(slot,choose~=nil and not setEditor,includeEmpty,setEditor)
+ local choices=R.Choices(slot,choose~=nil,includeEmpty)
  if setEditor then choices[#choices+1]={id=0,name='Unequip',hint='Leave this slot empty when you equip the set.'}end
  if #choices==0 then R.CloseFlyout();return false end
  panel=panel or create()

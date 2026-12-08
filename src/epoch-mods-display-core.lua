@@ -5,6 +5,7 @@ local M={feeds={},preview={}}
 E.TextDisplays=M
 C.modules.displays=M
 local WHITE=[[Interface\Buttons\WHITE8X8]]
+local iconLeft=3
 M.unknownIcon=[[Interface\Icons\INV_Misc_QuestionMark]]
 local defaults={
  loot={enabled=false,items=true,money=true,professions=true,skills=true,quests=true,
@@ -41,7 +42,7 @@ local function createRow(feed,index)
  local row=CreateFrame('Frame',nil,feed.root);row:SetSize(feed.width,feed.step)
  row:SetPoint('TOPLEFT',feed.root,'TOPLEFT',0,-(index-1)*feed.step)
  row.back=texture(row,'BACKGROUND');row.back:SetPoint('TOPLEFT',row,'TOPLEFT',0,-1);row.back:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',0,1)
- row.icon=texture(row,'ARTWORK');row.icon:SetPoint('LEFT',row,'LEFT',3,0);row.icon:SetSize(feed.iconSize,feed.iconSize)
+ row.icon=texture(row,'ARTWORK');row.icon:SetPoint('LEFT',row,'LEFT',iconLeft,0);row.icon:SetSize(feed.iconSize,feed.iconSize)
  row.icon:SetTexCoord(.08,.92,.08,.92)
  row.name=text(row,'LEFT',8,feed.width-15,'LEFT',feed.fontSize)
  row.amount=text(row,'RIGHT',-6,55,'RIGHT',feed.fontSize)
@@ -108,7 +109,7 @@ function M.SetFeedHidden(feed,hidden)
  cfg.hiddenFeeds[feed.key]=hidden or nil
  if hidden then for _,row in ipairs(feed.rows)do row:Hide()end end
 end
-function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace)
+function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace,itemQuality)
  local hidden=M.FeedHidden(feed)
  if hidden and not sample then return end
  local index,oldest,oldTime
@@ -149,8 +150,15 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
  end
  row.amount:SetText(amount or '')
  if icon then row.icon:SetTexture(icon);row.icon:Show()else row.icon:Hide()end
- if quest and icon and E.PaintItemBorder then
-  E.PaintItemBorder(row.icon,row,1,true);E.SetItemBorderAlpha(row.icon,1)
+ if icon and (quest or itemQuality~=nil) and E.PaintItemBorder then
+  local geometry=row.itemBorderGeometry
+  if not geometry then
+   -- The bag painter's foreground rim shares the icon's row and inherited alpha.
+   geometry={anchor=row,drawWidth=feed.iconSize,drawHeight=feed.iconSize,
+    offsetX=iconLeft+(feed.iconSize-feed.width)/2,offsetY=0}
+   row.itemBorderGeometry=geometry
+  end
+  E.PaintItemBorder(row.icon,row,itemQuality,quest,geometry);E.SetItemBorderAlpha(row.icon,1)
  elseif E.HideItemBorder then E.HideItemBorder(row.icon)end
  updateRow(feed,row,index,row.started)
  if hidden then row:Hide()else row:Show()end

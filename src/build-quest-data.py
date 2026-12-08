@@ -317,6 +317,37 @@ def add_ref(record, role, kind, ident, count=0):
             record[-1].append(ref)
 
 
+def add_object_preparation(ident, record, sources, keys_by_object, supplied_item=0):
+    refs = record[-1]
+    tracked_items = {item for role, kind, item, _ in refs
+                     if role in ("A", "P", "K") and kind in ("I", "R")}
+    objects_by_item = defaultdict(set)
+    for role, kind, target, _ in refs:
+        if role == "A" and kind == "O":
+            item = keys_by_object.get(target)
+            if item and item != supplied_item and item not in tracked_items:
+                objects_by_item[item].add(target)
+    for item, targets in objects_by_item.items():
+        sources["K", ident, item] = targets
+        add_ref(record, "K", "I", item, 1)
+
+
+def object_lock_items(source, maps):
+    # Lock slots can allow alternative keys or skill checks. Only infer a
+    # required key where exactly one slot is populated and it requires an item.
+    locks = {}
+    for row in maps.dbc("Lock")[0]:
+        slots = [(kind, item) for kind, item in zip(row[1:9], row[9:17]) if kind]
+        if len(slots) == 1 and slots[0][0] == 1 and slots[0][1]:
+            locks[row[0]] = slots[0][1]
+    objects = {}
+    for ident, kind, data0, data1 in sql(source, "gameobject_template", "entry type Data0 Data1"):
+        lock = data1 if kind in (0, 1) else data0 if kind in (2, 3, 10) else 0
+        if lock in locks:
+            objects[ident] = locks[lock]
+    return objects
+
+
 def prerequisite_rules(ids, known, groups):
     rules = []
     for ident in dict.fromkeys(ids):
@@ -343,6 +374,7 @@ def standard(source, maps):
     records, names = {}, {}
     npc_stats, offers = {}, {}
     entities, sources = defaultdict(list), defaultdict(list)
+    lock_items = object_lock_items(source, maps)
     groups, known, next_priors = defaultdict(list), {}, defaultdict(list)
     for ident, maximum, classes, prior, nxt, exclusive, breadcrumb, skill, rank, minrep, maxrep, flags in sql(
             source, "quest_template_addon", "ID MaxLevel AllowableClasses PrevQuestID NextQuestID ExclusiveGroup BreadcrumbForQuestId RequiredSkillID RequiredSkillPoints RequiredMinRepFaction RequiredMaxRepFaction SpecialFlags"):
@@ -388,6 +420,7 @@ def standard(source, maps):
             for target, count in zip(drops[::2], drops[1::2]):
                 if count > 0 and target not in required_items and target != item:
                     add_ref(record, "P", "I", target, count)
+        add_object_preparation(ident, record, sources, lock_items, item)
     for kind, prefix in (("U", "creature"), ("O", "gameobject")):
         items = set()
         for role, relation in (("S", "starter"), ("F", "ender")):
@@ -500,6 +533,16 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
     def category(name, lang=b"data-epoch"):
         return db[name.encode()][lang] or {}
 
+    def item_requirements(item):
+        for layer in (b"data-epoch", b"data-tbc", b"data"):
+            rows = category("quests-itemreq", layer)
+            candidates = rows.get(item) if isinstance(rows, dict) else rows[item]
+            if candidates is not None:
+                return [("U" if ref > 0 else "O", abs(ref), 100)
+                        for ref, _ in (candidates.items() if hasattr(candidates, "items") else ())
+                        if isinstance(ref, (int, float))]
+        return []
+
     # The standard database supplies an unverified Shadowforge Commander drop
     # for Blue Pearl. Keep the Stranglethorn sources in the Epoch fallback.
     # An explicit Epoch item record takes precedence below.
@@ -600,14 +643,7 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
                 kind = group.decode()
                 if kind == "IR":
                     for item in count_values(ids):
-                        candidates = category("quests-itemreq").get(item) if isinstance(category("quests-itemreq"), dict) else category("quests-itemreq")[item]
-                        for layer in (b"data-tbc", b"data"):
-                            if candidates is None:
-                                rows = category("quests-itemreq", layer)
-                                candidates = rows.get(item) if isinstance(rows, dict) else rows[item]
-                        sources["R", item] = [("U" if ref>0 else "O", abs(ref), 100)
-                                              for ref, _ in (candidates.items() if hasattr(candidates, "items") else ())
-                                              if isinstance(ref, (int, float))]
+                        sources["R", item] = item_requirements(item)
                         add_ref(record, role, "R", item)
                 elif kind in ("I", "U", "O", "A"):
                     for ref in count_values(ids):
@@ -619,6 +655,19 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
                 for role, kind, component, count in existing[-1]:
                     if role == "P" and component not in current_items:
                         add_ref(record, role, kind, component, count)
+
+    # A direct object objective can omit the key that's used on it. Only
+    # supplement an explicit, unambiguous Epoch key-to-object link with loot.
+    object_keys = defaultdict(list)
+    for item, _ in category("quests-itemreq").items():
+        if not re.search(r"\bkey\b", names.get(("I", item), ""), re.IGNORECASE):
+            continue
+        endpoints = item_requirements(item)
+        if len(endpoints) == 1 and endpoints[0][0] == "O":
+            object_keys[endpoints[0][1]].append(item)
+    object_keys = {target: keys[0] for target, keys in object_keys.items() if len(keys) == 1}
+    for ident, record in records.items():
+        add_object_preparation(ident, record, sources, object_keys)
 
     # Sparse Epoch overlays sometimes omit an unchanged quest's prerequisite.
     # Reuse supported stock gates while honoring explicit Epoch predecessors.
@@ -829,7 +878,14 @@ def encode(dataset, maps, labels):
         prerequisite = pre if isinstance(pre, str) else pre[0] + ",".join(map(str, pre[1])) if pre else ""
         lines = [packed_fields(title, minimum, races, classes, prerequisite, blocked, skill, rank, max_level, ",".join(map(str, exclusive)), recommended)]
         regions, start_maps = [], set()
-        for role, kind, target, count in sorted(refs, key=lambda ref: ("SFAP".index(ref[0]), ref[1], ref[2])):
+        for role, kind, target, count in sorted(refs, key=lambda ref: ("SFAPK".index(ref[0]), ref[1], ref[2])):
+            required_objects = None
+            if role == "K":
+                role = "P"
+                required_objects = sources["K", ident, target]
+                if not any(k in ("U", "O") and (k != "O" or code not in required_objects)
+                           for k, code, _ in sources.get(target, ())):
+                    continue
             by_location = {}
             rates = {}
             if role == "S" and kind == "U":
@@ -876,10 +932,12 @@ def encode(dataset, maps, labels):
                         chance = format(rate, ".5g") if rate and kind == "I" else ""
                         source_fields.append(f"U,{source_id},{chance},{label}")
             label = labels.get((ident, kind, target)) if role == "A" else None
-            if source_fields or label:
+            if source_fields or label or required_objects:
                 row += "|" + ";".join(source_fields)
-            if label:
-                row += "||" + label
+            if label or required_objects:
+                row += "||" + (label or "")
+            if required_objects:
+                row += "|" + ",".join(map(str, sorted(required_objects)))
             lines.append(row)
         output[ident] = "\n".join(lines)
         index[regions[0] if regions else "Other"].append(ident)

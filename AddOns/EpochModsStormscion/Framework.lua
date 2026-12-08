@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='6.5.2'}
+EpochModsStormscion = {version='6.5.3'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -1438,6 +1438,115 @@ function E.SetUIFont(id)
  end end
  return false
 end
+end
+
+local E = EpochModsStormscion
+
+-- Small monochrome symbols in a 12 x 12 grid. The native button supplies
+-- its own normal, hover, pressed, and disabled backdrop art.
+local glyphs = {
+    sort = {
+        {2,2,1,7}, {0,7,1,1}, {1,8,1,1}, {2,9,1,1}, {3,8,1,1}, {4,7,1,1},
+        {6,2,2,2}, {6,5,4,2}, {6,8,6,2},
+    },
+    junk = {
+        {4,1,4,1}, {2,2,8,2}, {3,5,1,6}, {8,5,1,6},
+        {4,10,4,1}, {5,5,2,4},
+    },
+}
+
+function E.CreateToolbarButton(parent, glyph, label, width, height)
+    local button = CreateFrame('Button', nil, parent, 'UIPanelButtonTemplate')
+    button:SetSize(width or 23, height or 19)
+
+    local ink = {}
+    for index, rect in ipairs(glyphs[glyph]) do
+        local stroke = button:CreateTexture(nil, 'OVERLAY')
+        stroke:SetTexture([[Interface\Buttons\WHITE8X8]])
+        stroke:SetSize(rect[3], rect[4])
+        if label then
+            stroke:SetPoint('TOPLEFT', button, 'LEFT', 8 + rect[1], 6 - rect[2])
+        else
+            stroke:SetPoint('TOPLEFT', button, 'CENTER', rect[1] - 6, 6 - rect[2])
+        end
+        stroke:SetVertexColor(1, .84, .43)
+        ink[index] = stroke
+    end
+
+    if label then
+        button:SetText(label)
+        local text = button:GetFontString()
+        text:ClearAllPoints()
+        text:SetPoint('LEFT', button, 'LEFT', 24, 0)
+        text:SetPoint('RIGHT', button, 'RIGHT', -7, 0)
+    end
+
+    local enable, disable = button.Enable, button.Disable
+    local muted
+    function button:Enable()
+        enable(self)
+        if muted then
+            muted = nil
+            for _, stroke in ipairs(ink) do stroke:SetVertexColor(1, .84, .43) end
+        end
+    end
+    function button:Disable()
+        disable(self)
+        if not muted then
+            muted = true
+            for _, stroke in ipairs(ink) do stroke:SetVertexColor(.54, .49, .37) end
+        end
+    end
+    return button
+end
+
+-- Attach search behavior to a field owned and styled by its host.
+local addonName,addon=...
+local E=addonName=='StormUIClassic' and addon or EpochModsStormscion
+local Search={}
+E.UISearch=Search
+
+-- onChange and onSubmit receive the raw text. Only Enter or the returned
+-- submit callback invokes onSubmit. The host keeps its own matching rules.
+-- onClear also lets a host reset a filter set independently of the edit box.
+function Search.Attach(box,options)
+ local hint=options.hint
+ if not hint then
+  hint=box:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
+  hint:SetPoint('LEFT',box,'LEFT',options.placeholderX or 6,0)
+ end
+ hint:SetText(options.placeholder)
+ local clear=options.clear
+ if not clear then
+  clear=CreateFrame('Button',nil,box,'UIPanelCloseButton')
+  clear:SetSize(18,18);clear:SetPoint('RIGHT',box,'RIGHT',0,0)
+ end
+ box.placeholder,box.clearButton=hint,clear
+
+ local function updateHint(value)
+  if value==''then hint:Show();clear:Hide()else hint:Hide();clear:Show()end
+ end
+ local onChange,onClear,onSubmit=options.onChange,options.onClear,options.onSubmit
+ local function clearSearch()
+  if (box:GetText()or'')~=''then box:SetText('')end
+  if onClear then onClear()end
+  box:ClearFocus()
+ end
+ local function submit()
+  local value=box:GetText()or''
+  box:ClearFocus()
+  if onSubmit then onSubmit(value)end
+ end
+ box:SetScript('OnTextChanged',function(self)
+  local value=self:GetText()or''
+  updateHint(value)
+  if onChange then onChange(value)end
+ end)
+ box:SetScript('OnEscapePressed',clearSearch)
+ box:SetScript('OnEnterPressed',submit)
+ clear:SetScript('OnClick',clearSearch)
+ updateHint(box:GetText()or'')
+ return submit
 end
 
 ;(function()

@@ -97,7 +97,9 @@ local function section(id,title,fields,editorOnly)
  local s={id=id,title=title,fields=fields or{},editorOnly=editorOnly};sections[#sections+1]=s;return s.fields
 end
 local function field(list,key,label,kind,min,max,step,options)
- local f={key=key,label=label,type=kind or'toggle',min=min,max=max,step=step,options=options};list[#list+1]=f;return f
+ local f={key=key,label=label,type=kind or'toggle',min=min,max=max,step=step,options=options}
+ if kind=='range'and key and key:lower():match('opacity$')then f.applyMode='live'end
+ list[#list+1]=f;return f
 end
 local function separator(list,label)field(list,nil,label,'separator')end
 local function retain(list,id,keys)

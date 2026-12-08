@@ -14,7 +14,7 @@ local white=[[Interface\Buttons\WHITE8X8]]
 local function areaTab(parent,title,width,open)
  local tab=CreateFrame('Button',nil,parent)
  tab:SetSize(width,24)
- tab:SetBackdrop({bgFile=white,edgeFile=white,edgeSize=1})
+ C.SetPanelAppearance(tab,'control')
  tab.caption=U.Text(tab,title,0,0,11,width)
  tab.caption:SetAllPoints(tab);tab.caption:SetJustifyH('CENTER');tab.caption:SetJustifyV('MIDDLE')
  tab.GetText=function(self)return self.caption:GetText()end
@@ -33,7 +33,7 @@ local function paintTab(tab,active)
   tab:SetBackdropColor(.24,.17,.09,1);tab:SetBackdropBorderColor(.65,.49,.26,1)
   tab.caption:SetTextColor(1,.9,.65,1)
  else
-  tab:SetBackdropColor(.10,.12,.15,1);tab:SetBackdropBorderColor(.28,.32,.37,1)
+  C.SetPanelAppearance(tab,'control')
   tab.caption:SetTextColor(.75,.79,.83,1)
  end
  shown(tab.underline,active)
@@ -706,12 +706,9 @@ end
 local function build()
  local w=CreateFrame('Frame','StormUICombatTextEditor',UIParent)
  editor.frame=w;editor.entries={};editor.results={};w.uiPopupBounds=true
- w:SetSize(width,height);w:SetFrameStrata('FULLSCREEN_DIALOG');w:SetFrameLevel(65);w:SetMovable(true)
- w:SetClampedToScreen(true);w:EnableMouse(true);w:RegisterForDrag('LeftButton')
- C.SetArrangementPanelAppearance(w)
+ w:SetSize(width,height);w:SetFrameStrata('FULLSCREEN_DIALOG');w:SetFrameLevel(65)
+ C.SetPanelAppearance(w,'window')
  editor.title=U.Text(w,'',12,-10,16,243);editor.title:SetHeight(23)
- local close=CreateFrame('Button',nil,w,'UIPanelCloseButton')
- close:SetPoint('TOPRIGHT',w,'TOPRIGHT',1,2);close:SetScript('OnClick',function()w:Hide()end)
  if E.ConfigReturnButton then
   w.openSettings=E.ConfigReturnButton(w,function()
    local section=mode=='format'and'combat_messages'or(mode=='filters'or mode=='triggers')and'combat_filters'or'combat_appearance'
@@ -719,13 +716,9 @@ local function build()
   end)
   w.openSettings:SetPoint('TOPRIGHT',w,'TOPRIGHT',-28,-7)
  end
- w:SetScript('OnDragStart',function(self)self:StartMoving();editor.moving=true end)
- local function stopMoving(self)
-  if editor.moving then editor.moving=nil;self:StopMovingOrSizing()end
- end
- w:SetScript('OnDragStop',function(self)stopMoving(self);editor.placed=true end)
  w:SetScript('OnHide',function(self)
-  highlightMover(nil);stopMoving(self);E.HideChoiceMenu();E.HideConfigTooltip(self)
+  highlightMover(nil)
+  editor.search:ClearFocus()
  end)
  local function change(view)
   if view==mode then return end
@@ -815,7 +808,7 @@ local function build()
  end)
  editor.empty=U.Text(body,'',8,-6,10,328);editor.empty:SetHeight(46)
  editor.formatHelp=U.Text(body,'',9,-6,10,328);editor.formatHelp:SetHeight(32)
- UISpecialFrames=UISpecialFrames or{};UISpecialFrames[#UISpecialFrames+1]=w:GetName()
+ C.ConfigureArrangementPanel(w)
  return w
 end
 function M.OpenEditor(which,key,anchor)
@@ -825,7 +818,7 @@ function M.OpenEditor(which,key,anchor)
  local w=editor.frame or build()
  sizeEditor()
  if E.configWindow then w:SetFrameLevel(math.max(65,E.configWindow:GetFrameLevel()+35))end
- if not editor.placed then
+ if not w.userPlaced then
   w:ClearAllPoints()
   local left,right,top
   if anchor and E.FrameRectInUI then
@@ -846,7 +839,8 @@ function M.OpenEditor(which,key,anchor)
    w:SetPoint('TOPLEFT',UIParent,'BOTTOMLEFT',(x-screenLeft)/scale,(y-screenBottom)/scale)
   else w:SetPoint('CENTER',UIParent,'CENTER',220,0)end
  end
- w:Show();editor.scroll:SetVerticalScroll(0);refresh()
+ C.ShowArrangementPanel(w,anchor or (M.unlocked and selected and movers[selected]))
+ editor.scroll:SetVerticalScroll(0);refresh()
  return true
 end
 function M.EditFilters()chosen=nil;return M.OpenEditor('filters')end
@@ -981,6 +975,7 @@ local function mover(key)
  end)
  frame:SetScript('OnClick',function(_,button)
   local key=frame.areaID;if not key or InCombatLockdown()then return end
+  if E.SelectLayoutMover then E.SelectLayoutMover(frame)end
   if button=='RightButton'then
    local area=M.Area(M.Config(),key)
    if not area then return end

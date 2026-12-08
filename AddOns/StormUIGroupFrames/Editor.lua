@@ -9,10 +9,7 @@ local function widgets()return E.ConfigWidgets end
 local function window(name,width,height,arrangementPanel)
  local f=CreateFrame('Frame',name,UIParent);f:SetSize(width,height)
  if arrangementPanel then C.SetArrangementPanelAppearance(f)
- else
-  f:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=24})
-  f:SetBackdropColor(.055,.06,.075,1)
- end
+ else C.SetPanelAppearance(f,'window',1)end
  f:SetFrameStrata('FULLSCREEN_DIALOG');f:SetClampedToScreen(true);f:EnableMouse(true)
  f:Hide();return f
 end
@@ -243,28 +240,39 @@ local function mover(label,lookup,tanks)
  f:SetScript('OnClick',function(self,button)
   if not draft or self.dragging or InCombatLockdown()then return end
   if button=='RightButton'and E.Setup and E.Setup.ToggleMoverMenu then
-   arrange.options:Hide()
+   if E.SelectLayoutMover then E.SelectLayoutMover(self)end
    E.Setup.ToggleMoverMenu(self)
   elseif button=='LeftButton'or button=='RightButton'then
    closeMoverMenu(arrange.mover);closeMoverMenu(arrange.tankMover)
    if E.SelectLayoutMover then E.SelectLayoutMover(self)end
-   arrange.options:Show()
+   C.ShowArrangementPanel(arrange.options,self)
   end
  end)
  return f
 end
 local function field(panel,label,key,y)
  y=y-arrangementStatusHeight
- local W=widgets()
+ local W,controls=widgets(),E.UIControls
  local edit=W.editBox(panel,68,24);edit:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-13,y)
  edit.label=W.text(panel,label,13,y-4,10,182)
- edit:SetNumeric(true)
- edit:SetScript('OnEnterPressed',function(self)
-  local value=tonumber(self:GetText())
-  if draft and value and not InCombatLockdown()then setLayoutNumber(draft[draft.context],key,value)end
-  self:ClearFocus();refresh()
- end)
- edit:SetScript('OnEscapePressed',function(self)self:ClearFocus();refresh()end)
+ local function commit(value)
+  if not draft or InCombatLockdown()then return false end
+  setLayoutNumber(draft[draft.context],key,value)
+  refresh()
+ end
+ controls.BindNumber(edit,commit,refresh)
+ if key=='scale'then
+  local slider=controls.Slider(panel);panel.scaleSlider=slider
+  slider:SetSize(76,18);slider:SetPoint('TOPRIGHT',edit,'TOPLEFT',-9,-3)
+  slider:SetMinMaxValues(unpack(layoutFields.scale));slider:SetValueStep(1)
+  slider:SetScript('OnValueChanged',function(_,value)
+   if not panel.syncScale then edit:SetText(tostring(math.floor(value+.5)))end
+  end)
+  controls.BindSliderRelease(slider,function()end,function(self,apply)
+   if apply then commit(self:GetValue())else refresh()end
+  end)
+  if W.tip then W.tip(slider,'Release to apply the scale to the layout draft. Lock layout saves it.')end
+ end
  panel.fields[key]=edit
 end
 local function switch(panel,key,label,y)
@@ -309,26 +317,15 @@ local function updateLayoutStatus(panel)
  panel.layoutStatus:SetText('Active layout: '..label)
 end
 local function makeOptions()
- local p=window('StormUIGroupArrangeOptions',276,394+arrangementStatusHeight,true)
+ local p=window('StormUIGroupArrangeOptions',276,394+arrangementStatusHeight)
  p:SetPoint('TOP',arrange,'BOTTOM',0,-6);p.fields={}
  p.title=widgets().text(p,'',12,-7,16,218)
  p.title:SetHeight(23);p.title:SetTextColor(1,.86,.56,1)
  p.layoutStatus=widgets().text(p,'',13,-30,10,249)
  p.layoutStatus:SetTextColor(.75,.78,.81,1)
  if E.ResourceConfigUI and E.ResourceConfigUI.Divider then E.ResourceConfigUI.Divider(p,'TOP',-33-arrangementStatusHeight,8,.72)end
- p:SetMovable(true);p:RegisterForDrag('LeftButton')
- if p.SetDontSavePosition then p:SetDontSavePosition(true)end
- p:SetScript('OnDragStart',function(self)self.moving=true;self:StartMoving()end)
- local function stopMoving(self)
-  if self.moving then self:StopMovingOrSizing();self.moving=nil end
- end
- p:SetScript('OnDragStop',stopMoving)
- p:SetScript('OnHide',function(self)
-  stopMoving(self)
-  if E.HideChoiceMenu then E.HideChoiceMenu()end
-  if E.HideConfigTooltip then E.HideConfigTooltip(self)end
- end)
  p:SetScript('OnShow',updateLayoutStatus)
+ C.ConfigureArrangementPanel(p)
  field(p,'Tile width','width',-39)
  field(p,'Tile height','height',-67)
  field(p,'Spacing','gap',-95)
@@ -343,7 +340,6 @@ local function makeOptions()
  switch(p,'tanks','Separate assigned tanks',-289)
  switch(p,'keepTanks','Keep tanks in raid subgroups',-314)
  p.tankDirection=action(p,'',241,15,-347-arrangementStatusHeight,function()draft.tanks.horizontal=not draft.tanks.horizontal;refresh()end)
- local close=CreateFrame('Button',nil,p,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',-3,-4)
  return p
 end
 local previewTiles={}
@@ -482,6 +478,9 @@ refresh=function()
   elseif type(value)=='boolean'then control:SetChecked(value)
   elseif type(value)=='number'then control:SetText(tostring(value))end
  end
+ panel.syncScale=true
+ panel.scaleSlider:SetValue(l.scale)
+ panel.syncScale=nil
  panel.tankDirection:SetText(draft.tanks.horizontal and 'Tanks grow horizontally' or 'Tanks grow vertically')
  G.Show(panel.tankDirection,raid and l.tanks)
 end
@@ -522,7 +521,7 @@ function G.OpenArrange(shared)
   f.hint=widgets().text(f,'Drag to move. Scroll to scale. Right-click for quick layout controls.',13,-41,10,574)
   f.threatDemo=CreateFrame('Frame',nil,f)
   f.threatDemo:SetSize(127,31);f.threatDemo:SetPoint('TOPRIGHT',f,'BOTTOMRIGHT',0,-3)
-  f.threatDemo:SetBackdrop({bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=9})
+  C.SetPanelAppearance(f.threatDemo,'inset')
   widgets().text(f.threatDemo,'Player frame',9,-6,10,109)
   f.threatDemo.bar=G.CreateThreatBar(f.threatDemo,f.threatDemo,4)
   f.threatDemo:Hide()
@@ -532,6 +531,9 @@ function G.OpenArrange(shared)
   f.options=makeOptions()
   f:RegisterEvent('PLAYER_REGEN_DISABLED')
   f:SetScript('OnEvent',function()finish(false)end)
+  C.RegisterEscapeWindow(f,function()
+   if draft and draft.shared then E.Setup.Cancel(false)else finish(false)end
+  end)
  end
  if not shared and E.configWindow then
   local setup=E.Setup
@@ -649,7 +651,7 @@ function G.OpenTracking()
   end);f.provider:SetPoint('TOPLEFT',14,-204)
   action(f,'Close',83,317,-204,function()f:Hide()end)
   f:SetScript('OnHide',editorHidden)
-  UISpecialFrames=UISpecialFrames or {};UISpecialFrames[#UISpecialFrames+1]=f:GetName()
+  C.RegisterEscapeWindow(f)
  end
  refreshRules();showEditor(tracking);return true
 end
@@ -686,7 +688,7 @@ function G.OpenBindings()
   end end
   action(f,'Close',78,287,-250,function()f:Hide()end)
   f:SetScript('OnHide',editorHidden)
-  UISpecialFrames=UISpecialFrames or {};UISpecialFrames[#UISpecialFrames+1]=f:GetName()
+  C.RegisterEscapeWindow(f)
   f:RegisterEvent('PLAYER_REGEN_DISABLED');f:SetScript('OnEvent',function()f:Hide()end)
  end
  refreshBindings();showEditor(bindingsWindow);return true

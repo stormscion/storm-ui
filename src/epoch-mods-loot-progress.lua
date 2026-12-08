@@ -245,14 +245,14 @@ local function finish(job,now)
  local quest=isQuest(class)
  local model=E.QuestModel
  local goal=model and model.itemGoals and model.itemGoals[job.id]
- local progress=(quest or goal)and itemProgress(name,goal)
- quest=quest or progress~=nil and progress~=false
+ local progress=itemProgress(name,goal)
+ quest=quest or progress~=nil
  if (quest and not cfg.quests)or(not quest and not cfg.items)then return true end
  local minimum=math.max(0,tonumber(cfg.minValue)or 0)
  if not quest and minimum>0 and (value or 0)*job.count<minimum then return true end
  local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality or 1]
  M.Show(feed,name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
-  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress)
+  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,nil,quality or 1)
  return true
 end
 function M.SkillNoticeOwnsOutput()return enabled end
@@ -263,7 +263,7 @@ function M.ApplyLoot(settings)
  professionsDirty=true;nextTokens=0
  M.Clear(feed);M.Place(feed,cfg.x,cfg.y,cfg.scale,cfg.backdrop)
  M.Register(lootEvents,enabled)
- M.Register(questEvents,enabled and cfg.quests~=false)
+ M.Register(questEvents,enabled)
  questItemsDirty=true
  if not enabled then wipe(questItems)end
  if enabled then initFormats();refreshTokens(false)end
@@ -297,8 +297,8 @@ function M.LootEvent(event,message)
 end
 function M.PreviewLoot()
  M.Clear(feed)
- M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true)
- M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true)
+ M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true,nil,nil,1)
+ M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true,nil,nil,3)
  M.Show(feed,'Quest Relic',[[Interface\Icons\INV_Misc_Gem_Pearl_05]],'x2',.98,.89,.57,true,nil,true,'3/10')
  M.Show(feed,moneyText(1205),nil,nil,.98,.85,.50,nil,nil,true,nil,true)
  M.Show(feed,'Alchemy',[[Interface\Icons\Trade_Alchemy]],'259',.47,.84,.68,nil,nil,true)

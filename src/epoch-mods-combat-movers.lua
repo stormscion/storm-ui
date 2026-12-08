@@ -28,6 +28,7 @@ local function repaint(frame)
  if entry then E.PaintMover(frame,entry.label,entry.module,entry.hidden)end
 end
 function E.SelectLayoutMover(frame)
+ E.CPA.SelectArrangementOwner(frame)
  local previous=active
  active=frame
  repaint(previous)
@@ -70,11 +71,15 @@ function E.TrackLayoutMover(frame,label,module)
   frame:SetFrameStrata('DIALOG')
   frame:HookScript('OnEnter',function(self)entry.hover=true;repaint(self)end)
   frame:HookScript('OnLeave',function(self)entry.hover=nil;repaint(self)end)
-  frame:HookScript('OnMouseDown',function(self,button)if button=='LeftButton'then E.SelectLayoutMover(self)end end)
+  frame:HookScript('OnMouseDown',function(self,button)
+   if button=='LeftButton'or button=='RightButton'then E.SelectLayoutMover(self)end
+  end)
   frame:HookScript('OnShow',E.QueueLayoutMoverOrder)
   frame:HookScript('OnHide',function(self)
    entry.hover=nil
-   if active==self then E.SelectLayoutMover(nil)else repaint(self)end
+   E.CPA.CloseArrangementPanel(self)
+   if active==self then active=nil end
+   repaint(self)
    E.QueueLayoutMoverOrder()
   end)
  end

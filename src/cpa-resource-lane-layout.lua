@@ -11,12 +11,15 @@ local function buildGroups()
   local slot=L.slots[key]
   if slot and slot.meter then
    slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil
-   if slot.available and slot.source~=1 then
+   if slot.available and slot.source~=1 and slot.independentAnchor~=key then
     local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
     local owner=slot.physicalOwner or(slot.ownerCenter and slot.owner or slot.meter.kind)
     if merged and owner=='shield'then owner='health'end
     local groupKey=owner..side
-    local edge=slot.ownerCenter and(slot.ownerCenter-slot.meter.geometry.offset+side*db[slot.physicalOwner or slot.owner].width/2)or side*db[slot.meter.kind].width/2
+    local independent=slot.independentAnchor and L.slots[slot.independentAnchor]
+    local ownerWidth=independent and L.WidthFor(independent.source,independent.items,c)
+     or db[slot.physicalOwner or slot.owner or slot.meter.kind].width
+    local edge=slot.ownerCenter and(slot.ownerCenter-slot.meter.geometry.offset+side*ownerWidth/2)or side*db[slot.meter.kind].width/2
     local width=L.WidthFor(slot.source,slot.items,c)
     if not slot.ownerCenter and key=='shieldFree'and not merged and R.Shield.IsActive()then
      groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
@@ -25,7 +28,7 @@ local function buildGroups()
      side=-side;groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
     end
     local g=groups[groupKey]
-    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter};groups[groupKey]=g else g.width=math.max(g.width,width)end
+    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter,independent=independent};groups[groupKey]=g else g.width=math.max(g.width,width)end
     g.slots[#g.slots+1]=slot
     slot.compactGroup=g;slot.compactWidth=width
     if slot.source==9 then g.swing=slot elseif slot.source==2 then g.cast=slot end
@@ -101,7 +104,10 @@ local function spaceReadouts(g,now)
  local gap=3/math.max(.01,scale)
  local barEdge=side*g.edge
  local labelEdge
- if g.owner==m.kind then
+ local independent=g.independent
+ if independent then
+  if independent.readoutCross>0 then labelEdge=independent.readoutCross/2 end
+ elseif g.owner==m.kind then
   local size=R.ReadoutCrossSize(m,false)
   if size>0 then
    labelEdge=side*R.MeterLabelOffset(m,size)+size/2
@@ -135,10 +141,11 @@ local function innerEdge(m,side)
  local size=R.ReadoutCrossSize(m,false)
  if size>0 then label=side*R.MeterLabelOffset(m,size)+size/2 end
  for _,slot in pairs(L.slots)do
-  if slot.meter==m and slot.compactGroup and slot.available and slot.compactActive then
+  local anchored=slot.independentAnchor==slot.key
+  if slot.meter==m and slot.available and(slot.compactGroup or anchored)and slot.compactActive then
    local cross=side*(slot.offset+slot.contentShift)
    body=math.max(body,cross+slot.activeWidth/2+curve)
-   if slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
+   if slot.readoutCross and slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
   end
  end
  return side*geo.offset+body,side*geo.offset+label
@@ -182,11 +189,19 @@ local function compact(now)
  local heldSlot=fading and fading.laneSlot
  -- Release first, so simultaneous starts see every available hole.
  for _,key in ipairs(keys)do local slot=L.slots[key]
-  if slot and slot.compactGroup then
+  if slot and(slot.compactGroup or slot.independentAnchor==key)then
    local source=slot.playingSource or slot.source
    slot.compactActive=slot==heldSlot or source==2 and(API.Preview()or API.CastRunning())or(source~=2 and slot.host and slot.host:IsShown())or false
    if slot~=heldSlot then slot.castFadeOffset,slot.castFadeReadout=nil,nil end
    slot.wantedOffset=slot.baseOffset
+   if slot.independentAnchor==key then
+    if source==11 and slot.comboHost and slot.comboHost:IsShown()then slot.compactActive=true end
+    slot.activeWidth=L.CurrentWidth(source)
+    slot.contentShift=0
+    local root=slot.meter.root
+    local scale=root.GetEffectiveScale and root:GetEffectiveScale()or root:GetScale()
+    slot.readoutCross=slot.compactActive and statusSize(slot,now,scale)or 0
+   end
    if not slot.compactActive and slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
   end
  end

@@ -294,30 +294,10 @@ local function layoutPanel()
   panel:SetPoint('TOPLEFT',QuestLogFrame,'TOPRIGHT',3/ratio,-13/ratio)
  end
  panel:SetSize(w,h)
- local width,height=w-44,h-52
+ local width,height=w-22,h-52
  panel.scroll:SetSize(width,height)
  panel.content:SetWidth(width)
-end
-
-local function addScrollTrack(scroll,paper)
- local track=CreateFrame('Frame','StormUIQuestChainScrollTrack',panel)
- track:SetFrameLevel(paper:GetFrameLevel());track:EnableMouse(false)
- track:SetPoint('TOPLEFT',scroll,'TOPRIGHT',4,1)
- track:SetPoint('BOTTOMLEFT',scroll,'BOTTOMRIGHT',4,-1)
- track:SetWidth(22);track:Hide()
- local function strip(left,right,top,bottom)
-  local texture=track:CreateTexture(nil,'BACKGROUND')
-  texture:SetTexture([[Interface\PaperDollInfoFrame\UI-Character-ScrollBar]])
-  texture:SetTexCoord(left,right,top,bottom)
-  return texture
- end
- local top=strip(0,31/64,0,23/256)
- top:SetPoint('TOPLEFT',track,'TOPLEFT');top:SetPoint('TOPRIGHT',track,'TOPRIGHT');top:SetHeight(20)
- local bottom=strip(33/64,1,82/256,106/256)
- bottom:SetPoint('BOTTOMLEFT',track,'BOTTOMLEFT');bottom:SetPoint('BOTTOMRIGHT',track,'BOTTOMRIGHT');bottom:SetHeight(20)
- local middle=strip(0,31/64,23/256,1)
- middle:SetPoint('TOPLEFT',top,'BOTTOMLEFT');middle:SetPoint('BOTTOMRIGHT',bottom,'TOPRIGHT')
- scroll.haveTrack=true;scroll.scrollBarHideable=true
+ layoutPaper(w-14,height+12)
 end
 
 local function stopQuestWait()
@@ -399,11 +379,10 @@ local function createPanel()
   bl:SetPoint('TOPLEFT',tl,'BOTTOMLEFT')
   br:SetPoint('TOPLEFT',tr,'BOTTOMLEFT')
   paper.tiles={tl,tr,bl,br}
-  local scroll=CreateFrame('ScrollFrame','StormUIQuestChainScroll',panel,'UIPanelScrollFrameTemplate')
+  local scroll=CreateFrame('ScrollFrame','StormUIQuestChainScroll',panel)
   scroll:SetFrameLevel(paper:GetFrameLevel()+1)
-  -- Give the original-client template a real viewport before setting its child.
+  -- Give the viewport its size before assigning the scroll child.
   scroll:ClearAllPoints();scroll:SetPoint('TOPLEFT',panel,'TOPLEFT',11,-39)
-  addScrollTrack(scroll,paper)
   local content=CreateFrame('Frame',nil,scroll);content:SetHeight(1)
   panel.scroll,panel.content,panel.lines=scroll,content,{}
   layoutPanel()
@@ -497,11 +476,6 @@ local function finishRows(offset)
  panel.content:SetHeight(math.max(1,panel.rowsHeight+6))
  local scroll=panel.scroll
  panel:Show();scroll:UpdateScrollChildRect()
- local range=scroll:GetVerticalScrollRange()
- ScrollFrame_OnScrollRangeChanged(scroll,nil,range)
- -- Let the parchment reach the frame edge when there is no scrollbar.
- local paperWidth=range>0 and scroll:GetWidth()+8 or panel:GetWidth()-14
- layoutPaper(paperWidth,scroll:GetHeight()+12)
  scrollTo(panel,offset or 0)
 end
 

@@ -18,10 +18,12 @@ local function build()
  f:SetSize(420,306);f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetFrameStrata('FULLSCREEN_DIALOG');f:SetClampedToScreen(true)
  f.uiPopupBounds=true
  f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton');f:SetScript('OnDragStart',function(self)self:StartMoving()end);f:SetScript('OnDragStop',function(self)self:StopMovingOrSizing()end)
- E.CPA.SetArrangementPanelAppearance(f)
+ E.CPA.SetPanelAppearance(f,'window')
  f.title=W.text(f,'Buff entry',14,-14,13,360)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-3,-3);close:SetScript('OnClick',function()f:Hide()end)
- f:SetScript('OnHide',function(self)E.HideChoiceMenu();E.HideConfigTooltip(self)end)
+ f:SetScript('OnHide',function(self)
+  self.threshold:ClearFocus();self:StopMovingOrSizing();E.HideChoiceMenu();E.HideConfigTooltip(self)
+ end)
  f.enabled=W.checkbox(f,'Enable entry',-46,false,function(value)set('enabled',value)end,true)
  f.showIcon=W.checkbox(f,'Show tracker icon',-77,false,function(value)set('showIcon',value)end,true)
  f.choices={}
@@ -78,7 +80,7 @@ local function build()
   if castOnly then f.castOnly:Show();f.castOnly.label:Show()else f.castOnly:Hide();f.castOnly.label:Hide()end
   if cooldown then hint:Hide()else hint:Show()end
  end
- UISpecialFrames[#UISpecialFrames+1]='StormUITrackerEntry'
+ E.CPA.RegisterEscapeWindow(f)
 end
 function E.OpenTrackerActions(group,position)
  local item=T.List.GetItems(group)[position];if not item then return end

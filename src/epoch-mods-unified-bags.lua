@@ -334,19 +334,21 @@ local function build()
  local ring=f:CreateTexture(nil,'OVERLAY');ring:SetSize(58,58);ring:SetPoint('CENTER',portrait,'CENTER',1,-2)
  ring:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]]);ring:SetTexCoord(0,40/64,0,40/64)
  local title=f:CreateFontString(nil,'OVERLAY');C.Font(title,13,'OUTLINE')
- title:SetPoint('LEFT',portrait,'RIGHT',8,4);title:SetText((GetBagName and GetBagName(0))or'Backpack');title:SetTextColor(1,.82,.15,1)
+ title:SetPoint('TOPLEFT',portrait,'RIGHT',8,12);title:SetText((GetBagName and GetBagName(0))or'Backpack');title:SetTextColor(1,.82,.15,1)
+ title:SetJustifyH('LEFT')
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-5)
  close:SetScript('OnClick',U.Close)
- local sort=iconButton(f,[[Interface\Icons\INV_Staff_08]],true);sort:SetPoint('RIGHT',close,'LEFT',-3,0)
+ local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',close,'LEFT',-2,0)
  sort:RegisterForClicks('LeftButtonUp','RightButtonUp')
  sort:SetScript('OnClick',function(_,button)if button=='RightButton'then B.OpenSettings()else B.Organize(false)end end)
  sort:SetScript('OnEnter',function(self)tip(self,'Organize bags','Left-click to sort the entire carried inventory. Right-click for Bags settings.')end)
  if B.DestroyItems then
-  local destroy=iconButton(f,[[Interface\Icons\INV_Misc_Bone_01]],true)
-  destroy:SetPoint('RIGHT',sort,'LEFT',-3,0)
+  local destroy=E.CreateToolbarButton(f,'junk')
+  destroy:SetPoint('RIGHT',sort,'LEFT',-2,0)
   B.DestroyItems.SetButtonActions(destroy,f)
   f.destroy=destroy
  end
+ title:SetPoint('BOTTOMRIGHT',f.destroy or sort,'LEFT',-5,-15)
  f.sort=sort;f.bagIcons={}
  for id=0,LAST do
   local bag=id

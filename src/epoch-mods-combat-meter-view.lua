@@ -305,7 +305,7 @@ end
 local function createDetails()
  local panel=CreateFrame('Frame','StormUICombatMeterDetails',UIParent)
  panel:SetSize(362,425);panel:SetFrameStrata('DIALOG');panel:EnableMouse(true);panel:EnableMouseWheel(true)
- panel:SetClampedToScreen(true);C.SetArrangementPanelAppearance(panel)
+ panel:SetClampedToScreen(true);C.SetPanelAppearance(panel,'window')
  panel:SetMovable(true)
  local header=CreateFrame('Frame',nil,panel)
  panel.header=header
@@ -371,9 +371,8 @@ local function createDetails()
   self.identitySource=nil
   wipe(self.spells)
  end)
- UISpecialFrames=UISpecialFrames or {}
- UISpecialFrames[#UISpecialFrames+1]='StormUICombatMeterDetails'
  panel:Hide()
+ C.RegisterEscapeWindow(panel)
  return panel
 end
 

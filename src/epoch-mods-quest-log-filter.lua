@@ -282,16 +282,13 @@ local function searchHeaders(restore)
 end
 function Q.SetQuery(value)
  value=value or''
+ if value==''and Q.box and (Q.box:GetText()or'')~=''then Q.box:SetText('')end
  local normalized=string.lower(value):match('^%s*(.-)%s*$')
  if normalized==Q.query then return end
  local previous=Q.query
  if previous==''and normalized~=''then Q.originalScroll=QuestLogScrollFrameScrollBar:GetValue()end
  Q.query=normalized;Q.dirty=true;Q.autoSelected=nil;clear(Q.tokens)
  for token in string.gmatch(normalized,'%S+')do Q.tokens[#Q.tokens+1]=token end
- if Q.box then
-  if value==''and Q.box:GetText()~=''then Q.box:SetText('')end
-  if normalized==''then Q.placeholder:Show();Q.clear:Hide()else Q.placeholder:Hide();Q.clear:Show()end
- end
  if Q.empty then Q.empty:Hide()end
  if not supported()then return end
  if normalized~=''then
@@ -313,16 +310,14 @@ local function makeBox()
  local box=CreateFrame('EditBox','StormUIQuestSearchBox',QuestLogFrame,'InputBoxTemplate');Q.box=box
  box:SetHeight(20);box:SetPoint('LEFT',QuestLogCount,'RIGHT',10,0)
  box:SetAutoFocus(false);box:SetMaxLetters(120);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
- local placeholder=box:CreateFontString(nil,'OVERLAY','GameFontDisableSmall');Q.placeholder=placeholder
- placeholder:SetPoint('LEFT',box,'LEFT',6,0);placeholder:SetText(SEARCH or'Search')
- local close=CreateFrame('Button',nil,box,'UIPanelCloseButton');Q.clear=close
- close:SetWidth(20);close:SetHeight(20);close:SetPoint('RIGHT',box,'RIGHT',2,0);close:Hide()
- close:SetScript('OnClick',function()Q.SetQuery('');box:ClearFocus()end)
+ local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
+ close:SetWidth(20);close:SetHeight(20);close:SetPoint('RIGHT',box,'RIGHT',2,0)
+ E.UISearch.Attach(box,{placeholder='Search quests',clear=close,
+  onChange=function(value)if enabled()then Q.SetQuery(value)end end,
+  onClear=Q.SetQuery})
+ Q.placeholder,Q.clear=box.placeholder,close
  local empty=QuestLogScrollFrame:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall');Q.empty=empty
  empty:SetPoint('TOP',QuestLogScrollFrame,'TOP',0,-12);empty:SetText('No matching quests');empty:Hide()
- box:SetScript('OnTextChanged',function(self)if enabled()then Q.SetQuery(self:GetText())end end)
- box:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- box:SetScript('OnEscapePressed',function(self)Q.SetQuery('');self:ClearFocus()end)
  box:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:AddLine('Search quests')
   GameTooltip:AddLine('Filter quest titles or category names, including collapsed categories. Escape or X clears the filter.',1,1,1,true)

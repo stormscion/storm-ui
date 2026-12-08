@@ -70,23 +70,16 @@ local function queryMatches(query,...)
  return true
 end
 
-local function newSearch(frame,onQuery)
+local function newSearch(frame,placeholder,onQuery)
  local U=E.ResourceConfigUI
  local box=U and U.EditBox(frame,113,18)or CreateFrame('EditBox',nil,frame,'InputBoxTemplate')
  box:SetSize(113,18);box:SetAutoFocus(false);box:SetMaxLetters(100)
  box:SetFontObject(GameFontHighlightSmall);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
- local placeholder=box:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
- placeholder:SetPoint('LEFT',6,0);placeholder:SetText(SEARCH or'Search')
  local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
- close:SetSize(17,17);close:SetPoint('RIGHT',-1,0);close:Hide()
- local function clear()box:SetText('');box:ClearFocus()end
- close:SetScript('OnClick',clear);box:SetScript('OnEscapePressed',clear)
- box:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- box:SetScript('OnTextChanged',function(self)
-  local value=self:GetText():lower():match('^%s*(.-)%s*$')
-  if value~=''then close:Show();placeholder:Hide()else close:Hide();placeholder:Show()end
-  onQuery(value)
- end)
+ close:SetSize(17,17);close:SetPoint('RIGHT',-1,0)
+ E.UISearch.Attach(box,{placeholder=placeholder,clear=close,onChange=function(value)
+  onQuery(value:lower():match('^%s*(.-)%s*$'))
+ end})
  return box
 end
 
@@ -443,21 +436,19 @@ local function openCatalogue(state)
   local frame=CreateFrame('Frame',nil,root)
   state.pane=frame;frame.query='';frame:SetSize(303,430);frame:SetPoint('TOPLEFT',root,'TOPRIGHT',-31,-8)
   frame:SetClampedToScreen(true);frame:EnableMouse(true);frame:SetFrameLevel(root:GetFrameLevel()+12)
-  frame:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],
-   edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=20,insets={left=4,right=4,top=4,bottom=4}})
-  frame:SetBackdropColor(.045,.033,.025,1)
-  local backing=frame:CreateTexture(nil,'BACKGROUND',nil,-8)
-  backing:SetPoint('TOPLEFT',5,-5);backing:SetPoint('BOTTOMRIGHT',-5,5)
-  backing:SetTexture(.045,.033,.025,1)
+  E.CPA.SetPanelAppearance(frame,'window')
   local title=frame:CreateFontString(nil,'OVERLAY','GameFontNormal')
   title:SetPoint('TOPLEFT',14,-14);title:SetText('Unlearned recipes')
   local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',-3,-3)
   close:SetScript('OnClick',function()frame:Hide()end)
-  frame.search=newSearch(frame,function(value)frame.query=value;frame.list:ResetScroll();recipeList(state)end)
+  frame.search=newSearch(frame,'Search unlearned recipes',function(value)frame.query=value;frame.list:ResetScroll();recipeList(state)end)
   frame.search:SetPoint('TOPLEFT',14,-36);frame.search:SetWidth(185)
   local skill=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   skill:SetPoint('TOPRIGHT',-25,-40);skill:SetText('Skill')
   frame.list=makeList(frame);frame.list:SetSize(279,357);frame.list:SetPoint('TOPLEFT',12,-62);frame.list:Show()
+  frame:Hide()
+  frame:HookScript('OnHide',function(self)self.open=nil;self.search:ClearFocus()end)
+  E.CPA.RegisterEscapeWindow(frame)
  end
  local frame=state.pane
  if frame:IsShown()and frame.open then frame:Hide();frame.open=nil
@@ -779,7 +770,8 @@ local function prepare(state)
  if not root or not _G[state.scroll]or not _G[state.info]or not _G[state.update]then return end
  local craft=state==configs.craft
  if not state.box then
-  state.query='';state.list=makeList(root);state.box=newSearch(root,function(value)setQuery(state,value)end)
+  state.query='';state.list=makeList(root)
+  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
    state.open=open;open:SetSize(144,20);open:SetText('Unlearned recipes')

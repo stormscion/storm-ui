@@ -2,7 +2,7 @@
 -- read Epoch's server-provided hit, haste and mana regeneration.
 local E=EpochModsStormscion
 local C,I=E.CPA,E.Interface
-if not C or not I or not C.SetBagPanelAppearance then return end
+if not C or not I then return end
 local S={};I.ExtendedStats=S
 local button,panel,dirty,elapsed
 local events={'PLAYER_EQUIPMENT_CHANGED','UNIT_STATS','UNIT_AURA','COMBAT_RATING_UPDATE',
@@ -322,18 +322,19 @@ end
 local function build()
  local p=CreateFrame('Frame','StormUICharacterStats',PaperDollFrame)
  p:EnableMouse(true);p:SetClampedToScreen(true)
- C.SetBagPanelAppearance(p)
+ C.SetPanelAppearance(p,'window')
  local art=p:CreateTexture(nil,'ARTWORK');art:SetSize(20,20);art:SetPoint('TOPLEFT',p,'TOPLEFT',12,-11)
  art:SetTexture(icon);art:SetTexCoord(.08,.92,.08,.92)
  p.title=addText(p,nil,'Character Stats',14);p.title:SetPoint('LEFT',art,'RIGHT',7,0);p.title:SetTextColor(1,.82,.15)
  local close=CreateFrame('Button',nil,p,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',p,'TOPRIGHT',-4,-4);p.close=close
- close:SetScript('OnClick',function()C.Set('interface',path..'Open',false);p:Hide()end)
+ local function dismiss()C.Set('interface',path..'Open',false);p:Hide()end
+ close:SetScript('OnClick',dismiss)
  p.columnButtons={}
  for i=1,3 do
   local count=i
   local control=CreateFrame('Button',nil,p,'UIPanelButtonTemplate')
   control:SetSize(22,20);control:SetPoint('TOPRIGHT',p,'TOPRIGHT',-31-(3-count)*24,-10)
-  control:SetText(tostring(count));C.Font(control:GetFontString(),10,'')
+  control:SetText(tostring(count));C.StyleActionButton(control,10)
   control:SetScript('OnClick',function()C.Set('interface',path..'Columns',count);layoutPanel(p)end)
   control:SetScript('OnEnter',function(self)
    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText(count..(count==1 and ' column' or ' columns'));GameTooltip:Show()
@@ -343,7 +344,7 @@ local function build()
  end
  p.filter=CreateFrame('Button',nil,p,'UIPanelButtonTemplate')
  p.filter:SetSize(58,20);p.filter:SetPoint('RIGHT',p.columnButtons[1],'LEFT',-5,0)
- C.Font(p.filter:GetFontString(),10,'')
+ C.StyleActionButton(p.filter,10)
  p.filter:SetScript('OnClick',function()
   C.Set('interface',path..'Filter',p.filterIndex%#filters+1);layoutPanel(p)
  end)
@@ -379,7 +380,7 @@ local function build()
  local function group(title,count)
   local f=CreateFrame('Frame',nil,p.content)
   f:SetSize(COLUMN_WIDTH,27+count*15);p.groups[title]=f
-  C.SetBagInsetAppearance(f)
+  C.SetPanelAppearance(f,'inset')
   local art=makeIcon(f,[[Interface\Icons\]]..groupIcons[title],12)
   art:SetPoint('TOPLEFT',f,'TOPLEFT',8,-6)
   local h=addText(f,nil,title,11);h:SetPoint('LEFT',art,'RIGHT',4,0);h:SetTextColor(.92,.8,.55)
@@ -424,6 +425,7 @@ local function build()
   local parent=owner and owner:GetParent()
   if parent==p or (parent and parent:GetParent()==p.content)then GameTooltip:Hide()end
  end)
+ C.RegisterEscapeWindow(p,dismiss)
  return p
 end
 local function setOpen(open)

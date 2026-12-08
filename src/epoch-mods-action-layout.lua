@@ -566,6 +566,7 @@ local function buildMover(group)
  frame:SetScript('OnDragStop',function()stopDrag();refreshMovers()end)
  frame:SetScript('OnClick',function(self,button)
   if moving or InCombatLockdown()then return end
+  if E.SelectLayoutMover then E.SelectLayoutMover(self)end
   if button=='LeftButton'then self.grabX,self.grabY=nil,nil;selectBar(group,self,true);return end
   if button~='RightButton'or not prepare(group,self)then return end
   C.Set('interface','actionLayout.'..group.id..'.hidden',not groupSettings(group).hidden)
@@ -613,7 +614,11 @@ local function buildMover(group)
   end)
   grip:SetScript('OnDragStop',function(self)self:SetScript('OnUpdate',nil)end)
   grip:SetScript('OnHide',function(self)self:SetScript('OnUpdate',nil)end)
-  grip:SetScript('OnClick',function()selectBar(group,frame,true)end)
+  grip:SetScript('OnClick',function()
+   if InCombatLockdown()then return end
+   if E.SelectLayoutMover then E.SelectLayoutMover(frame)end
+   selectBar(group,frame,true)
+  end)
  end
  if E.TrackLayoutMover then E.TrackLayoutMover(frame,frame.text,'actionbars')end
  frame:Hide();movers[group.id]=frame

@@ -3678,6 +3678,7 @@ EpochModsStormscion.QuestData.RegisterSpawns("Epoch",{
 ["V7744"]="Innkeeper Thulfram|161d03d",
 ["V8160"]="Nioma|14c90f1",
 ["V8161"]="Harggan|14f913e",
+["I9472"]="U7995,100",
 },
 ["Ironforge"]={
 ["I60007"]="O5000083,20",
@@ -6162,6 +6163,7 @@ EpochModsStormscion.QuestData.RegisterSpawns("Epoch",{
 ["V5688"]="Innkeeper Renee|606d455",
 ["V6741"]="Innkeeper Norman|612dc8e",
 ["V7683"]="Alessandro Luca|5e25df3",
+["I16333"]="U1919,100",
 },
 ["TolBarad"]={
 ["I12361"]="O324,;O153453,0.5;O175404,",

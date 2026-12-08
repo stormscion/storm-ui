@@ -989,7 +989,8 @@ local function compactMap()
   and WORLDMAP_SETTINGS.size==WORLDMAP_WINDOWED_SIZE)
 end
 local questStatuses={
- notStarted={'Not started',.77,.79,.84},
+ notStarted={'Available',.77,.79,.84},
+ unavailable={'Unavailable',.66,.68,.73},
  active={'In progress',.48,.81,1},
  ready={'Ready to turn in',1,.84,.38},
  completed={'Completed',.50,.88,.61},
@@ -999,10 +1000,6 @@ local questStatusIcons={
  ready=[[Interface\RaidFrame\ReadyCheck-Ready]],
  completed=[[Interface\RaidFrame\ReadyCheck-Ready]],
 }
-local dungeonFilters={'all','notStarted','active','completed'}
-local function filterLabel(key)
- return key=='all'and 'All quests'or questStatuses[key][1]
-end
 local function hideZoneMapHint()
  local tip,drop=WorldMapTooltip,WorldMapZoneMinimapDropDown
  if not tip or not drop or not tip.GetOwner then return end
@@ -1035,6 +1032,22 @@ local function dungeonRewards(tip,details)
   end
  end
 end
+local function appendDungeonPrerequisites(tip,prior,state)
+ tip:AddLine(state=='missing'and 'Missing prerequisites'or 'Prerequisites',1,.82,.38)
+ local prefix=''
+ for rule in prior:gmatch('[^;]+')do
+  local mode=rule:sub(1,1)
+  local names={}
+  for id in rule:gmatch('%d+')do
+   local quest=D.Quest(tonumber(id),true)
+   names[#names+1]=quest and quest.title or ('Quest #%s'):format(id)
+  end
+  local action=(mode=='@'or mode=='^')and 'Have active'or 'Complete'
+  local separator=(mode=='&'or mode=='^')and ' and 'or ' or '
+  tip:AddLine(prefix..action..' '..table.concat(names,separator),.88,.88,.9,true)
+  prefix='Or '
+ end
+end
 local function appendDungeonDetails(tip,offer,full)
  local quest,ref,point=offer.quest,offer.ref,offer.point
  M.AppendOffer(tip,quest,ref and ref.kind~='I'and ref or nil,false,offer.state)
@@ -1051,6 +1064,9 @@ local function appendDungeonDetails(tip,offer,full)
  end
  local status=questStatuses[offer.status]
  tip:AddLine(status[1],status[2],status[3],status[4])
+ if offer.reason then tip:AddLine(offer.reason,.88,.88,.9,true)end
+ if offer.prerequisites then appendDungeonPrerequisites(tip,offer.prerequisites,offer.needsPrior)end
+ if offer.mapHidden then tip:AddLine('Hidden from map pins',.68,.70,.75,true)end
  if offer.progress then M.AppendObjectiveProgress(tip,offer.progress)end
  M.AppendSummary(tip,quest)
  local details=D.DungeonDetails(quest.id)
@@ -1096,12 +1112,14 @@ local function showDungeonTooltip(row)
   end)
  else tip:SetScript('OnUpdate',nil)end
  tip:AddLine('Left-click for full details',.66,.79,1)
- tip:AddLine('Shift-click to ignore quest',.66,.79,1)
- if offer.status=='notStarted'and offer.point then
+ if not offer.mapHidden then tip:AddLine('Shift-click to hide its map pins',.66,.79,1)end
+ if not offer.mapHidden and offer.prerequisiteStarter then
+  tip:AddLine('Right-click to locate '..offer.prerequisiteStarter.quest.title,.66,.79,1,true)
+ elseif not offer.mapHidden and offer.status=='notStarted'and offer.point then
   tip:AddLine(E.Questing.IsDungeonStartTracked(quest.id)and 'Right-click to stop tracking the starter'
    or 'Right-click to track the starter',.66,.79,1)
- elseif offer.status=='notStarted'and offer.event then tip:AddLine('Right-click for starter location',.66,.79,1)
- elseif offer.status=='ready'and offer.finish then
+ elseif not offer.mapHidden and offer.status=='notStarted'and offer.event then tip:AddLine('Right-click for starter location',.66,.79,1)
+ elseif not offer.mapHidden and offer.status=='ready'and offer.finish then
   tip:AddLine(E.Questing.IsDungeonTurnInTracked(quest.id)and 'Right-click to stop tracking the turn-in'
    or 'Right-click to track the turn-in',.66,.79,1)
  end
@@ -1167,6 +1185,8 @@ local function paintDungeonDetails(pane,offer,resetScroll)
  end
  appendDungeonDetails(sink,offer,true)
  pane.questID,pane.status,pane.progress=offer.quest.id,offer.status,offer.progress
+ pane.reason,pane.needsPrior,pane.mapHidden=offer.reason,offer.needsPrior,offer.mapHidden
+ pane.prerequisites=offer.prerequisites
  pane.title:SetText(M.TitleWithLevel(offer.quest))
  pane.body:SetText(#lines>0 and table.concat(lines,'\n')or 'Quest details unavailable.')
  if not sizeDungeonDetails(pane:GetParent().dungeonPanel,pane)then return end
@@ -1182,54 +1202,8 @@ local function showDungeonDetails(row)
  paintDungeonDetails(pane,offer,true)
  syncLootLayout(view)
 end
-local paintDungeonRows
-local function chooseDungeonFilter(_,key,panel)
- CloseDropDownMenus()
- if not shown(panel)or not panel.offers then return end
- panel.filterKey,panel.page=key,1
- paintDungeonRows(panel)
- syncLootLayout(panel.questMap)
-end
-local function createDungeonFilter(panel)
- local drop=CreateFrame('Frame','StormUIDungeonQuestStatusFilter',panel,'UIDropDownMenuTemplate')
- drop:SetPoint('TOPLEFT',panel,'TOPLEFT',-7,-3)
- UIDropDownMenu_SetWidth(drop,166)
- UIDropDownMenu_Initialize(drop,function(_,level)
-  if level and level~=1 then return end
-  for _,key in ipairs(dungeonFilters)do
-   local info=UIDropDownMenu_CreateInfo()
-   info.text,info.checked,info.func=filterLabel(key),panel.filterKey==key,chooseDungeonFilter
-   info.arg1,info.arg2=key,panel
-   UIDropDownMenu_AddButton(info,1)
-  end
- end)
- return drop
-end
-paintDungeonRows=function(panel)
+local function paintDungeonRows(panel)
  local offers=panel.offers
- local filtered=panel.filtered
- for i=#filtered,1,-1 do filtered[i]=nil end
- local showFilter=#offers>=pageSize and UIDropDownMenu_SetWidth and UIDropDownMenu_SetText
- local header=showFilter and 31 or 0
- if showFilter then
-  if not panel.filter then panel.filter=createDungeonFilter(panel)end
-  if panel.filter.key~=panel.filterKey then
-   panel.filter.key=panel.filterKey
-   UIDropDownMenu_SetText(panel.filter,filterLabel(panel.filterKey))
-  end
-  panel.filter:Show()
-  if panel.filterKey~='all'then
-   for _,offer in ipairs(offers)do
-    if offer.status==panel.filterKey or offer.status=='ready'and panel.filterKey=='active'then
-     filtered[#filtered+1]=offer
-    end
-   end
-   offers=filtered
-  end
- else
-  panel.filterKey='all'
-  hide(panel.filter)
- end
  local pane=panel.questMap.dungeonDetails
  if shown(pane)then
   local selected
@@ -1237,14 +1211,9 @@ paintDungeonRows=function(panel)
    if offer.quest.id==pane.questID then selected=offer;break end
   end
   if not selected then V.CloseDungeonDetails()
-  elseif pane.status~=selected.status or pane.progress~=selected.progress then paintDungeonDetails(pane,selected)end
- end
- if panel.header~=header then
-  panel.header=header
-  panel.status:ClearAllPoints();panel.status:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8-header)
-  for i,row in ipairs(panel.rows)do
-   row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-5-header-(i-1)*rowHeight)
-  end
+  elseif pane.status~=selected.status or pane.progress~=selected.progress or pane.reason~=selected.reason
+   or pane.needsPrior~=selected.needsPrior or pane.prerequisites~=selected.prerequisites
+   or pane.mapHidden~=selected.mapHidden then paintDungeonDetails(pane,selected)end
  end
  local count=#offers
  local maxPage=math.max(1,math.ceil(count/pageSize))
@@ -1257,7 +1226,8 @@ paintDungeonRows=function(panel)
   if offer then
    local quest=offer.quest
    row.name:SetText(quest.title)
-   row.name:SetTextColor(M.TitleColor(quest))
+   if offer.status=='unavailable'then row.name:SetTextColor(.66,.68,.73)
+   else row.name:SetTextColor(M.TitleColor(quest))end
    row.level:SetText((M.QuestLevel(quest)or '')..(quest.category=='Heroic'and ' H'or ''))
    if row.questStatus~=offer.status then
     row.questStatus=offer.status
@@ -1272,7 +1242,9 @@ paintDungeonRows=function(panel)
     row.name:SetWidth(icon and 151 or 166)
    end
    local turnIn=E.Questing.IsDungeonTurnInTracked(quest.id)
-   if turnIn or E.Questing.IsDungeonStartTracked(quest.id)then
+   local prerequisite=offer.prerequisiteStarter
+   if turnIn or E.Questing.IsDungeonStartTracked(quest.id)
+    or prerequisite and E.Questing.IsDungeonStartTracked(prerequisite.quest.id)then
     local texture=turnIn and trackedTurnInTexture or trackedStartTexture
     if row.markerTexture~=texture then row.marker:SetTexture(texture);row.markerTexture=texture end
     row.marker:Show()
@@ -1282,9 +1254,9 @@ paintDungeonRows=function(panel)
  end
  local pages=maxPage>1
  local body=count>0 and math.min(pageSize,count)*rowHeight or 24
- panel:SetHeight(10+header+body+(pages and 22 or 0))
+ panel:SetHeight(10+body+(pages and 22 or 0))
  if shown(pane)then sizeDungeonDetails(panel,pane)end
- panel.status:SetText(count==0 and (panel.statusText or 'No quests with this status')or '')
+ panel.status:SetText(count==0 and (panel.statusText or 'No known quests')or '')
  if pages then
   panel.pageText:SetText(panel.page..' / '..maxPage)
   panel.pageText:Show();panel.previous:Show();panel.next:Show()
@@ -1307,11 +1279,12 @@ local function dungeonPanel(view)
   edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
  panel.status=panel:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
  panel.status:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8);panel.status:SetTextColor(.82,.82,.84)
- panel.rows,panel.filtered={},{}
- panel.page,panel.filterKey,panel.questMap=1,'all',view
+ panel.rows={}
+ panel.page,panel.questMap=1,view
  for i=1,pageSize do
   local row=CreateFrame('Button',nil,panel)
   row:SetSize(206,rowHeight-1)
+  row:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-5-(i-1)*rowHeight)
   row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestLogTitleHighlight]],'ADD')
   row:EnableMouse(true);row:RegisterForClicks('LeftButtonUp','RightButtonUp')
   row.marker=row:CreateTexture(nil,'OVERLAY')
@@ -1332,7 +1305,7 @@ local function dungeonPanel(view)
      paintDungeonRows(panel)
      showDungeonTooltip(self)
     end
-   elseif shiftHeld()then L.IgnoreQuest(self.offer.quest)
+   elseif shiftHeld()and not self.offer.mapHidden then L.IgnoreQuest(self.offer.quest)
    else showDungeonDetails(self)end
   end)
   panel.rows[i]=row
@@ -1532,14 +1505,13 @@ function V.ShowDungeonMap(name,offers,status,enabled)
   V.RefreshDungeonOpacity()
   if panel.name~=name then
    V.CloseDungeonDetails()
-   panel.name,panel.page,panel.filterKey=name,1,'all'
+   panel.name,panel.page=name,1
   end
   panel.offers,panel.statusText=offers,status
   paintDungeonRows(panel);panel:Show()
  elseif panel then
   V.CloseDungeonDetails()
   panel:Hide();panel.offers=nil
-  for i=#panel.filtered,1,-1 do panel.filtered[i]=nil end
   for _,row in ipairs(panel.rows)do hideDungeonTooltip(row);row.offer=nil end
  end
  V.RefreshDungeonLayout()
@@ -2023,11 +1995,20 @@ function V.Sorted(buckets,byPosition)
  end)
  return result
 end
+function V.PlayerZoneMatches(token,map)
+ map=map or token and D.Map(token)
+ if not map then return end
+ local zone=GetRealZoneText and GetRealZoneText()
+ if not zone or zone==''then return end
+ if zone==map[3]then return true end
+ -- Uldaman's outdoor dig site is a subarea of Badlands on Azeroth.
+ return token=='Badlands'and zone=='Uldaman'and (not IsInInstance or not IsInInstance())
+end
 function V.PlayerPosition(token)
  if not token or not D.HasMap(token)then return end
  local map=D.Map(token)
- local zone=GetRealZoneText and GetRealZoneText()
- if not zone or zone==''or zone~=map[3]then return end
+ if not V.PlayerZoneMatches(token,map)then return end
+ if token=='Badlands'and V.Token()~=token then return end
  if GetCurrentMapDungeonLevel and (GetCurrentMapDungeonLevel()or 0)>0 then return end
  local x,y=GetPlayerMapPosition('player')
  if not x or not y or x<=0 or y<=0 or x>1 or y>1 then return end

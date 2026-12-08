@@ -448,6 +448,8 @@ EpochModsStormscion.QuestData.RegisterSpawns("Epoch",{
 ["U25622"]="Nerub'ar Tunneler|667cca366f4ced671cbde6744c686770e1d67b4b8f67bcd1167f0ea9686cc98686ce066944e1e69b4d4c69e0b316a1cdcf6a20bce6afcb446b04e9f6bf8cc96c44c6f6ca0cf06d48ce66d50c696d78e0f6e58e966e70e13",
 ["U25725"]="Chieftain Gurgleboggle|7ae0b6a",
 ["U25726"]="Chieftain Burblegobble|6a64faf",
+["I35586"]="U25728,100",
+["I35705"]="U26252,100",
 },
 ["CrystalsongForest"]={
 ["I13446"]="V29628,",

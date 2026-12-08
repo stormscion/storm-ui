@@ -181,6 +181,16 @@ end
 function M.CanPreview()return M.Available()and settings().trinkets end
 function M.TrinketsHidden()return settings().trinketsHidden==true end
 function M.SetTrinketsHidden(value)settings().trinketsHidden=value or nil end
+function M.CanQuickBindTrinkets()
+ local s=M.config
+ return M.live~=nil and s and s.enabled and s.trinkets and not s.trinketsHidden
+end
+function M.TrinketBinding(button)
+ if not M.CanQuickBindTrinkets()then return end
+ for index,trinket in ipairs(M.live.buttons)do
+  if trinket==button then return 'CLICK '..trinket:GetName()..':LeftButton','Trinket '..index end
+ end
+end
 local function ensureRuntime()
  local r=provider()
  if not r and LoadAddOn then LoadAddOn(engineName);r=provider()end
@@ -300,13 +310,11 @@ local function render(b,s,texture,usable,start,duration,enabled,now,sample)
  if opacity~=b.swipeOpacity then b.cooldown:SetAlpha(opacity);b.swipeOpacity=opacity end
  local numbers=policy and policy.text or not policy and s.showText
  local text=''
- if usable then
-  if cooling and numbers then
-   text=policy and D.Format(remaining)or (remaining>=60 and ('%dm'):format(math.ceil(remaining/60))or tostring(math.ceil(remaining)))
-  elseif ready and s.showText then text='Ready'end
+ if cooling and numbers then
+  text=policy and D.Format(remaining)or (remaining>=60 and ('%dm'):format(math.ceil(remaining/60))or tostring(math.ceil(remaining)))
  end
  if b.label~=text then b.label=text;b.text:SetText(text)end
- if text~=''and D and D.SetCountdownColor then D.SetCountdownColor(b.text,cooling and remaining or nil)end
+ if text~=''and D and D.SetCountdownColor then D.SetCountdownColor(b.text,remaining)end
  local goal=s.fadeNearReady and cooling and remaining>s.readySeconds and not b.hover and .22 or 1
  local alpha=b.alphaValue
  local animating
@@ -548,6 +556,11 @@ local function view(key,label,kind,min,max,step,tooltip)
  return {key=key,label=label,type=kind or'toggle',default=defaults[key],min=min,max=max,step=step,tooltip=tooltip,
   visible=function()return M.Available()and (key=='trinkets'or settings().trinkets)end}
 end
+local function startTrinketBind()
+ local I=E.Interface
+ if I and I.StartQuickBind and M.CanQuickBindTrinkets()and I.StartQuickBind()then return true end
+ return false,'Show your trinkets and start Bind Mode outside combat.'
+end
 M.TrinketEditorFields={
  view('vertical','Vertical layout'),
  view('trinketScale','Bar scale (%)','range',25,200,5,'100% matches the stock action-button size with the default icon size.'),
@@ -561,7 +574,9 @@ local schema={title='Gear Rack',description='Manage equipment sets, swaps, and q
  focusSections=true,actions={{method='Unlock',label='Arrange trinkets',ownArrange=true,visible=function()return M.CanPreview()end}},sections={
  {id='trinket_mode',title='Trinket Mode',fields={
   view('trinkets','Show equipped trinkets',nil,nil,nil,nil,'Left-click to use the equipped item. Right-click opens its swap menu.'),
-  view('showText','Show Ready label'),view('readyGlow','Glow when ready'),
+  {type='action',label='Bind Mode',visible=M.CanQuickBindTrinkets,action=startTrinketBind,
+   tooltip='Hover an equipped trinket slot and press a key to use the item in that slot.'},
+  view('readyGlow','Glow when ready'),
   view('fadeNearReady','Fade in near readiness',nil,nil,nil,nil,'Dim a trinket while its cooldown is above the configured threshold.'),
   view('readySeconds','Fade in below (seconds)','range',1,60,1),
  }},

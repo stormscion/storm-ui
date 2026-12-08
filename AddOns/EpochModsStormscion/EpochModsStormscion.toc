@@ -2,7 +2,7 @@
 ## Title: Storm UI
 ## Author: Stormscion
 ## Notes: Modular interface enhancements, resources and profiles. Open settings with /ss.
-## Version: 6.5.2
+## Version: 6.5.3
 ## OptionalDeps: Grid2, LossOfControl, OPie, MoveAnything
 ## SavedVariables: EpochModsStormscionDB
 Framework.lua

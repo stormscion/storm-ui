@@ -16,7 +16,7 @@ local defaults={showCPABuffs=true,showCPADebuffs=true,showWeaponEnchants=true,bu
  thickTextOutline=true,hideBuffSwipe=false,hideDebuffSwipe=false,
  flashBuffs=true,flashDebuffs=true,hideBlizzardBuffs=true,hideBlizzardDebuffs=true,hideBlizzardWeaponEnchants=true,
  priestDebuffBackground=true,debuffBackgroundOpacity=33,debuffPulseSeconds=1.1,expiryWarningPercent=30}
-local timerDefaults={priestFiveSecond=true,priestFiveSecondAlways=true,energyTicker=false}
+local timerDefaults={priestFiveSecond=true,priestFiveSecondAlways=true,energyTicker=false,powerTicksOutOfCombat=false}
 local playerClass=UnitClass and select(2,UnitClass('player'))
 local isRogue=playerClass=='ROGUE'
 local hasEnergy=isRogue or playerClass=='DRUID'
@@ -108,7 +108,10 @@ local function settings()
 end
 M.Settings=settings;M.defaults=defaults
 local function enabled()return E.ModuleEnabled('auras')end
-local timerKeys={'priestFiveSecond','priestFiveSecondAlways','energyTicker'}
+local timerKeys={'priestFiveSecond','priestFiveSecondAlways','energyTicker','powerTicksOutOfCombat'}
+local function powerTicksVisible(s)
+ return InCombatLockdown()or(s or E.Settings('playerframe')).powerTicksOutOfCombat==true
+end
 local function manaMaximum()
  local value=UnitPowerMax and UnitPowerMax('player',0)
  if type(value)=='number'then return value end
@@ -130,10 +133,11 @@ local function energyTickerConfigured(s)
  return hasEnergy and E.ModuleEnabled('playerframe')and(s or E.Settings('playerframe')).energyTicker==true
 end
 local function energyTickerAvailable(s)
- return energyTickerConfigured(s)and UnitPowerType and UnitPowerType('player')==3
+ return energyTickerConfigured(s)and powerTicksVisible(s)and UnitPowerType and UnitPowerType('player')==3
 end
 local function trackingEnergy()
- return (T.resourceEnergyTicker or energyTickerConfigured())and UnitPowerType and UnitPowerType('player')==3
+ return (T.resourceEnergyTicker or energyTickerConfigured()and powerTicksVisible())
+  and UnitPowerType and UnitPowerType('player')==3
   and not UnitIsDeadOrGhost('player')
 end
 local function timerSettings()
@@ -188,6 +192,13 @@ if hasEnergy then
  local ticker=field('energyTicker','toggle','Show energy ticker')
  ticker.tooltip='Shows the two-second energy cycle in the level circle while below full energy. The fill matches the energy bar and syncs to observed gains.'
  timerSection.fields[#timerSection.fields+1]=ticker
+end
+if hasEnergy or E.CPA.HasManaCycle and E.CPA.HasManaCycle()then
+ local outside=field('powerTicksOutOfCombat','toggle','Show regeneration ticks out of combat')
+ outside.tooltip=hasEnergy and not isRogue
+  and 'Show enabled mana and energy cycles in the level circle outside combat while below full power.'
+  or 'Show the enabled regeneration cycle in the level circle outside combat while below full power.'
+ timerSection.fields[#timerSection.fields+1]=outside
 end
 E.CPA.schemas.timers={title='Power timers',sections={timerSection}}
 E.CPA.schemas.auras={title='Player Auras',sections=sections}
@@ -937,7 +948,7 @@ local function readTickerMana(gain)
   return
  end
  if type(mana)~='number'or M.GetFiveSecondRemaining()>0 then return end
- if gain and previous and mana>previous and (timerEnabled()or manaTickerAvailable())then
+ if gain and previous and mana>previous and (powerTicksVisible()and timerEnabled()or manaTickerAvailable())then
   M.manaTickAt=GetTime()
   M.manaDelta,M.manaDeltaAt=mana-previous,M.manaTickAt
  end
@@ -971,9 +982,14 @@ end
 local function updateTimers(s)
  local interface=E.Interface
  local coverXP=interface and interface.SetManaLevelCircleVisible
- local active=timerEnabled(s)and not UnitIsDeadOrGhost('player')
- local ticker=energyTickerAvailable(s)and not UnitIsDeadOrGhost('player')
- local energy=not ticker and energyCircleEnabled(s)and InCombatLockdown()and not UnitIsDeadOrGhost('player')
+ local alive=not UnitIsDeadOrGhost('player')
+ local mana=alive and timerEnabled(s)
+ local expires=M.fiveSecondExpires or 0
+ local locked=mana and expires>0 and GetTime()<expires
+ local regen=mana and s.priestFiveSecondAlways~=false and powerTicksVisible(s)
+ local active=locked or regen
+ local ticker=alive and energyTickerAvailable(s)
+ local energy=not ticker and alive and energyCircleEnabled(s)and InCombatLockdown()
  if not active and not manaTickerAvailable()then M.manaTickAt=nil end
  if not energy then M.energyGainAt=nil end
  if (active or ticker or energy)and not M.ring and not InCombatLockdown()then attachTimers()end
@@ -984,9 +1000,8 @@ local function updateTimers(s)
   if coverXP then coverXP(false)end
   return
  end
- local now=GetTime();local expires=M.fiveSecondExpires or 0
+ local now=GetTime()
  local progress,mode,seconds,tint,fillAlpha,full,energyAlpha
- local xpWins=interface and interface.IsXPInLevelCircle and interface.IsXPInLevelCircle()
  if ticker then
   progress,fillAlpha,energyAlpha=T.GetEnergyTicker(now)
   if progress and energyAlpha>0 then
@@ -1000,22 +1015,26 @@ local function updateTimers(s)
    tint=math.max(0,1-(now-M.energyGainAt)/.28)
    if tint==0 then M.energyGainAt=nil end
   end
- elseif now<expires then
+ elseif locked then
   mode,progress='lockout',1-(expires-now)/5
   seconds=math.ceil(expires-now)
- elseif s.priestFiveSecondAlways~=false then
+ elseif regen then
   local mana=manaValue()
   if type(mana)=='number'and mana<manaMaximum()then
    M.manaTickAt=M.manaTickAt or (expires>0 and now-expires<2 and expires or now)
    mode='regen';progress,fillAlpha=regenProgress(ring,now,M.manaTickAt,mode)
   else M.manaTickAt=nil;full=type(mana)=='number'and'regen' end
  end
- if full and not xpWins and ring.mode==full then
+ local fadesMana=full and ring.mode==full
+ local circlePriority=mode=='lockout'or mode=='regen'or not not fadesMana
+  or mode=='energyTick'and not InCombatLockdown()
+ local xpWins=interface and interface.IsXPInLevelCircle and interface.IsXPInLevelCircle(circlePriority)
+ if fadesMana and not xpWins then
   if not ring.fullFadeAt then ring.fullFadeAt=now;paintResourceRing(ring,1,full)end
   local alpha=1-(now-ring.fullFadeAt)/TICK_FADE
   if alpha>0 then
    ring:SetAlpha(alpha)
-   if coverXP then coverXP(true)end
+   if coverXP then coverXP(true,true)end
    return
   end
  end
@@ -1024,16 +1043,18 @@ local function updateTimers(s)
  if mode~='regen'and mode~='energyTick'then ring.tickPhase=nil;ring.tickFadeAt=nil end
  paintResourceRing(ring,progress,mode,seconds,tint,nil,fillAlpha)
  if mode=='energyTick'and energyAlpha<1 then ring:SetAlpha(energyAlpha)end
- if coverXP then coverXP(mode~=nil)end
+ if coverXP then coverXP(mode~=nil,circlePriority)end
 end
 function T.IsFiveSecondEnabled()return timerEnabled()end
 function T.UsesLevelCircleInCombat()return T.IsFiveSecondEnabled()or energyTickerAvailable()or energyCircleEnabled()end
 function T.RefreshLevelCircle()updateTimers(timerSettings())end
+local syncEvents
 function M.StartFiveSecond()
  if not timerEnabled()and not manaTickerAvailable()then return end
  M.manaTickAt=nil;M.fiveSecondExpires=GetTime()+5
  M.manaFullAt=nil;M.manaDelta=nil;manaCycle.mode=nil
  updateTimers(timerSettings())
+ if syncEvents then syncEvents()end
 end
 function M.GetFiveSecondRemaining()return math.max(0,(M.fiveSecondExpires or 0)-GetTime())end
 local function costsMana(name,rank,id)
@@ -1054,7 +1075,6 @@ local function costsMana(name,rank,id)
  return type(cost)=='number'and cost>0 and powerType==0
 end
 M.CostsMana=costsMana
-local syncEvents
 function T.SetResourceTickers(energy,mana)
  energy=not not(energy and hasEnergy)
  mana=not not(mana and E.CPA.HasManaCycle())
@@ -1077,7 +1097,7 @@ function T.ApplySettings()
  M.pendingTimerSettings=InCombatLockdown() or nil
  local s=timerSettings()
  local energy=energyCircleEnabled(s)or energyTickerConfigured(s)
- if energyCircleEnabled(s)or energyTickerAvailable(s)or T.resourceEnergyTicker then readEnergy(false)end
+ if energy or T.resourceEnergyTicker then readEnergy(false)end
  if timerConfigured(s)or T.resourceManaTicker then readTickerMana(false)end
  if M.pendingTimerSettings then updateTimers(s);if syncEvents then syncEvents()end;return false,'Timer anchors will update after combat.'end
  if timerEnabled()or energy then
@@ -1189,7 +1209,7 @@ end
 local driver=CreateFrame('Frame');M.driver=driver
 local liveEvents={'PLAYER_ENTERING_WORLD','UNIT_AURA','UNIT_FLAGS','PLAYER_EQUIPMENT_CHANGED','UNIT_INVENTORY_CHANGED'}
 local manaEvents={'UNIT_SPELLCAST_SUCCEEDED','UNIT_MANA','UNIT_MAXMANA'}
-local energyEvents={'PLAYER_REGEN_DISABLED','UNIT_ENERGY','UNIT_MAXENERGY'}
+local energyEvents={'UNIT_ENERGY','UNIT_MAXENERGY'}
 local powerEvents={'UNIT_DISPLAYPOWER','UPDATE_SHAPESHIFT_FORM'}
 driver:RegisterEvent('PLAYER_LOGIN')
 driver:SetScript('OnEvent',function(_,event,unit,name,rank,lineID,spellID)
@@ -1197,7 +1217,9 @@ driver:SetScript('OnEvent',function(_,event,unit,name,rank,lineID,spellID)
  if not M.loggedIn then return end
  if event=='PLAYER_REGEN_ENABLED'then if M.pendingReset then M.pendingReset=nil;M.ResetPositions()end;M.ApplySettings();return end
  if event=='PLAYER_REGEN_DISABLED'then
-  readEnergy(false);updateTimers(timerSettings());syncEvents();wakeResourceTickers();return
+  local s=timerSettings()
+  if energyCircleEnabled(s)or energyTickerAvailable(s)or T.resourceEnergyTicker then readEnergy(false)end
+  updateTimers(s);syncEvents();wakeResourceTickers();return
  end
  if event=='UNIT_ENERGY'or event=='UNIT_MAXENERGY'then
   if unit=='player'and(energyCircleEnabled()or energyTickerAvailable()or T.resourceEnergyTicker)then
@@ -1267,20 +1289,25 @@ local function tick(_,delta)
  backdrop(s)end
  local energyWasPulsing=M.energyGainAt
  local energyWasVisible=M.ring and M.ring.mode=='energyTick'
+ local manaWasLocked=M.ring and M.ring.mode=='lockout'
  updateTimers(timerSettings())
- if energyWasPulsing and not M.energyGainAt or energyWasVisible and M.ring.mode~='energyTick'then syncEvents()end
+ if energyWasPulsing and not M.energyGainAt or energyWasVisible and M.ring.mode~='energyTick'
+  or manaWasLocked and M.ring.mode~='lockout'then syncEvents()end
 end
-local listening,regenListening,energyListening,manaListening,powerListening,updating
+local listening,regenListening,combatListening,energyListening,manaListening,powerListening,updating
 syncEvents=function()
  if not M.loggedIn then return end
- local ticker=energyTickerAvailable()
- local energy=not not(energyCircleEnabled()or energyTickerConfigured()or T.resourceEnergyTicker)
- local mana=not not(timerConfigured()and manaMaximum()>0)
+ local s=E.Settings('playerframe')
+ local ticker=energyTickerAvailable(s)
+ local energy=not not(energyCircleEnabled(s)or energyTickerConfigured(s)or T.resourceEnergyTicker)
+ local mana=not not(timerConfigured(s)and manaMaximum()>0)
  local manaEventsOn=mana or T.resourceManaTicker or false
  local power=not not(manaEventsOn or energyTickerConfigured()or T.resourceEnergyTicker)
  local auras=enabled()
  local ticking=ticker and (M.energyTickAt or M.energyFullAt and GetTime()-M.energyFullAt<TICK_FADE)
- local animate=not not(auras and not M.staticPreview or mana and E.CPA.ManaCycleAvailable()
+ local animateMana=mana and E.CPA.ManaCycleAvailable()
+  and (s.priestFiveSecondAlways~=false and powerTicksVisible(s)or M.GetFiveSecondRemaining()>0)
+ local animate=not not(auras and not M.staticPreview or animateMana
   or ticking or energy and M.energyGainAt and InCombatLockdown())
  local active=manaEventsOn or energy or auras
  if active~=listening then
@@ -1297,6 +1324,12 @@ syncEvents=function()
   local method=energy and driver.RegisterEvent or driver.UnregisterEvent
   if method then for _,event in ipairs(energyEvents)do method(driver,event)end end
   energyListening=energy
+ end
+ local combatEventsOn=energy or mana
+ if combatEventsOn~=combatListening then
+  if combatEventsOn then driver:RegisterEvent('PLAYER_REGEN_DISABLED')
+  elseif driver.UnregisterEvent then driver:UnregisterEvent('PLAYER_REGEN_DISABLED')end
+  combatListening=combatEventsOn
  end
  if power~=powerListening then
   local method=power and driver.RegisterEvent or driver.UnregisterEvent
@@ -2230,6 +2263,7 @@ do
 local E=EpochModsStormscion;local M=E.PlayerAuras
 local T={groups={},models={},order={},known={},learnedSpells={},auraPool={},byName={},byID={},ready=false};M.Trackers=T
 local WHITE=[[Interface\Buttons\WHITE8X8]]
+local missingRim={edgeFile=WHITE,edgeSize=1}
 local WHITE_COLOR={1,1,1}
 local groupKeys={'missing','procs','priorityDebuffs','triggers','cooldowns'}
 local auraGroups={'missing','procs'}
@@ -2922,11 +2956,25 @@ function T.Scan(baseline,changed)
  T.Render(now)
 end
 local function show(f,value)if value then if not f:IsShown()then f:Show()end elseif f:IsShown()then f:Hide()end end
-local function icon(h)
- local b=CreateFrame('Button',nil,h);b.icon=b:CreateTexture(nil,'ARTWORK');b.icon:SetAllPoints(b)
+local function icon(h,key)
+ local b=CreateFrame('Button',nil,h);b.icon=b:CreateTexture(nil,'ARTWORK')
+ if key=='missing'then
+  b.icon:SetPoint('TOPLEFT',b,'TOPLEFT',1,-1);b.icon:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',-1,1)
+  b.icon:SetTexCoord(.07,.93,.07,.93)
+  b:SetBackdrop(missingRim)
+  b:SetBackdropBorderColor(1,.78,.32,1)
+  b.goldEffect=false
+ else
+  b.icon:SetAllPoints(b)
+  b.glow=b:CreateTexture(nil,'OVERLAY')
+  b.glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
+  b.glow:SetBlendMode('ADD')
+  b.glow:SetPoint('TOPLEFT',b,'TOPLEFT',-5,5);b.glow:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',5,-5)
+  b.glow:SetVertexColor(1,.8,.25,.65)
+  b.glow:Hide()
+ end
  b.count=b:CreateFontString(nil,'OVERLAY');b.count:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',0,0)
  b.time=b:CreateFontString(nil,'OVERLAY');b.time:SetPoint('CENTER',b,'CENTER',0,0)
- b.glow=b:CreateTexture(nil,'OVERLAY');b.glow:SetTexture('Interface\\Buttons\\UI-ActionButton-Border');b.glow:SetBlendMode('ADD');b.glow:SetPoint('TOPLEFT',b,'TOPLEFT',-5,5);b.glow:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',5,-5);b.glow:Hide()
  b:SetScript('OnEnter',function(self)if T.ShowTooltip then T.ShowTooltip(self,self.model)elseif self.model and GameTooltip then GameTooltip:SetOwner(self,'ANCHOR_RIGHT');if GameTooltip.SetHyperlink then GameTooltip:SetHyperlink('spell:'..self.model.id)else GameTooltip:SetText(self.model.name)end;GameTooltip:Show()end end)
  b:SetScript('OnLeave',function()if GameTooltip then GameTooltip:Hide()end end);b:Hide();return b
 end
@@ -3060,7 +3108,7 @@ function T.Render(now)
   end
   for i=#display,n+1,-1 do display[i]=nil end
   for i,model in ipairs(display)do
-   local b=h.buttons[i]or icon(h);h.buttons[i]=b;b.model=model
+   local b=h.buttons[i]or icon(h,key);h.buttons[i]=b;b.model=model
    local path=model.texture or model.icon or'Interface\\Icons\\INV_Misc_QuestionMark';if b.texturePath~=path then b.icon:SetTexture(path);b.texturePath=path end
    local tint=model.item.color or WHITE_COLOR
    local dim=model.cooling and .58 or 1
@@ -3087,8 +3135,11 @@ function T.Render(now)
    if bucket>0 and colorCountdown then colorCountdown(b.time,remaining)end
    local effect=not model.cooling and model.item.flash~=false and(key~='missing'or T.cfg.missing.flashEnabled~=false)and T.cfg.effect or 1;local pulse=1
    if effect==2 and not static then pulse=.55+.45*(.5+.5*math.cos(now*math.pi*2));alive=true end
-   local glow=effect==3 or needsBuff
-   show(b.glow,glow);if glow and not b.glowStyled then b.glow:SetVertexColor(1,.8,.25,.65);b.glowStyled=true end
+   if b.glow then show(b.glow,effect==3 or needsBuff)
+   elseif b.goldEffect~=(effect==3)then
+    b.goldEffect=effect==3
+    b:SetBackdropBorderColor(1,b.goldEffect and .91 or .78,b.goldEffect and .56 or .32,1)
+   end
    local alpha=hidden and 0 or model.alpha*g.opacity/100*pulse
    if b.appliedAlpha~=alpha then b:SetAlpha(alpha);b.appliedAlpha=alpha end
    show(b,not hidden and alpha>0)

@@ -1,5 +1,6 @@
 local E=EpochModsStormscion
 local R=E.GearRackRuntime
+local C=E.CPA
 local fallbackItem=[[Interface\Icons\INV_Misc_QuestionMark]]
 local emptySlotIcon=[[Interface\PaperDoll\UI-PaperDoll-Slot-Bag]]
 local ignoredIcon=[[Interface\Buttons\UI-GroupLoot-Pass-Up]]
@@ -137,9 +138,7 @@ local function setIconPicker(parent,choose)
  local panel=CreateFrame('Frame',nil,parent)
  panel:SetSize(310,249);place(panel,6,77)
  panel:SetFrameLevel(parent:GetFrameLevel()+8)
- panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=14,insets={left=4,right=4,top=4,bottom=4}})
- panel:SetBackdropColor(.04,.045,.055,1);panel:EnableMouse(true);panel:Hide()
+ C.SetPanelAppearance(panel,'popup');panel:EnableMouse(true);panel:Hide()
  label(panel,'Choose a set icon',215,12,9)
  button(panel,'Close',56,242,6,function()panel:Hide()end)
  local icons,filtered,cells,page={}, {}, {},1
@@ -184,6 +183,7 @@ local function setIconPicker(parent,choose)
  panel.previous=button(panel,'<',33,129,211,function()page=page-1;paint()end)
  panel.next=button(panel,'>',33,169,211,function()page=page+1;paint()end)
  panel:HookScript('OnHide',function()search:ClearFocus()end)
+ C.RegisterEscapeWindow(panel)
  function panel:Open(equipment,current)
   local seen={}
   icons={}

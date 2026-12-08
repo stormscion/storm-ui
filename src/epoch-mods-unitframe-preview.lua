@@ -254,11 +254,14 @@ function V.RenderEmbedded(view,section)
   local I=E.Interface
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
   local player=panel.player
-  scene:SetSize(232,100);scene:SetScale(math.min(1.45,(view:GetWidth()-20)/232,(view:GetHeight()-14)/100))
+  local levelCircle=C.Get('interface','experience.levelCircle',false)
+  local besideName=not levelCircle and settings.expandedHealth and not settings.hideExpandedPlayerName
+  local width=besideName and 272 or 232
+  scene:SetSize(width,100);scene:SetScale(math.min(1.45,(view:GetWidth()-20)/width,(view:GetHeight()-14)/100))
   paintSample(player,settings,0,title,false)
   player.caption:Hide();player.glow:Hide()
   local progress,rested=I.XPSampleProgress()
-  if C.Get('interface','experience.levelCircle',false)then
+  if levelCircle then
    local r,g,b=I.XPCircleColor(progress)
    local manaRing=player.labels.stormPreviewManaRing
    if manaRing then manaRing:Hide()end
@@ -277,8 +280,11 @@ function V.RenderEmbedded(view,section)
   else
    if not panel.xp then panel.xp=text(player.labels,9);panel.xp:SetSize(47,13)end
    local pos=C.Get('interface','experience.readoutPosition',{})
+   local offset=besideName and I.XPNameReadoutOffset(player.name)
    panel.xp:ClearAllPoints()
-   if type(pos)=='table'and pos.x and pos.y then panel.xp:SetPoint('CENTER',player,'CENTER',pos.x,pos.y)
+   panel.xp:SetJustifyH(offset and'LEFT'or'CENTER')
+   if offset then panel.xp:SetPoint('LEFT',player.name,'CENTER',offset,0)
+   elseif type(pos)=='table'and pos.x and pos.y then panel.xp:SetPoint('CENTER',player,'CENTER',pos.x,pos.y)
    else panel.xp:SetPoint('TOPLEFT',player,'TOPLEFT',62,-77)end
    if rested>0 then panel.xp:SetTextColor(.52,.78,1,1)else panel.xp:SetTextColor(.83,.61,1,1)end
    panel.xp:SetText(('%0.1f%%'):format(progress*100));panel.xp:Show()

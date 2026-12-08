@@ -15,7 +15,10 @@ local rowHeight=16 -- Matches the native FauxScrollFrame scroll increment.
 local rows=math.floor((contentBottom-listTop)/rowHeight)
 local listHeight=rows*rowHeight
 local detailsHeight=contentBottom-detailsTop
-local artwork=[[Interface\AddOns\EpochModsStormscion\Media\Professions\]]
+local trainerDetailsHeight=contentBottom-listTop
+-- The native trainer footer recess runs from atlas y=155 to y=173 in the
+-- slice ending at y=184. Its center is 20 units above the frame bottom.
+local trainerFooterCenter,trainerFooterButtonHeight=20,18
 local states={trainers={root='ClassTrainerFrame',rowPrefix='ClassTrainerSkill',count='CLASS_TRAINER_SKILLS_DISPLAYED'},professions={root='TradeSkillFrame',rowPrefix='TradeSkillSkill',count='TRADE_SKILLS_DISPLAYED'}}
 P.states=states
 local hooks={};local nativeHook=hooksecurefunc
@@ -36,7 +39,7 @@ local function ScopedHookScript(group,id,frame,event,fn)
 end
 local function Inset(group,id,parent,layer)
  local st=states[group];st.insets=st.insets or{}
- local t=st.insets[id];if not t then t=(parent or _G[st.root]):CreateTexture(nil,layer or'ARTWORK');st.insets[id]=t end
+ local t=st.insets[id];if not t then t=(parent or _G[st.root]):CreateTexture(nil,layer or 'BACKGROUND');st.insets[id]=t end
  t:Show();return t
 end
 local function capture(st,obj,mask)
@@ -58,7 +61,7 @@ local function capture(st,obj,mask)
 end
 local panelKeys={'defined','enabled','area','pushable','xoffset','yoffset','bottomClampOverride','width','height','whileDead','showFailedFunc'}
 local specifications={
- trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points scale',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
+ trainers={ClassTrainerFrame='size',ClassTrainerNameText='points',ClassTrainerListScrollFrame='points size',ClassTrainerDetailScrollFrame='points size',ClassTrainerDetailScrollFrameTop='alpha',ClassTrainerDetailScrollFrameBottom='alpha',ClassTrainerExpandTabLeft='shown',ClassTrainerHorizontalBarLeft='shown points',ClassTrainerTrainButton='points size',ClassTrainerCancelButton='size points text',ClassTrainerFrameCloseButton='points',ClassTrainerFrameFilterDropDown='points',ClassTrainerMoneyFrame='points scale',ClassTrainerGreetingText='shown',ClassTrainerSkillHighlightFrame='width'},
  professions={TradeSkillFrame='size',TradeSkillFrameTitleText='points',TradeSkillListScrollFrame='points size',TradeSkillDetailScrollFrame='points size',TradeSkillDetailScrollFrameTop='alpha',TradeSkillDetailScrollFrameBottom='alpha',TradeSkillExpandTabLeft='shown',TradeSkillHorizontalBarLeft='size shown',TradeSkillFrameBottomLeftTexture='shown',TradeSkillFrameBottomRightTexture='shown',TradeSkillRankFrameSkillRank='points',TradeSkillCreateButton='points',TradeSkillCancelButton='size points text',TradeSkillFrameCloseButton='points',TradeSkillInvSlotDropDown='points',TradeSkillSubClassDropDown='points',TradeSkillFrameEditBox='points level',TradeSkillFrameAvailableFilterCheckButton='points',TradeSkillFrameAvailableFilterCheckButtonText='width wrap justify',TradeSkillHighlightFrame='width'},
 }
 -- GetRegions order is not a texture contract: fonts and later artwork can
@@ -95,6 +98,10 @@ local function begin(group)
  for name,mask in pairs(specifications[group])do capture(st,_G[name],mask)end
  if group=='professions'then capture(st,TradeSkillRankFrame,'points')end
  local name=group=='trainers'and'ClassTrainer'or'TradeSkill'
+ if group=='professions'then
+  capture(st,TradeSkillListScrollFrameScrollBar,'points')
+  capture(st,TradeSkillDetailScrollFrameScrollBar,'points')
+ end
  capture(st,_G[name..'ExpandButtonFrame'],'points')
  st.listScrollArt={}
  for _,region in ipairs({_G[name..'ListScrollFrame']:GetRegions()})do
@@ -150,48 +157,91 @@ end
 local function place(frame,point,other,relative,x,y)
  if frame then frame:ClearAllPoints();frame:SetPoint(point,other,relative,x,y)end
 end
-local function setInset(group,id,path,width,height,x,y)
- local texture=Inset(group,id)
- texture:SetTexture(path)
- texture:SetSize(width,height)
- place(texture,'TOPLEFT',_G[states[group].root],'TOPLEFT',x,y)
- return texture
-end
-local function applyTrainerArt(group,root,art)
- for _,region in pairs(art)do region:Hide()end
- -- The center and right slices of the expanded atlas fit the original portrait,
- -- window trim and both scroll wells. The portrait region keeps its native art.
- local left,right=art.topLeft,art.topRight
- left:SetTexture(artwork..'Panel')
- left:SetTexCoord(.25,.75,0,1)
- left:SetSize(512,panelHeight)
- place(left,'TOPLEFT',root,'TOPLEFT',0,0)
- left:Show()
- right:SetTexture(artwork..'Panel')
- right:SetTexCoord(.75,1,0,1)
- right:SetSize(256,panelHeight)
- place(right,'TOPLEFT',left,'TOPRIGHT',0,0)
- right:Show()
- setInset(group,'recipe',[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],302,406,19,-76)
- setInset(group,'details',artwork..'Parchment',300,406,349,-76)
-end
 local trainerArt=[[Interface\ClassTrainerFrame\UI-ClassTrainer-]]
 local tradeBottom=[[Interface\TradeSkillFrame\UI-TradeSkill-BotLeft]]
 local listBackdrop=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]]
-local function professionSlice(id,path,x,y,w,h,u,v,uw,vh,sourceWidth,sourceHeight,parent)
- local texture=Inset('professions',id,parent,'BACKGROUND')
+local function windowSlice(group,id,path,x,y,w,h,u,v,uw,vh,sourceWidth,sourceHeight,parent,layer)
+ local texture=Inset(group,id,parent,layer)
  texture:SetTexture(path)
  texture:SetTexCoord(u/sourceWidth,(u+uw)/sourceWidth,v/sourceHeight,(v+vh)/sourceHeight)
  texture:SetSize(w,h)
- place(texture,'TOPLEFT',TradeSkillFrame,'TOPLEFT',x,-y)
+ place(texture,'TOPLEFT',_G[states[group].root],'TOPLEFT',x,-y)
 end
-local function professionTrack(name,x,y,height)
+local function scrollTrack(group,name,x,y,height)
  local scrollbar=_G[name..'ScrollBar']
  if not scrollbar then return end
  local path=trainerArt..'ScrollBar'
- professionSlice(name..'TrackTop',path,x,y,30,24,0,0,30,24,64,128,scrollbar)
- professionSlice(name..'TrackMiddle',path,x,y+24,30,height-48,0,24,30,80,64,128,scrollbar)
- professionSlice(name..'TrackBottom',path,x,y+height-24,30,24,34,104,30,24,64,128,scrollbar)
+ windowSlice(group,name..'TrackTop',path,x,y,30,24,0,0,30,24,64,128,scrollbar)
+ windowSlice(group,name..'TrackMiddle',path,x,y+24,30,height-48,0,24,30,80,64,128,scrollbar)
+ windowSlice(group,name..'TrackBottom',path,x,y+height-24,30,24,34,104,30,24,64,128,scrollbar)
+end
+local function trainerSlice(...)
+ windowSlice('trainers',...)
+end
+local function applyTrainerArt(root,art)
+ for _,region in pairs(art)do region:Hide()end
+
+ -- The stock atlas leaves 34px of transparent space beyond the close button.
+ -- Keep both caps at native size and extend the two center sections together.
+ local topLeft,topRight=trainerArt..'TopLeft',trainerArt..'TopRight'
+ local bottomLeft,bottomRight=trainerArt..'BotLeft',trainerArt..'BotRight'
+ local portraitWidth,rightCap=76,panelWidth-62
+ local headerSplit=portraitWidth+math.floor((rightCap-portraitWidth)*180/(180+66)+.5)
+ art.topLeft:SetTexCoord(0,portraitWidth/256,0,listTop/256)
+ art.topLeft:SetSize(portraitWidth,listTop)
+ place(art.topLeft,'TOPLEFT',root,'TOPLEFT',0,0);art.topLeft:Show()
+ art.topRight:SetTexCoord(66/128,1,0,listTop/256)
+ art.topRight:SetSize(62,listTop)
+ place(art.topRight,'TOPRIGHT',root,'TOPRIGHT',0,0);art.topRight:Show()
+ trainerSlice('headerLeft',topLeft,portraitWidth,0,headerSplit-portraitWidth,listTop,76,0,180,96,256,256)
+ trainerSlice('headerRight',topRight,headerSplit,0,rightCap-headerSplit,listTop,0,0,66,96,128,256)
+
+ -- Both side-by-side wells use dark client art, matching the native trainer
+ -- fonts and requirement colors. Sample the backdrop at a uniform scale.
+ local wellHeight,divider,rightEdge=trainerDetailsHeight,341,panelWidth-44
+ local detailEdge=divider+8
+ local leftWidth,rightWidth=divider-17,rightEdge-detailEdge
+ local detailSample=256*rightWidth/wellHeight
+ trainerSlice('recipe',listBackdrop,17,listTop,leftWidth,wellHeight,0,0,256*leftWidth/wellHeight,256,256,256)
+ trainerSlice('details',listBackdrop,detailEdge,listTop,rightWidth,wellHeight,256-detailSample,0,detailSample,256,256,256)
+ trainerSlice('divider',topLeft,divider,listTop,8,wellHeight,12,96,8,160,256,256)
+ local halfHeight=wellHeight/2
+ trainerSlice('leftEdgeTop',topLeft,0,listTop,17,halfHeight,0,96,17,160,256,256)
+ trainerSlice('leftEdgeBottom',bottomLeft,0,listTop+halfHeight,17,halfHeight,0,0,17,154,256,256)
+ trainerSlice('rightEdgeTop',topRight,rightEdge,listTop,44,halfHeight,84,96,44,160,128,256)
+ trainerSlice('rightEdgeBottom',bottomRight,rightEdge,listTop+halfHeight,44,halfHeight,84,0,44,154,128,256)
+
+ -- Retain the stock wallet recess around the expanded wallet's x=71 center.
+ local footerHeight=panelHeight-contentBottom
+ trainerSlice('footerLeft',bottomLeft,0,contentBottom,17,footerHeight,0,154,17,30,256,256)
+ trainerSlice('wallet',bottomLeft,17,contentBottom,108,footerHeight,17,154,167,30,256,256)
+ trainerSlice('footerJoin',bottomLeft,125,contentBottom,13,footerHeight,184,154,13,30,256,256)
+ trainerSlice('footer',bottomLeft,138,contentBottom,rightEdge-138,footerHeight,197,154,59,30,256,256)
+ trainerSlice('footerRight',bottomRight,rightEdge,contentBottom,44,footerHeight,84,154,44,30,128,256)
+
+ scrollTrack('trainers','ClassTrainerListScrollFrame',316,listTop-2,listHeight+4)
+ scrollTrack('trainers','ClassTrainerDetailScrollFrame',646,listTop-5,wellHeight+6)
+end
+local function professionSlice(...)
+ windowSlice('professions',...)
+end
+local questLogArt=[[Interface\QuestFrame\UI-QuestLogDualPane-Left]]
+local function professionWellSlice(id,x,y,w,h,u,v,uw,vh)
+ professionSlice(id,questLogArt,x,y,w,h,u,v,uw,vh,512,512,nil,'BORDER')
+end
+local function professionScrollTrack(name,x,top,height)
+ -- Use the Quest Log's opaque gutter, keeping the arrow recesses at native size.
+ local cap=22
+ professionWellSlice(name..'TrackTop',x,top,24,cap,322,70,24,cap)
+ professionWellSlice(name..'TrackMiddle',x,top+cap,24,height-2*cap,322,92,24,298)
+ professionWellSlice(name..'TrackBottom',x,top+height-cap,24,cap,322,390,24,cap)
+
+ local viewport,slider=_G[name],_G[name..'ScrollBar']
+ if slider then
+  -- The 16px slider and its arrows sit in the center of the gutter.
+  place(slider,'TOPLEFT',viewport,'TOPRIGHT',4,-16)
+  slider:SetPoint('BOTTOMLEFT',viewport,'BOTTOMRIGHT',4,16)
+ end
 end
 local function applyProfessionArt(root,art)
  for _,region in pairs(art)do region:Hide()end
@@ -216,10 +266,12 @@ local function applyProfessionArt(root,art)
  professionSlice('bottom',tradeBottom,17,504,panelWidth-61,8,24,177,211,8,256,256)
  professionSlice('bottomRight',trainerArt..'BotRight',panelWidth-44,504,44,8,84,176,44,8,128,256)
 
- professionSlice('recipe',listBackdrop,19,94,322,388,0,0,256,256,256,256)
- professionSlice('details',listBackdrop,349,detailsTop,318,detailsHeight,0,0,256,256,256,256)
- professionTrack('TradeSkillListScrollFrame',316,listTop-2,listHeight+4)
- professionTrack('TradeSkillDetailScrollFrame',646,detailsTop-5,detailsHeight+6)
+ local listWellTop,detailWellTop=listTop-2,detailsTop-2
+ professionWellSlice('recipe',17,listWellTop,302,listHeight+4,13,70,309,342)
+ professionSlice('details',listBackdrop,349,detailWellTop,299,detailsHeight+4,
+  0,0,256*299/(detailsHeight+4),256,256,256,nil,'BORDER')
+ professionScrollTrack('TradeSkillListScrollFrame',319,listWellTop,listHeight+4)
+ professionScrollTrack('TradeSkillDetailScrollFrame',648,detailWellTop,detailsHeight+4)
 end
 local function expandWindow(group)
  local st=states[group]
@@ -229,11 +281,12 @@ local function expandWindow(group)
  local left,right=_G[name..'ListScrollFrame'],_G[name..'DetailScrollFrame']
  UIPanelWindows[st.root]={area='override',pushable=0,xoffset=0,yoffset=12,width=panelWidth,height=panelHeight,whileDead=1}
  root:SetSize(panelWidth,panelHeight)
- if trainer then applyTrainerArt(group,root,st.art)else applyProfessionArt(root,st.art)end
+ if trainer then applyTrainerArt(root,st.art)else applyProfessionArt(root,st.art)end
  place(_G[trainer and 'ClassTrainerNameText'or'TradeSkillFrameTitleText'],'TOP',root,'TOP',0,-16)
  place(_G[name..'FrameCloseButton'],'TOPRIGHT',root,'TOPRIGHT',-30,-8)
  place(left,'TOPLEFT',root,'TOPLEFT',24,-listTop);left:SetSize(295,listHeight)
- place(right,'TOPLEFT',root,'TOPLEFT',352,-detailsTop);right:SetSize(296,detailsHeight)
+ place(right,'TOPLEFT',root,'TOPLEFT',352,-(trainer and listTop or detailsTop))
+ right:SetSize(296,trainer and trainerDetailsHeight or detailsHeight)
  place(_G[name..'ExpandButtonFrame'],'TOPLEFT',root,'TOPLEFT',19,-70)
  _G[name..'DetailScrollFrameTop']:SetAlpha(0)
  _G[name..'DetailScrollFrameBottom']:SetAlpha(0)
@@ -250,19 +303,19 @@ local function expandWindow(group)
  highlight:SetWidth(290)
  ScopedHook(group,'highlight',highlight,'Show',function()highlight:SetWidth(290)end)
  local close=_G[name..'CancelButton']
- close:SetSize(80,22);close:SetText(CLOSE or'Close')
- place(close,'BOTTOMRIGHT',root,'BOTTOMRIGHT',-42,5)
+ close:SetSize(80,trainer and trainerFooterButtonHeight or 22);close:SetText(CLOSE or'Close')
  if trainer then
-  place(ClassTrainerTrainButton,'BOTTOMLEFT',root,'BOTTOMLEFT',252,5)
+  ClassTrainerTrainButton:SetHeight(trainerFooterButtonHeight)
+  place(ClassTrainerTrainButton,'LEFT',root,'BOTTOMLEFT',252,trainerFooterCenter)
+  place(close,'RIGHT',root,'BOTTOMRIGHT',-42,trainerFooterCenter)
   local money=ClassTrainerMoneyFrame
   local originalScale=money:GetScale()
   local function fitTrainerMoney()
-   -- The first footer recess is centered at (71, 17) from the frame's lower left.
    -- MoneyFrame_Update includes a blank 13px after the visible denominations.
    local padding=13
    local scale=math.min(originalScale,98/math.max(1,money:GetWidth()-padding))
    if money:GetScale()~=scale then money:SetScale(scale)end
-   place(money,'CENTER',root,'BOTTOMLEFT',71/scale+padding/2,17/scale)
+   place(money,'CENTER',root,'BOTTOMLEFT',71/scale+padding/2,trainerFooterCenter/scale)
   end
   fitTrainerMoney()
   ScopedHookScript(group,'moneyWidth',money,'OnSizeChanged',fitTrainerMoney)
@@ -270,7 +323,7 @@ local function expandWindow(group)
   ClassTrainerGreetingText:Hide()
   local function preserveTrainerRows()
    _G[st.count]=rows
-   left:SetHeight(listHeight);right:SetHeight(detailsHeight)
+   left:SetHeight(listHeight);right:SetHeight(trainerDetailsHeight)
   end
   for _,method in ipairs({'ClassTrainer_SetToClassTrainer','ClassTrainer_SetToTradeSkillTrainer'})do
    ScopedHook(group,method,method,preserveTrainerRows)
@@ -279,6 +332,7 @@ local function expandWindow(group)
    for i=1,rows do _G[st.rowPrefix..i]:SetWidth(293)end
   end)
  else
+  place(close,'BOTTOMRIGHT',root,'BOTTOMRIGHT',-42,5)
   place(TradeSkillCreateButton,'BOTTOMLEFT',root,'BOTTOMLEFT',508,5)
   local rank=TradeSkillRankFrame
   if rank then
@@ -302,8 +356,8 @@ local function CanTrainLayout()return states.trainers.owned and active('trainers
 local function CanTrain()return CanTrainLayout()and M.Group('interface','trainers').trainAll and ClassTrainerFrame:IsShown()and not InCombatLockdown()end
 local function createTraining()
  local button=CreateFrame('Button','StormUITrainAllButton',ClassTrainerFrame,'UIPanelButtonTemplate')
- button:SetSize(94,22);button:SetText('Train All')
- place(button,'BOTTOMLEFT',ClassTrainerFrame,'BOTTOMLEFT',344,5)
+ button:SetSize(94,trainerFooterButtonHeight);button:SetText('Train All')
+ place(button,'LEFT',ClassTrainerFrame,'BOTTOMLEFT',344,trainerFooterCenter)
  local watcher=CreateFrame('Frame')
  local running,scanning,dirty=false,false,false
  local budget,count,deadline=0,0,0

@@ -1,6 +1,16 @@
 -- Lazy, original-3.3.5 configuration window for the modular companion.
 local E = EpochModsStormscion
 if not E then return end
+local controls = E.UIControls
+local function registerEscape(frame, name)
+    if E.CPA and E.CPA.RegisterEscapeWindow then
+        E.CPA.RegisterEscapeWindow(frame)
+    else
+        local menus=UIMenus or UISpecialFrames or {}
+        if not UIMenus then UISpecialFrames=menus end
+        menus[#menus+1]=name
+    end
+end
 local FONT = [[Interface\AddOns\Iosevka\IosevkaTerm-SemiBold.ttf]]
 local HELP_FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-TooltipItalic.ttf]]
 local HELP_BACKGROUND={.045,.055,.075,1}
@@ -348,7 +358,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         choices:SetScript('OnHide',function(self)
             self:SetScript('OnUpdate',nil);self.anchor=nil;self.hoverMenu=nil;E.SetConfigPopupCatcher()
         end)
-        UISpecialFrames=UISpecialFrames or{};UISpecialFrames[#UISpecialFrames+1]='EpochModsResourceChoices'
+        registerEscape(choices,'EpochModsResourceChoices')
         choices:SetScript('OnMouseWheel',function(_,delta)
             choices.offset=math.max(0,math.min(math.max(0,#choices.options-choices.count),choices.offset-delta));choices.refresh()
         end)
@@ -357,6 +367,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
     if choices.minimapStyle~=minimap then
         choices.minimapStyle=minimap
         if minimap and E.CPA and E.CPA.SetBagInsetAppearance then E.CPA.SetBagInsetAppearance(choices)
+        elseif E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(choices,'popup')
         else
             choices:SetBackdrop({bgFile=WHITE,edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
@@ -497,10 +508,7 @@ local function editBox(parent,width,height)
     nativeFieldArt(edit)
     return trackSearch(parent,edit)
 end
-local function sliderThumb(slider,width,height)
-    slider:SetThumbTexture('Interface\\Buttons\\WHITE8X8')
-    local thumb=slider:GetThumbTexture();thumb:SetSize(width,height);thumb:SetVertexColor(.55,.78,.88,1)
-end
+local sliderThumb=controls.SliderThumb
 local function checkbox(parent, label, y, checked, callback)
     local b = checkButton(parent)
     b:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, y)
@@ -832,10 +840,9 @@ local function build()
     f.content = CreateFrame("Frame", nil, f.scroll)
     f.content:SetSize(720, 526)
     f.scroll:SetScrollChild(f.content)
-    f.scrollBar=CreateFrame('Slider',nil,f);f.scrollBar:SetSize(14,562)
-    f.scrollBar:SetPoint('TOPLEFT',f.scroll,'TOPRIGHT',8,-14);f.scrollBar:SetOrientation('VERTICAL')
-    f.scrollBar:SetMinMaxValues(0,0);f.scrollBar:SetValueStep(20);sliderThumb(f.scrollBar,12,28)
-    f.scrollBar:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8'});f.scrollBar:SetBackdropColor(.1,.14,.17,1)
+    f.scrollBar=CreateFrame('Slider',nil,f);controls.Scrollbar(f.scrollBar,14,562)
+    f.scrollBar:SetPoint('TOPLEFT',f.scroll,'TOPRIGHT',8,-14)
+    f.scrollBar:SetMinMaxValues(0,0);f.scrollBar:SetValueStep(20)
     local syncing=false
     local function scrollTo(value)
         value=math.max(0,math.min(f.scrollRange or 0,tonumber(value)or 0))
@@ -927,12 +934,10 @@ local function build()
     end
     searchGroup(general,'Configuration scale')
     heading(general,'Configuration scale (%)',nil,8,-302)
-    local scaleSlider=CreateFrame('Slider',nil,general);general.configScale=scaleSlider
-    scaleSlider:SetOrientation('HORIZONTAL');scaleSlider:SetSize(540,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-326)
-    scaleSlider:EnableMouse(true);scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1);sliderThumb(scaleSlider,10,20)
+    local scaleSlider=controls.Slider(general,nil,10,20);general.configScale=scaleSlider
+    scaleSlider:SetSize(540,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-326)
+    scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1)
     trackSearch(general,scaleSlider,'Config UI scale (%)')
-    local scaleTrack=scaleSlider:CreateTexture(nil,'BACKGROUND');scaleTrack:SetTexture('Interface\\Buttons\\WHITE8X8')
-    scaleTrack:SetPoint('LEFT',scaleSlider,'LEFT',0,0);scaleTrack:SetPoint('RIGHT',scaleSlider,'RIGHT',0,0);scaleTrack:SetHeight(4);scaleTrack:SetVertexColor(.25,.35,.4,1)
     local scaleEdit=editBox(general,76,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',568,-323)
     E.ConfigWidgets.tip(scaleSlider,'Drag from 50% to 100%, then release to resize Storm UI configuration windows.')
     E.ConfigWidgets.tip(scaleEdit,'Enter a configuration-window scale from 50% to 100%, then press Enter.')
@@ -944,25 +949,14 @@ local function build()
     end
     f.RefreshScaleControls=refreshScale
     -- Resizing the slider while WoW is tracking the cursor changes the value under it.
-    local function finishScaleDrag(self,apply)
-        if not trackingScale then return end
-        trackingScale=nil;self:SetScript('OnUpdate',nil)
-        if apply then E.SetConfigScalePercent(self:GetValue())else refreshScale()end
-    end
     scaleSlider:SetScript('OnValueChanged',function(_,value)scaleEdit:SetText(tostring(clampScalePercent(value)))end)
-    scaleSlider:SetScript('OnMouseDown',function(self,button)
-        if button~='LeftButton'then return end
-        trackingScale=true
-        if IsMouseButtonDown then
-            self:SetScript('OnUpdate',function(slider)
-                if not IsMouseButtonDown('LeftButton')then finishScaleDrag(slider,true)end
-            end)
-        end
+    controls.BindSliderRelease(scaleSlider,function()trackingScale=true end,function(slider,apply)
+        trackingScale=nil
+        if apply then E.SetConfigScalePercent(slider:GetValue())else refreshScale()end
     end)
-    scaleSlider:SetScript('OnMouseUp',function(self,button)if button=='LeftButton'then finishScaleDrag(self,true)end end)
-    scaleSlider:SetScript('OnHide',function(self)finishScaleDrag(self,false)end)
-    scaleEdit:SetScript('OnEnterPressed',function(self)if not E.SetConfigScalePercent(self:GetText())then refreshScale()end;self:ClearFocus()end)
-    scaleEdit:SetScript('OnEscapePressed',function(self)refreshScale();self:ClearFocus()end)
+    controls.BindNumber(scaleEdit,function(value)
+        if not E.SetConfigScalePercent(value)then refreshScale()end
+    end,refreshScale)
     local resetScale=resetButton(general,'Reset the configuration window scale to 67%.',function()E.SetConfigScalePercent(SCALE_DEFAULT)end)
     resetScale:SetPoint('LEFT',scaleEdit,'RIGHT',6,0)
     refreshScale()
@@ -1002,9 +996,7 @@ local function build()
     end)
     f:SetScript("OnShow", function()f:RegisterEvent('MODIFIER_STATE_CHANGED');updateReload();E.ApplyConfigScale()end)
     f.SelectTab=selectTab
-    local menus=UIMenus or UISpecialFrames or {}
-    if not UIMenus then UISpecialFrames=menus end
-    menus[#menus+1]='EpochModsStormscionConfig'
+    registerEscape(f,'EpochModsStormscionConfig')
     selectTab(1)
     updateReload()
     return f
@@ -1083,7 +1075,7 @@ local function changed(module,key,value,bulk)
     elseif C.RequestApply and not(visuals and visuals.ApplyVisualSetting and visuals.ApplyVisualSetting(key))then C.RequestApply(owner)end
     if not bulk then refreshEditedConfig()end
     if owner=='actionBars'and E.Interface and E.Interface.RefreshActionBarEditor then E.Interface.RefreshActionBarEditor()end
-    if module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
+    if not bulk and module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
 end
 local function setToggle(module,field,value)
     if field.beforeChange then field.beforeChange()end
@@ -1112,6 +1104,7 @@ end
 local function showConfigTooltip(owner)
     local label,spellID=owner.tooltipText
     if owner.configTooltipContent then label,spellID=owner.configTooltipContent(owner)end
+    if owner.uiNumericError then label,spellID=owner.uiNumericError,nil end
     if not label and not spellID then return end
     if not configTooltip then
         configTooltip=CreateFrame('GameTooltip','StormUIConfigTooltip',UIParent,'GameTooltipTemplate')
@@ -1660,15 +1653,12 @@ local function makeControl(page,module,field)
             label:SetJustifyV('MIDDLE')
         else
             fieldSerial=fieldSerial+1;local name='EpochModsCPARange'..fieldSerial
-            slider=CreateFrame('Slider',name,row);row.input=slider
-            slider:SetOrientation('HORIZONTAL');slider:EnableMouse(true)
-            local track=slider:CreateTexture(nil,'BACKGROUND');track:SetTexture('Interface\\Buttons\\WHITE8X8')
-            track:SetPoint('LEFT',slider,'LEFT',0,0);track:SetPoint('RIGHT',slider,'RIGHT',0,0);track:SetHeight(4);track:SetVertexColor(.25,.35,.4,1)
-            sliderThumb(slider,field.stableDrag and 9 or 6,field.stableDrag and 18 or 14)
+            slider=controls.Slider(row,name);row.input=slider
             if sliderMap then slider:SetMinMaxValues(0,1);slider:SetValueStep(.005)
             else slider:SetMinMaxValues(field.min or 0,maximum());slider:SetValueStep(field.step or 1)end
             row.numeric={label=label,caption=caption};numericLayout(row,'normal')
         end
+        local applyLive=field.applyMode=='live' or field.applyMode==nil and field.stableDrag
         local syncing,displayed,key=false
         local dragging,pending
         local function display(v,keepThumb)
@@ -1681,50 +1671,39 @@ local function makeControl(page,module,field)
             end
             local formatted=string.format((field.step or 1)<1 and'%.2f'or'%.0f',v)
             if formatted=='-0'or formatted=='-0.00'then formatted=formatted:sub(2)end
-            edit:SetText(formatted);syncing=false
+            edit:SetText(formatted);controls.ClearNumericError(edit);syncing=false
             label:SetText(field.suffix or caption);label:SetTextColor(.9,.91,.92,1)
             if slider and field.valueLabels then local name=field.valueLabels[v];row.numeric.caption=caption..(name and(': '..name)or'');if row.numeric.mode=='normal'then label:SetText(row.numeric.caption)end end
             displayed,key=v,field.key
         end
         local function set(v,fromThumb)
             if syncing then return end
-            v=tonumber(v);if not v then label:SetText('Enter a number');label:SetTextColor(1,.46,.36,1);return false end
             local low,high,step=field.min or 0,maximum(),field.step or 1
             if v<high then v=low+math.floor((v-low)/step+.5)*step end
             v=math.max(low,math.min(high,v))
-            if dragging and fromThumb then pending=v;display(v,true);return end
+            if dragging and fromThumb and not applyLive then pending=v;display(v,true);return end
             local previous=tonumber(value())
-            if not field.stableDrag or previous~=v then changed(module,field.key,v)end
-            display(v,fromThumb and field.stableDrag)
+            if previous~=v then changed(module,field.key,v,dragging and fromThumb)end
+            display(v,fromThumb and applyLive)
             if field.onChange and previous~=v then field.onChange(v)end
         end
         if slider then
             slider:SetScript('OnValueChanged',function(_,v)set(sliderMap and sliderMap.fromSlider(v)or v,true)end)
-            if not field.stableDrag then
-                local function finishDrag(control,commit)
-                    local value=pending
-                    dragging,pending=nil,nil;control:SetScript('OnUpdate',nil)
-                    if value and commit then set(value)end
-                end
-                slider:SetScript('OnMouseDown',function(self,button)
-                    if button~='LeftButton'then return end
-                    dragging=true
-                    if IsMouseButtonDown then
-                        self:SetScript('OnUpdate',function(control)
-                            if not IsMouseButtonDown('LeftButton')then finishDrag(control,true)end
-                        end)
-                    end
-                end)
-                slider:SetScript('OnMouseUp',function(self,button)if button=='LeftButton'then finishDrag(self,true)end end)
-                slider:SetScript('OnHide',function(self)finishDrag(self,false)end)
-            end
+            controls.BindSliderRelease(slider,function()dragging=true end,function(_,commit)
+                local draft=pending
+                dragging,pending=nil,nil
+                if commit and draft then set(draft)
+                elseif commit and applyLive then
+                    refreshEditedConfig()
+                    if module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
+                elseif draft then display(tonumber(value())or field.min or 0)end
+            end)
         end
-        edit:SetScript('OnEnterPressed',function(self)if set(self:GetText())~=false then self:ClearFocus()end end)
-        edit:SetScript('OnEscapePressed',function(self)display(tonumber(value())or field.min or 0);self:ClearFocus()end)
+        controls.BindNumber(edit,set,function()display(tonumber(value())or field.min or 0)end)
         row.refresh=function()
             if dragging then return end
             local v=tonumber(value())or field.min or 0
-            if not field.stableDrag or displayed~=v or key~=field.key then display(v)end
+            if not applyLive or displayed~=v or key~=field.key then display(v)end
         end;row.refresh()
     elseif kind=='text'then
         row.layoutHeight=44;local label=text(row,field.label,6,-1,10,328);label:SetHeight(16)
@@ -1840,7 +1819,15 @@ local function makeControl(page,module,field)
     else message=E.ConfigTooltip(module,field)end
     row:EnableMouse(true);tip(row,message)
     if row.input then tip(row.input,message)end
-    if row.edit and (field.override or field.inherit)then tip(row.edit,message)end
+    if row.edit then
+        tip(row.edit,function()
+            local content=type(message)=='function'and message()or message
+            if not row.numeric then return content end
+            local live=field.applyMode=='live'or field.applyMode==nil and field.stableDrag
+            local timing=live and'Drag to preview the change. Enter an exact value.'or'Drag and release to apply. Enter an exact value.'
+            return content and (content..'\n\n'..timing)or timing
+        end)
+    end
     if kind=='action'then row.refresh()end
     return row
 end

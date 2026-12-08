@@ -162,11 +162,7 @@ local function build()
     frame:SetFrameLevel(120)
     frame:SetClampedToScreen(true)
     frame:EnableMouse(true)
-    frame:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],
-        edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=8,
-        insets={left=2,right=2,top=2,bottom=2}})
-    frame:SetBackdropColor(.035,.045,.055,1)
-    frame:SetBackdropBorderColor(.65,.65,.65,1)
+    E.CPA.SetPanelAppearance(frame,'popup')
     frame:Hide()
     local label=U.Text(frame,'Find a spell by name or ID',10,-7,10,296)
     label:SetHeight(16)
@@ -227,8 +223,7 @@ local function build()
         self:SetScript('OnUpdate',nil)
         self.choose,self.anchor,self.ranges,self.pending,self.find=nil,nil,nil,nil,nil
     end)
-    UISpecialFrames=UISpecialFrames or{}
-    UISpecialFrames[#UISpecialFrames+1]=frame:GetName()
+    E.CPA.RegisterEscapeWindow(frame)
     return frame
 end
 

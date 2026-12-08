@@ -189,10 +189,6 @@ local function worldChanged()
  end
  if opened then replayCombatWorld(scope)end
 end
-local function samePlayerZone(token)
- local map=token and D.Map(token)
- return map and GetRealZoneText and GetRealZoneText()==map[3]
-end
 local function relatedMap(ref,city)
  if city and (not city.npcsOnly or ref.kind=='U')then return city end
 end
@@ -365,6 +361,37 @@ local function collectDungeonMarkers(buckets,token,overview,zoneMap,city,focus)
  end
  return givers
 end
+local function dungeonMatchesCharacter(quest,context)
+ if not M.QuestIdentityMatches(quest,context)then return false end
+ local foreignStarter
+ for _,ref in ipairs(quest.refs)do
+  if ref.role=='S'then
+   if D.GiverAllowed(ref.kind,ref.id,context.faction)then return true end
+   foreignStarter=true
+  end
+ end
+ return not foreignStarter
+end
+local function dungeonPrerequisiteStarter(requirements,context,seen,depth)
+ if not requirements or depth>12 then return end
+ for value in requirements:gmatch('%d+')do
+  local id=tonumber(value)
+  if not (seen[id]or context.active[id]or context.complete[id]or context.inferred[id])then
+   seen[id]=true
+   local quest=D.Quest(id)
+   if quest and dungeonMatchesCharacter(quest,context)and M.QuestVisible(quest,settings)then
+    local state=M.OfferState(quest,context,true)
+    if state=='available'or state=='trivial'then
+     local starter=dungeonOffer(quest,state,context.faction,nil,true)
+     if starter and (starter.point or starter.event)then return starter end
+    else
+     local starter=dungeonPrerequisiteStarter(M.MissingQuestPrerequisites(quest,context),context,seen,depth+1)
+     if starter then return starter end
+    end
+   end
+  end
+ end
+end
 local function dungeonQuests()
  local name,kind,difficulty,size=instanceContext()
  if not name then return end
@@ -375,37 +402,51 @@ local function dungeonQuests()
   requestHistory()
   historyStatus=historyPaused and 'Quest history unavailable'or 'Checking quest history…'
  end
- local context=M.EligibilityContext(settings)
+ -- Character restrictions affect catalogue membership. Progress and
+ -- requirements that can still be met only affect pickup status.
+ local context=M.EligibilityContext()
  local offers={}
  for _,id in ipairs(ids)do
-  local quest=D.Quest(id,true)
-  if quest and M.QuestVisible(quest,settings)then
+  local quest=D.Quest(id)
+  if quest and (context.active[id]or dungeonMatchesCharacter(quest,context))then
    local status,progress=dungeonQuestStatus(id)
    local state=not status and M.OfferState(quest,context,true)
-   if status or state=='available'or state=='trivial'then
-    local raidSize=quest.category and tonumber(quest.category:match('^Raid %((%d+)%)$'))
-    local normal=kind=='party'and difficulty==1 or kind=='raid'and (difficulty==1 or difficulty==2)
-    if status or (quest.category~='Heroic'or not normal)and (not raidSize or not size or size==0 or size==raidSize)then
-     local offer=dungeonOffer(D.Quest(id),state,context.faction,status,not status)
-     if offer then
-      offer.progress=progress
-      if status=='ready'then
-       local ref,point=dungeonEndpoint(offer.quest,'F',context.faction)
-       if point then offer.finish={quest=offer.quest,ref=ref,point=point}end
-      end
-      offers[#offers+1]=offer
-     end
-    end
+   local raidSize=quest.category and tonumber(quest.category:match('^Raid %((%d+)%)$'))
+   local normal=kind=='party'and difficulty==1 or kind=='raid'and (difficulty==1 or difficulty==2)
+   local difficultyRequirement=quest.category=='Heroic'and normal and 'Requires Heroic difficulty'
+    or raidSize and size and size~=0 and size~=raidSize and ('Requires a %d-player raid'):format(raidSize)
+   local offer
+   if status or not difficultyRequirement and (state=='available'or state=='trivial')then
+    offer=dungeonOffer(quest,state,context.faction,status,not status)
    end
+   if not offer then
+    offer=dungeonOffer(quest,state,context.faction,'unavailable')
+    offer.prerequisites,offer.needsPrior=M.MissingQuestPrerequisites(quest,context)
+    if offer.needsPrior=='missing'then
+     offer.prerequisiteStarter=dungeonPrerequisiteStarter(offer.prerequisites,context,{[id]=true},1)
+    end
+    offer.reason=(not M.QuestProfessionMatches(quest,context)and 'Profession requirement not met')or difficultyRequirement
+     or (quest.level>context.level and 'Level requirement not met')
+     or (quest.maximum>0 and context.level>quest.maximum and ('Maximum level %d'):format(quest.maximum))
+     or (not context.complete and historyStatus)
+   end
+   offer.progress=progress
+   offer.mapHidden=not M.QuestVisible(quest,settings)
+   if status=='ready'then
+    local ref,point=dungeonEndpoint(quest,'F',context.faction)
+    if point then offer.finish={quest=offer.quest,ref=ref,point=point}end
+   end
+   offers[#offers+1]=offer
   end
   coroutine.yield()
  end
  table.sort(offers,function(a,b)
+  if (a.status=='unavailable')~=(b.status=='unavailable')then return b.status=='unavailable'end
   if a.quest.level~=b.quest.level then return a.quest.level<b.quest.level end
   if a.quest.title~=b.quest.title then return a.quest.title<b.quest.title end
   return a.quest.id<b.quest.id
  end)
- return name,offers,#offers==0 and (historyStatus or 'No quests available')or nil
+ return name,offers,#offers==0 and 'No known quests for your character'or nil
 end
 local function visitStarters(ids,eligibility,visit,checkpoint,seen)
  for entry in ids:gmatch('%d+')do
@@ -949,6 +990,15 @@ local function prepareCombatMini(token)
  updateDungeonMarkers()
  buildMini(token,tracking(),miniOffers(),true)
 end
+local function restoreBadlandsTerrain(token)
+ if not openMini()or not V.PlayerZoneMatches('Badlands')then return end
+ local area=GetCurrentMapAreaID and GetCurrentMapAreaID()
+ local floor=GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel()or 0
+ -- The current-zone reset can still pick the Uldaman dungeon chart outdoors.
+ if token=='Uldaman'or area==692 or token=='Badlands'and floor>0 then
+  if selectQuestZone('Badlands')then return V.Token()end
+ end
+end
 local function prepare()
  if not D.Use(provider)then tooltipRequest=nil;return end
  coroutine.yield()
@@ -981,6 +1031,8 @@ local function prepare()
    -- Sample once when entering a zone with a hidden, stale native map context.
    positionAttempt=true;SetMapToCurrentZone();token=V.Token()
    position=V.PlayerPosition(token)
+   local terrain=not position and restoreBadlandsTerrain(token)
+   if terrain then token=terrain;position=V.PlayerPosition(token)end
   end
   if position then badgeZoneToken=token end
  end
@@ -1213,7 +1265,9 @@ function R.ClearDungeonMarker(entry)
  return true
 end
 function R.ToggleDungeonMarker(offer)
- if not active or not openWorld()or InCombatLockdown()or not offer then return end
+ if not active or not openWorld()or InCombatLockdown()or not offer or offer.mapHidden then return end
+ local prerequisite=offer.prerequisiteStarter
+ if prerequisite then offer=prerequisite end
  local id=offer.quest.id
  local status=dungeonQuestStatus(id)
  if offer.status=='ready'and status=='ready'then
@@ -1229,9 +1283,14 @@ function R.ToggleDungeonMarker(offer)
   V.DungeonStarterNotice(offer.quest.title,nil,offer.event and offer.event.instance)
   return
  end
- local added=not starterIDs[id]
+ local added=prerequisite~=nil or not starterIDs[id]
  starterIDs[id],starts[id]=added or nil,added and offer or nil
  overviewOffers=nil
+ if prerequisite then
+  R.focus,pendingFocus,logFocus=nil,nil,nil
+  V.ClearWorldCache()
+  selectQuestZone(offer.point.token)
+ end
  V.DungeonStarterNotice(offer.quest.title,added)
  redraw(false)
  return true
@@ -1431,12 +1490,17 @@ driver:SetScript('OnEvent',function(_,event)
   if onTaxi()then V.HideMini()end
  elseif event=='PLAYER_CONTROL_GAINED'then
   positionAttempt=nil;miniElapsed=.125;redraw(false)
- elseif (event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED')and samePlayerZone(miniToken)then
-  if miniToken~=V.Token()then hideRemoteMini()elseif miniRemote then wake()end
+ elseif (event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED')and V.PlayerZoneMatches(miniToken)then
+  local token=V.Token()
+  if miniToken=='Badlands'and openMini()and not shown(WorldMapFrame)
+     and (token~=miniToken or not V.PlayerPosition(miniToken))then
+   positionAttempt=nil;redraw(false)
+  elseif miniToken~=token then hideRemoteMini()
+  elseif miniRemote then wake()end
   miniElapsed=.125
  elseif event=='PLAYER_ENTERING_WORLD'or event=='ZONE_CHANGED_NEW_AREA'or event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED'then
   local entering=event=='PLAYER_ENTERING_WORLD'
-  if entering or not samePlayerZone(badgeZoneToken)then badgeZoneToken=nil end
+  if entering or not V.PlayerZoneMatches(badgeZoneToken)then badgeZoneToken=nil end
   positionAttempt,miniToken,miniRemote=nil,nil,nil;V.HideMini()
   -- Flight can change the player's zone without changing the open map.
   if entering then lastWorldScope=nil;redraw(true);if InCombatLockdown()then replayCombatWorld(V.WorldScope())end

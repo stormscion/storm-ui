@@ -1,6 +1,103 @@
+local E = EpochModsStormscion
+local U = {}
+E.UIControls = U
+
+local white = [[Interface\Buttons\WHITE8X8]]
+local scrollTrack = {bgFile=white}
+
+function U.SliderThumb(slider, width, height)
+    slider:SetThumbTexture(white)
+    local thumb = slider:GetThumbTexture()
+    thumb:SetSize(width, height)
+    thumb:SetVertexColor(.55, .78, .88, 1)
+end
+
+function U.Slider(parent, name, thumbWidth, thumbHeight)
+    local slider = CreateFrame('Slider', name, parent)
+    slider:SetOrientation('HORIZONTAL')
+    slider:EnableMouse(true)
+    U.SliderThumb(slider, thumbWidth or 8, thumbHeight or 16)
+    local track = slider:CreateTexture(nil, 'BACKGROUND')
+    track:SetTexture(white)
+    track:SetPoint('LEFT', slider, 'LEFT')
+    track:SetPoint('RIGHT', slider, 'RIGHT')
+    track:SetHeight(4)
+    track:SetVertexColor(.25, .35, .4, 1)
+    return slider
+end
+
+function U.Scrollbar(slider, width, height)
+    slider:SetOrientation('VERTICAL')
+    slider:SetSize(width, height)
+    U.SliderThumb(slider, width, 24)
+    slider:SetBackdrop(scrollTrack)
+    slider:SetBackdropColor(.1, .14, .17, 1)
+end
+
+function U.ClearNumericError(edit)
+    if not edit.uiNumericError then return end
+    edit.uiNumericError = nil
+    edit:SetTextColor(1, 1, 1, 1)
+end
+
+function U.BindNumber(edit, commit, restore)
+    edit:SetScript('OnEditFocusGained', U.ClearNumericError)
+    edit:SetScript('OnEnterPressed', function(self)
+        local value = tonumber(self:GetText())
+        if not value or value ~= value or math.abs(value) == math.huge then
+            self.uiNumericError = 'Enter a number, or press Escape to restore the current value.'
+            self:SetTextColor(1, .46, .36, 1)
+            return
+        end
+        U.ClearNumericError(self)
+        if commit(value) == false then return end
+        self:ClearFocus()
+    end)
+    edit:SetScript('OnEscapePressed', function(self)
+        U.ClearNumericError(self)
+        restore()
+        self:ClearFocus()
+    end)
+    edit:SetScript('OnHide', U.ClearNumericError)
+end
+
+function U.BindSliderRelease(slider, onBegin, onFinish)
+    local holding
+    local function finish(control, apply)
+        if not holding then return end
+        holding = nil
+        control:SetScript('OnUpdate', nil)
+        onFinish(control, apply)
+    end
+    slider:SetScript('OnMouseDown', function(self, button)
+        if button ~= 'LeftButton' then return end
+        holding = true
+        onBegin()
+        if IsMouseButtonDown then
+            self:SetScript('OnUpdate', function(control)
+                if not IsMouseButtonDown('LeftButton') then finish(control, true) end
+            end)
+        end
+    end)
+    slider:SetScript('OnMouseUp', function(self, button)
+        if button == 'LeftButton' then finish(self, true) end
+    end)
+    slider:SetScript('OnHide', function(self) finish(self, false) end)
+end
+
 -- Lazy, original-3.3.5 configuration window for the modular companion.
 local E = EpochModsStormscion
 if not E then return end
+local controls = E.UIControls
+local function registerEscape(frame, name)
+    if E.CPA and E.CPA.RegisterEscapeWindow then
+        E.CPA.RegisterEscapeWindow(frame)
+    else
+        local menus=UIMenus or UISpecialFrames or {}
+        if not UIMenus then UISpecialFrames=menus end
+        menus[#menus+1]=name
+    end
+end
 local FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-SemiBold.ttf]]
 local HELP_FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-TooltipItalic.ttf]]
 local HELP_BACKGROUND={.045,.055,.075,1}
@@ -348,7 +445,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         choices:SetScript('OnHide',function(self)
             self:SetScript('OnUpdate',nil);self.anchor=nil;self.hoverMenu=nil;E.SetConfigPopupCatcher()
         end)
-        UISpecialFrames=UISpecialFrames or{};UISpecialFrames[#UISpecialFrames+1]='EpochModsResourceChoices'
+        registerEscape(choices,'EpochModsResourceChoices')
         choices:SetScript('OnMouseWheel',function(_,delta)
             choices.offset=math.max(0,math.min(math.max(0,#choices.options-choices.count),choices.offset-delta));choices.refresh()
         end)
@@ -357,6 +454,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
     if choices.minimapStyle~=minimap then
         choices.minimapStyle=minimap
         if minimap and E.CPA and E.CPA.SetBagInsetAppearance then E.CPA.SetBagInsetAppearance(choices)
+        elseif E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(choices,'popup')
         else
             choices:SetBackdrop({bgFile=WHITE,edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
@@ -497,10 +595,7 @@ local function editBox(parent,width,height)
     nativeFieldArt(edit)
     return trackSearch(parent,edit)
 end
-local function sliderThumb(slider,width,height)
-    slider:SetThumbTexture('Interface\\Buttons\\WHITE8X8')
-    local thumb=slider:GetThumbTexture();thumb:SetSize(width,height);thumb:SetVertexColor(.55,.78,.88,1)
-end
+local sliderThumb=controls.SliderThumb
 local function checkbox(parent, label, y, checked, callback)
     local b = checkButton(parent)
     b:SetPoint("TOPLEFT", parent, "TOPLEFT", 5, y)
@@ -832,10 +927,9 @@ local function build()
     f.content = CreateFrame("Frame", nil, f.scroll)
     f.content:SetSize(720, 526)
     f.scroll:SetScrollChild(f.content)
-    f.scrollBar=CreateFrame('Slider',nil,f);f.scrollBar:SetSize(14,562)
-    f.scrollBar:SetPoint('TOPLEFT',f.scroll,'TOPRIGHT',8,-14);f.scrollBar:SetOrientation('VERTICAL')
-    f.scrollBar:SetMinMaxValues(0,0);f.scrollBar:SetValueStep(20);sliderThumb(f.scrollBar,12,28)
-    f.scrollBar:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8'});f.scrollBar:SetBackdropColor(.1,.14,.17,1)
+    f.scrollBar=CreateFrame('Slider',nil,f);controls.Scrollbar(f.scrollBar,14,562)
+    f.scrollBar:SetPoint('TOPLEFT',f.scroll,'TOPRIGHT',8,-14)
+    f.scrollBar:SetMinMaxValues(0,0);f.scrollBar:SetValueStep(20)
     local syncing=false
     local function scrollTo(value)
         value=math.max(0,math.min(f.scrollRange or 0,tonumber(value)or 0))
@@ -927,12 +1021,10 @@ local function build()
     end
     searchGroup(general,'Configuration scale')
     heading(general,'Configuration scale (%)',nil,8,-302)
-    local scaleSlider=CreateFrame('Slider',nil,general);general.configScale=scaleSlider
-    scaleSlider:SetOrientation('HORIZONTAL');scaleSlider:SetSize(540,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-326)
-    scaleSlider:EnableMouse(true);scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1);sliderThumb(scaleSlider,10,20)
+    local scaleSlider=controls.Slider(general,nil,10,20);general.configScale=scaleSlider
+    scaleSlider:SetSize(540,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-326)
+    scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1)
     trackSearch(general,scaleSlider,'Config UI scale (%)')
-    local scaleTrack=scaleSlider:CreateTexture(nil,'BACKGROUND');scaleTrack:SetTexture('Interface\\Buttons\\WHITE8X8')
-    scaleTrack:SetPoint('LEFT',scaleSlider,'LEFT',0,0);scaleTrack:SetPoint('RIGHT',scaleSlider,'RIGHT',0,0);scaleTrack:SetHeight(4);scaleTrack:SetVertexColor(.25,.35,.4,1)
     local scaleEdit=editBox(general,76,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',568,-323)
     E.ConfigWidgets.tip(scaleSlider,'Drag from 50% to 100%, then release to resize Storm UI configuration windows.')
     E.ConfigWidgets.tip(scaleEdit,'Enter a configuration-window scale from 50% to 100%, then press Enter.')
@@ -944,25 +1036,14 @@ local function build()
     end
     f.RefreshScaleControls=refreshScale
     -- Resizing the slider while WoW is tracking the cursor changes the value under it.
-    local function finishScaleDrag(self,apply)
-        if not trackingScale then return end
-        trackingScale=nil;self:SetScript('OnUpdate',nil)
-        if apply then E.SetConfigScalePercent(self:GetValue())else refreshScale()end
-    end
     scaleSlider:SetScript('OnValueChanged',function(_,value)scaleEdit:SetText(tostring(clampScalePercent(value)))end)
-    scaleSlider:SetScript('OnMouseDown',function(self,button)
-        if button~='LeftButton'then return end
-        trackingScale=true
-        if IsMouseButtonDown then
-            self:SetScript('OnUpdate',function(slider)
-                if not IsMouseButtonDown('LeftButton')then finishScaleDrag(slider,true)end
-            end)
-        end
+    controls.BindSliderRelease(scaleSlider,function()trackingScale=true end,function(slider,apply)
+        trackingScale=nil
+        if apply then E.SetConfigScalePercent(slider:GetValue())else refreshScale()end
     end)
-    scaleSlider:SetScript('OnMouseUp',function(self,button)if button=='LeftButton'then finishScaleDrag(self,true)end end)
-    scaleSlider:SetScript('OnHide',function(self)finishScaleDrag(self,false)end)
-    scaleEdit:SetScript('OnEnterPressed',function(self)if not E.SetConfigScalePercent(self:GetText())then refreshScale()end;self:ClearFocus()end)
-    scaleEdit:SetScript('OnEscapePressed',function(self)refreshScale();self:ClearFocus()end)
+    controls.BindNumber(scaleEdit,function(value)
+        if not E.SetConfigScalePercent(value)then refreshScale()end
+    end,refreshScale)
     local resetScale=resetButton(general,'Reset the configuration window scale to 67%.',function()E.SetConfigScalePercent(SCALE_DEFAULT)end)
     resetScale:SetPoint('LEFT',scaleEdit,'RIGHT',6,0)
     refreshScale()
@@ -1002,9 +1083,7 @@ local function build()
     end)
     f:SetScript("OnShow", function()f:RegisterEvent('MODIFIER_STATE_CHANGED');updateReload();E.ApplyConfigScale()end)
     f.SelectTab=selectTab
-    local menus=UIMenus or UISpecialFrames or {}
-    if not UIMenus then UISpecialFrames=menus end
-    menus[#menus+1]='EpochModsStormscionConfig'
+    registerEscape(f,'EpochModsStormscionConfig')
     selectTab(1)
     updateReload()
     return f
@@ -1083,7 +1162,7 @@ local function changed(module,key,value,bulk)
     elseif C.RequestApply and not(visuals and visuals.ApplyVisualSetting and visuals.ApplyVisualSetting(key))then C.RequestApply(owner)end
     if not bulk then refreshEditedConfig()end
     if owner=='actionBars'and E.Interface and E.Interface.RefreshActionBarEditor then E.Interface.RefreshActionBarEditor()end
-    if module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
+    if not bulk and module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
 end
 local function setToggle(module,field,value)
     if field.beforeChange then field.beforeChange()end
@@ -1112,6 +1191,7 @@ end
 local function showConfigTooltip(owner)
     local label,spellID=owner.tooltipText
     if owner.configTooltipContent then label,spellID=owner.configTooltipContent(owner)end
+    if owner.uiNumericError then label,spellID=owner.uiNumericError,nil end
     if not label and not spellID then return end
     if not configTooltip then
         configTooltip=CreateFrame('GameTooltip','StormUIConfigTooltip',UIParent,'GameTooltipTemplate')
@@ -1660,15 +1740,12 @@ local function makeControl(page,module,field)
             label:SetJustifyV('MIDDLE')
         else
             fieldSerial=fieldSerial+1;local name='EpochModsCPARange'..fieldSerial
-            slider=CreateFrame('Slider',name,row);row.input=slider
-            slider:SetOrientation('HORIZONTAL');slider:EnableMouse(true)
-            local track=slider:CreateTexture(nil,'BACKGROUND');track:SetTexture('Interface\\Buttons\\WHITE8X8')
-            track:SetPoint('LEFT',slider,'LEFT',0,0);track:SetPoint('RIGHT',slider,'RIGHT',0,0);track:SetHeight(4);track:SetVertexColor(.25,.35,.4,1)
-            sliderThumb(slider,field.stableDrag and 9 or 6,field.stableDrag and 18 or 14)
+            slider=controls.Slider(row,name);row.input=slider
             if sliderMap then slider:SetMinMaxValues(0,1);slider:SetValueStep(.005)
             else slider:SetMinMaxValues(field.min or 0,maximum());slider:SetValueStep(field.step or 1)end
             row.numeric={label=label,caption=caption};numericLayout(row,'normal')
         end
+        local applyLive=field.applyMode=='live' or field.applyMode==nil and field.stableDrag
         local syncing,displayed,key=false
         local dragging,pending
         local function display(v,keepThumb)
@@ -1681,50 +1758,39 @@ local function makeControl(page,module,field)
             end
             local formatted=string.format((field.step or 1)<1 and'%.2f'or'%.0f',v)
             if formatted=='-0'or formatted=='-0.00'then formatted=formatted:sub(2)end
-            edit:SetText(formatted);syncing=false
+            edit:SetText(formatted);controls.ClearNumericError(edit);syncing=false
             label:SetText(field.suffix or caption);label:SetTextColor(.9,.91,.92,1)
             if slider and field.valueLabels then local name=field.valueLabels[v];row.numeric.caption=caption..(name and(': '..name)or'');if row.numeric.mode=='normal'then label:SetText(row.numeric.caption)end end
             displayed,key=v,field.key
         end
         local function set(v,fromThumb)
             if syncing then return end
-            v=tonumber(v);if not v then label:SetText('Enter a number');label:SetTextColor(1,.46,.36,1);return false end
             local low,high,step=field.min or 0,maximum(),field.step or 1
             if v<high then v=low+math.floor((v-low)/step+.5)*step end
             v=math.max(low,math.min(high,v))
-            if dragging and fromThumb then pending=v;display(v,true);return end
+            if dragging and fromThumb and not applyLive then pending=v;display(v,true);return end
             local previous=tonumber(value())
-            if not field.stableDrag or previous~=v then changed(module,field.key,v)end
-            display(v,fromThumb and field.stableDrag)
+            if previous~=v then changed(module,field.key,v,dragging and fromThumb)end
+            display(v,fromThumb and applyLive)
             if field.onChange and previous~=v then field.onChange(v)end
         end
         if slider then
             slider:SetScript('OnValueChanged',function(_,v)set(sliderMap and sliderMap.fromSlider(v)or v,true)end)
-            if not field.stableDrag then
-                local function finishDrag(control,commit)
-                    local value=pending
-                    dragging,pending=nil,nil;control:SetScript('OnUpdate',nil)
-                    if value and commit then set(value)end
-                end
-                slider:SetScript('OnMouseDown',function(self,button)
-                    if button~='LeftButton'then return end
-                    dragging=true
-                    if IsMouseButtonDown then
-                        self:SetScript('OnUpdate',function(control)
-                            if not IsMouseButtonDown('LeftButton')then finishDrag(control,true)end
-                        end)
-                    end
-                end)
-                slider:SetScript('OnMouseUp',function(self,button)if button=='LeftButton'then finishDrag(self,true)end end)
-                slider:SetScript('OnHide',function(self)finishDrag(self,false)end)
-            end
+            controls.BindSliderRelease(slider,function()dragging=true end,function(_,commit)
+                local draft=pending
+                dragging,pending=nil,nil
+                if commit and draft then set(draft)
+                elseif commit and applyLive then
+                    refreshEditedConfig()
+                    if module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
+                elseif draft then display(tonumber(value())or field.min or 0)end
+            end)
         end
-        edit:SetScript('OnEnterPressed',function(self)if set(self:GetText())~=false then self:ClearFocus()end end)
-        edit:SetScript('OnEscapePressed',function(self)display(tonumber(value())or field.min or 0);self:ClearFocus()end)
+        controls.BindNumber(edit,set,function()display(tonumber(value())or field.min or 0)end)
         row.refresh=function()
             if dragging then return end
             local v=tonumber(value())or field.min or 0
-            if not field.stableDrag or displayed~=v or key~=field.key then display(v)end
+            if not applyLive or displayed~=v or key~=field.key then display(v)end
         end;row.refresh()
     elseif kind=='text'then
         row.layoutHeight=44;local label=text(row,field.label,6,-1,10,328);label:SetHeight(16)
@@ -1840,7 +1906,15 @@ local function makeControl(page,module,field)
     else message=E.ConfigTooltip(module,field)end
     row:EnableMouse(true);tip(row,message)
     if row.input then tip(row.input,message)end
-    if row.edit and (field.override or field.inherit)then tip(row.edit,message)end
+    if row.edit then
+        tip(row.edit,function()
+            local content=type(message)=='function'and message()or message
+            if not row.numeric then return content end
+            local live=field.applyMode=='live'or field.applyMode==nil and field.stableDrag
+            local timing=live and'Drag to preview the change. Enter an exact value.'or'Drag and release to apply. Enter an exact value.'
+            return content and (content..'\n\n'..timing)or timing
+        end)
+    end
     if kind=='action'then row.refresh()end
     return row
 end
@@ -2307,7 +2381,7 @@ local function fieldVisible(field)
 end
 
 function I.ApplyActionBarEditorScale()
-    if editor and not editor.moving then editor:SetScale(E.GetConfigScale()) end
+    if editor and not editor.arrangementMoving then editor:SetScale(E.GetConfigScale()) end
 end
 
 function I.CloseActionBarEditor()
@@ -2354,42 +2428,16 @@ local function build()
     w.uiPopupBounds=true
     w:SetFrameStrata('FULLSCREEN_DIALOG')
     w:SetWidth(WIDTH)
-    w:SetMovable(true)
-    w:SetDontSavePosition(true)
-    w:EnableMouse(true)
-    w:SetClampedToScreen(true)
     E.CPA.SetArrangementPanelAppearance(w)
+    E.CPA.ConfigureArrangementPanel(w,{onMoved=I.ApplyActionBarEditorScale})
     w.title=U.Text(w,'',12,-7,16)
     w.title:SetHeight(23)
     w.title:SetTextColor(1,.86,.56,1)
     if w.title.SetWordWrap then w.title:SetWordWrap(false)end
     U.Divider(w,'TOP',-33,8,.72)
-    w.close=CreateFrame('Button',nil,w,'UIPanelCloseButton')
-    w.close:SetPoint('TOPRIGHT',w,'TOPRIGHT',2,2)
-    w.close:SetScript('OnClick',I.CloseActionBarEditor)
     w.openSettings=E.ConfigReturnButton(w,function()return 'actionBars','action_layout'end)
     w.openSettings:SetPoint('TOPRIGHT',w,'TOPRIGHT',-65,-7)
     w.title:SetWidth(WIDTH-12-65-w.openSettings:GetWidth()-6)
-    w:RegisterForDrag('LeftButton')
-    w:SetScript('OnDragStart',function(self)
-        self.moving=true
-        self:StartMoving()
-    end)
-    local function stopMoving(self)
-        if not self.moving then return end
-        self:StopMovingOrSizing()
-        self.moving=nil
-        self.userPlaced=true
-        I.ApplyActionBarEditorScale()
-    end
-    w:SetScript('OnDragStop',stopMoving)
-    w:SetScript('OnHide',function(self)
-        stopMoving(self)
-        E.HideChoiceMenu()
-        E.HideConfigTooltip(self)
-    end)
-    UISpecialFrames=UISpecialFrames or {}
-    UISpecialFrames[#UISpecialFrames+1]=w:GetName()
     w:Hide()
     return w
 end
@@ -2401,7 +2449,7 @@ function I.OpenActionBarEditor(anchor)
     local foreground=main and (main.content or main):GetFrameLevel() or 0
     w:SetFrameLevel(math.max(46,foreground+40))
     I.ApplyActionBarEditorScale()
-    w:Show()
+    E.CPA.ShowArrangementPanel(w,anchor)
     I.RefreshActionBarEditor()
     if not w.userPlaced then
         if anchor and anchor:IsShown() then
@@ -2424,7 +2472,7 @@ local WIDTH=356
 local editor
 
 function M.ScaleTrinketEditor()
- if editor and not editor.moving then editor:SetScale(E.GetConfigScale())end
+ if editor and not editor.arrangementMoving then editor:SetScale(E.GetConfigScale())end
 end
 
 function M.CloseTrinketEditor()
@@ -2451,15 +2499,11 @@ local function build()
  frame.uiPopupBounds=true
  frame:SetFrameStrata('FULLSCREEN_DIALOG')
  frame:SetWidth(WIDTH)
- frame:SetMovable(true);frame:SetDontSavePosition(true)
- frame:EnableMouse(true);frame:SetClampedToScreen(true)
- E.CPA.SetArrangementPanelAppearance(frame)
+ E.CPA.SetPanelAppearance(frame,'window')
+ E.CPA.ConfigureArrangementPanel(frame,{onMoved=M.ScaleTrinketEditor})
  local title=U.Text(frame,'Gear Rack trinkets',12,-7,14)
  title:SetHeight(23);title:SetTextColor(1,.86,.56,1)
  if title.SetWordWrap then title:SetWordWrap(false)end
- local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton')
- close:SetPoint('TOPRIGHT',frame,'TOPRIGHT',2,2)
- close:SetScript('OnClick',M.CloseTrinketEditor)
  local link=E.ConfigReturnButton(frame,function()return 'itemrack','trinket_mode'end,86)
  link:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-29,-7)
  local lock=U.Button(frame,'Lock layout',79,function()
@@ -2487,17 +2531,6 @@ local function build()
   icon:SetTexCoord(.08,.92,.08,.92)
   frame.icons[i]=icon
  end
- frame:RegisterForDrag('LeftButton')
- frame:SetScript('OnDragStart',function(self)self.moving=true;self:StartMoving()end)
- local function stopMoving(self)
-  if not self.moving then return end
-  self:StopMovingOrSizing();self.moving=nil;self.userPlaced=true
-  M.ScaleTrinketEditor()
- end
- frame:SetScript('OnDragStop',stopMoving)
- frame:SetScript('OnHide',function(self)stopMoving(self);E.HideConfigTooltip(self)end)
- UISpecialFrames=UISpecialFrames or {}
- UISpecialFrames[#UISpecialFrames+1]=frame:GetName()
  frame:Hide()
  return frame
 end
@@ -2508,7 +2541,7 @@ function M.OpenTrinketEditor(anchor)
  local frame=editor or build()
  frame:SetFrameLevel(58)
  M.ScaleTrinketEditor()
- frame:Show()
+ E.CPA.ShowArrangementPanel(frame,anchor)
  M.RefreshTrinketEditor()
  if not frame.userPlaced then E.PlaceConfigPopup(frame,anchor,WIDTH,frame:GetHeight())end
  return frame
@@ -4014,6 +4047,7 @@ local ROW_TOP,EDITOR_PREVIEW_BOTTOM=146,182
 local ACTION_WIDTH=22
 local ACTION_COLUMNS={208,232,257,283,308}
 local PREVIEW_TOP,PREVIEW_READOUT_SPACE=22,30
+local ADD_CONTROLS_Y=(PREVIEW_TOP+EDITOR_PREVIEW_BOTTOM-PREVIEW_READOUT_SPACE)/2
 local PREVIEW_X,PREVIEW_ICON=172,15
 local PREVIEW_ICON_GAP,PREVIEW_LABEL_WIDTH=4,40
 local HOVER_GRACE,TOOLS_WIDTH,TOOLS_SPACE=1.1,98,26
@@ -4067,38 +4101,32 @@ end
 local function buildDetails()
  if details then return details end
  local w=CreateFrame('Frame','EpochModsResourceDetails',UIParent);details=w;w.pages={}
- w:SetSize(400,470);w.uiPopupBounds=true;w:SetFrameStrata('DIALOG');w:SetClampedToScreen(true);w:SetMovable(true);w:EnableMouse(true)
+ w:SetSize(400,470);w.uiPopupBounds=true;w:SetFrameStrata('DIALOG')
  foregroundDetails(w)
- E.CPA.SetArrangementPanelAppearance(w)
- w:RegisterForDrag('LeftButton');w:SetScript('OnDragStart',function(self)
-  if not self.dock then foregroundDetails(self);self:StartMoving()end
- end)
- w:SetScript('OnDragStop',function(self)
-  if not self.dock then self:StopMovingOrSizing();saveDetails(self)end
- end)
  w.title=U.Text(w,'Resource settings',12,-10,12,254);w.title:SetHeight(18)
  w.subtitle=U.Text(w,'Changes apply live outside combat.',12,-31,9,370);w.subtitle:SetHeight(16)
  U.Divider(w,'TOP',-49,12,.72)
- w.close=CreateFrame('Button',nil,w,'UIPanelCloseButton');w.close:SetPoint('TOPRIGHT',w,'TOPRIGHT',0,0)
- w.close:SetScript('OnClick',function()
+ local function dismiss()
   w:Hide()
   if w.dock and w.dock.page.refresh then w.dock.page.refresh()end
- end)
+ end
  w:SetScript('OnHide',function()
-  if E.HideChoiceMenu then E.HideChoiceMenu()end
   if E.HideSpellSearch then E.HideSpellSearch()end
   if w.resourceSnapshot and ColorPickerFrame and ColorPickerFrame:IsShown()then ColorPickerFrame:Hide()end
   finishDetails(w,false)
   if E.RefreshResourceEditor then E.RefreshResourceEditor()end
  end)
+ E.CPA.ConfigureArrangementPanel(w,{dismiss=dismiss,onMoved=saveDetails,canDrag=function(self)
+  if self.dock or InCombatLockdown()then return false end
+  foregroundDetails(self);return true
+ end})
  w.apply=smallButton(w,'Apply',80,function()finishDetails(w,true);w:Hide()end)
  w.apply:SetPoint('BOTTOMRIGHT',w,'BOTTOMRIGHT',-12,14);w.apply:Hide()
  w:SetScale(E.GetConfigScale())
  w.scroll=CreateFrame('ScrollFrame',nil,w);w.scroll:SetSize(352,350);w.scroll:SetPoint('TOPLEFT',w,'TOPLEFT',12,-54)
  w.content=CreateFrame('Frame',nil,w.scroll);w.content:SetSize(352,350);w.scroll:SetScrollChild(w.content)
- w.bar=CreateFrame('Slider',nil,w);w.bar:SetSize(12,350);w.bar:SetPoint('TOPLEFT',w.scroll,'TOPRIGHT',8,0)
- w.bar:SetOrientation('VERTICAL');w.bar:SetValueStep(24);w.bar:SetThumbTexture(WHITE)
- w.bar:GetThumbTexture():SetSize(12,24);w.bar:GetThumbTexture():SetVertexColor(.5,.75,.85,1)
+ w.bar=CreateFrame('Slider',nil,w);E.UIControls.Scrollbar(w.bar,12,350)
+ w.bar:SetPoint('TOPLEFT',w.scroll,'TOPRIGHT',8,0);w.bar:SetValueStep(24)
  local syncing=false
  local function scrollTo(v)
   v=math.max(0,math.min(w.range or 0,tonumber(v)or 0));w.offset=v;w.scroll:SetVerticalScroll(v);w.scroll:SetHorizontalScroll(0)
@@ -4117,7 +4145,6 @@ local function buildDetails()
    status(R().TimerLanes.SwapAssignments(key,target));E.OpenResourceDetails('lane',target,w.resourceSnapshot~=nil)
   end)
  end);w.move:SetPoint('BOTTOMLEFT',w,'BOTTOMLEFT',12,14)
- UISpecialFrames=UISpecialFrames or{};UISpecialFrames[#UISpecialFrames+1]='EpochModsResourceDetails'
  w:Hide();return w
 end
 local function positionDetails(w,dock)
@@ -4216,6 +4243,7 @@ function E.OpenResourceDetails(kind,key,floating)
  local w=buildDetails()
  if w.resourceSnapshot and not floating then w:Hide()end
  positionDetails(w,dock);foregroundDetails(w)
+ E.CPA.SetPanelAppearance(w,'window',floating and 1 or nil)
  if floating then
   w.resourceSnapshot=w.resourceSnapshot or E.CPA.Copy(E.Settings('resources'))
   if main then
@@ -4225,8 +4253,8 @@ function E.OpenResourceDetails(kind,key,floating)
    end
    w.blocker:SetAllPoints(main);w.blocker:SetFrameStrata('DIALOG');w.blocker:SetFrameLevel(w:GetFrameLevel()-1);w.blocker:Show()
   end
-  w:SetBackdropColor(.035,.045,.06,1);w.apply:Show()
- else w:SetBackdropColor(.035,.045,.06,.98);w.apply:Hide()end
+  w.apply:Show()
+ else w.apply:Hide()end
  U.Tip(w.close,floating and 'Cancel changes and return to the preview.' or 'Close settings.')
  if E.HideChoiceMenu then E.HideChoiceMenu()end
  if E.HideSpellSearch then E.HideSpellSearch()end
@@ -4254,7 +4282,8 @@ function E.OpenResourceDetails(kind,key,floating)
  end
  w.subtitle:SetText(subtitle)
  if w.lane then w.move:Show()else w.move:Hide()end
- w:Show();E.RefreshResourceDetails()
+ if dock then w:Show()else E.CPA.ShowArrangementPanel(w)end
+ E.RefreshResourceDetails()
  if dock then
   dock.page.refresh()
   local _,_,_,_,y=dock:GetPoint()
@@ -4613,6 +4642,7 @@ local function draw(panel,items,model)
   end
   panel.paintingKey=item.key
   local col=item.enabled and item.color or{.28,.32,.37};local opacity=item.enabled and(item.opacity or 1)or .5
+  if item.previewRoute then opacity=opacity*.65 end
   if item.previewVisible~=false then
   if item.kind=='meter'and item.continuous then
    local width=math.max(.5,item.width*scale*.91)
@@ -4874,6 +4904,7 @@ end
 local function preparePreview(group,lanes)
  for _,item in ipairs(group.items)do
   if item.kind=='lane'and item.enabled and lanes.GetItems then
+   if item.previewRoute then item.previewVisible=true end
    local items=lanes.GetItems(item.key)
    local first=items and items[1]
    if not first then
@@ -4903,7 +4934,7 @@ local function sendBar(anchor,key,side,page)
  end
  if #choices==1 then move(choices[1].value)
  elseif #choices>1 then E.ResourceChoiceMenu(anchor,choices,nil,move)
- else status(false,'Add a segment on the other side, or turn off one of its five active bars first.')end
+ else status(false,'Turn off one of the active bars on the other side first.')end
 end
 local function addPreviewButton(panel,kind,action)
  local button=U.Button(panel,'+',43,action)
@@ -4973,8 +5004,27 @@ function E.CreateResourceLayoutEditor(page)
    for _,kind in ipairs({'health','mana','shield'})do if not(cfg[kind]and cfg[kind].enabled~=false)then options[#options+1]={value=kind,label=({health='Health',mana='Power',shield='Shield'})[kind],glyph='segment',color=({health={.2,1,.2},mana={.2,.5,1},shield={1,.8,.1}})[kind]}end end
    E.ResourceChoiceMenu(anchor,options,nil,function(kind)status(R().TimerLanes.SetSegmentEnabled(kind,true,side));page.refresh()end)
   end
-  local function addBar()
-   status(R().TimerLanes.AddLane(side,nil,8));page.refresh()
+  local function addBar(anchor)
+   local L=R().TimerLanes
+   local choices={}
+   for _,target in ipairs(L.AddTargets(side))do
+    if target.count<target.max then
+     choices[#choices+1]={value=target.key,label=target.label,glyph=target.independent and'bar'or'segment'}
+    end
+   end
+   local function chooseBar(kind)
+    local types={{value=8,label='Custom spell bar',glyph='bar'}}
+    for _,source in ipairs(L.BuiltinTimerOrder or {})do
+     local timer=L.BuiltinTimers[source]
+     local icon=timer.icon or (timer.id and GetSpellInfo and select(3,GetSpellInfo(timer.id)))
+     types[#types+1]={value=source,label=timer.name,icon=icon,glyph=not icon and'bar'or nil}
+    end
+    E.ResourceChoiceMenu(anchor,types,nil,function(source)
+     status(L.AddLane(side,kind,source));page.refresh()
+    end)
+   end
+   if #choices==1 then chooseBar(choices[1].value)
+   elseif #choices>1 then E.ResourceChoiceMenu(anchor,choices,nil,chooseBar)end
   end
   panel.addControls={}
   for _,edge in ipairs({'LEFT','RIGHT'})do
@@ -5010,13 +5060,13 @@ function E.CreateResourceLayoutEditor(page)
    panel.toolsTop,panel.horizontal=rowTop,model.horizontal==true
 
    panel.title:SetText(model.horizontal and(side=='left'and'Top side'or'Bottom side')or(side=='left'and'Left side'or'Right side'))
-   local targets=L.AddTargets and L.AddTargets(side)or{};local room=not L.AddTargets
+   local targets=L.AddTargets and L.AddTargets(side,model)or{};local room=not L.AddTargets
    for _,target in ipairs(targets)do if(target.count or 0)<(target.max or 5)then room=true end end
    local absent=false;for _,kind in ipairs({'health','mana','shield'})do if cfg[kind]and cfg[kind].enabled==false then absent=true end end
    for edge,controls in pairs(panel.addControls)do
     local x=edge=='LEFT'and 7 or -7
-    controls.segment:ClearAllPoints();controls.segment:SetPoint(edge,panel,'TOP'..edge,x,-panel.previewMidY+14)
-    controls.bar:ClearAllPoints();controls.bar:SetPoint(edge,panel,'TOP'..edge,x,-panel.previewMidY-14)
+    controls.segment:ClearAllPoints();controls.segment:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y+14)
+    controls.bar:ClearAllPoints();controls.bar:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y-14)
     if absent then controls.segment:Enable()else controls.segment:Disable()end
     if room then controls.bar:Enable()else controls.bar:Disable()end
    end
@@ -5051,19 +5101,20 @@ function E.CreateResourceLayoutEditor(page)
     row.before.actionAvailable=item.kind~='meter'
     row.after.actionAvailable=row.before.actionAvailable
     row.transfer.actionAvailable=true;row.remove.actionAvailable=true
-    row.label:SetText(item.label);row.check:SetChecked(not not item.enabled)
+    row.label:SetText(item.label..(item.previewRoute and' · '..item.previewRoute or''));row.check:SetChecked(not not item.enabled)
     local meter=item.kind=='meter';local col=item.enabled and item.color or{.28,.32,.37}
     row.glyph:SetKind(meter and'segment'or'bar',col)
     row.select:SetWidth(meter and 211 or 165)
     row.label:SetWidth(meter and 204 or 158)
     local id=item.kind..':'..item.key
     if docked and details.context==id then row.selected:Show()else row.selected:Hide()end
-    U.Tip(row.select,'Edit '..item.label..'.')
+    U.Tip(row.select,'Edit '..item.label..'.'..(item.previewRoute and
+     ('\nLive placement: %s. Change this under Cast & Swing.'):format(item.previewRoute)or''))
     row.transfer:SetScript('OnClick',function(self)
      if meter then rememberPreviewMove(box);status(R().SwapSides());page.refresh()
      else sendBar(self,item.key,side,page)end
     end)
-    U.Tip(row.transfer,meter and'Swap health and power sides. The attached shield follows its resource.'or'Move this bar to a segment on the other side without swapping or replacing another bar.')
+    U.Tip(row.transfer,meter and'Swap health and power sides. The attached shield follows its resource.'or'Move this bar to an anchor on the other side without swapping or replacing another bar.')
     U.Tip(row.glyph,meter and'Resource segment: shows health, power or shield as pills.'or'Independent bar: shows a timer, swing, combo points or prioritized effects.')
     U.Tip(row.check,meter and E.ConfigTooltip('resources',{key=item.key..'.enabled',label=item.label})or'Enables this bar using its saved priority list. Uncheck to hide it without deleting the list.')
     row.check:SetScript('OnClick',function(self)
@@ -12423,11 +12474,7 @@ local function build()
     frame:SetFrameLevel(120)
     frame:SetClampedToScreen(true)
     frame:EnableMouse(true)
-    frame:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],
-        edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=8,
-        insets={left=2,right=2,top=2,bottom=2}})
-    frame:SetBackdropColor(.035,.045,.055,1)
-    frame:SetBackdropBorderColor(.65,.65,.65,1)
+    E.CPA.SetPanelAppearance(frame,'popup')
     frame:Hide()
     local label=U.Text(frame,'Find a spell by name or ID',10,-7,10,296)
     label:SetHeight(16)
@@ -12488,8 +12535,7 @@ local function build()
         self:SetScript('OnUpdate',nil)
         self.choose,self.anchor,self.ranges,self.pending,self.find=nil,nil,nil,nil,nil
     end)
-    UISpecialFrames=UISpecialFrames or{}
-    UISpecialFrames[#UISpecialFrames+1]=frame:GetName()
+    E.CPA.RegisterEscapeWindow(frame)
     return frame
 end
 
@@ -13416,7 +13462,7 @@ local function build()
  f:SetSize(580,610);f:SetScale(E.GetConfigScale());f:SetFrameStrata('FULLSCREEN_DIALOG');f:SetClampedToScreen(true)
  f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton')
  f:SetScript('OnDragStart',function(self)self:StartMoving()end);f:SetScript('OnDragStop',function(self)self:StopMovingOrSizing()end)
- f:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=12});f:SetBackdropColor(.055,.065,.085,.98)
+ E.CPA.SetPanelAppearance(f,'window')
  W.text(f,'Storm UI - Diagnostics',14,-14,15,530)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-3,-3);close:SetScript('OnClick',function()f:Hide()end)
  f.note=W.text(f,'Tools are off by default. Closing this window stops all tools.',14,-42,10,550)
@@ -13472,8 +13518,9 @@ local function build()
   f.sampling:SetChecked(D.sampling==true);f.animate:SetChecked(D.simulating==true)
   report:SetText(D.Report());report:SetHeight(math.max(108,(#D.samples+2)*14+12))
  end
- f:SetScript('OnHide',D.StopAll);f:SetScript('OnShow',function()f:SetScale(E.GetConfigScale());D.Refresh()end)
- UISpecialFrames[#UISpecialFrames+1]='StormUIDiagnostics'
+ f:SetScript('OnHide',function(self)report:ClearFocus();self:StopMovingOrSizing();D.StopAll()end)
+ f:SetScript('OnShow',function()f:SetScale(E.GetConfigScale());D.Refresh()end)
+ E.CPA.RegisterEscapeWindow(f)
  D.DrawSimulation();D.Refresh();return f
 end
 function E.OpenDiagnostics()local f=window or build();f:Show();return f end
@@ -13499,10 +13546,12 @@ local function build()
  f:SetSize(420,306);f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetFrameStrata('FULLSCREEN_DIALOG');f:SetClampedToScreen(true)
  f.uiPopupBounds=true
  f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton');f:SetScript('OnDragStart',function(self)self:StartMoving()end);f:SetScript('OnDragStop',function(self)self:StopMovingOrSizing()end)
- E.CPA.SetArrangementPanelAppearance(f)
+ E.CPA.SetPanelAppearance(f,'window')
  f.title=W.text(f,'Buff entry',14,-14,13,360)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-3,-3);close:SetScript('OnClick',function()f:Hide()end)
- f:SetScript('OnHide',function(self)E.HideChoiceMenu();E.HideConfigTooltip(self)end)
+ f:SetScript('OnHide',function(self)
+  self.threshold:ClearFocus();self:StopMovingOrSizing();E.HideChoiceMenu();E.HideConfigTooltip(self)
+ end)
  f.enabled=W.checkbox(f,'Enable entry',-46,false,function(value)set('enabled',value)end,true)
  f.showIcon=W.checkbox(f,'Show tracker icon',-77,false,function(value)set('showIcon',value)end,true)
  f.choices={}
@@ -13559,7 +13608,7 @@ local function build()
   if castOnly then f.castOnly:Show();f.castOnly.label:Show()else f.castOnly:Hide();f.castOnly.label:Hide()end
   if cooldown then hint:Hide()else hint:Show()end
  end
- UISpecialFrames[#UISpecialFrames+1]='StormUITrackerEntry'
+ E.CPA.RegisterEscapeWindow(f)
 end
 function E.OpenTrackerActions(group,position)
  local item=T.List.GetItems(group)[position];if not item then return end
@@ -14509,23 +14558,35 @@ local moverNumbers={{'scale','Scale (%)'},{'alpha','Opacity (%)'},{'width','Widt
 local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'}}
 local function backpackSlider(menu)
  if menu.backpackScale then return menu.backpackScale end
- local slider=CreateFrame('Slider',nil,menu);menu.backpackScale=slider
- slider:SetOrientation('HORIZONTAL');slider:SetSize(170,18);slider:EnableMouse(true)
+ local W,controls=E.ConfigWidgets,E.UIControls
+ local slider=controls.Slider(menu);menu.backpackScale=slider
+ slider:SetSize(112,18)
  slider:SetMinMaxValues(50,150);slider:SetValueStep(1)
- E.ConfigWidgets.sliderThumb(slider,8,16)
- local track=slider:CreateTexture(nil,'BACKGROUND');track:SetTexture(WHITE)
- track:SetPoint('LEFT',slider,'LEFT');track:SetPoint('RIGHT',slider,'RIGHT');track:SetHeight(4)
- track:SetVertexColor(.25,.35,.4,1)
- slider.label=E.ConfigWidgets.text(menu,'',12,0,10,170)
- slider:SetScript('OnValueChanged',function(self,value)
-  self.label:SetText(('Bag scale  %d%%'):format(math.floor(value+.5)))
- end)
- slider:SetScript('OnMouseUp',function(self)
+ slider.label=W.text(menu,'Bag scale',12,0,10,170)
+ slider.edit=W.editBox(menu,42,21)
+ slider.unit=W.text(menu,'%',0,0,9,12)
+ slider.unit:ClearAllPoints();slider.unit:SetPoint('LEFT',slider.edit,'RIGHT',3,0)
+ local function restore()
   local owner=menu.owner
-  if not owner or not owner.backpackSlider or InCombatLockdown()or not S.active then return end
-  owner.setOption('scale',math.floor(self:GetValue()+.5))
+  if not owner or not owner.backpackSlider then return end
+  local value=owner.getOption('scale')
+  slider:SetValue(value);slider.edit:SetText(tostring(value))
+ end
+ local function commit(value)
+  local owner=menu.owner
+  if not owner or not owner.backpackSlider or InCombatLockdown()or not S.active then return false end
+  owner.setOption('scale',math.max(50,math.min(150,math.floor(value+.5))))
   S.previewMoved=true;owner.apply()
+  restore()
+ end
+ slider:SetScript('OnValueChanged',function(_,value)
+  slider.edit:SetText(tostring(math.floor(value+.5)))
  end)
+ controls.BindSliderRelease(slider,function()end,function(self,apply)
+  if apply then commit(self:GetValue())else restore()end
+ end)
+ controls.BindNumber(slider.edit,commit,restore)
+ if W.tip then W.tip(slider,'Release to resize Bags in this layout draft. Lock layout saves it.')end
  return slider
 end
 
@@ -14534,9 +14595,13 @@ local function showVisibilityMenu(h)
  if E.SelectLayoutMover then E.SelectLayoutMover(h)end
  local menu=S.visibilityMenu
  if not menu then
-  menu=CreateFrame('Frame',nil,UIParent);S.visibilityMenu=menu
+  menu=CreateFrame('Frame','StormUIArrangeFrameOptions',UIParent);S.visibilityMenu=menu
   menu:SetSize(155,37);menu:SetFrameStrata('FULLSCREEN_DIALOG');menu:SetClampedToScreen(true)
   E.CPA.SetArrangementPanelAppearance(menu)
+  E.CPA.ConfigureArrangementPanel(menu)
+  menu.title=E.ConfigWidgets.text(menu,'',12,-5,10)
+  menu.title:SetHeight(23);menu.title:SetJustifyV('MIDDLE')
+  if menu.title.SetWordWrap then menu.title:SetWordWrap(false)end
   menu.toggle=E.ConfigWidgets.button(menu,'',132,function()
    local owner=menu.owner
    if toggleGuide(owner)then showVisibilityMenu(owner)end
@@ -14556,17 +14621,14 @@ local function showVisibilityMenu(h)
    local key=row[1]
    local label=E.ConfigWidgets.text(menu,row[2],12,-5,10,104)
    local box=E.ConfigWidgets.editBox(menu,56,21)
-   box:SetScript('OnEscapePressed',function(self)self:ClearFocus();if menu.owner then showVisibilityMenu(menu.owner)end end)
-   box:SetScript('OnEnterPressed',function(self)
-    local owner=menu.owner;local value=tonumber(self:GetText())
-    self:ClearFocus()
-    if value and owner and owner.setOption and not InCombatLockdown()then
-     owner.setOption(key,value)
-     S.previewMoved=true
-     if owner.apply then owner.apply()end
-    end
+   E.UIControls.BindNumber(box,function(value)
+    local owner=menu.owner
+    if not owner or not owner.setOption or InCombatLockdown()then return false end
+    owner.setOption(key,value)
+    S.previewMoved=true
+    if owner.apply then owner.apply()end
     if owner and menu.owner==owner then showVisibilityMenu(owner)end
-   end)
+   end,function()if menu.owner then showVisibilityMenu(menu.owner)end end)
    menu.inputs[key]={label=label,box=box}
   end
   menu.choices={}
@@ -14603,27 +14665,29 @@ local function showVisibilityMenu(h)
     if owner then return owner.settingsModule or'general',owner.settingsSection end
    end,132)
   end
+  menu:HookScript('OnHide',function()
+   menu.owner=nil
+   for _,row in pairs(menu.inputs)do row.box:ClearFocus()end
+  end)
  end
- menu.owner=h;menu:ClearAllPoints();menu:SetPoint('BOTTOM',h,'TOP',0,17)
+ menu.owner=h
+ if not menu.userPlaced then menu:ClearAllPoints();menu:SetPoint('BOTTOM',h,'TOP',0,17)end
  menu:SetWidth(h.setOption and 206 or 155)
- local y=-6
+ local y=-33
  if h.resetOptions then
   if not menu.reset then
-   menu.title=E.ConfigWidgets.text(menu,'',12,y,10)
-   menu.title:SetJustifyV('MIDDLE')
-   if menu.title.SetWordWrap then menu.title:SetWordWrap(false)end
    menu.reset=E.ConfigWidgets.resetButton(menu,'Reset this bar’s position, scale and size.',function()
     local owner=menu.owner
     if not owner or not owner.resetOptions or not S.active or InCombatLockdown()then return end
     owner.resetOptions();S.previewMoved=true;owner.apply();showVisibilityMenu(owner)
    end)
-   menu.reset:SetPoint('TOPRIGHT',menu,'TOPRIGHT',-8,y)
+   menu.reset:SetPoint('RIGHT',menu.close,'LEFT',-3,0)
   end
-  menu.title:SetWidth(menu:GetWidth()-12-8-menu.reset:GetWidth()-6)
-  menu.title:SetHeight(menu.reset:GetHeight())
-  menu.title:SetText(h.visibilityLabel or h.label:GetText());menu.title:Show();menu.reset:Show()
-  y=y-menu.reset:GetHeight()-6
- elseif menu.reset then menu.title:Hide();menu.reset:Hide()end
+  menu.reset:Show()
+ elseif menu.reset then menu.reset:Hide()end
+ menu.title:SetWidth(menu:GetWidth()-42-(h.resetOptions and menu.reset:GetWidth()+3 or 0))
+ local label=h.label or h.title
+ menu.title:SetText(h.visibilityLabel or (label and label.GetText and label:GetText())or'Frame options')
  if h.setHidden then
   menu.toggle:ClearAllPoints();menu.toggle:SetPoint('TOP',menu,'TOP',0,y)
   menu.toggle:Show();y=y-menu.toggle:GetHeight()-6
@@ -14665,11 +14729,15 @@ local function showVisibilityMenu(h)
  if h.backpackSlider then
   local slider=backpackSlider(menu)
   slider.label:ClearAllPoints();slider.label:SetPoint('TOPLEFT',menu,'TOPLEFT',12,y-1)
-  slider:ClearAllPoints();slider:SetPoint('TOP',menu,'TOP',0,y-16)
+  slider:ClearAllPoints();slider:SetPoint('TOPLEFT',menu,'TOPLEFT',12,y-16)
+  slider.edit:ClearAllPoints();slider.edit:SetPoint('LEFT',slider,'RIGHT',8,-1)
   local value=h.getOption('scale')
-  slider:SetValue(value);slider.label:SetText(('Bag scale  %d%%'):format(math.floor(value+.5)))
-  slider.label:Show();slider:Show();y=y-34
- elseif menu.backpackScale then menu.backpackScale:Hide();menu.backpackScale.label:Hide()end
+  slider:SetValue(value);slider.edit:SetText(tostring(value))
+  slider.label:Show();slider.edit:Show();slider.unit:Show();slider:Show();y=y-40
+ elseif menu.backpackScale then
+  local slider=menu.backpackScale
+  slider:Hide();slider.label:Hide();slider.edit:Hide();slider.unit:Hide()
+ end
  if menu.openSettings then
   if h.backpackSlider then menu.openSettings:Hide()
   else
@@ -14678,7 +14746,7 @@ local function showVisibilityMenu(h)
   end
  end
  menu:SetHeight(-y+8)
- if h.module=='auras'and h.getOption and E.FrameRectInUI then
+ if not menu.userPlaced and h.module=='auras'and h.getOption and E.FrameRectInUI then
   local left,right=E.FrameRectInUI(h)
   local screenLeft=UIParent.GetLeft and UIParent:GetLeft()or 0
   if right and left then
@@ -14688,13 +14756,12 @@ local function showVisibilityMenu(h)
    else menu:SetPoint('TOPRIGHT',h,'TOPLEFT',-8,0)end
   end
  end
- menu.toggle:SetText((h.layoutHidden and'Show 'or'Hide ')..(h.visibilitySubject or'frame'));menu:Show()
+ menu.toggle:SetText((h.layoutHidden and'Show 'or'Hide ')..(h.visibilitySubject or'frame'))
+ E.CPA.ShowArrangementPanel(menu,h)
 end
 function S.CloseMoverMenu(handle)
  local menu=S.visibilityMenu
  if menu and menu.owner==handle then
-  menu.owner=nil
-  for _,row in pairs(menu.inputs)do row.box:ClearFocus()end
   menu:Hide()
  end
 end
@@ -14709,7 +14776,8 @@ local function guideVisibility(h,label,hidden,save,open)
  paintVisibility(h,hidden)
  if save or h.setOption or open then
   h:SetScript('OnMouseUp',function(self,button)
-   if self.drag then return end
+   if self.drag or InCombatLockdown()then return end
+   if (button=='LeftButton'or button=='RightButton')and E.SelectLayoutMover then E.SelectLayoutMover(self)end
    if button=='LeftButton'then
     if open then open(self)else showVisibilityMenu(self)end
    elseif button=='RightButton'and toggleGuide(self)and S.visibilityMenu and S.visibilityMenu.owner==self and S.visibilityMenu:IsShown()then showVisibilityMenu(self)end
@@ -15064,7 +15132,7 @@ local function attachCombatMeter()
  end
  guideVisibility(h,'Combat Meter',cfg.hidden,function(hidden)cfg.hidden=hidden or false;refresh()end,function()
   if InCombatLockdown()then return end
-  loader.ToggleAppearance(frame,cfg,function()S.previewMoved=true;refresh()end)
+  loader.ToggleAppearance(frame,cfg,function()S.previewMoved=true;refresh()end,nil,h)
  end)
  return true
 end
@@ -15285,6 +15353,7 @@ function S.SetArrangementFilter(scope,visible)
 end
 function S.EndLayout(keepArrangement)
  local I=E.Interface
+ if S.layoutEditing then E.CPA.CloseArrangementPanel()end
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
  if not keepArrangement then
@@ -15637,8 +15706,8 @@ local function build()
  local viewport=CreateFrame('ScrollFrame',nil,f)
  viewport:SetPoint('TOPLEFT',f,'TOPLEFT',20,-162);viewport:SetSize(330,391)
  local content=CreateFrame('Frame',nil,viewport);content:SetSize(330,391);viewport:SetScrollChild(content)
- local scrollbar=CreateFrame('Slider',nil,f);scrollbar:SetSize(10,391);scrollbar:SetPoint('TOPLEFT',viewport,'TOPRIGHT',4,0)
- scrollbar:SetOrientation('VERTICAL');scrollbar:SetValueStep(1);W.sliderThumb(scrollbar,10,24)
+ local scrollbar=CreateFrame('Slider',nil,f);E.UIControls.Scrollbar(scrollbar,10,391)
+ scrollbar:SetPoint('TOPLEFT',viewport,'TOPRIGHT',4,0);scrollbar:SetValueStep(1)
  local y=0
  for _,item in ipairs(S.items)do
   local id=item.id
@@ -15692,10 +15761,7 @@ local function build()
    if S.autoWelcome and not S.WelcomeUIReady()then S.SuspendWelcome()else S.Cancel(true)end
   end
  end)
- local menus=UIMenus or UISpecialFrames or{}
- if not UIMenus then UISpecialFrames=menus end
- menus[#menus+1]='StormUISetup'
- f:Hide();return f
+ f:Hide();E.CPA.RegisterEscapeWindow(f);return f
 end
 function S.Refresh()
  local f=S.window;if not f then return end
@@ -15793,8 +15859,8 @@ function S.ShowPreviewBack(id)
  if not S.previewBack then
   local f=CreateFrame('Frame',nil,UIParent);S.previewBack=f;f:SetWidth(TOOLBAR_WIDTH);f:SetPoint('TOP',UIParent,'TOP',0,-16);f:SetFrameStrata('FULLSCREEN_DIALOG')
   E.CPA.SetArrangementPanelAppearance(f)
-  E.CPA.RegisterEscapeWindow(f,'StormUIArrangeEscape',function()
-   if S.active then S.Cancel(false)end
+  E.CPA.RegisterEscapeWindow(f,function(self)
+   if S.active then S.Cancel(false)else self:Hide()end
   end)
   local back=W.button(f,'Back to setup',170,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
   back:SetSize(170,30);W.font(back:GetFontString(),13)
@@ -15832,7 +15898,7 @@ function S.ShowPreviewBack(id)
  toolbar.feature=id
  toolbar.back:SetText(S.globalLayout and'Lock layout'or'Back to setup')
  local I=E.Interface
- local bind=(S.layoutOverview or S.editingActions)and I and I.CanStartQuickBind and I.CanStartQuickBind()
+ local bind=(S.layoutOverview or S.editingActions or S.editingGearRack)and I and I.CanStartQuickBind and I.CanStartQuickBind()
  local choices=S.editingActions and I and I.ActionBarAddChoices and I.ActionBarAddChoices()
  local right=S.globalLayout and toolbar.cancel or id and toolbar.settings
  local width=toolbar.back:GetWidth()
@@ -16267,24 +16333,17 @@ local function attach()
  if E.LayoutGeneralFocus then E.LayoutGeneralFocus(f.pages[1],false)end
  local edit=U.EditBox(f,190,24);f.search=edit;edit.uiRole='search';edit:SetPoint('TOP',f,'TOP',0,-12)
  edit:SetTextInsets(6,24,0,0);if edit.SetMaxLetters then edit:SetMaxLetters(80)end
- local placeholder=U.Text(edit,'Search all settings',6,0,10,158)
+ local placeholder=U.Text(edit,'',6,0,10,158)
  placeholder:ClearAllPoints();placeholder:SetPoint('LEFT',edit,'LEFT',6,0);placeholder:SetHeight(20);placeholder:SetJustifyV('MIDDLE')
- edit.placeholder=placeholder
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
- clear:SetScript('OnClick',function()edit:SetText('');S.SetQuery('');edit:ClearFocus()end);edit.clear=clear
+ edit.clear=clear
  U.Tip(edit,'Search sections, modules, and settings. Enter opens the first match. Escape clears the search.')
- edit:SetScript('OnTextChanged',function(self)
-  local value=self:GetText()or''
-  if value==''then placeholder:Show();clear:Hide()else placeholder:Hide();clear:Show()end
-  S.SetQuery(value)
- end)
- edit:SetScript('OnEscapePressed',clear:GetScript('OnClick'))
- edit:SetScript('OnEnterPressed',function(self)
-  local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
-  if first and first.entry then activate(first.group,first.entry)else self:ClearFocus()end
- end)
- clear:Hide();edit:SetText('')
+ E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
+  onClear=S.SetQuery,onSubmit=function()
+   local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
+   if first and first.entry then activate(first.group,first.entry)end
+  end})
  local hide=f:GetScript('OnHide')
  f:SetScript('OnHide',function(self,...)
   edit:SetText('');S.SetQuery('')

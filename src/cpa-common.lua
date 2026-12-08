@@ -34,19 +34,54 @@ function C.Set(module,path,value)
  for i=1,#keys-1 do local key=keys[i];if type(t[key])~='table'then t[key]={}end;t=t[key]end
  if keys[#keys]then t[keys[#keys]]=C.Copy(value)end
 end
-function C.RegisterEscapeWindow(frame,name,dismiss)
- -- Let FrameXML dismiss an ordinary frame before handling spells or secure panels.
- local proxy=CreateFrame('Frame',name,frame)
- proxy:Hide()
- proxy:SetScript('OnHide',function(self)
-  if not self:IsShown()and frame:IsVisible()then dismiss()end
- end)
- frame:HookScript('OnShow',function()proxy:Show()end)
- frame:HookScript('OnHide',function()proxy:Hide()end)
- if frame:IsVisible()then proxy:Show()end
- local menus=UIMenus or UISpecialFrames or{}
- if not UIMenus then UISpecialFrames=menus end
- menus[#menus+1]=name
+do
+ local proxy
+ local registered,visible={},{}
+ local function frontWindow()
+  for index=#visible,1,-1 do
+   local frame=visible[index]
+   if frame:IsVisible()then return frame end
+  end
+ end
+ local function updateProxy()
+  if frontWindow()then proxy:Show()else proxy:Hide()end
+ end
+ local function removeWindow(frame)
+  for index=#visible,1,-1 do
+   if visible[index]==frame then table.remove(visible,index);break end
+  end
+ end
+ local function hideWindow(frame)
+  removeWindow(frame)
+  updateProxy()
+ end
+ local function showWindow(frame)
+  removeWindow(frame)
+  visible[#visible+1]=frame
+  updateProxy()
+ end
+ local function dismissWindow(frame)frame:Hide()end
+ function C.RegisterEscapeWindow(frame,dismiss)
+  if registered[frame]then return end
+  registered[frame]=dismiss or dismissWindow
+  if not proxy then
+   -- FrameXML hides every entry in UIMenus. One proxy consumes one layer.
+   local name='StormUIEscapeWindow'
+   proxy=CreateFrame('Frame',name,UIParent)
+   proxy:Hide()
+   proxy:SetScript('OnHide',function(self)
+    if self:IsShown()then return end
+    local active=frontWindow()
+    if active then registered[active](active);updateProxy()end
+   end)
+   local menus=UIMenus or UISpecialFrames or{}
+   if not UIMenus then UISpecialFrames=menus end
+   menus[#menus+1]=name
+  end
+  frame:HookScript('OnShow',showWindow)
+  frame:HookScript('OnHide',hideWindow)
+  if frame:IsVisible()then showWindow(frame)end
+ end
 end
 function C.Color(value,fallback)
  value=type(value)=='table'and value or fallback or {1,1,1,1}
@@ -107,6 +142,11 @@ function C.ApplyFont(fs,path,size,flags)
 end
 function C.Font(fs,size,flags)
  return C.ApplyFont(fs,E.GetUIFontPath and E.GetUIFontPath()or C.font,size or 12,flags or'OUTLINE')
+end
+function C.StyleActionButton(button,size,flags)
+ button.uiRole='action'
+ local caption=button:GetFontString()
+ if caption then C.Font(caption,size or 11,flags or '')end
 end
 function C.FontLevelCircle(fs)C.Font(fs,9,'THICKOUTLINE')end
 local manaCycleClass
@@ -213,15 +253,84 @@ function C.SetBagBackgroundOpacity(frame,opacity)
  local r,g,b,a=unpack(state.border)
  frame:SetBackdropBorderColor(r,g,b,a*opacity)
 end
-local arrangementBackdrop={
- bgFile=[[Interface\Buttons\WHITE8X8]],
- edgeFile=[[Interface\Buttons\WHITE8X8]],
- edgeSize=1,
+local white=[[Interface\Buttons\WHITE8X8]]
+local panelBackdrop={bgFile=white,edgeFile=white,edgeSize=1}
+local panelFill,panelBorder={.035,.045,.06,.98},{.35,.48,.56,1}
+local panelRoles={
+ window={panelFill,panelBorder},
+ toolbar={panelFill,panelBorder},
+ popup={{.042,.054,.071,1},{.46,.59,.66,1}},
+ inset={{.055,.069,.085,1},{.23,.32,.39,1}},
+ control={{.10,.12,.15,1},{.28,.32,.37,1}},
 }
+function C.SetPanelAppearance(frame,role,opacity)
+ local style=panelRoles[role]
+ local r,g,b,a=unpack(style[1])
+ frame.uiRole=role
+ frame:SetBackdrop(panelBackdrop)
+ frame:SetBackdropColor(r,g,b,opacity or a)
+ frame:SetBackdropBorderColor(unpack(style[2]))
+end
 function C.SetArrangementPanelAppearance(frame)
- frame:SetBackdrop(arrangementBackdrop)
- frame:SetBackdropColor(.035,.045,.06,.98)
- frame:SetBackdropBorderColor(.35,.48,.56,1)
+ C.SetPanelAppearance(frame,'toolbar')
+end
+do
+ local active,owner
+ function C.CloseArrangementPanel(mover)
+  if mover and owner~=mover then return end
+  local frame=active
+  active,owner=nil,nil
+  if frame then frame:Hide()end
+ end
+ function C.SelectArrangementOwner(frame)
+  if active and owner~=frame then C.CloseArrangementPanel()end
+ end
+ function C.ShowArrangementPanel(frame,mover)
+  if active~=frame then C.CloseArrangementPanel()end
+  active,owner=frame,mover
+  frame:Show()
+ end
+ function C.ConfigureArrangementPanel(frame,options)
+  options=options or{}
+  local grip=options.grip or frame
+  frame:SetMovable(true)
+  frame:EnableMouse(true)
+  frame:SetClampedToScreen(true)
+  if frame.SetDontSavePosition then frame:SetDontSavePosition(true)end
+  if grip~=frame then grip:EnableMouse(true)end
+  grip:RegisterForDrag('LeftButton')
+  grip:SetScript('OnDragStart',function()
+   if options.canDrag then
+    if not options.canDrag(frame)then return end
+   elseif InCombatLockdown()then return end
+   frame.arrangementMoving=true
+   frame:StartMoving()
+  end)
+  local function stopMoving()
+   if not frame.arrangementMoving then return end
+   frame:StopMovingOrSizing()
+   frame.arrangementMoving=nil
+   frame.userPlaced=true
+   if frame.SetUserPlaced then frame:SetUserPlaced(false)end
+   if options.onMoved then options.onMoved(frame)end
+  end
+  grip:SetScript('OnDragStop',stopMoving)
+  local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton')
+  close:SetSize(24,24);close:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-2,-2)
+  close:SetScript('OnClick',function()if options.dismiss then options.dismiss(frame)else frame:Hide()end end)
+  frame.close=close
+  frame:HookScript('OnHide',function()
+   if active==frame then
+    active,owner=nil,nil
+    -- A parent such as UIParent can hide a still-shown floating panel.
+    if frame:IsShown()then frame:Hide()end
+   end
+   stopMoving()
+   if E.HideChoiceMenu then E.HideChoiceMenu()end
+   if E.HideConfigTooltip then E.HideConfigTooltip(frame)end
+  end)
+  C.RegisterEscapeWindow(frame,options.dismiss)
+ end
 end
 -- The stock and expanded frame skins share the same level medallion.
 -- Keep the tinted disc inside its opening and leave the stock rim visible.

@@ -2,14 +2,12 @@ do
 local E=EpochModsStormscion
 local M=E.GearRack
 if not M then return end
+local C=E.CPA
 
 local PANE='StormUIGearRackCharacterPane'
 local pane,content,characterTab,watched
 local buttons={}
 local views={{2,'Sets',50},{5,'Slots',50},{4,'Queues',58},{3,'Events',55},{1,'Options',61}}
-local editorBackdrop={bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],
- edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],tile=true,tileSize=32,edgeSize=20,
- insets={left=3,right=3,top=3,bottom=3}}
 
 local function hideFloatingEditor()
  local runtime=E.GearRackRuntime
@@ -79,10 +77,7 @@ local function createPane(editor)
  if frame.SetHitRectInsets then frame:SetHitRectInsets(0,30,0,84)end
  stockBackdrop(frame)
  frame:HookScript('OnHide',hideFloatingEditor)
- E.CPA.RegisterEscapeWindow(frame,'StormUIGearRackEscape',function()
-  hideFloatingEditor()
-  M.CloseCharacterSheet()
- end)
+ C.RegisterEscapeWindow(frame,M.CloseCharacterSheet)
  CHARACTERFRAME_SUBFRAMES[#CHARACTERFRAME_SUBFRAMES+1]=PANE
 
  local body=CreateFrame('Frame',nil,frame)
@@ -94,7 +89,7 @@ local function createPane(editor)
   local id,label,width=unpack(view)
   local button=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
   buttons[id]=button
-  button:SetSize(width,20);button:SetText(label)
+  button:SetSize(width,20);button:SetText(label);C.StyleActionButton(button,10)
   button:SetFrameLevel(frame:GetFrameLevel()+5)
   if index==1 then button:SetPoint('TOPLEFT',frame,'TOPLEFT',55,-51)
   else button:SetPoint('LEFT',buttons[views[index-1][1]],'RIGHT',4,0)end
@@ -156,8 +151,7 @@ function M.OpenCharacterOptions(editor,tab)
   if tab==2 then
    content:SetBackdrop(nil)
   else
-   content:SetBackdrop(editorBackdrop)
-   content:SetBackdropColor(.76,.76,.76,1)
+   C.SetPanelAppearance(content,'inset')
   end
   content.selected=tab
  end

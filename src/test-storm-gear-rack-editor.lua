@@ -183,7 +183,15 @@ local function option(item)
 end
 local entry=assert(option(R.ItemID(1300)))
 assertGlow(entry,3)
-assert(not option(R.ItemID(1200)),'do not list the equipped item in the Sets flyout')
+local wornEntry=assert(option(R.ItemID(1200)),'equipment can be selected directly in the Sets flyout')
+assert(wornEntry.item.slot==13)
+assertGlow(wornEntry,2)
+T.bags[0][2]=T.link(1200)
+T.bags[0][3]=T.link(1200,1)
+local choices=R.Choices(13,true,false)
+assert(#choices==3 and choices[1].id==R.ItemID(1200)and choices[2].id==R.ItemID(T.link(1200,1)),
+ 'an identical copy appears once while a distinct enchant remains selectable')
+T.bags[0][2],T.bags[0][3]=nil,nil
 GameTooltip.SetBagItem=function()end
 R.Data().options.TooltipFollow=true
 entry:Fire('OnEnter')
@@ -207,7 +215,7 @@ cell:Fire('OnLeave')
 cell:Fire('OnClick','LeftButton')
 local unequip=assert(option(0))
 assert(not unequip.icon.epochLootBorderActive)
-assert(unequip==find(flyout,nil,'Button',2)and unequip.icon.texture==[[Interface\Buttons\UI-GroupLoot-Pass-Up]],
+assert(unequip==find(flyout,nil,'Button',3)and unequip.icon.texture==[[Interface\Buttons\UI-GroupLoot-Pass-Up]],
  'Unequip uses the last button in the icon grid')
 unequip:Fire('OnEnter')
 assert(GameTooltip.text=='Unequip')
@@ -217,6 +225,10 @@ cell:Fire('OnClick','RightButton')
 assert(cell.item==nil and cell.ignoredMark:IsShown())
 cell:Fire('OnClick','RightButton')
 assert(cell.item==0 and not cell.ignoredMark:IsShown()and cell.icon.texture=='paperdoll/Trinket0Slot')
+cell:Fire('OnClick','LeftButton')
+assert(option(R.ItemID(1200))):Fire('OnClick')
+assert(cell.item==R.ItemID(1200)and T.inventory[13]==T.link(1200),
+ 'selecting worn gear updates the set draft without moving the item')
 cell:Fire('OnClick','LeftButton')
 assert(option(R.ItemID(1300))):Fire('OnClick')
 find(sets,'Save'):Fire('OnClick')
@@ -300,11 +312,6 @@ function PanelTemplates_SetNumTabs(frame,count)frame.numTabs=count end
 function PanelTemplates_SetTab(frame,id)frame.selectedTab=id end
 function PanelTemplates_TabResize()end
 function ToggleCharacter(name)_G[name]:Show()end
-local file=assert(io.open('cpa-common.lua'))
-local source=file:read('*a');file:close()
-local start=assert(source:find('function C.RegisterEscapeWindow(',1,true))
-local finish=assert(source:find('function C.Color(',start,true))
-assert(loadstring('local C=EpochModsStormscion.CPA\n'..source:sub(start,finish-1)))()
 local frameXML=io.open('research-native-loot/patch-D-UIParent.lua')
 if frameXML then
  local nativeUI=frameXML:read('*a');frameXML:close()
@@ -330,12 +337,11 @@ for slot=16,18 do checkPocket(slot,122+(slot-16)*42,385)end
 assert(find(sets,'New set','Dropdown').point[4]>38)
 assert(find(sets,nil,'EditBox').point[4]+find(sets,nil,'EditBox'):GetWidth()<285)
 assert(T.E.GearRack.OpenCharacterOptions(editor,4))
-assert(body.backdrop.bgFile==[[Interface\DialogFrame\UI-DialogBox-Background]]
- and body.backdrop.insets.top==3 and body.backdrop.insets.bottom==3)
+assert(body.uiRole=='inset'and body.backdrop.bgFile==[[Interface\Buttons\WHITE8X8]])
 assert(T.E.GearRack.OpenCharacterOptions(editor,2) and not body.backdrop)
-assert(UIMenus[#UIMenus]=='StormUIGearRackEscape'and StormUIGearRackEscape:IsShown())
+assert(UIMenus[#UIMenus]=='StormUIEscapeWindow'and StormUIEscapeWindow:IsShown())
 gearPane:Hide()
-assert(CharacterFrame:IsVisible()and not StormUIGearRackEscape:IsShown(),'switching tabs releases Escape without closing the sheet')
+assert(CharacterFrame:IsVisible()and not StormUIEscapeWindow:IsShown(),'switching tabs releases Escape without closing the sheet')
 gearPane:Show()
 T.combat=true
 if CloseMenus then

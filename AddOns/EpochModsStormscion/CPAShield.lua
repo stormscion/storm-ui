@@ -296,7 +296,7 @@ function L.WidthFor(source,items,c)
 end
 function L.ContentOffset(slot,width)
  -- Compacted positions already account for the active timer's width.
- if L.config.compact or not slot.reservedWidth then return slot.offset end
+ if L.config.compact or not slot.reservedWidth or slot.independentAnchor==slot.key then return slot.offset end
  local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
  return slot.offset+side*(width-slot.reservedWidth)/2
 end
@@ -481,7 +481,7 @@ local function restoreCast(c,db)
  end
  API.RefreshCast()
 end
-local function placementsFor(c,db,meters)
+local function placementsFor(c,db,meters,useSettings)
  meters=meters or R.meters
  local cfg=db.shield
  local merged=cfg.enabled and db.health.enabled and cfg.displayMode==2
@@ -489,7 +489,8 @@ local function placementsFor(c,db,meters)
  local anchor=meters[attach==2 and'mana'or'health']
  local other=meters[attach==2 and'health'or'mana']
  if not anchor or not other or not anchor.geometry or not other.geometry then return end
- local integrated=R.Shield.IsActive()
+ local integrated
+ if useSettings then integrated=cfg.enabled else integrated=R.Shield.IsActive()end
  local side=anchor.geometry.offset>=0 and -1 or 1;if cfg.outside and not merged then side=-side end
  local function width(key)return L.WidthFor(c[key..'Source'],c[key..'Items'],c)end
  local gap=math.max(cfg.gap,width('shared')+2*c.gap)
@@ -553,7 +554,7 @@ function L.Apply()
   slot.source=tonumber(c[key..'Source'])or 1;slot.entries=L.Parse(c[key..'Ids'])or{}
   slot.items=slot.source==8 and L.GetItems(key)or nil;slot.playingSource=nil
   slot.reservedWidth=slot.source==8 and L.WidthFor(slot.source,slot.items,c)or nil
-  local p=placements[key];slot.available=p[3];slot.meter=p[1];slot.offset=p[2];slot.owner=p[4];slot.ownerEdge=p[5];slot.ownerCenter=p[6];slot.physicalOwner=p[7]
+  local p=placements[key];slot.available=p[3];slot.meter=p[1];slot.offset=p[2];slot.owner=p[4];slot.ownerEdge=p[5];slot.ownerCenter=p[6];slot.physicalOwner=p[7];slot.independentAnchor=p[8]
   if slot.source==2 and slot.available and not castSlot and(not L.BarAllowed or L.BarAllowed(2,nil,nil,key))then castSlot=slot
   elseif slot.source~=1 and slot.source~=2 and slot.available and(slot.source~=8 or L.ListNeedsFill(slot.items))then
    make(slot,p[1]);local host,proxy=slot.host,slot.proxy
@@ -693,7 +694,7 @@ function L.GetLayout(useSettings)
     spacing=db.parallelSpacing*19/(R.SegmentCount(db.segmentCount)-1),horizontal=db.parallelHorizontal}}
   end
  end
- local p,anchor,other,info=placementsFor(c,db,meters)
+ local p,anchor,other,info=placementsFor(c,db,meters,useSettings)
  local model={left={items={}},right={items={}},horizontal=db.parallelHorizontal,enabled=c.enabled,
   background=c.backdropColor,backgroundOpacity=c.backdropOpacity/100,fillOpacity=c.opacity/100}
  if not p then return model end
@@ -990,6 +991,49 @@ local function rootMeter(root,db)
  local side=root=='health'and-1 or 1;if db.parallelSwapped then side=-side end
  return{geometry={offset=side*db.parallelDistance/2}}
 end
+-- A side without a visible segment still owns its saved health/power
+-- position. Let an enabled bar occupy that position and make its width the
+-- boundary for the other bars.
+local function arrangeIndependent(m,c,db,p)
+ local ordered={}
+ local anchor,anchorDistance,anchorUsable
+ local horizontal=R.HorizontalTimers
+ for _,key in ipairs(L.keys)do
+  local placement=p[key]
+  if placement and placement[1]==m and placement[3]then
+   ordered[#ordered+1]=key
+   local source=c[key..'Source']
+   if source~=1 then
+    local distance=math.abs(placement[2])
+    local first=source==8 and c[key..'Items'] and c[key..'Items'][1]
+    local timer=first and(first.type=='timer'and first.source or 7)or source
+    local mode=horizontal and horizontal.Placement and horizontal.Placement(timer)
+    local usable=(not mode or mode==3)and(source~=8 or first~=nil)
+    if not anchor or (usable and not anchorUsable)or(usable==anchorUsable and distance<anchorDistance)then
+     anchor,anchorDistance,anchorUsable=key,distance,usable
+    end
+   end
+  end
+ end
+ if not anchor then return end
+ table.sort(ordered,function(a,b)
+  if p[a][2]==p[b][2]then return a<b end
+  return p[a][2]<p[b][2]
+ end)
+ local index
+ for i,key in ipairs(ordered)do if key==anchor then index=i;break end end
+ p[anchor][2],p[anchor][8]=0,anchor
+ for _,direction in ipairs({-1,1})do
+  local edge=widthOf(c,anchor,db)/2
+  for i=index+direction,direction<0 and 1 or #ordered,direction do
+   local key=ordered[i];local half=widthOf(c,key,db)/2
+   edge=edge+c.gap+half
+   local placement=p[key]
+   placement[2],placement[5],placement[6],placement[7],placement[8]=direction*edge,direction,m.geometry.offset,m.kind,anchor
+   edge=edge+half
+  end
+ end
+end
 function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
  -- Ownership matters for limits even on the original, unmodified layout.
  for _,key in ipairs(base)do
@@ -1033,9 +1077,15 @@ function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
   end
  end
  arrangeSequences(c,db,meters,p,anchor,info)
+ for _,m in ipairs({anchor,other})do
+  if db[m.kind].enabled==false and not(m==anchor and db.shield.enabled and not info.merged)then
+   arrangeIndependent(m,c,db,p)
+  end
+ end
 end
 local layout=L.GetLayout
 local textFlags={'','OUTLINE','THICKOUTLINE',none='',outline='OUTLINE',thick='THICKOUTLINE'}
+local previewRoutes={[1]='Native',[2]='Horizontal',[4]='Hidden'}
 local function previewReadout(item,s,db)
  local shield=item.key=='shield'
  local color=db.statusTextInherit~=false and item.color or s.textColor or item.color
@@ -1099,6 +1149,11 @@ function L.GetLayout(useSettings)
      local items=L.GetItems(item.key)or{};local first=items[1]
      local source=first and(first.type=='timer'and first.source or 7)or item.source
      item.previewVisible=item.enabled and L.BarAllowed(source,first,nil,item.key)
+     local horizontal=R.HorizontalTimers
+     if item.enabled and not item.previewVisible and horizontal and horizontal.Placement then
+      local placement=horizontal.Placement(source)
+      item.previewRoute=previewRoutes[placement]
+     end
      item.statusText=(source==2 or source==9 or source==10)and'1'or nil
      local owner=item.segment=='shield'and(db.shield.attach==2 and'mana'or'health')or item.segment
      item.showStatus=owner and db[owner].textEnabled
@@ -1126,19 +1181,26 @@ function L.GetLayout(useSettings)
  end
  return model
 end
-function L.ActiveCount(segment,ignore)
- local model=L.GetLayout();local n=0
+function L.ActiveCount(segment,ignore,model)
+ model=model or L.GetLayout(true)
+ local n=0
  for _,side in ipairs({'left','right'})do for _,item in ipairs(model[side].items)do
   if item.kind=='lane'and item.segment==segment and item.key~=ignore and item.source~=1 then n=n+1 end
  end end
  return n
 end
-function L.AddTargets(side)
- local model=L.GetLayout();local group=model[side];local result={}
+function L.AddTargets(side,model)
+ model=model or L.GetLayout(true)
+ local group=model[side];local result={}
  if not group then return result end
  for _,item in ipairs(group.items)do if item.kind=='meter'and item.enabled then
-  result[#result+1]={key=item.key,label=item.label,count=L.ActiveCount(item.key),max=5}
+  result[#result+1]={key=item.key,label=item.label,count=L.ActiveCount(item.key,nil,model),max=5}
  end end
+ if #result==0 then
+  local _,db=L.GetSettings()
+  local key=((side=='left')~=(db.parallelSwapped==true))and'health'or'mana'
+  result[1]={key=key,label='Independent',count=L.ActiveCount(key,nil,model),max=5,independent=true}
+ end
  return result
 end
 function L.SetSegmentEnabled(kind,wanted,side)
@@ -1163,18 +1225,15 @@ end
 local setEnabled=L.SetLaneEnabled
 function L.CanActivate(key)
  local c=L.GetSettings();if c[key..'Source']~=1 then return true end
- for _,side in ipairs({'left','right'})do for _,i in ipairs(L.GetLayout()[side].items)do
-  if i.key==key and i.segment and L.ActiveCount(i.segment,key)>=5 then return false,'Five bars are active for this segment. Turn one off before adding another.'end
+ local model=L.GetLayout(true)
+ for _,side in ipairs({'left','right'})do for _,i in ipairs(model[side].items)do
+  if i.key==key and i.segment and L.ActiveCount(i.segment,key,model)>=5 then return false,'Five bars are active for this anchor. Turn one off before adding another.'end
  end end
  return true
 end
 function L.SetLaneEnabled(key,wanted)
  local c=L.GetSettings();if not valid(key)then return false,'Unknown bar.'end
- if wanted and c[key..'Source']==1 then
-  local owner
-  for _,side in ipairs({'left','right'})do for _,i in ipairs(L.GetLayout()[side].items)do if i.key==key then owner=i.segment end end end
-  if owner and L.ActiveCount(owner,key)>=5 then return false,'Five bars are active for this segment. Turn one off before adding another.'end
- end
+ if wanted then local ok,message=L.CanActivate(key);if not ok then return ok,message end end
  c[key..'Reveal']=wanted and L.DisplayMode('timer')~='all'or nil
  return setEnabled(key,wanted)
 end
@@ -1202,10 +1261,10 @@ end
 function L.AddLane(side,segment,source,items)
  local targets=L.AddTargets(side);local chosen
  for _,t in ipairs(targets)do if(not segment or segment==t.key)and t.count<t.max then chosen=t;break end end
- if not chosen then return false,'Choose a segment with fewer than five active bars. Turn a bar off to make room.'end
+ if not chosen then return false,'Choose an anchor with fewer than five active bars. Turn a bar off to make room.'end
  source=source or 8
  if source~=7 and source~=8 and not(L.BuiltinTimers and L.BuiltinTimers[source])then return false,'Choose a generic buff / debuff bar or a built-in bar.'end
- local c=L.GetSettings();c.extraLanes=c.extraLanes or{}
+ local c,db=L.GetSettings();c.extraLanes=c.extraLanes or{}
  -- A bounded pool of fifteen definitions, with five active per segment. Add
  -- a disabled extra container, but always clears it before making a NEW bar.
  local key
@@ -1224,14 +1283,14 @@ function L.AddLane(side,segment,source,items)
  elseif items then c[key..'Items']=copy(items)end
  c.extraLanes[#c.extraLanes+1]={key=key,segment=chosen.key,edge=side=='left'and-1 or 1,rank=#c.extraLanes+1}
  L.RefreshKeys(c);if L.EnsureEditorSection then L.EnsureEditorSection(key)end
- local model=L.GetLayout();local group=model[side].items
- local root=ownerRoot(chosen.key,L.db)
+ local model=L.GetLayout(true);local group=model[side].items
+ local root=ownerRoot(chosen.key,db)
  local seq=sequenceFor(c,root,group)
  for i=#seq,1,-1 do if seq[i]==key then table.remove(seq,i)end end
  local at
  for i,k in ipairs(seq)do if k==chosen.key then at=i;break end end
  if not at then for i,k in ipairs(seq)do if k==root then at=i;break end end end
- local flipped=sequenceFlipped(c,root,L.db,rootMeter(root,L.db),{center=model.shieldPlacement.position,merged=model.shieldPlacement.merged})
+ local flipped=sequenceFlipped(c,root,db,rootMeter(root,db),{center=model.shieldPlacement.position,merged=model.shieldPlacement.merged})
  local after=(side=='right')~=flipped
  table.insert(seq,at and(at+(after and 1 or 0))or(#seq+1),key)
  local ok,message=R.ApplySettings();if ok==false then return ok,message end;return true,key
@@ -1239,15 +1298,15 @@ end
 function L.SendLane(key,side,segment)
  local c,db=L.GetSettings();if not valid(key)or c[key..'Deleted']then return false,'Unknown bar.'end
  if side~='left'and side~='right'then return false,'Choose the destination side.'end
- local model=L.GetLayout();local from
+ local model=L.GetLayout(true);local from
  for _,s in ipairs({'left','right'})do for _,item in ipairs(model[s].items)do if item.kind=='lane'and item.key==key then from=s;break end end end
  if not from then return false,'This bar is unavailable in the current layout.'end
  if from==side then return false,'This bar is already on that side.'end
  local target
- for _,candidate in ipairs(L.AddTargets(side))do
+ for _,candidate in ipairs(L.AddTargets(side,model))do
   if(not segment or candidate.key==segment)and(c[key..'Source']==1 or candidate.count<candidate.max)then target=candidate;break end
  end
- if not target then return false,'Choose a segment with fewer than five active bars.'end
+ if not target then return false,'Choose an anchor with fewer than five active bars.'end
  -- Move the existing key and its settings. Never swap payloads, create a new
  -- bar, or overwrite any source already configured at the destination.
  for _,seq in pairs(c.layoutSequences or EMPTY)do for i=#seq,1,-1 do if seq[i]==key then table.remove(seq,i)end end end
@@ -1265,14 +1324,15 @@ function L.SendLane(key,side,segment)
 end
 function L.MoveLane(key,step)
  if step~=-1 and step~=1 then return false,'Choose left or right.'end
- local c=L.GetSettings();local group,index
- for _,side in ipairs({'left','right'})do local g={};for _,v in ipairs(L.GetLayout()[side].items)do if not v.controlOnly then g[#g+1]=v end end
+ local c,db=L.GetSettings();local group,index
+ local model=L.GetLayout(true)
+ for _,side in ipairs({'left','right'})do local g={};for _,v in ipairs(model[side].items)do if not v.controlOnly then g[#g+1]=v end end
   for i,item in ipairs(g)do if item.kind=='lane'and item.key==key then group,index=g,i;break end end
  end
  local neighbor=group and group[index+step]
  if not neighbor then return false,'This bar is already at the edge.'end
  local current=group[index]
- local root=ownerRoot(current.segment,L.db)
+ local root=ownerRoot(current.segment,db)
  local seq=sequenceFor(c,root,group)
  local at,otherAt;for i,k in ipairs(seq)do if k==key then at=i elseif k==neighbor.key then otherAt=i end end
  if not at or not otherAt then return false,'The layout changed. Try moving the bar again.'end
@@ -1785,12 +1845,15 @@ local function buildGroups()
   local slot=L.slots[key]
   if slot and slot.meter then
    slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil
-   if slot.available and slot.source~=1 then
+   if slot.available and slot.source~=1 and slot.independentAnchor~=key then
     local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
     local owner=slot.physicalOwner or(slot.ownerCenter and slot.owner or slot.meter.kind)
     if merged and owner=='shield'then owner='health'end
     local groupKey=owner..side
-    local edge=slot.ownerCenter and(slot.ownerCenter-slot.meter.geometry.offset+side*db[slot.physicalOwner or slot.owner].width/2)or side*db[slot.meter.kind].width/2
+    local independent=slot.independentAnchor and L.slots[slot.independentAnchor]
+    local ownerWidth=independent and L.WidthFor(independent.source,independent.items,c)
+     or db[slot.physicalOwner or slot.owner or slot.meter.kind].width
+    local edge=slot.ownerCenter and(slot.ownerCenter-slot.meter.geometry.offset+side*ownerWidth/2)or side*db[slot.meter.kind].width/2
     local width=L.WidthFor(slot.source,slot.items,c)
     if not slot.ownerCenter and key=='shieldFree'and not merged and R.Shield.IsActive()then
      groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
@@ -1799,7 +1862,7 @@ local function buildGroups()
      side=-side;groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
     end
     local g=groups[groupKey]
-    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter};groups[groupKey]=g else g.width=math.max(g.width,width)end
+    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter,independent=independent};groups[groupKey]=g else g.width=math.max(g.width,width)end
     g.slots[#g.slots+1]=slot
     slot.compactGroup=g;slot.compactWidth=width
     if slot.source==9 then g.swing=slot elseif slot.source==2 then g.cast=slot end
@@ -1875,7 +1938,10 @@ local function spaceReadouts(g,now)
  local gap=3/math.max(.01,scale)
  local barEdge=side*g.edge
  local labelEdge
- if g.owner==m.kind then
+ local independent=g.independent
+ if independent then
+  if independent.readoutCross>0 then labelEdge=independent.readoutCross/2 end
+ elseif g.owner==m.kind then
   local size=R.ReadoutCrossSize(m,false)
   if size>0 then
    labelEdge=side*R.MeterLabelOffset(m,size)+size/2
@@ -1909,10 +1975,11 @@ local function innerEdge(m,side)
  local size=R.ReadoutCrossSize(m,false)
  if size>0 then label=side*R.MeterLabelOffset(m,size)+size/2 end
  for _,slot in pairs(L.slots)do
-  if slot.meter==m and slot.compactGroup and slot.available and slot.compactActive then
+  local anchored=slot.independentAnchor==slot.key
+  if slot.meter==m and slot.available and(slot.compactGroup or anchored)and slot.compactActive then
    local cross=side*(slot.offset+slot.contentShift)
    body=math.max(body,cross+slot.activeWidth/2+curve)
-   if slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
+   if slot.readoutCross and slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
   end
  end
  return side*geo.offset+body,side*geo.offset+label
@@ -1956,11 +2023,19 @@ local function compact(now)
  local heldSlot=fading and fading.laneSlot
  -- Release first, so simultaneous starts see every available hole.
  for _,key in ipairs(keys)do local slot=L.slots[key]
-  if slot and slot.compactGroup then
+  if slot and(slot.compactGroup or slot.independentAnchor==key)then
    local source=slot.playingSource or slot.source
    slot.compactActive=slot==heldSlot or source==2 and(API.Preview()or API.CastRunning())or(source~=2 and slot.host and slot.host:IsShown())or false
    if slot~=heldSlot then slot.castFadeOffset,slot.castFadeReadout=nil,nil end
    slot.wantedOffset=slot.baseOffset
+   if slot.independentAnchor==key then
+    if source==11 and slot.comboHost and slot.comboHost:IsShown()then slot.compactActive=true end
+    slot.activeWidth=L.CurrentWidth(source)
+    slot.contentShift=0
+    local root=slot.meter.root
+    local scale=root.GetEffectiveScale and root:GetEffectiveScale()or root:GetScale()
+    slot.readoutCross=slot.compactActive and statusSize(slot,now,scale)or 0
+   end
    if not slot.compactActive and slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
   end
  end
@@ -2964,7 +3039,9 @@ local function section(id,title,fields,editorOnly)
  local s={id=id,title=title,fields=fields or{},editorOnly=editorOnly};sections[#sections+1]=s;return s.fields
 end
 local function field(list,key,label,kind,min,max,step,options)
- local f={key=key,label=label,type=kind or'toggle',min=min,max=max,step=step,options=options};list[#list+1]=f;return f
+ local f={key=key,label=label,type=kind or'toggle',min=min,max=max,step=step,options=options}
+ if kind=='range'and key and key:lower():match('opacity$')then f.applyMode='live'end
+ list[#list+1]=f;return f
 end
 local function separator(list,label)field(list,nil,label,'separator')end
 local function retain(list,id,keys)

@@ -6,12 +6,12 @@ if not C or not I then return end
 local frame,handle,bar,restBand,readout,readoutHandle,driver
 local native,stockParts
 local reputationBar,nativeReputation,nativeReputationState
-local nativeLevel,placedInCircle
+local nativeLevel,placedInCircle,placedName,placedNameOffset
 local levelEffect
 local paintedProgress,progressTween
 local useCircle,xpAvailable
 local editingXP,movingXP,anchorX,anchorY,editor
-local combat,manaCircleVisible
+local combat,manaCircleVisible,manaCirclePriority
 local previousXP,previousMax,previousLevel,started,gained,kills
 local killTrackingSince,killTrackingSeconds=nil,0
 local updateRestedBar,update
@@ -197,6 +197,7 @@ local function dragHandle(widget,anchor,key)
  mover:RegisterForClicks('LeftButtonUp','RightButtonUp')
  mover:SetScript('OnClick',function(_,button)
   if InCombatLockdown()then return end
+  if E.SelectLayoutMover then E.SelectLayoutMover(mover)end
   if button=='RightButton'then
    C.Set('interface','experience.hidden',not get('hidden',false));update()
    if editor and editor:IsShown()then editor.refresh()end
@@ -397,15 +398,20 @@ local function updateCircleProgress(progress,animate,ding)
  end
  readout:SetScript('OnUpdate',tickProgressTween)
 end
-function I.IsXPInLevelCircle()
+function I.IsXPInLevelCircle(manaPriority)
  if mode~=3 or not useCircle or not xpAvailable or not levelAnchor()then return false end
+ if manaPriority==nil then manaPriority=manaCirclePriority end
+ if manaPriority then return false end
  local timers=E.PlayerTimers
  local inCombat=combat
  if inCombat==nil then inCombat=InCombatLockdown()end
  return not (inCombat and timers and timers.UsesLevelCircleInCombat and timers.UsesLevelCircleInCombat())
 end
-function I.SetManaLevelCircleVisible(visible)
- if manaCircleVisible==visible then return end
+function I.SetManaLevelCircleVisible(visible,manaPriority)
+ manaPriority=visible and manaPriority==true or false
+ local priorityChanged=manaCirclePriority~=manaPriority
+ if manaCircleVisible==visible and not priorityChanged then return end
+ manaCirclePriority=manaPriority
  manaCircleVisible=visible
  if visible then
   stopProgressTween()
@@ -416,21 +422,39 @@ function I.SetManaLevelCircleVisible(visible)
  end
  if readout and placedInCircle then readout.text:SetAlpha(visible and 0 or 1)end
  updateDingSpark()
+ if priorityChanged then I.RefreshXPLevelCircle()end
 end
 local function levelVisibility(anchor)
  if readout then C.SetLevelCircleNative(readout,anchor)end
  nativeLevel=anchor
 end
-local function placeReadout(inCircle)
+function I.XPNameReadoutOffset(name)
+ local width=name:GetStringWidth()
+ if width<=0 then return end
+ local boxWidth=name:GetWidth()
+ return (boxWidth>0 and math.min(width,boxWidth)or width)/2+5
+end
+local function expandedPlayerName()
+ local expanded=E.PlayerFrame and E.PlayerFrame.ExpandedHealth
+ local name=PlayerName
+ if expanded and expanded.active and name and name:IsShown()and name:GetAlpha()>0 then
+  return name
+ end
+end
+local function placeReadout(inCircle,name,nameOffset)
  local pos=get('readoutPosition',{})
  local timers=E.PlayerTimers
  local level=inCircle and timers and timers.LevelCircleFrameLevel and timers.LevelCircleFrameLevel(PlayerFrame)
  readout:SetFrameLevel(level or PlayerFrame:GetFrameLevel()+(inCircle and 600 or 6))
  if inCircle then C.FontLevelCircle(readout.text)else C.Font(readout.text,9,'OUTLINE')end
  readout:ClearAllPoints()
+ readout.text:SetJustifyH(name and'LEFT'or'CENTER')
  if inCircle then
   readout:SetSize(22,13);readout:SetPoint('CENTER',levelAnchor(),'CENTER',0,0)
   readout.text:SetTextColor(1,.82,0,1)
+ elseif name then
+  readout:SetSize(47,13);readout:SetPoint('LEFT',name,'CENTER',nameOffset,0)
+  if readoutHandle:IsShown()then readout:StopMovingOrSizing();readoutHandle:Hide()end
  elseif pos.x and pos.y then
   readout:SetSize(47,13);readout:SetPoint('CENTER',PlayerFrame,'CENTER',pos.x,pos.y)
  else
@@ -438,7 +462,17 @@ local function placeReadout(inCircle)
  end
  if not inCircle then readout.text:SetTextColor(.83,.61,1,1)end
  readout.text:SetAlpha(inCircle and manaCircleVisible and 0 or 1)
- placedInCircle=inCircle
+ placedInCircle,placedName,placedNameOffset=inCircle,name,nameOffset
+end
+local function refreshReadoutAnchor(inCircle)
+ local name=mode==3 and not useCircle and expandedPlayerName()
+ local offset=name and I.XPNameReadoutOffset(name)
+ if not offset then name=nil end
+ if placedInCircle~=inCircle then stopProgressTween();paintedProgress=nil end
+ if placedInCircle~=inCircle or placedName~=name or placedNameOffset~=offset then placeReadout(inCircle,name,offset)end
+end
+function I.RefreshXPReadoutAnchor()
+ if mode==3 and not useCircle and readout then refreshReadoutAnchor(false)end
 end
 local function updateBarSize()
  local scale=barScale()
@@ -575,10 +609,7 @@ update=function(event,announcedLevel)
  end
  if readout then
   local inCircle=I.IsXPInLevelCircle()
-  if placedInCircle~=inCircle then
-   stopProgressTween();paintedProgress=nil
-   placeReadout(inCircle)
-  end
+  refreshReadoutAnchor(inCircle)
   if visible and not hidden and mode==3 and (not useCircle or inCircle or not levelAnchor())then
    local progress=math.max(0,math.min(1,xp/maximum))
    if inCircle then
@@ -667,7 +698,7 @@ local login=CreateFrame('Frame');login:RegisterEvent('PLAYER_LOGIN')
 login:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_LOGIN');apply()end)
 function I.ToggleXPPosition()
  if InCombatLockdown()then return end
- local mover=mode==2 and handle or mode==3 and not useCircle and readoutHandle
+ local mover=mode==2 and handle or mode==3 and not useCircle and not expandedPlayerName()and readoutHandle
  if not mover then return end
  if E.Setup and E.Setup.StartArrangement then
   local ok,message=E.Setup.StartArrangement('experience');if not ok and message then E.Print(message)end
@@ -677,7 +708,7 @@ function I.SetSetupXPMover(value)
  if not value and readoutHandle and readoutHandle:IsShown()then
   readout:StopMovingOrSizing();readoutHandle:Hide()
  end
- if mode==3 and not useCircle and readoutHandle then
+ if mode==3 and not useCircle and not expandedPlayerName()and readoutHandle then
   if value then readoutHandle:Show()end
   return not not value
  end
@@ -701,7 +732,7 @@ end
 local barOnly={key='experience.mode',equals=2}
 local function movable()
  local selected=get('mode',1)
- return selected==2 or selected==3 and not get('levelCircle',false)
+ return selected==2 or selected==3 and not get('levelCircle',false)and not expandedPlayerName()
 end
 local barFields={
  {key='experience.hidden',label='Hide XP and reputation bars',type='toggle',default=false,visibleWhen=barOnly},
@@ -730,11 +761,10 @@ function I.OpenXPEditor(anchor)
  if not editor then
   local w=CreateFrame('Frame',nil,UIParent);editor=w
   w.controls={};w.uiPopupBounds=true;w:SetFrameStrata('FULLSCREEN_DIALOG');w:SetFrameLevel(80)
-  w:SetWidth(356);w:EnableMouse(true);w:SetClampedToScreen(true)
+  w:SetWidth(356)
   C.SetArrangementPanelAppearance(w)
+  C.ConfigureArrangementPanel(w)
   U.Text(w,'Compact experience bar',12,-8,14,212)
-  local close=CreateFrame('Button',nil,w,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',w,'TOPRIGHT',2,2)
-  close:SetScript('OnClick',function()w:Hide()end)
   w.openSettings=E.ConfigReturnButton(w,function()return 'interface','experience'end)
   w.openSettings:SetPoint('TOPRIGHT',w,'TOPRIGHT',-28,-7)
   local rows,y={},-36
@@ -745,10 +775,10 @@ function I.OpenXPEditor(anchor)
   local reset=E.ConfigWidgets.resetButton(w,'Reset the compact bar to its automatic position.',I.ResetXPDock)
   reset:SetPoint('TOPRIGHT',w,'TOPRIGHT',-12,y-3);w:SetHeight(-y+36)
   w.refresh=function()for _,row in ipairs(rows)do row.refresh()end end
-  w:SetScript('OnHide',function()E.HideConfigTooltip(w);E.HideChoiceMenu()end)
  end
- editor:SetScale(E.GetConfigScale());editor.refresh();editor:Show()
- E.PlaceConfigPopup(editor,anchor,editor:GetWidth(),editor:GetHeight())
+ editor:SetScale(E.GetConfigScale());editor.refresh()
+ C.ShowArrangementPanel(editor,anchor)
+ if not editor.userPlaced then E.PlaceConfigPopup(editor,anchor,editor:GetWidth(),editor:GetHeight())end
  return editor
 end
 end

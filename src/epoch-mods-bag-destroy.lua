@@ -400,6 +400,7 @@ local function build(owner)
   self.refreshAt=nil;self.waiting=nil
  end)
  f:Hide()
+ C.RegisterEscapeWindow(f)
  return f
 end
 function D.ApplyBackgroundOpacity(opacity)
@@ -458,14 +459,11 @@ function D.UpdateBackpackButton(frame,wanted)
  local button=frame.epochBagDestroy
  if wanted and not button then
   local name=frame:GetName()
-  local portrait,title=_G[name..'Portrait'],_G[name..'Name']
-  if not portrait or not title then return end
-  button=CreateFrame('Button',nil,frame)
-  button:SetSize(16,16)
-  button:SetPoint('TOPLEFT',portrait,'TOPRIGHT',1,-3)
-  button:SetNormalTexture([[Interface\Icons\INV_Misc_Bone_01]])
-  button:GetNormalTexture():SetTexCoord(.07,.93,.07,.93)
-  button:SetHighlightTexture([[Interface\Buttons\ButtonHilight-Square]],'ADD')
+  local title=_G[name..'Name']
+  local organize=frame.epochBagOrganize
+  if not title or not organize then return end
+  button=E.CreateToolbarButton(frame,'junk')
+  button:SetPoint('RIGHT',organize,'LEFT',-2,0)
   button.title=title
   frame.epochBagDestroy=button
   D.SetButtonActions(button,frame)
@@ -474,22 +472,23 @@ function D.UpdateBackpackButton(frame,wanted)
  if not button then return end
  local title=button.title
  if wanted then
-  if not button.titlePoints then
-   button.titlePoints={}
-   for index=1,title:GetNumPoints()do button.titlePoints[index]={title:GetPoint(index)}end
-   button.titleWidth=title:GetWidth()
-   title:ClearAllPoints();title:SetPoint('LEFT',button,'RIGHT',3,0)
-   title:SetWidth(math.max(1,button.titleWidth-20))
-  end
   button:SetFrameLevel(frame:GetFrameLevel()+3)
   if InCombatLockdown()then button:Disable()else button:Enable()end
   button:Show()
+  local left,limit=title:GetLeft(),button:GetLeft()
+  if left and limit then
+   local original=button.titleWidth or title:GetWidth()
+   local width=math.max(1,math.min(original,limit-left-3))
+   if width~=title:GetWidth()then
+    button.titleWidth=original
+    -- Keep the title on the stock header baseline above the search box.
+    title:SetWidth(width)
+   end
+  end
  else
-  if button.titlePoints then
-   title:ClearAllPoints()
-   for _,point in ipairs(button.titlePoints)do title:SetPoint(unpack(point,1,5))end
+  if button.titleWidth then
    title:SetWidth(button.titleWidth)
-   button.titlePoints=nil
+   button.titleWidth=nil
   end
   button:Hide()
   D.Close(frame)

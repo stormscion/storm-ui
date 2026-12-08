@@ -339,24 +339,17 @@ local function attach()
  if E.LayoutGeneralFocus then E.LayoutGeneralFocus(f.pages[1],false)end
  local edit=U.EditBox(f,190,24);f.search=edit;edit.uiRole='search';edit:SetPoint('TOP',f,'TOP',0,-12)
  edit:SetTextInsets(6,24,0,0);if edit.SetMaxLetters then edit:SetMaxLetters(80)end
- local placeholder=U.Text(edit,'Search all settings',6,0,10,158)
+ local placeholder=U.Text(edit,'',6,0,10,158)
  placeholder:ClearAllPoints();placeholder:SetPoint('LEFT',edit,'LEFT',6,0);placeholder:SetHeight(20);placeholder:SetJustifyV('MIDDLE')
- edit.placeholder=placeholder
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
- clear:SetScript('OnClick',function()edit:SetText('');S.SetQuery('');edit:ClearFocus()end);edit.clear=clear
+ edit.clear=clear
  U.Tip(edit,'Search sections, modules, and settings. Enter opens the first match. Escape clears the search.')
- edit:SetScript('OnTextChanged',function(self)
-  local value=self:GetText()or''
-  if value==''then placeholder:Show();clear:Hide()else placeholder:Hide();clear:Show()end
-  S.SetQuery(value)
- end)
- edit:SetScript('OnEscapePressed',clear:GetScript('OnClick'))
- edit:SetScript('OnEnterPressed',function(self)
-  local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
-  if first and first.entry then activate(first.group,first.entry)else self:ClearFocus()end
- end)
- clear:Hide();edit:SetText('')
+ E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
+  onClear=S.SetQuery,onSubmit=function()
+   local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
+   if first and first.entry then activate(first.group,first.entry)end
+  end})
  local hide=f:GetScript('OnHide')
  f:SetScript('OnHide',function(self,...)
   edit:SetText('');S.SetQuery('')

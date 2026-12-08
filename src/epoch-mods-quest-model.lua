@@ -461,6 +461,13 @@ local function awaitingItemGoal(row)
  end
  return false
 end
+local function awaitingObjectGoal(objects,finished)
+ if not finished then return true end
+ for _,id in ipairs(objects)do
+  if not finished[id]then return true end
+ end
+ return false
+end
 local function preparationLine(row,ref,count)
  local name=objectiveName(ref)
  for _,line in ipairs(row.lines)do
@@ -561,12 +568,15 @@ function M.Snapshot(yield,settings)
   rememberPrerequisites(row.data)
   row.draw={}
   if row.data and M.QuestVisible(row,settings)then
-   local handoffs,needsComponents
+   local handoffs,needsComponents,finishedObjects
    for _,ref in ipairs(row.data.refs)do
-    if ref.role=='P'and needsComponents==nil then
+    local requiredObjects=ref.requiredObjects
+    if ref.role=='P'and not requiredObjects and needsComponents==nil then
      needsComponents=not row.done and not row.failed and awaitingItemGoal(row)
     end
-    if ref.role=='A'or ref.role=='P'and needsComponents then
+    local needsSupply=requiredObjects and not row.done and not row.failed
+     and awaitingObjectGoal(requiredObjects,finishedObjects)
+    if ref.role=='A'or ref.role=='P'and (needsSupply or not requiredObjects and needsComponents)then
      local labeled=ref.role=='A'and labeledObjective(row,ref)
      local interaction
      if endpointKind(ref)then
@@ -603,7 +613,11 @@ function M.Snapshot(yield,settings)
      end
      if (ref.kind=='I'or ref.kind=='R')and not itemGoals[ref.id]and not row.failed then itemGoals[ref.id]=detail end
      if not row.failed then indexObjects(objects,detail)end
-     if not row.done and not objectiveDone(ref,line)then
+     local done=not row.done and objectiveDone(ref,line)
+     if done and ref.role=='A'and ref.kind=='O'then
+      finishedObjects=finishedObjects or {};finishedObjects[ref.id]=true
+     end
+     if not row.done and not done then
       row.draw[#row.draw+1]=detail
       if style=='handoff'or dialogue then
        handoffs=handoffs or {};handoffs[ref.kind..ref.id]=true
@@ -698,8 +712,10 @@ function M.EligibilityContext(settings)
          race=raceNames[select(2,UnitRace('player'))],class=classNames[select(2,UnitClass('player'))],
          complete=M.complete,inferred=M.inferred,active=M.active,settings=settings,faction=UnitFactionGroup and UnitFactionGroup('player')}
 end
-function M.CharacterCanAccept(quest,context)
- if not includes(quest.races,context.race)or not includes(quest.classes,context.class)then return false end
+function M.QuestIdentityMatches(quest,context)
+ return includes(quest.races,context.race)and includes(quest.classes,context.class)
+end
+function M.QuestProfessionMatches(quest,context)
  if quest.skill>0 then
   local name=requiredProfession(quest)
   if not name then return false end
@@ -708,19 +724,24 @@ function M.CharacterCanAccept(quest,context)
  end
  return true
 end
+function M.CharacterCanAccept(quest,context)
+ return M.QuestIdentityMatches(quest,context)and M.QuestProfessionMatches(quest,context)
+end
 function M.IsLowLevelOffer(quest,context)
  local level=M.QuestLevel(quest)
  return level and level<context.level-context.green
 end
+local function prerequisiteMet(mode,id,completed,active,inferred)
+ if mode=='@'or mode=='^'then return active[id]end
+ return completed[id]or (inferred and inferred[id])
+end
 local function meetsPrerequisites(rules,completed,active,inferred)
  for rule in rules:gmatch('[^;]+')do
   local mode=rule:sub(1,1)
-  local needsActive=mode=='@'or mode=='^'
   local all=mode=='&'or mode=='^'
   local satisfied=false
   for prior in rule:gmatch('%d+')do
-   local id=tonumber(prior)
-   local ok=needsActive and active[id]or not needsActive and (completed[id]or (inferred and inferred[id]))
+   local ok=prerequisiteMet(mode,tonumber(prior),completed,active,inferred)
    if ok then
     satisfied=true
     if not all then break end
@@ -731,6 +752,21 @@ local function meetsPrerequisites(rules,completed,active,inferred)
   if satisfied then return true end
  end
  return false
+end
+function M.MissingQuestPrerequisites(quest,context)
+ local prior,completed=quest.prior,context.complete
+ if prior==''then return end
+ if not completed then return prior,'unknown' end
+ if meetsPrerequisites(prior,completed,context.active,context.inferred)then return end
+ local rules={}
+ for rule in prior:gmatch('[^;]+')do
+  local mode,missing=rule:sub(1,1),{}
+  for id in rule:gmatch('%d+')do
+   if not prerequisiteMet(mode,tonumber(id),completed,context.active,context.inferred)then missing[#missing+1]=id end
+  end
+  if #missing>0 then rules[#rules+1]=mode..table.concat(missing,',')end
+ end
+ if #rules>0 then return table.concat(rules,';'),'missing' end
 end
 function M.OfferState(quest,context,includeTrivial)
  local completed,active,inferred=context.complete,context.active,context.inferred

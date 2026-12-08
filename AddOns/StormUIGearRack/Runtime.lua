@@ -389,7 +389,7 @@ local function fits(slot,equip)
  if kind=='RANGED'then return equip=='INVTYPE_RANGED'or equip=='INVTYPE_RANGEDRIGHT'or equip=='INVTYPE_THROWN'or equip=='INVTYPE_RELIC'end
  return equip=='INVTYPE_'..kind or kind=='CHEST'and equip=='INVTYPE_ROBE'
 end
-function R.Choices(slot,includeCurrent,includeEmpty,bagsOnly)
+function R.Choices(slot,includeCurrent,includeEmpty)
  local out,seen={},{}
  local current=R.GetID(slot)
  local saved=R.Data()
@@ -405,10 +405,10 @@ function R.Choices(slot,includeCurrent,includeEmpty,bagsOnly)
   out[#out+1]={id=id,name=name,link=link,quality=quality,icon=icon,slot=location.slot,bag=location.bag,index=location.index}
  end
  for _,entry in ipairs(carried())do if not entry.locked then offer(entry.id,entry)end end
- if not bagsOnly then
-  for _,other in ipairs({slot,slot%2==0 and slot-1 or slot+1})do
-   if other==slot or slot==11 or slot==12 or slot==13 or slot==14 then offer(R.GetID(other),{slot=other})end
-  end
+ offer(current,{slot=slot})
+ if slot==11 or slot==12 or slot==13 or slot==14 then
+  local pairedSlot=slot%2==0 and slot-1 or slot+1
+  offer(R.GetID(pairedSlot),{slot=pairedSlot})
  end
  table.sort(out,function(a,b)return a.name<b.name or a.name==b.name and a.id<b.id end)
  if includeEmpty~=false and saved.options.AllowEmpty and (includeCurrent or current~=0)then

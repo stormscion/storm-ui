@@ -67,6 +67,16 @@ local function lines(list,wanted,color)
   show(t,wanted)
  end
 end
+local function iconForeground(icon)
+ if not icon.foreground then
+  local overlay=CreateFrame('Frame',nil,icon)
+  overlay:SetAllPoints(icon)
+  overlay:SetFrameLevel(icon.swipe:GetFrameLevel()+1)
+  overlay:EnableMouse(false)
+  icon.foreground=overlay
+ end
+ return icon.foreground
+end
 local function icons(f,count,corner,dx,dy,size,dir,anchor)
  local list={}
  for i=1,count do
@@ -152,12 +162,6 @@ function G.Tile(parent)
   defensive=icons(f.art,2,'TOPRIGHT',-2,-defensiveOffset,defensiveSize,-1,f.health),
   debuff=icons(f.art,2,'BOTTOMRIGHT',-2,2,debuffSize,-1,f.health),prep=icons(f.art,3,'BOTTOMLEFT',1,2,prepSize,1,f.health)}
  f.prepShift=0
- for _,group in ipairs({f.groups.debuff,f.groups.defensive})do
-  for _,icon in ipairs(group)do
-   icon.border=border(icon,1,1,1,1,1,1)
-   lines(icon.border,false)
-  end
- end
  return f
 end
 function G.SetBarTextures(f,choice)
@@ -252,8 +256,7 @@ local function paintIconTimer(icon,a,D,policy,now)
  show(icon.swipe,alpha>0)
  if timed and policy and policy.text then
   if not icon.countdown then
-   local overlay=CreateFrame('Frame',nil,icon);overlay:SetAllPoints(icon)
-   overlay:SetFrameLevel(icon.swipe:GetFrameLevel()+1);overlay:EnableMouse(false)
+   local overlay=iconForeground(icon)
    icon.countdown=overlay:CreateFontString(nil,'OVERLAY')
    icon.countdown:SetPoint('CENTER',overlay,'CENTER')
   end
@@ -287,6 +290,8 @@ local function applyIcons(icons,list,limit,excluded,colorBorders,D,policy,now)
    if colorBorders==true then color=debuffColors[a.debuffType] or debuffColors.none
    elseif colorBorders and a.kind=='defensive'then color=colorBorders end
    if f.borderColor~=color then
+    -- Keep the four edges inside the icon and above the native swipe.
+    if color and not f.border then f.border=border(iconForeground(f),1,1,1,1,1)end
     lines(f.border,color,color);f.borderColor=color
    end
    local stack=a.count and a.count>1 and a.count or ''

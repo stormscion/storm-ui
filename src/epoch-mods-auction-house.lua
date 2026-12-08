@@ -620,8 +620,10 @@ local function build()
  buyInset:SetPoint('TOPLEFT',container,'TOPLEFT',9,-8)
  buyInset:SetPoint('BOTTOMRIGHT',container,'BOTTOMRIGHT',-9,4)
  local box=U.EditBox(buyInset,245,24);box:SetPoint('TOPLEFT',13,-10);box:SetMaxLetters(63)
- local function search()box:ClearFocus();A.Query(box:GetText(),0)end
- box:SetScript('OnEnterPressed',search)
+ box:SetTextInsets(8,20,2,0)
+ local search=E.UISearch.Attach(box,{placeholder='Search auctions',placeholderX=8,onSubmit=function(term)
+  A.Query(term,0)
+ end})
  local function chooseName(name)box:SetText(name);search()end
  btn(buyInset,'Search',77,266,-10,search)
  btn(buyInset,'Shopping',93,352,-10,function(self)choice(self,shopping(settings()),chooseName)end)

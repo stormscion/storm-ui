@@ -538,17 +538,7 @@ local function createSearch()
  local clear=CreateFrame('Button',nil,search,'UIPanelButtonTemplate')
  clear:SetPoint('RIGHT',search,'RIGHT',0,0);clear:SetSize(20,20);clear:SetText('X')
  C.Font(clear:GetFontString(),12,'')
- clear:Hide();search.clearButton=clear
- local function clearSearch()
-  search:SetText('');search:ClearFocus()
- end
- clear:SetScript('OnClick',clearSearch)
- search:SetScript('OnEscapePressed',clearSearch)
- search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
- search:SetScript('OnTextChanged',function(self)
-  if self:GetText():find('%S')then clear:Show()else clear:Hide()end
-  searchStorage()
- end)
+ E.UISearch.Attach(search,{placeholder='Search bags',placeholderX=14,clear=clear,onChange=searchStorage})
  Q.searchBox=search
  if not searchHooked and hooksecurefunc then
   searchHooked=true

@@ -800,21 +800,17 @@ local function install()
   hookButton(MacroEditButton,function()return selectedStored~=nil end)
  end
  if MacroButtonContainer and MacroButtonScrollFrame then
-  search=CreateFrame('EditBox',nil,MacroFrame,'InputBoxTemplate')
+  search=CreateFrame('EditBox','StormUIMacroSearch',MacroFrame,'InputBoxTemplate')
   search:SetSize(76,19)
   search:SetPoint('RIGHT',MacroFrameCloseButton,'LEFT',-1,0)
   search:SetAutoFocus(false)
-  local hint=search:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
-  hint:SetPoint('LEFT',search,'LEFT',3,0);hint:SetText('Search')
-  search:SetScript('OnTextChanged',function(self)
-   if self:GetText()==''then hint:Show()else hint:Hide()end
+  search:SetTextInsets(3,18,0,0)
+  E.UISearch.Attach(search,{placeholder=SEARCH or'Search',placeholderX=3,onChange=function()
    if MacroFrame:IsShown()then
     MacroButtonScrollFrame:SetVerticalScroll(0)
     updateGrid()
    end
-  end)
-  search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
-  search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
+  end})
   storedLabel=MacroFrame:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
   storedLabel:SetPoint('TOPRIGHT',MacroButtonScrollFrame,'BOTTOMRIGHT',-1,-10);storedLabel:SetText('Stored')
  end

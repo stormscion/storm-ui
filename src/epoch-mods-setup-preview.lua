@@ -486,23 +486,35 @@ local moverNumbers={{'scale','Scale (%)'},{'alpha','Opacity (%)'},{'width','Widt
 local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'}}
 local function backpackSlider(menu)
  if menu.backpackScale then return menu.backpackScale end
- local slider=CreateFrame('Slider',nil,menu);menu.backpackScale=slider
- slider:SetOrientation('HORIZONTAL');slider:SetSize(170,18);slider:EnableMouse(true)
+ local W,controls=E.ConfigWidgets,E.UIControls
+ local slider=controls.Slider(menu);menu.backpackScale=slider
+ slider:SetSize(112,18)
  slider:SetMinMaxValues(50,150);slider:SetValueStep(1)
- E.ConfigWidgets.sliderThumb(slider,8,16)
- local track=slider:CreateTexture(nil,'BACKGROUND');track:SetTexture(WHITE)
- track:SetPoint('LEFT',slider,'LEFT');track:SetPoint('RIGHT',slider,'RIGHT');track:SetHeight(4)
- track:SetVertexColor(.25,.35,.4,1)
- slider.label=E.ConfigWidgets.text(menu,'',12,0,10,170)
- slider:SetScript('OnValueChanged',function(self,value)
-  self.label:SetText(('Bag scale  %d%%'):format(math.floor(value+.5)))
- end)
- slider:SetScript('OnMouseUp',function(self)
+ slider.label=W.text(menu,'Bag scale',12,0,10,170)
+ slider.edit=W.editBox(menu,42,21)
+ slider.unit=W.text(menu,'%',0,0,9,12)
+ slider.unit:ClearAllPoints();slider.unit:SetPoint('LEFT',slider.edit,'RIGHT',3,0)
+ local function restore()
   local owner=menu.owner
-  if not owner or not owner.backpackSlider or InCombatLockdown()or not S.active then return end
-  owner.setOption('scale',math.floor(self:GetValue()+.5))
+  if not owner or not owner.backpackSlider then return end
+  local value=owner.getOption('scale')
+  slider:SetValue(value);slider.edit:SetText(tostring(value))
+ end
+ local function commit(value)
+  local owner=menu.owner
+  if not owner or not owner.backpackSlider or InCombatLockdown()or not S.active then return false end
+  owner.setOption('scale',math.max(50,math.min(150,math.floor(value+.5))))
   S.previewMoved=true;owner.apply()
+  restore()
+ end
+ slider:SetScript('OnValueChanged',function(_,value)
+  slider.edit:SetText(tostring(math.floor(value+.5)))
  end)
+ controls.BindSliderRelease(slider,function()end,function(self,apply)
+  if apply then commit(self:GetValue())else restore()end
+ end)
+ controls.BindNumber(slider.edit,commit,restore)
+ if W.tip then W.tip(slider,'Release to resize Bags in this layout draft. Lock layout saves it.')end
  return slider
 end
 
@@ -511,9 +523,13 @@ local function showVisibilityMenu(h)
  if E.SelectLayoutMover then E.SelectLayoutMover(h)end
  local menu=S.visibilityMenu
  if not menu then
-  menu=CreateFrame('Frame',nil,UIParent);S.visibilityMenu=menu
+  menu=CreateFrame('Frame','StormUIArrangeFrameOptions',UIParent);S.visibilityMenu=menu
   menu:SetSize(155,37);menu:SetFrameStrata('FULLSCREEN_DIALOG');menu:SetClampedToScreen(true)
   E.CPA.SetArrangementPanelAppearance(menu)
+  E.CPA.ConfigureArrangementPanel(menu)
+  menu.title=E.ConfigWidgets.text(menu,'',12,-5,10)
+  menu.title:SetHeight(23);menu.title:SetJustifyV('MIDDLE')
+  if menu.title.SetWordWrap then menu.title:SetWordWrap(false)end
   menu.toggle=E.ConfigWidgets.button(menu,'',132,function()
    local owner=menu.owner
    if toggleGuide(owner)then showVisibilityMenu(owner)end
@@ -533,17 +549,14 @@ local function showVisibilityMenu(h)
    local key=row[1]
    local label=E.ConfigWidgets.text(menu,row[2],12,-5,10,104)
    local box=E.ConfigWidgets.editBox(menu,56,21)
-   box:SetScript('OnEscapePressed',function(self)self:ClearFocus();if menu.owner then showVisibilityMenu(menu.owner)end end)
-   box:SetScript('OnEnterPressed',function(self)
-    local owner=menu.owner;local value=tonumber(self:GetText())
-    self:ClearFocus()
-    if value and owner and owner.setOption and not InCombatLockdown()then
-     owner.setOption(key,value)
-     S.previewMoved=true
-     if owner.apply then owner.apply()end
-    end
+   E.UIControls.BindNumber(box,function(value)
+    local owner=menu.owner
+    if not owner or not owner.setOption or InCombatLockdown()then return false end
+    owner.setOption(key,value)
+    S.previewMoved=true
+    if owner.apply then owner.apply()end
     if owner and menu.owner==owner then showVisibilityMenu(owner)end
-   end)
+   end,function()if menu.owner then showVisibilityMenu(menu.owner)end end)
    menu.inputs[key]={label=label,box=box}
   end
   menu.choices={}
@@ -580,27 +593,29 @@ local function showVisibilityMenu(h)
     if owner then return owner.settingsModule or'general',owner.settingsSection end
    end,132)
   end
+  menu:HookScript('OnHide',function()
+   menu.owner=nil
+   for _,row in pairs(menu.inputs)do row.box:ClearFocus()end
+  end)
  end
- menu.owner=h;menu:ClearAllPoints();menu:SetPoint('BOTTOM',h,'TOP',0,17)
+ menu.owner=h
+ if not menu.userPlaced then menu:ClearAllPoints();menu:SetPoint('BOTTOM',h,'TOP',0,17)end
  menu:SetWidth(h.setOption and 206 or 155)
- local y=-6
+ local y=-33
  if h.resetOptions then
   if not menu.reset then
-   menu.title=E.ConfigWidgets.text(menu,'',12,y,10)
-   menu.title:SetJustifyV('MIDDLE')
-   if menu.title.SetWordWrap then menu.title:SetWordWrap(false)end
    menu.reset=E.ConfigWidgets.resetButton(menu,'Reset this bar’s position, scale and size.',function()
     local owner=menu.owner
     if not owner or not owner.resetOptions or not S.active or InCombatLockdown()then return end
     owner.resetOptions();S.previewMoved=true;owner.apply();showVisibilityMenu(owner)
    end)
-   menu.reset:SetPoint('TOPRIGHT',menu,'TOPRIGHT',-8,y)
+   menu.reset:SetPoint('RIGHT',menu.close,'LEFT',-3,0)
   end
-  menu.title:SetWidth(menu:GetWidth()-12-8-menu.reset:GetWidth()-6)
-  menu.title:SetHeight(menu.reset:GetHeight())
-  menu.title:SetText(h.visibilityLabel or h.label:GetText());menu.title:Show();menu.reset:Show()
-  y=y-menu.reset:GetHeight()-6
- elseif menu.reset then menu.title:Hide();menu.reset:Hide()end
+  menu.reset:Show()
+ elseif menu.reset then menu.reset:Hide()end
+ menu.title:SetWidth(menu:GetWidth()-42-(h.resetOptions and menu.reset:GetWidth()+3 or 0))
+ local label=h.label or h.title
+ menu.title:SetText(h.visibilityLabel or (label and label.GetText and label:GetText())or'Frame options')
  if h.setHidden then
   menu.toggle:ClearAllPoints();menu.toggle:SetPoint('TOP',menu,'TOP',0,y)
   menu.toggle:Show();y=y-menu.toggle:GetHeight()-6
@@ -642,11 +657,15 @@ local function showVisibilityMenu(h)
  if h.backpackSlider then
   local slider=backpackSlider(menu)
   slider.label:ClearAllPoints();slider.label:SetPoint('TOPLEFT',menu,'TOPLEFT',12,y-1)
-  slider:ClearAllPoints();slider:SetPoint('TOP',menu,'TOP',0,y-16)
+  slider:ClearAllPoints();slider:SetPoint('TOPLEFT',menu,'TOPLEFT',12,y-16)
+  slider.edit:ClearAllPoints();slider.edit:SetPoint('LEFT',slider,'RIGHT',8,-1)
   local value=h.getOption('scale')
-  slider:SetValue(value);slider.label:SetText(('Bag scale  %d%%'):format(math.floor(value+.5)))
-  slider.label:Show();slider:Show();y=y-34
- elseif menu.backpackScale then menu.backpackScale:Hide();menu.backpackScale.label:Hide()end
+  slider:SetValue(value);slider.edit:SetText(tostring(value))
+  slider.label:Show();slider.edit:Show();slider.unit:Show();slider:Show();y=y-40
+ elseif menu.backpackScale then
+  local slider=menu.backpackScale
+  slider:Hide();slider.label:Hide();slider.edit:Hide();slider.unit:Hide()
+ end
  if menu.openSettings then
   if h.backpackSlider then menu.openSettings:Hide()
   else
@@ -655,7 +674,7 @@ local function showVisibilityMenu(h)
   end
  end
  menu:SetHeight(-y+8)
- if h.module=='auras'and h.getOption and E.FrameRectInUI then
+ if not menu.userPlaced and h.module=='auras'and h.getOption and E.FrameRectInUI then
   local left,right=E.FrameRectInUI(h)
   local screenLeft=UIParent.GetLeft and UIParent:GetLeft()or 0
   if right and left then
@@ -665,13 +684,12 @@ local function showVisibilityMenu(h)
    else menu:SetPoint('TOPRIGHT',h,'TOPLEFT',-8,0)end
   end
  end
- menu.toggle:SetText((h.layoutHidden and'Show 'or'Hide ')..(h.visibilitySubject or'frame'));menu:Show()
+ menu.toggle:SetText((h.layoutHidden and'Show 'or'Hide ')..(h.visibilitySubject or'frame'))
+ E.CPA.ShowArrangementPanel(menu,h)
 end
 function S.CloseMoverMenu(handle)
  local menu=S.visibilityMenu
  if menu and menu.owner==handle then
-  menu.owner=nil
-  for _,row in pairs(menu.inputs)do row.box:ClearFocus()end
   menu:Hide()
  end
 end
@@ -686,7 +704,8 @@ local function guideVisibility(h,label,hidden,save,open)
  paintVisibility(h,hidden)
  if save or h.setOption or open then
   h:SetScript('OnMouseUp',function(self,button)
-   if self.drag then return end
+   if self.drag or InCombatLockdown()then return end
+   if (button=='LeftButton'or button=='RightButton')and E.SelectLayoutMover then E.SelectLayoutMover(self)end
    if button=='LeftButton'then
     if open then open(self)else showVisibilityMenu(self)end
    elseif button=='RightButton'and toggleGuide(self)and S.visibilityMenu and S.visibilityMenu.owner==self and S.visibilityMenu:IsShown()then showVisibilityMenu(self)end
@@ -1041,7 +1060,7 @@ local function attachCombatMeter()
  end
  guideVisibility(h,'Combat Meter',cfg.hidden,function(hidden)cfg.hidden=hidden or false;refresh()end,function()
   if InCombatLockdown()then return end
-  loader.ToggleAppearance(frame,cfg,function()S.previewMoved=true;refresh()end)
+  loader.ToggleAppearance(frame,cfg,function()S.previewMoved=true;refresh()end,nil,h)
  end)
  return true
 end
@@ -1262,6 +1281,7 @@ function S.SetArrangementFilter(scope,visible)
 end
 function S.EndLayout(keepArrangement)
  local I=E.Interface
+ if S.layoutEditing then E.CPA.CloseArrangementPanel()end
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
  if not keepArrangement then

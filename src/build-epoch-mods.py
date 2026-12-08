@@ -55,6 +55,8 @@ if not (args.baseline or portable_build):
 framework+='\n'+(root/'epoch-mods-profiles.lua').read_text(encoding='utf-8')
 framework+='\n'+(root/'epoch-mods-grid-dispels.lua').read_text(encoding='utf-8')
 framework+='\n'+(root/'epoch-mods-fonts.lua').read_text(encoding='utf-8')
+framework+='\n'+(root/'epoch-mods-toolbar.lua').read_text(encoding='utf-8')
+framework+='\n'+(root/'epoch-mods-ui-search.lua').read_text(encoding='utf-8')
 framework+='\n;(function()\n'+(root/'Iosevka.lua').read_text(encoding='utf-8')+'\nend)()\n'
 framework+='\n'+(root/'epoch-mods-healing-provider.lua').read_text(encoding='utf-8')
 framework+='\n'+(root/'epoch-mods-gridresize.lua').read_text()
@@ -67,7 +69,7 @@ framework+='\n'+(root/'epoch-mods-quality-style.lua').read_text()+'\n'+(root/'ep
 framework+='\n'+(root/'epoch-mods-ltp-foundation.lua').read_text(encoding='utf-8')
 (out/'Framework.lua').write_text(framework,encoding='utf-8')
 (out/'Config.lua').write_text('\n'.join((root/name).read_text(encoding='utf-8')for name in [
-    'epoch-mods-config.lua','epoch-mods-action-editor.lua','epoch-mods-trinket-editor.lua','epoch-mods-config-focus-samples.lua','epoch-mods-config-focus.lua',
+    'epoch-mods-ui-controls.lua','epoch-mods-config.lua','epoch-mods-action-editor.lua','epoch-mods-trinket-editor.lua','epoch-mods-config-focus-samples.lua','epoch-mods-config-focus.lua',
     'epoch-mods-resource-editor.lua','epoch-mods-spell-catalogue.lua','epoch-mods-spell-search.lua',
     'epoch-mods-spell-picker.lua','epoch-mods-spell-effects.lua','epoch-mods-diagnostics.lua','epoch-mods-general-ui.lua',
     'epoch-mods-diagnostics-ui.lua','epoch-mods-tracker-ui.lua','epoch-mods-native-layout.lua','epoch-mods-setup-preview.lua',

@@ -18,6 +18,8 @@ function F:SetPoint(...)self.point={...}end
 function F:ClearAllPoints()self.point=nil end
 function F:SetText(text)self.text=text end
 function F:GetText()return self.text or''end
+function F:SetFont()return true end
+function F:GetFontString()self.caption=self.caption or self:CreateFontString();return self.caption end
 function F:SetChecked(value)self.checked=value end
 function F:GetChecked()return self.checked end
 function F:SetAttribute(key,value)self.attributes[key]=value end
@@ -53,7 +55,7 @@ function F:Hide()if self.shown then self.shown=false;self:Fire('OnHide')end end
 function F:Enable()self.enabled=true end
 function F:Disable()self.enabled=false end
 for _,key in ipairs({'SetAllPoints','SetJustifyH','RegisterForClicks','RegisterForDrag','SetBackdropColor',
- 'EnableMouse','SetClampedToScreen','SetFrameStrata','SetHighlightTexture','SetTexCoord','SetTextColor',
+ 'EnableMouse','EnableMouseWheel','SetClampedToScreen','SetFrameStrata','SetHighlightTexture','SetTexCoord','SetTextColor',
  'SetMaxLetters','SetMovable','SetFrameLevel','SetPushedTexture','SetDesaturated','LockHighlight',
  'UnlockHighlight','ClearFocus'})do F[key]=function()end end
 function CreateFrame(kind,name,parent,template)
@@ -72,8 +74,9 @@ ItemRackEvents=nil
 StormUIGearRackDB=nil
 EpochModsStormscion={
  Print=function(text)T.messages[#T.messages+1]=text end,
- CPA={Font=function()end,RegisterModule=function()end},
 }
+UIMenus=nil;UISpecialFrames={}
+dofile('cpa-common.lua')
 T.E=EpochModsStormscion
 function GetTime()return T.clock end
 function GetContainerNumSlots(bag)return T.bags[bag]and T.slotCount or 0 end

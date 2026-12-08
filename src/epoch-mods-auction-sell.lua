@@ -39,6 +39,7 @@ function A.BuildSell(parent,buyPanel)
  local bagInset=A.Inset(panel)
  bagInset:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8);bagInset:SetPoint('BOTTOMRIGHT',panel,'BOTTOMLEFT',262,LIST_BOTTOM)
  local search=U.EditBox(panel,230,23);search:SetPoint('TOPLEFT',20,-33);search:SetMaxLetters(60)
+ search:SetTextInsets(8,20,2,0)
  local heading=U.Text(panel,'Items in your bags',20,-15,11,230);heading:SetTextColor(.98,.84,.55)
  local prompt=U.Text(panel,'Select an item from your bags to sell.',287,-21,12,340)
  local portrait=form:CreateTexture(nil,'ARTWORK');portrait:SetSize(34,34);portrait:SetPoint('TOPLEFT',14,-12)
@@ -344,8 +345,7 @@ function A.BuildSell(parent,buyPanel)
   row:SetScript('OnLeave',GameTooltip_Hide)
   rows[i]=row
  end
- search:SetScript('OnTextChanged',function()filter(true)end)
- search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+ E.UISearch.Attach(search,{placeholder='Filter bag items',placeholderX=8,onChange=function()filter(true)end})
  local function scroll(_,delta)
   offset=offset-delta*3;showRows()
  end

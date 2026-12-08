@@ -1061,7 +1061,7 @@ function N.RenderEmbedded(view,section)
    local height=size*grow
    local count=prefix=='npDebuff'and on('npComboPoints')and math.min(2,number('npMaxIcons',1,20))or 1
    local width=height*count
-   local ax=anchor==3 and x-62-size*count-math.max(4,rec.leftBadgeInset or 0)or anchor==4 and x+45+(rec.classificationRightInset or 0) or x-58
+   local ax=anchor==3 and x-62-size*count-math.max(4,rec.leftBadgeInset or 0)or anchor==4 and 41+rightAuraOffset(rec,x) or x-58
    local ay=anchor==1 and y+13 or anchor==2 and y-12-height or y-8-height/2
    left,right=math.min(left,ax),math.max(right,ax+width)
    top,bottom=math.max(top,ay+height),math.min(bottom,ay)

@@ -1128,35 +1128,26 @@ local function attach(frame)
         GameTooltip:Hide()
     end)
     icon:SetScript('OnHide',function(self)if self.portraitGlow then self.portraitGlow:Hide()end end)
-    local broom=CreateFrame('Button',nil,frame)
-    broom:SetSize(18,18)
+    local organize=E.CreateToolbarButton(frame,'sort')
     -- The original 3.3.5 bank uses BankCloseButton, unlike bag frames.
     local close=(frame==BankFrame and BankCloseButton) or _G[frame:GetName()..'CloseButton']
     -- Native BankFrame title is centered 23px below its top (335 XML).
     -- Anchor to that header band, independently of the oversized close button.
-    if frame==BankFrame then broom:SetPoint('RIGHT',frame,'TOPRIGHT',-62,-23)
-    elseif close then broom:SetPoint('RIGHT',close,'LEFT',-1,0)
-    else broom:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-33,-8) end
-    broom:SetFrameLevel(frame:GetFrameLevel()+3)
-    broom:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',
-        edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
-    broom:SetBackdropColor(.04,.04,.035,.95)
-    broom:SetBackdropBorderColor(.65,.57,.38,1)
-    broom:SetNormalTexture('Interface\\Icons\\INV_Staff_08')
-    local art=broom:GetNormalTexture()
-    art:ClearAllPoints();art:SetPoint('TOPLEFT',broom,'TOPLEFT',2,-2)
-    art:SetPoint('BOTTOMRIGHT',broom,'BOTTOMRIGHT',-2,2);art:SetTexCoord(.08,.92,.08,.92)
-    broom:SetHighlightTexture('Interface\\Buttons\\ButtonHilight-Square','ADD')
-    broom:RegisterForClicks('LeftButtonUp','RightButtonUp')
-    broom:SetScript('OnClick',function(_,mouse)if mouse=='RightButton' then B.OpenSettings() else B.Organize(frameBag(frame)==-1 or frameBag(frame)>4) end end)
-    broom:SetScript('OnEnter',function(self)
+    if frame==BankFrame then organize:SetPoint('RIGHT',frame,'TOPRIGHT',-62,-23)
+    elseif close then organize:SetPoint('RIGHT',close,'LEFT',-2,0)
+    else organize:SetPoint('TOPRIGHT',frame,'TOPRIGHT',-33,-8) end
+    organize:SetFrameLevel(frame:GetFrameLevel()+3)
+    organize:RegisterForClicks('LeftButtonUp','RightButtonUp')
+    organize:SetScript('OnClick',function(_,mouse)if mouse=='RightButton' then B.OpenSettings() else B.Organize(frameBag(frame)==-1 or frameBag(frame)>4) end end)
+    organize:SetScript('OnEnter',function(self)
         local bank=frameBag(frame)==-1
         local detail='Left-click: organize this storage only.\nRight-click: bag and bank settings.'
         if not bank and showAffinities() then detail=detail..'\nClick each portrait to choose affinities.' end
         tooltip(self,job and 'Organizing...' or (bank and 'Organize bank' or 'Organize bags'),detail)
     end)
-    broom:SetScript('OnLeave',function()GameTooltip:Hide()end)
-    frame.epochBagAffinity=icon;frame.epochBagOrganize=broom
+    organize:SetScript('OnLeave',function()GameTooltip:Hide()end)
+    organize:SetScript('OnHide',function(self)if GameTooltip:GetOwner()==self then GameTooltip:Hide()end end)
+    frame.epochBagAffinity=icon;frame.epochBagOrganize=organize
     frame:HookScript('OnHide',function()
         if menu and menu.anchor==icon then CloseDropDownMenus() end
     end)

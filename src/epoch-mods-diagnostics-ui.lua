@@ -9,7 +9,7 @@ local function build()
  f:SetSize(580,610);f:SetScale(E.GetConfigScale());f:SetFrameStrata('FULLSCREEN_DIALOG');f:SetClampedToScreen(true)
  f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton')
  f:SetScript('OnDragStart',function(self)self:StartMoving()end);f:SetScript('OnDragStop',function(self)self:StopMovingOrSizing()end)
- f:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=12});f:SetBackdropColor(.055,.065,.085,.98)
+ E.CPA.SetPanelAppearance(f,'window')
  W.text(f,'Storm UI - Diagnostics',14,-14,15,530)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-3,-3);close:SetScript('OnClick',function()f:Hide()end)
  f.note=W.text(f,'Tools are off by default. Closing this window stops all tools.',14,-42,10,550)
@@ -65,8 +65,9 @@ local function build()
   f.sampling:SetChecked(D.sampling==true);f.animate:SetChecked(D.simulating==true)
   report:SetText(D.Report());report:SetHeight(math.max(108,(#D.samples+2)*14+12))
  end
- f:SetScript('OnHide',D.StopAll);f:SetScript('OnShow',function()f:SetScale(E.GetConfigScale());D.Refresh()end)
- UISpecialFrames[#UISpecialFrames+1]='StormUIDiagnostics'
+ f:SetScript('OnHide',function(self)report:ClearFocus();self:StopMovingOrSizing();D.StopAll()end)
+ f:SetScript('OnShow',function()f:SetScale(E.GetConfigScale());D.Refresh()end)
+ E.CPA.RegisterEscapeWindow(f)
  D.DrawSimulation();D.Refresh();return f
 end
 function E.OpenDiagnostics()local f=window or build();f:Show();return f end

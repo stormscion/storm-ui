@@ -78,7 +78,11 @@ local button
 local function updateMerchantButton()
  if not button then return end
  local marked=markedItems()
- if E.ModuleEnabled('bags')and marked and next(marked)then button:Show()else button:Hide()end
+ if MerchantFrame:IsShown()and MerchantFrame.selectedTab~=2 and E.ModuleEnabled('bags')and marked and next(marked)then
+  button:Show()
+ else
+  button:Hide()
+ end
 end
 
 local function markClick(item,mouse)
@@ -169,15 +173,24 @@ end
 if MerchantFrame and MerchantFrame.HookScript and StaticPopupDialogs and StaticPopup_Show then
  StaticPopupDialogs[popup]={text='Sell marked junk for %s?\n\n%s',button1=SELL or'Sell',button2=CANCEL or'Cancel',
   OnAccept=sellMarked,timeout=0,hideOnEscape=true}
- button=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
- button:SetSize(138,22)
+ button=E.CreateToolbarButton(MerchantFrame,'junk','Review junk',104,22)
  if MerchantFrameCloseButton then
   button:SetPoint('TOPRIGHT',MerchantFrameCloseButton,'BOTTOMRIGHT',-12,-5)
  else
   button:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-42,-45)
  end
- button:SetText('Review marked junk');button:SetScript('OnClick',reviewMarked);button:Hide()
+ button:SetScript('OnClick',reviewMarked)
+ button:SetScript('OnEnter',function(self)
+  GameTooltip:SetOwner(self,'ANCHOR_BOTTOMRIGHT')
+  GameTooltip:SetText('Review marked junk')
+  GameTooltip:AddLine('Review marked items and their vendor value before selling.',1,1,1,true)
+  GameTooltip:Show()
+ end)
+ button:SetScript('OnLeave',function()GameTooltip:Hide()end)
+ button:SetScript('OnHide',function(self)if GameTooltip:GetOwner()==self then GameTooltip:Hide()end end)
+ button:Hide()
  MerchantFrame:HookScript('OnShow',updateMerchantButton)
+ if MerchantFrame_Update and hooksecurefunc then hooksecurefunc('MerchantFrame_Update',updateMerchantButton)end
  MerchantFrame:HookScript('OnHide',function()if StaticPopup_Hide then StaticPopup_Hide(popup)end end)
 end
 end

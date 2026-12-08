@@ -13,6 +13,7 @@ local ROW_TOP,EDITOR_PREVIEW_BOTTOM=146,182
 local ACTION_WIDTH=22
 local ACTION_COLUMNS={208,232,257,283,308}
 local PREVIEW_TOP,PREVIEW_READOUT_SPACE=22,30
+local ADD_CONTROLS_Y=(PREVIEW_TOP+EDITOR_PREVIEW_BOTTOM-PREVIEW_READOUT_SPACE)/2
 local PREVIEW_X,PREVIEW_ICON=172,15
 local PREVIEW_ICON_GAP,PREVIEW_LABEL_WIDTH=4,40
 local HOVER_GRACE,TOOLS_WIDTH,TOOLS_SPACE=1.1,98,26
@@ -66,38 +67,32 @@ end
 local function buildDetails()
  if details then return details end
  local w=CreateFrame('Frame','EpochModsResourceDetails',UIParent);details=w;w.pages={}
- w:SetSize(400,470);w.uiPopupBounds=true;w:SetFrameStrata('DIALOG');w:SetClampedToScreen(true);w:SetMovable(true);w:EnableMouse(true)
+ w:SetSize(400,470);w.uiPopupBounds=true;w:SetFrameStrata('DIALOG')
  foregroundDetails(w)
- E.CPA.SetArrangementPanelAppearance(w)
- w:RegisterForDrag('LeftButton');w:SetScript('OnDragStart',function(self)
-  if not self.dock then foregroundDetails(self);self:StartMoving()end
- end)
- w:SetScript('OnDragStop',function(self)
-  if not self.dock then self:StopMovingOrSizing();saveDetails(self)end
- end)
  w.title=U.Text(w,'Resource settings',12,-10,12,254);w.title:SetHeight(18)
  w.subtitle=U.Text(w,'Changes apply live outside combat.',12,-31,9,370);w.subtitle:SetHeight(16)
  U.Divider(w,'TOP',-49,12,.72)
- w.close=CreateFrame('Button',nil,w,'UIPanelCloseButton');w.close:SetPoint('TOPRIGHT',w,'TOPRIGHT',0,0)
- w.close:SetScript('OnClick',function()
+ local function dismiss()
   w:Hide()
   if w.dock and w.dock.page.refresh then w.dock.page.refresh()end
- end)
+ end
  w:SetScript('OnHide',function()
-  if E.HideChoiceMenu then E.HideChoiceMenu()end
   if E.HideSpellSearch then E.HideSpellSearch()end
   if w.resourceSnapshot and ColorPickerFrame and ColorPickerFrame:IsShown()then ColorPickerFrame:Hide()end
   finishDetails(w,false)
   if E.RefreshResourceEditor then E.RefreshResourceEditor()end
  end)
+ E.CPA.ConfigureArrangementPanel(w,{dismiss=dismiss,onMoved=saveDetails,canDrag=function(self)
+  if self.dock or InCombatLockdown()then return false end
+  foregroundDetails(self);return true
+ end})
  w.apply=smallButton(w,'Apply',80,function()finishDetails(w,true);w:Hide()end)
  w.apply:SetPoint('BOTTOMRIGHT',w,'BOTTOMRIGHT',-12,14);w.apply:Hide()
  w:SetScale(E.GetConfigScale())
  w.scroll=CreateFrame('ScrollFrame',nil,w);w.scroll:SetSize(352,350);w.scroll:SetPoint('TOPLEFT',w,'TOPLEFT',12,-54)
  w.content=CreateFrame('Frame',nil,w.scroll);w.content:SetSize(352,350);w.scroll:SetScrollChild(w.content)
- w.bar=CreateFrame('Slider',nil,w);w.bar:SetSize(12,350);w.bar:SetPoint('TOPLEFT',w.scroll,'TOPRIGHT',8,0)
- w.bar:SetOrientation('VERTICAL');w.bar:SetValueStep(24);w.bar:SetThumbTexture(WHITE)
- w.bar:GetThumbTexture():SetSize(12,24);w.bar:GetThumbTexture():SetVertexColor(.5,.75,.85,1)
+ w.bar=CreateFrame('Slider',nil,w);E.UIControls.Scrollbar(w.bar,12,350)
+ w.bar:SetPoint('TOPLEFT',w.scroll,'TOPRIGHT',8,0);w.bar:SetValueStep(24)
  local syncing=false
  local function scrollTo(v)
   v=math.max(0,math.min(w.range or 0,tonumber(v)or 0));w.offset=v;w.scroll:SetVerticalScroll(v);w.scroll:SetHorizontalScroll(0)
@@ -116,7 +111,6 @@ local function buildDetails()
    status(R().TimerLanes.SwapAssignments(key,target));E.OpenResourceDetails('lane',target,w.resourceSnapshot~=nil)
   end)
  end);w.move:SetPoint('BOTTOMLEFT',w,'BOTTOMLEFT',12,14)
- UISpecialFrames=UISpecialFrames or{};UISpecialFrames[#UISpecialFrames+1]='EpochModsResourceDetails'
  w:Hide();return w
 end
 local function positionDetails(w,dock)
@@ -215,6 +209,7 @@ function E.OpenResourceDetails(kind,key,floating)
  local w=buildDetails()
  if w.resourceSnapshot and not floating then w:Hide()end
  positionDetails(w,dock);foregroundDetails(w)
+ E.CPA.SetPanelAppearance(w,'window',floating and 1 or nil)
  if floating then
   w.resourceSnapshot=w.resourceSnapshot or E.CPA.Copy(E.Settings('resources'))
   if main then
@@ -224,8 +219,8 @@ function E.OpenResourceDetails(kind,key,floating)
    end
    w.blocker:SetAllPoints(main);w.blocker:SetFrameStrata('DIALOG');w.blocker:SetFrameLevel(w:GetFrameLevel()-1);w.blocker:Show()
   end
-  w:SetBackdropColor(.035,.045,.06,1);w.apply:Show()
- else w:SetBackdropColor(.035,.045,.06,.98);w.apply:Hide()end
+  w.apply:Show()
+ else w.apply:Hide()end
  U.Tip(w.close,floating and 'Cancel changes and return to the preview.' or 'Close settings.')
  if E.HideChoiceMenu then E.HideChoiceMenu()end
  if E.HideSpellSearch then E.HideSpellSearch()end
@@ -253,7 +248,8 @@ function E.OpenResourceDetails(kind,key,floating)
  end
  w.subtitle:SetText(subtitle)
  if w.lane then w.move:Show()else w.move:Hide()end
- w:Show();E.RefreshResourceDetails()
+ if dock then w:Show()else E.CPA.ShowArrangementPanel(w)end
+ E.RefreshResourceDetails()
  if dock then
   dock.page.refresh()
   local _,_,_,_,y=dock:GetPoint()
@@ -612,6 +608,7 @@ local function draw(panel,items,model)
   end
   panel.paintingKey=item.key
   local col=item.enabled and item.color or{.28,.32,.37};local opacity=item.enabled and(item.opacity or 1)or .5
+  if item.previewRoute then opacity=opacity*.65 end
   if item.previewVisible~=false then
   if item.kind=='meter'and item.continuous then
    local width=math.max(.5,item.width*scale*.91)
@@ -873,6 +870,7 @@ end
 local function preparePreview(group,lanes)
  for _,item in ipairs(group.items)do
   if item.kind=='lane'and item.enabled and lanes.GetItems then
+   if item.previewRoute then item.previewVisible=true end
    local items=lanes.GetItems(item.key)
    local first=items and items[1]
    if not first then
@@ -902,7 +900,7 @@ local function sendBar(anchor,key,side,page)
  end
  if #choices==1 then move(choices[1].value)
  elseif #choices>1 then E.ResourceChoiceMenu(anchor,choices,nil,move)
- else status(false,'Add a segment on the other side, or turn off one of its five active bars first.')end
+ else status(false,'Turn off one of the active bars on the other side first.')end
 end
 local function addPreviewButton(panel,kind,action)
  local button=U.Button(panel,'+',43,action)
@@ -972,8 +970,27 @@ function E.CreateResourceLayoutEditor(page)
    for _,kind in ipairs({'health','mana','shield'})do if not(cfg[kind]and cfg[kind].enabled~=false)then options[#options+1]={value=kind,label=({health='Health',mana='Power',shield='Shield'})[kind],glyph='segment',color=({health={.2,1,.2},mana={.2,.5,1},shield={1,.8,.1}})[kind]}end end
    E.ResourceChoiceMenu(anchor,options,nil,function(kind)status(R().TimerLanes.SetSegmentEnabled(kind,true,side));page.refresh()end)
   end
-  local function addBar()
-   status(R().TimerLanes.AddLane(side,nil,8));page.refresh()
+  local function addBar(anchor)
+   local L=R().TimerLanes
+   local choices={}
+   for _,target in ipairs(L.AddTargets(side))do
+    if target.count<target.max then
+     choices[#choices+1]={value=target.key,label=target.label,glyph=target.independent and'bar'or'segment'}
+    end
+   end
+   local function chooseBar(kind)
+    local types={{value=8,label='Custom spell bar',glyph='bar'}}
+    for _,source in ipairs(L.BuiltinTimerOrder or {})do
+     local timer=L.BuiltinTimers[source]
+     local icon=timer.icon or (timer.id and GetSpellInfo and select(3,GetSpellInfo(timer.id)))
+     types[#types+1]={value=source,label=timer.name,icon=icon,glyph=not icon and'bar'or nil}
+    end
+    E.ResourceChoiceMenu(anchor,types,nil,function(source)
+     status(L.AddLane(side,kind,source));page.refresh()
+    end)
+   end
+   if #choices==1 then chooseBar(choices[1].value)
+   elseif #choices>1 then E.ResourceChoiceMenu(anchor,choices,nil,chooseBar)end
   end
   panel.addControls={}
   for _,edge in ipairs({'LEFT','RIGHT'})do
@@ -1009,13 +1026,13 @@ function E.CreateResourceLayoutEditor(page)
    panel.toolsTop,panel.horizontal=rowTop,model.horizontal==true
 
    panel.title:SetText(model.horizontal and(side=='left'and'Top side'or'Bottom side')or(side=='left'and'Left side'or'Right side'))
-   local targets=L.AddTargets and L.AddTargets(side)or{};local room=not L.AddTargets
+   local targets=L.AddTargets and L.AddTargets(side,model)or{};local room=not L.AddTargets
    for _,target in ipairs(targets)do if(target.count or 0)<(target.max or 5)then room=true end end
    local absent=false;for _,kind in ipairs({'health','mana','shield'})do if cfg[kind]and cfg[kind].enabled==false then absent=true end end
    for edge,controls in pairs(panel.addControls)do
     local x=edge=='LEFT'and 7 or -7
-    controls.segment:ClearAllPoints();controls.segment:SetPoint(edge,panel,'TOP'..edge,x,-panel.previewMidY+14)
-    controls.bar:ClearAllPoints();controls.bar:SetPoint(edge,panel,'TOP'..edge,x,-panel.previewMidY-14)
+    controls.segment:ClearAllPoints();controls.segment:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y+14)
+    controls.bar:ClearAllPoints();controls.bar:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y-14)
     if absent then controls.segment:Enable()else controls.segment:Disable()end
     if room then controls.bar:Enable()else controls.bar:Disable()end
    end
@@ -1050,19 +1067,20 @@ function E.CreateResourceLayoutEditor(page)
     row.before.actionAvailable=item.kind~='meter'
     row.after.actionAvailable=row.before.actionAvailable
     row.transfer.actionAvailable=true;row.remove.actionAvailable=true
-    row.label:SetText(item.label);row.check:SetChecked(not not item.enabled)
+    row.label:SetText(item.label..(item.previewRoute and' · '..item.previewRoute or''));row.check:SetChecked(not not item.enabled)
     local meter=item.kind=='meter';local col=item.enabled and item.color or{.28,.32,.37}
     row.glyph:SetKind(meter and'segment'or'bar',col)
     row.select:SetWidth(meter and 211 or 165)
     row.label:SetWidth(meter and 204 or 158)
     local id=item.kind..':'..item.key
     if docked and details.context==id then row.selected:Show()else row.selected:Hide()end
-    U.Tip(row.select,'Edit '..item.label..'.')
+    U.Tip(row.select,'Edit '..item.label..'.'..(item.previewRoute and
+     ('\nLive placement: %s. Change this under Cast & Swing.'):format(item.previewRoute)or''))
     row.transfer:SetScript('OnClick',function(self)
      if meter then rememberPreviewMove(box);status(R().SwapSides());page.refresh()
      else sendBar(self,item.key,side,page)end
     end)
-    U.Tip(row.transfer,meter and'Swap health and power sides. The attached shield follows its resource.'or'Move this bar to a segment on the other side without swapping or replacing another bar.')
+    U.Tip(row.transfer,meter and'Swap health and power sides. The attached shield follows its resource.'or'Move this bar to an anchor on the other side without swapping or replacing another bar.')
     U.Tip(row.glyph,meter and'Resource segment: shows health, power or shield as pills.'or'Independent bar: shows a timer, swing, combo points or prioritized effects.')
     U.Tip(row.check,meter and E.ConfigTooltip('resources',{key=item.key..'.enabled',label=item.label})or'Enables this bar using its saved priority list. Uncheck to hide it without deleting the list.')
     row.check:SetScript('OnClick',function(self)

@@ -515,6 +515,11 @@ function N.Resolve()
  N.ambiguous=ambiguous;N.modernCount=modern
  return assigned
 end
+local function rightAuraOffset(rec,x)
+ -- Keep the user offset relative to the bar, with a minimum gap past the star.
+ local inset=rec.classificationRightInset
+ return 4+(inset and math.max(x,inset)or x)
+end
 local function layout(rec,isHover,combo,debuffCount,buffCount)
  local version,width=N.configVersion or 0,rec.health:GetWidth()
  local scale=isHover and on('npHoverIconGrow')and(1+number('npHoverIconGrowth',0,100)/100)or 1
@@ -529,9 +534,9 @@ local function layout(rec,isHover,combo,debuffCount,buffCount)
   if anchor==1 then row:SetPoint('BOTTOMLEFT',rec.health,'TOPLEFT',x,y+16);row:SetPoint('BOTTOMRIGHT',rec.health,'TOPRIGHT',x,y+16);row:SetHeight(size)
   elseif anchor==2 then row:SetPoint('TOPLEFT',rec.health,'BOTTOMLEFT',x,y);row:SetPoint('TOPRIGHT',rec.health,'BOTTOMRIGHT',x,y);row:SetHeight(size)
   else
-   local offset=anchor==3 and -math.max(4,rec.leftBadgeInset or 0)or 4+(rec.classificationRightInset or 0)
+   local offset=anchor==3 and x-math.max(4,rec.leftBadgeInset or 0)or rightAuraOffset(rec,x)
    row:SetSize(size*math.max(1,count),size)
-   row:SetPoint(anchor==3 and'RIGHT'or'LEFT',rec.health,anchor==3 and'LEFT'or'RIGHT',x+offset,y)
+   row:SetPoint(anchor==3 and'RIGHT'or'LEFT',rec.health,anchor==3 and'LEFT'or'RIGHT',offset,y)
   end
  end
  local function placeIcon(icon,row,index)

@@ -24,11 +24,17 @@ local hiddenPanel
 local emptySlots={}
 local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
  'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
-local instruction='Hover an action slot and press a key.'
+local instruction='Hover a slot and press a key.'
 local function visible(frame)
     return frame:IsVisible() and (frame.GetEffectiveAlpha and frame:GetEffectiveAlpha() or frame:GetAlpha())>0
 end
 local function binding(frame)
+    local rack=E.GearRack
+    if rack and rack.TrinketBinding then
+        local key,name=rack.TrinketBinding(frame)
+        if key then return key,name end
+    end
+    if not E.ModuleEnabled('actionBars')then return end
     local name=frame:GetName()
     if not name then return end
     local prefix,index=name:match('^(%a+)(%d+)$')
@@ -142,20 +148,22 @@ local function refreshHiddenSlots()
             for index=used+1,#row.buttons do row.buttons[index]:Hide()end
         end
     end
-    for _,bar in ipairs(bars)do
-        local prefix=bar[1]
-        if prefix=='ActionButton'then
-            local prowl=I.ActionPages and I.ActionPages.prowlFrame
-            if prowl and prowl:IsVisible()then prefix='StormUIProwlButton'
-            elseif BonusActionBarFrame and BonusActionBarFrame:IsVisible()then prefix='BonusActionButton'end
+    if E.ModuleEnabled('actionBars')then
+        for _,bar in ipairs(bars)do
+            local prefix=bar[1]
+            if prefix=='ActionButton'then
+                local prowl=I.ActionPages and I.ActionPages.prowlFrame
+                if prowl and prowl:IsVisible()then prefix='StormUIProwlButton'
+                elseif BonusActionBarFrame and BonusActionBarFrame:IsVisible()then prefix='BonusActionButton'end
+            end
+            addBar(prefix,bar[3],bar[4],bar[5])
         end
-        addBar(prefix,bar[3],bar[4],bar[5])
-    end
-    local pages=I.ActionPages
-    if pages then
-        for page=2,6 do
-            local parent=pages.pages[page]
-            if parent and parent.pageActive then addBar('StormUIActionPage'..page..'Button','Page '..page,12)end
+        local pages=I.ActionPages
+        if pages then
+            for page=2,6 do
+                local parent=pages.pages[page]
+                if parent and parent.pageActive then addBar('StormUIActionPage'..page..'Button','Page '..page,12)end
+            end
         end
     end
     if not hiddenPanel then return end
@@ -250,7 +258,9 @@ local function build()
     banner:Hide()
 end
 function I.CanStartQuickBind()
-    return not InCombatLockdown() and E.ModuleEnabled('actionBars') and SetBinding~=nil
+    local rack=E.GearRack
+    return not InCombatLockdown() and SetBinding~=nil and (E.ModuleEnabled('actionBars')
+        or rack and rack.CanQuickBindTrinkets and rack.CanQuickBindTrinkets())
 end
 function I.CancelQuickBind()stop(false)end
 function I.StartQuickBind(onClose)
@@ -283,7 +293,8 @@ function I.StartQuickBind(onClose)
     return true
 end
 local function bindSettings()
-    if not E.ModuleEnabled('actionBars')then stop(false)end
+    if not I.CanStartQuickBind()then stop(false)
+    elseif banner and banner:IsShown()then banner.refreshSlots=true end
 end
 if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',bindSettings)
 else
@@ -383,32 +394,28 @@ local function install()
     frame=KeyBindingFrame
     search=CreateFrame('EditBox','StormUIKeyBindingSearch',frame,'InputBoxTemplate')
     search:SetSize(152,20);search:SetPoint('TOPLEFT',frame,'TOPLEFT',26,-9)
-    search:SetAutoFocus(false);search:SetTextInsets(18,4,0,0)
+    search:SetAutoFocus(false);search:SetTextInsets(18,18,0,0)
     search:SetScript('OnEditFocusGained',function()
         KeyBindingFrame_SetSelected(nil);KeyBindingFrameOutputText:SetText('')
-        nativeKeyboard=frame.IsKeyboardEnabled and frame:IsKeyboardEnabled()
+        local state=frame.IsKeyboardEnabled and frame:IsKeyboardEnabled()
+        nativeKeyboard=not frame.IsKeyboardEnabled or state==true or state==1
         frame:EnableKeyboard(false)
         KeyBindingFrame_Update()
     end)
-    search:SetScript('OnEditFocusLost',function()frame:EnableKeyboard(nativeKeyboard~=false)end)
-    search:SetScript('OnEnterPressed',function(self)self:ClearFocus()end)
-    search:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+    search:SetScript('OnEditFocusLost',function()frame:EnableKeyboard(nativeKeyboard)end)
     local glass=search:CreateTexture(nil,'ARTWORK')
     glass:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);glass:SetSize(14,14);glass:SetPoint('LEFT',search,'LEFT',0,0)
-    local prompt=search:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
-    prompt:SetText(SEARCH or'Search');prompt:SetPoint('LEFT',search,'LEFT',18,0);prompt:Show()
     empty=frame:CreateFontString(nil,'OVERLAY','GameFontHighlight')
     empty:SetText('No matching bindings');empty:SetPoint('TOPLEFT',frame,'TOPLEFT',28,-58);empty:Hide()
     filteredUpdate=paint
-    search:SetScript('OnTextChanged',function(self)
-        if self:GetText()==''then prompt:Show()else prompt:Hide()end
+    E.UISearch.Attach(search,{placeholder='Search bindings',placeholderX=18,onChange=function()
         if KeyBindingFrame_Update~=filteredUpdate then return end
         local scroll=KeyBindingFrameScrollFrame
         local slider=_G[scroll:GetName()..'ScrollBar']
         if slider then slider:SetValue(0)end
         scroll.offset=0
         filteredUpdate()
-    end)
+    end})
     frame:HookScript('OnShow',startSearch)
     frame:HookScript('OnHide',stopSearch)
     search:Hide()

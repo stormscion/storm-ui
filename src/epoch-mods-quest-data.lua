@@ -103,11 +103,16 @@ end
 local function readRefs(quest)
  quest.refs={}
  for line in quest.raw:gmatch('\n([^\n]+)')do
-  local role,kind,ident,count,name,units,points,packedSources,packedRates,objectiveText=unpack(fields(line))
+  local role,kind,ident,count,name,units,points,packedSources,packedRates,objectiveText,objectIds=unpack(fields(line))
+  local requiredObjects
+  if objectIds and objectIds~=''then
+   requiredObjects={}
+   for id in objectIds:gmatch('%d+')do requiredObjects[#requiredObjects+1]=tonumber(id)end
+  end
   quest.refs[#quest.refs+1]={role=role,kind=kind,id=tonumber(ident),count=tonumber(count),name=name,units=units,points=points,
    alternateTurnIn=role=='F'and points:find(',%d+,%d+.-,%d+,%d+')~=nil or nil,
    packedSources=packedSources~=''and packedSources or nil,packedRates=packedRates,
-   objectiveText=objectiveText~=''and objectiveText or nil}
+   objectiveText=objectiveText~=''and objectiveText or nil,requiredObjects=requiredObjects}
  end
  quest.raw=nil
 end
@@ -219,6 +224,7 @@ local instanceAliases={
 }
 local function instanceKey(name)
  local key=name:lower()
+ if key:find('^scarlet monastery:')then return 'scarlet monastery'end
  key=(key:match('^[^:]+:%s*(.+)$')or key):gsub('^the%s+','')
  if key:find('^scarlet monastery ')then return 'scarlet monastery'end
  return instanceAliases[key]or key
