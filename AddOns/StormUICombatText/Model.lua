@@ -44,6 +44,9 @@ local defaults={enabled=false,normalSize=17,criticalSize=23,outline=2,opacity=10
  names=false,spellNames=false,classColors=true,schoolColors=false,partialEffects=false,overheal=false,overkill=false,
  shortAmounts=false,minDamage=0,minHealing=0,minPower=0,ignoreFullOverheal=true,merge=true,mergeWindow=200,
  dotThrottle=200,hotThrottle=300,powerThrottle=300,minimumCooldown=5,showMergeCount=false,
+ powerManaAbilities=true,powerEnergyAbilities=false,powerRageAbilities=false,
+ powerManaNatural=false,powerEnergyNatural=false,powerRageNatural=false,
+ powerColorByType=false,powerOnlyActive=true,
  replaceNativeIncoming=true,suppressNativeDamage=true,suppressNativeHealing=true}
 function M.Config()
  local cfg=E.Settings(M.id)

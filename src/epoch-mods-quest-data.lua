@@ -6,14 +6,14 @@ local prefix='StormUIQuestData'
 local cache,order,cursor={}, {}, 0
 local maxDecoded=512
 
-function D.Register(provider,version,routes,starters,items,maps,spawns,levels,npcStarters,npcSides,categories,dungeonStarters)
+function D.Register(provider,version,routes,starters,items,maps,spawns,levels,npcStarters,npcSides,categories,dungeonStarters,outdoorZones)
  if version~=1 then return end
  local index={}
  for addon,ids in pairs(routes)do
   for id in ids:gmatch('%d+')do index[tonumber(id)]=addon end
  end
  D.directories[provider]={index=index,starters=starters,items=items,maps=maps,spawns=spawns,levels=levels,
-  npcStarters=npcStarters,npcSides=npcSides,categories=categories,dungeonStarters=dungeonStarters}
+  npcStarters=npcStarters,npcSides=npcSides,categories=categories,dungeonStarters=dungeonStarters,outdoorZones=outdoorZones}
 end
 function D.GiverAllowed(kind,id,faction)
  local sides=kind=='U'and faction and D.selected and D.selected.npcSides
@@ -278,6 +278,10 @@ function D.InstanceQuestIDs(name,yield)
 end
 function D.ItemStarters(id)return D.selected and D.selected.items[id]end
 function D.Map(token)return D.selected and D.selected.maps[token]end
+function D.OutdoorZones(key)
+ local index=D.selected and D.selected.outdoorZones
+ if index then return index[type(key)=='string'and key:lower()or key]end
+end
 function D.MapToken(id)
  local directory=D.selected
  if not id or not directory then return end

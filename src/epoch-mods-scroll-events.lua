@@ -9,6 +9,10 @@ local raw={}
 local melee=[[Interface\Icons\Ability_MeleeDamage]]
 local powers={[0]=MANA or'Mana',[1]=RAGE or'Rage',[2]=FOCUS or'Focus',[3]=ENERGY or'Energy',
  [4]='Happiness',[5]='Runes',[6]=RUNIC_POWER or'Runic power'}
+local powerGainID='NOTIFICATION_POWER_GAIN'
+local powerColors={[0]={.28,.62,1},[1]={1,.27,.26},[3]={1,.82,.27}}
+local powerAppearance={}
+local furorPower={[17057]=1,[17099]=3}
 local definitions={
  SWING_DAMAGE={'damage','DAMAGE',0}, RANGE_DAMAGE={'damage','SPELL_DAMAGE',3},
  SPELL_DAMAGE={'damage','SPELL_DAMAGE',3}, SPELL_PERIODIC_DAMAGE={'damage','SPELL_DOT',3,'dotThrottle'},
@@ -81,6 +85,16 @@ function M.RebuildEvents(current)
  cfg=current
  wipe(appearance);wipe(knownClasses)
  for _,row in ipairs(M.catalog)do appearance[row.id]=applyEvent(row,cfg.events[row.id])end
+ wipe(powerAppearance)
+ if cfg.powerColorByType then
+  for power,color in pairs(powerColors)do
+   local style={}
+   for key,value in pairs(appearance[powerGainID])do style[key]=value end
+   style.color=color;powerAppearance[power]=style
+  end
+  appearance.NOTIFICATION_COMBO_POINTS.color=powerColors[3]
+  appearance.NOTIFICATION_COMBO_POINTS_FULL.color=powerColors[3]
+ end
  player=UnitGUID('player');pet=UnitGUID('pet')
  M.ClearBatches()
 end
@@ -189,6 +203,7 @@ local summed={'amount','overheal','overkillAmount','blockAmount','absorbAmount',
 local function queue(a,r,delay,variant)
  local base=variant:gsub('_CRIT$','')
  local key=base..':'..(r.skillID or r.skillName or r.unitGUID or 0)..':'..a.area..':'..(r.damageType or 0)
+ if r.powerType then key=key..':'..r.powerType..(r.naturalPower and ':natural' or '')end
  local entry=lookup[key]
  if entry then
   for _,field in ipairs(summed)do entry[field]=amount(entry[field])+amount(r[field])end
@@ -213,6 +228,12 @@ local function allowed(a,r,rule)
 end
 local function emit(id,r,delayField)
  local a=appearance[id]
+ if id==powerGainID then
+  local current=cfg.powerOnlyActive and UnitPowerType and UnitPowerType('player')
+  -- Furor can be logged before the client reports the resource for the new form.
+  if current and r.powerType~=nil and current~=r.powerType and furorPower[r.skillID]~=r.powerType then return false end
+  a=powerAppearance[r.powerType]or a
+ end
  local rule=choice(cfg.spells,r.skillID,r.skillName)
  if not allowed(a,r,rule)then return false end
  if a.hideIcon then r.icon=nil
@@ -236,7 +257,7 @@ function M.Notify(id,value,name,icon,other,guid,castEntry)
  return display(a,{amount=value,skillName=name,icon=icon or a.icon,name=other,unitGUID=guid})
 end
 local function sampleEvent(id,area,crit,value,delay,castEntry)
- local a=appearance[id]
+ local a=id==powerGainID and powerAppearance[0]or appearance[id]
  if not a then return false end
  local event=M.byID[id]
  local style=castBudgetStyle(a,castEntry)
@@ -280,11 +301,13 @@ function M.CanSampleEvent(id,area)
  local a=appearance[id]
  return a and (not(area.iconOnly or a.iconOnly)or M.CanShowIcon(cfg,area,a,true))
 end
-function M.DetectPowerGain(event,power,value,last)
- if event=='UNIT_DISPLAYPOWER'or not last or not value then return end
- if value>last then
-  emit('NOTIFICATION_POWER_GAIN',{amount=value-last,powerType=power},'powerThrottle')
- end
+local powerAbilityOptions={[0]='powerManaAbilities',[1]='powerRageAbilities',[3]='powerEnergyAbilities'}
+function M.ShowNaturalPowerGain(power,gain)
+ emit(powerGainID,{amount=gain,powerType=power,naturalPower=true},'powerThrottle')
+end
+function M.ShowCatEnergyGain(gain)
+ local id=17099
+ return emit(powerGainID,{amount=gain,powerType=3,skillID=id,skillName=GetSpellInfo and GetSpellInfo(id)},'powerThrottle')
 end
 local function subevent(event,source,sourceName,sourceFlags,dest,destName,destFlags,...)
  local def=definitions[event]
@@ -335,9 +358,13 @@ local function subevent(event,source,sourceName,sourceFlags,dest,destName,destFl
   local drain=event:find('DRAIN',1,true)or event:find('LEECH',1,true)
   code=target and ('NOTIFICATION_POWER_'..(drain and 'LOSS'or'GAIN'))or nil
   if drain and ours and positive(c)>0 then
-   r.amount=c;code='NOTIFICATION_POWER_GAIN'
+   r.amount=c;code=powerGainID
   end
-  if cfg.allPowerGains and code=='NOTIFICATION_POWER_GAIN'then code=nil end
+  if code==powerGainID then
+   local option=powerAbilityOptions[r.powerType]
+   local duplicate=positive(r.amount)>0 and M.RecordPowerAbility(r.powerType,r.amount,r.skillID)
+   if duplicate or option and not cfg[option]then code=nil end
+  end
  elseif kind=='extra'then
   r.amount=a;code=target and'NOTIFICATION_EXTRA_ATTACK'or nil
  elseif kind=='kill'then

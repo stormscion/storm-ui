@@ -12,7 +12,7 @@ local active,provider,settings,hooks
 local job,dirty,snapshotDirty,pendingFocus,tooltipRequest,offerRequest
 local logFocus
 local miniPoints,miniToken={},nil
-local positionAttempt,miniElapsed,miniRemote
+local positionAttempt,settingMiniMap,miniElapsed,miniRemote
 local completedRequested,historyPaused
 local historyAt,historyDue
 local changedAt,buildingSnapshot,readAt,combatSnapshotDirty
@@ -165,7 +165,7 @@ local function hideRemoteMini()
  end
 end
 local function worldChanged()
- if not active then return end
+ if not active or settingMiniMap then return end
  local scope=V.WorldScope()
  local opened=openWorld()
  local localMap=miniToken and miniToken==V.Token()
@@ -181,6 +181,7 @@ local function worldChanged()
   -- Browsing another map can invalidate the projection, but the local pins
   -- can be reused when the client returns to their map, even during combat.
   if miniToken and not localMap then hideRemoteMini()end
+  if not shown(WorldMapFrame)then positionAttempt=nil end
   miniElapsed=.125
   redraw(true)
  elseif opened and not onTaxi()then
@@ -1041,13 +1042,36 @@ local function prepareCombatMini(token)
  updateDungeonMarkers()
  buildMini(token,tracking(),miniOffers(),true)
 end
-local function restoreBadlandsTerrain(token)
- if not openMini()or not V.PlayerZoneMatches('Badlands')then return end
+local function restoreOutdoorTerrain(token)
+ if not openMini()then return end
  local area=GetCurrentMapAreaID and GetCurrentMapAreaID()
  local floor=GetCurrentMapDungeonLevel and GetCurrentMapDungeonLevel()or 0
- -- The current-zone reset can still pick the Uldaman dungeon chart outdoors.
- if token=='Uldaman'or area==692 or token=='Badlands'and floor>0 then
-  if selectQuestZone('Badlands')then return V.Token()end
+ local zone=GetRealZoneText and GetRealZoneText()
+ local tried={}
+ local candidates=D.OutdoorZones(area)
+ if token and floor==0 and not candidates then
+  if V.PlayerZoneMatches(token)then return end
+  tried[token]=true
+ end
+ local function tryMap(parent)
+  if not parent or tried[parent]or not V.PlayerZoneMatches(parent)then return end
+  tried[parent]=true
+  if selectQuestZone(parent)then
+   local x=V.PlayerPosition(parent)
+   if x then return parent,x end
+  end
+ end
+ -- Keep the last outdoor chart when the entrance can belong to several zones.
+ local parent,x=tryMap(miniToken or badgeZoneToken)
+ if parent then return parent,x end
+ candidates=candidates or D.OutdoorZones(token)
+ for candidate in (candidates or ''):gmatch('[^,]+')do
+  parent,x=tryMap(candidate)
+  if parent then return parent,x end
+ end
+ for candidate in (D.OutdoorZones(zone)or ''):gmatch('[^,]+')do
+  parent,x=tryMap(candidate)
+  if parent then return parent,x end
  end
 end
 local function prepare()
@@ -1079,11 +1103,12 @@ local function prepare()
  if not onTaxi()and (localWork or (wantsBadges()and #M.order>0)or L.searchPending)then
   position=V.PlayerPosition(token)
   if not position and not shown(WorldMapFrame)and not positionAttempt and SetMapToCurrentZone then
-   -- Sample once when entering a zone with a hidden, stale native map context.
-   positionAttempt=true;SetMapToCurrentZone();token=V.Token()
+   -- The native current-zone reset can select a dungeon chart while outdoors.
+   positionAttempt,settingMiniMap=true,true
+   SetMapToCurrentZone();token=V.Token()
    position=V.PlayerPosition(token)
-   local terrain=not position and restoreBadlandsTerrain(token)
-   if terrain then token=terrain;position=V.PlayerPosition(token)end
+   if not position then token,position=restoreOutdoorTerrain(token)end
+   settingMiniMap=nil
   end
   if position then badgeZoneToken=token end
  end
@@ -1543,8 +1568,7 @@ driver:SetScript('OnEvent',function(_,event)
   positionAttempt=nil;miniElapsed=.125;redraw(false)
  elseif (event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED')and V.PlayerZoneMatches(miniToken)then
   local token=V.Token()
-  if miniToken=='Badlands'and openMini()and not shown(WorldMapFrame)
-     and (token~=miniToken or not V.PlayerPosition(miniToken))then
+  if openMini()and not shown(WorldMapFrame)and not V.PlayerPosition(miniToken)then
    positionAttempt=nil;redraw(false)
   elseif miniToken~=token then hideRemoteMini()
   elseif miniRemote then wake()end

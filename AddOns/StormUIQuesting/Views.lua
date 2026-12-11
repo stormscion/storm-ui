@@ -2001,14 +2001,16 @@ function V.PlayerZoneMatches(token,map)
  local zone=GetRealZoneText and GetRealZoneText()
  if not zone or zone==''then return end
  if zone==map[3]then return true end
- -- Uldaman's outdoor dig site is a subarea of Badlands on Azeroth.
- return token=='Badlands'and zone=='Uldaman'and (not IsInInstance or not IsInInstance())
+ if IsInInstance and IsInInstance()then return end
+ local parents=D.OutdoorZones(zone)
+ return parents and (','..parents..','):find(','..token..',',1,true)~=nil
 end
 function V.PlayerPosition(token)
- if not token or not D.HasMap(token)then return end
+ if not token or token~=V.Token()or not D.HasMap(token)then return end
  local map=D.Map(token)
  if not V.PlayerZoneMatches(token,map)then return end
- if token=='Badlands'and V.Token()~=token then return end
+ local area=GetCurrentMapAreaID and GetCurrentMapAreaID()
+ if area and D.OutdoorZones(area)then return end
  if GetCurrentMapDungeonLevel and (GetCurrentMapDungeonLevel()or 0)>0 then return end
  local x,y=GetPlayerMapPosition('player')
  if not x or not y or x<=0 or y<=0 or x>1 or y>1 then return end

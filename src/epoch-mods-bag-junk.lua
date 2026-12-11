@@ -100,6 +100,10 @@ local function markClick(item,mouse)
   marked[id]=nil
   E.Print(link..' removed from marked vendor junk.')
  else
+  if B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id)then
+   E.Print('Ctrl-right-click to remove the destruction mark first.')
+   return
+  end
   local stack=markedStack(bag,slot)
   if not stack then E.Print('Only sellable common items without a quest flag, equipment slot or use can be marked.');return end
   local settings=E.Settings('bags')

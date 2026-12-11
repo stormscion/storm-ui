@@ -24,6 +24,10 @@ local function settings()
  local s=E.Settings('bags')
  return type(s.destroy)=='table'and s.destroy or {},s
 end
+function B.IsMarkedDestroyJunk(id)
+ local marks=settings().markedJunk
+ return type(marks)=='table'and marks[id]==true
+end
 local function categoryEnabled(config,category)
  local value=config[category.key]
  if value==nil then return category.default end
@@ -38,7 +42,7 @@ local function available()
  end
  return true
 end
-local function rules(config,limit)
+local function rules(config,limit,includeMarked)
  local _,s=settings()
  local keep={[6948]=true}
  local excluded=s.vendorSell and s.vendorSell.exclude
@@ -46,7 +50,8 @@ local function rules(config,limit)
   for id in excluded:gmatch('%d+')do keep[tonumber(id)]=true end
  end
  local _,_,_,_,_,questClass=GetItemInfo(2794)
- local rule={cap=limit*100,keep=keep,questClass=questClass}
+ local marks=type(config.markedJunk)=='table'and next(config.markedJunk)and config.markedJunk or nil
+ local rule={cap=limit*100,keep=keep,questClass=questClass,includeMarked=includeMarked,marks=marks}
  for _,category in ipairs(categories)do rule[category.key]=categoryEnabled(config,category)end
  return rule
 end
@@ -60,12 +65,16 @@ local function questSlot(bag,slot)
  local quest,questID,active=GetContainerItemQuestInfo(bag,slot)
  return flagged(quest)or flagged(questID)or flagged(active)
 end
-local function itemValue(id,link,count,rule)
+local function itemValue(id,link,count,rule,marking)
  if rule.keep[id]or B.IsMarkedVendorJunk and B.IsMarkedVendorJunk(id)then return end
+ local marked=marking or rule.marks and rule.marks[id]==true or false
+ if marked and not rule.includeMarked then return end
  local name,_,quality,_,_,class,_,_,equipSlot,_,price,classID=GetItemInfo(link)
  if not name or not class or type(quality)~='number'then return nil,'pending' end
  if classID==12 or class=='Quest'or class==rule.questClass or class==ITEM_CLASS_QUESTITEM or class==ITEM_CLASS_QUEST then return end
- if quality==1 then
+ if marked then
+  if (quality~=0 and quality~=1)or equipSlot~=''or not (GetItemSpell and GetItemFamily)then return end
+ elseif quality==1 then
   if not rule.verifiedWhite then return end
   local verified,reason=B.VerifiedWhiteVendorPrice(id,link,rule)
   if not verified then return nil,reason end
@@ -75,30 +84,32 @@ local function itemValue(id,link,count,rule)
    if not rule.grayGear then return end
   elseif not rule.grayJunk then return end
  else return end
- if quality==0 and ((GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0))then return end
+ if (marked or quality==0)and ((GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0))then return end
  if type(price)~='number'then return nil,'pending' end
  if price<=0 then return end
  local value=price*count
- if value>rule.cap then return nil,'over' end
- return value,quality
+ if not marking and value>rule.cap then return nil,'over' end
+ return value,quality,marked
 end
-local function eligible(bag,slot,rule)
- local texture,count,locked,quality,_,lootable,link=GetContainerItemInfo(bag,slot)
+local function eligible(bag,slot,rule,marking)
+ local texture,count,locked,quality,readable,lootable,link=GetContainerItemInfo(bag,slot)
  if not texture or flagged(locked)or flagged(lootable)or type(count)~='number'or count<1 then return end
- if type(quality)=='number'and quality>(rule.verifiedWhite and 1 or 0)then return end
+ local allowsWhite=rule.verifiedWhite or marking or (rule.includeMarked and rule.marks)
+ if type(quality)=='number'and quality>(allowsWhite and 1 or 0)then return end
  if not itemKey(link)then link=GetContainerItemLink(bag,slot)end
  local key=itemKey(link)
  if not key then return nil,'pending' end
  local id=tonumber(key:match('^item:(%d+)'))
  if not id then return end
  if questSlot(bag,slot)then return end
- local value,rarity=itemValue(id,link,count,rule)
+ local value,rarity,marked=itemValue(id,link,count,rule,marking)
  if not value then return nil,rarity end
- return {bag=bag,slot=slot,key=key,id=id,count=count,link=link,value=value,quality=rarity,texture=texture}
+ if marked and flagged(readable)then return end
+ return {bag=bag,slot=slot,key=key,id=id,count=count,link=link,value=value,quality=rarity,texture=texture,marked=marked}
 end
 local function sameStack(a,b)
  return a and b and a.bag==b.bag and a.slot==b.slot and a.key==b.key
-  and a.count==b.count and a.value==b.value and a.quality==b.quality
+  and a.count==b.count and a.value==b.value and a.quality==b.quality and a.marked==b.marked
 end
 local function onCursor(stack)
  local kind,id,link=GetCursorInfo()
@@ -204,6 +215,7 @@ local function showItemTooltip(row)
  if not stack or not GameTooltip then return end
  GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
  GameTooltip:SetHyperlink(stack.link)
+ if stack.marked then GameTooltip:AddLine('Manually marked for destruction',1,.82,.28)end
  GameTooltip:AddLine('Right-click to destroy this stack',.65,.78,.95)
  GameTooltip:Show()
 end
@@ -244,7 +256,7 @@ local function refresh(resetScroll)
  preview=nil
  local total,stacks,pending,over=0,{},false,0
  if limit and available()and not GetCursorInfo()then
-  stacks,total,pending,over=collect(rules(config,limit));preview=stacks
+  stacks,total,pending,over=collect(rules(config,limit,true));preview=stacks
  end
  local message
  if not limit then message='Enter a value in silver.'
@@ -264,7 +276,7 @@ local function refresh(resetScroll)
   row.stack=stack
   row.icon:SetTexture(stack.texture)
   row.name:SetText(('%d × %s'):format(stack.count,stack.link))
-  row.price:SetText(money(stack.value));row:Show()
+  row.price:SetText((stack.marked and '|cffffd146Marked|r  'or'')..money(stack.value));row:Show()
   if changed and GameTooltip and GameTooltip:GetOwner()==row then showItemTooltip(row)end
  end
  for i=#stacks+1,#rows do rows[i].stack=nil;rows[i]:Hide()end
@@ -272,6 +284,57 @@ local function refresh(resetScroll)
  if resetScroll then dialog.scroll:SetVerticalScroll(0)end
  if #stacks>0 then dialog.scroll:Show();dialog.confirm:Enable()
  else dialog.scroll:Hide();dialog.confirm:Disable()end
+end
+local function carriedSlot(button)
+ local parent=button and button:GetParent()
+ local bag=parent and parent:GetID()
+ if type(bag)=='number'and bag>=0 and bag<=LAST then return bag,button:GetID()end
+end
+local function markClick(button,click)
+ if click~='RightButton'or not flagged(IsControlKeyDown())or flagged(IsAltKeyDown())or flagged(IsShiftKeyDown())
+  or not E.ModuleEnabled('bags')or GetCursorInfo()or not GetContainerItemQuestInfo then return end
+ if IsModifiedClick and (flagged(IsModifiedClick('CHATLINK'))or flagged(IsModifiedClick('SOCKETITEM'))
+  or flagged(IsModifiedClick('SPLITSTACK')))then return end
+ local bag,slot=carriedSlot(button)
+ if not bag then return end
+ local link=GetContainerItemLink(bag,slot)
+ local id=link and tonumber(link:match('item:(%d+)'))
+ if not id then return end
+ local config,s=settings()
+ local marks=type(config.markedJunk)=='table'and config.markedJunk
+ if marks and marks[id]then
+  marks[id]=nil
+  E.Print(link..' removed from marked destruction.')
+ else
+  if B.IsMarkedVendorJunk and B.IsMarkedVendorJunk(id)then
+   E.Print('Alt-right-click to remove the vendor junk mark first.')
+   return
+  end
+  if not eligible(bag,slot,rules(config,MAX_SILVER,true),true)then
+   E.Print('Choose a gray or white item with a vendor price and no quest flag, equipment slot, or use.')
+   return
+  end
+  marks=marks or{};config.markedJunk=marks;s.destroy=config;marks[id]=true
+  E.Print(link..' marked for destruction. Review in Destroy junk.')
+ end
+ if dialog and dialog:IsShown()then refresh()end
+ if GameTooltip and GameTooltip:GetOwner()==button and ContainerFrameItemButton_OnEnter then
+  ContainerFrameItemButton_OnEnter(button)
+ end
+end
+if hooksecurefunc and ContainerFrameItemButton_OnModifiedClick then
+ hooksecurefunc('ContainerFrameItemButton_OnModifiedClick',markClick)
+end
+if hooksecurefunc and ContainerFrameItemButton_OnEnter then
+ hooksecurefunc('ContainerFrameItemButton_OnEnter',function(button)
+  if not E.ModuleEnabled('bags')then return end
+  local bag,slot=carriedSlot(button)
+  local link=bag and GetContainerItemLink(bag,slot)
+  if link and B.IsMarkedDestroyJunk(tonumber(link:match('item:(%d+)')))then
+   GameTooltip:AddLine('Marked for destruction. Ctrl-right-click to remove.',1,.82,.28,true)
+   GameTooltip:Show()
+  end
+ end)
 end
 updatePreview=function(self)
  if GetTime()<self.refreshAt then return end
@@ -309,7 +372,7 @@ destroyRow=function(row,stack)
  local limit=silver(dialog.cap:GetText())
  if not preview or not limit or not available()or GetCursorInfo()then refresh();return end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
- local rule=rules(settings(),limit)
+ local rule=rules(settings(),limit,true)
  if not sameStack(row.stack,stack)or not sameStack(stack,eligible(stack.bag,stack.slot,rule))then
   E.Print('That stack changed. Review the refreshed list.');refresh();return
  end
@@ -335,7 +398,7 @@ local function confirm()
  local config=settings()
  local limit=silver(dialog.cap:GetText())
  if not limit then refresh();return end
- local rule=rules(config,limit)
+ local rule=rules(config,limit,true)
  local selected=preview
  -- Revalidate every displayed location before starting the destructive batch.
  for _,stack in ipairs(selected)do
@@ -434,7 +497,11 @@ function D.Run()
  if not limit then E.Print('Set a valid stack value limit in Bags settings.');return end
  local rule=rules(config,limit)
  local stacks=collect(rule)
- if #stacks==0 then E.Print('No eligible stacks at this limit.');return end
+ if #stacks==0 then
+  E.Print(rule.marks and 'No automatic junk matches. Left-click Destroy junk to review marked items.'
+   or 'No eligible stacks at this limit.')
+  return
+ end
  D.Close()
  run(stacks,rule)
 end
@@ -448,7 +515,8 @@ function D.SetButtonActions(button,owner)
  button:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
   GameTooltip:SetText('Destroy junk')
-  GameTooltip:AddLine('Left-click to preview. Right-click to destroy matching stacks using the saved categories and value limit.',1,1,1,true)
+  GameTooltip:AddLine('Left-click to review. Ctrl-right-click a bag item to mark its stacks for this list.',1,1,1,true)
+  GameTooltip:AddLine('Right-click to destroy matching automatic junk within the saved stack value limit.',1,1,1,true)
   GameTooltip:Show()
  end)
  button:SetScript('OnLeave',function()GameTooltip:Hide()end)
@@ -504,7 +572,7 @@ local fields={
  {key='destroy.skipConfirm',type='toggle',label='Skip confirmation for eligible items',default=false,
   tooltip='Applies when dropping an eligible bag stack into the world. Hold Shift to keep the confirmation.'},
  {key='destroy.cap',type='text',label='Stack value limit (silver)',default=tostring(DEFAULT_CAP),maxLetters=5,validate=validateCap,
-  tooltip='Maximum vendor value for the whole stack. Quest items, items with a use, Hearthstones, sale exceptions, and items without a known positive vendor price are kept.'},
+  tooltip='Maximum vendor value for the whole stack. Ctrl-right-click items in your bags to mark them for the Destroy junk review. Quest items, usable items, Hearthstones, and sale exceptions are protected.'},
 }
 for _,category in ipairs(categories)do
  fields[#fields+1]={key='destroy.'..category.key,type='toggle',label=category.label,default=category.default,tooltip=category.tooltip}

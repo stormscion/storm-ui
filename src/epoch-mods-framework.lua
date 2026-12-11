@@ -31,6 +31,12 @@ end
 function E.UpgradeCombatTextSettings(settings)
     if not settings then return end
     settings.suspendMSBT=nil
+    if settings.allPowerGains==true then
+        for _,key in ipairs({'powerManaNatural','powerEnergyNatural','powerRageNatural'})do
+            if settings[key]==nil then settings[key]=true end
+        end
+    end
+    settings.allPowerGains=nil
     local legacy=settings.replaceNativeOutgoing
     if legacy==nil then return end
     if settings.suppressNativeDamage==nil then settings.suppressNativeDamage=legacy end

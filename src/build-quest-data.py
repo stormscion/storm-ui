@@ -99,15 +99,19 @@ class Maps:
             area_names[row[0]] = self.string(names, row[11])
         rows, names = self.dbc("Map")
         self.map_directories = {row[0]: self.string(names, row[1]) for row in rows}
+        map_rows = rows
         self.dungeons = {row[0]: word(self.string(names, row[5])) for row in rows
                          if row[2] in (1, 2) and row[5] and row[0] not in EPOCH_PLACEHOLDER_WORLDS}
         self.dungeons = {world: name for world, name in self.dungeons.items()
                          if name and not name.startswith("<")}
         self.raid_worlds = {row[0] for row in rows if row[2] == 2}
         rows, names = self.dbc("WorldMapArea")
+        chart_names = defaultdict(dict)
         for row in rows:
             map_area_id, world, area, offset = row[:4]
             token = self.string(names, offset)
+            if token:
+                chart_names[world][map_area_id] = token
             left, right, top, bottom = (struct.unpack("<f", struct.pack("<I", v))[0] for v in row[4:8])
             if not token or not left > right or not top > bottom:
                 continue
@@ -122,6 +126,7 @@ class Maps:
                 self.world[world].append(row_info)
         for rows in self.world.values():
             rows.sort(key=lambda r: (r[2] - r[3]) * (r[4] - r[5]))
+        self.outdoor_zones = self.outdoor_zone_index(area_names, map_rows, chart_names)
         rows, _ = self.dbc("WorldMapTransforms")
         transforms = {}
         for row in rows:
@@ -167,6 +172,44 @@ class Maps:
                 if point:
                     return point
             area = self.area_parents.get(area, 0)
+
+    def outdoor_zone_index(self, area_names, map_rows, chart_names):
+        names = defaultdict(set)
+        for area, name in area_names.items():
+            world = self.area_worlds[area]
+            parent = area
+            while parent and name:
+                chart = self.areas.get(parent)
+                if chart and chart[1] == world and chart[6]:
+                    names[name.lower()].add(chart[0])
+                    break
+                parent = self.area_parents.get(parent, 0)
+        dungeon_areas = defaultdict(set)
+        for area, name in area_names.items():
+            if name and self.area_worlds[area] in self.dungeons and not self.area_parents[area]:
+                dungeon_areas[self.area_worlds[area]].add(name.lower())
+        charts = {}
+        for row in map_rows:
+            world = row[0]
+            if world not in self.dungeons:
+                continue
+            aliases = dungeon_areas[world] | {self.dungeons[world].lower()}
+            candidates = {parent for alias in aliases for parent in names.get(alias, ())}
+            entrance_map, x, y = struct.unpack("<iff", struct.pack("<III", *row[59:62]))
+            if entrance_map in REGIONS:
+                area = self.terrain_area(entrance_map, x, y)
+                point = self.position(entrance_map, area, x, y)
+                if point:
+                    candidates.add(point[0])
+            if not candidates:
+                continue
+            for alias in aliases:
+                names[alias].update(candidates)
+            for chart_id, token in chart_names.get(world, {}).items():
+                parents = ",".join(sorted(candidates))
+                charts[chart_id] = parents
+                charts[token.lower()] = parents
+        return {**{name: ",".join(sorted(zones)) for name, zones in names.items()}, **charts}
 
     def terrain_tile(self, directory, x, y):
         path = f"World\\Maps\\{directory}\\{directory}_{x}_{y}.adt"
@@ -954,7 +997,8 @@ def write_pack(out, provider, built, spawns, npc_stats, offers, maps, provenance
     dump = lambda value: json.dumps(value, ensure_ascii=False)
 
     def table(data, sequence=False):
-        return "{\n" + "".join(f"[{key if isinstance(key, int) else dump(key)}]={dump(','.join(map(str, value)) if sequence else value)},\n" for key, value in sorted(data.items())) + "}"
+        rows = sorted(data.items(), key=lambda row: (isinstance(row[0], str), row[0]))
+        return "{\n" + "".join(f"[{key if isinstance(key, int) else dump(key)}]={dump(','.join(map(str, value)) if sequence else value)},\n" for key, value in rows) + "}"
 
     name = prefix + "Offers"
     path = out / name
@@ -1005,7 +1049,7 @@ def write_pack(out, provider, built, spawns, npc_stats, offers, maps, provenance
     (folder / "Directory.lua").write_text(f"EpochModsStormscion.QuestData.Register({dump(provider)},{PACK_VERSION},"
                                          + ",".join((table(shard_index, True), table(starts, True), table(items), geometry, table(spawn_index), table(levels),
                                                      table(npc_starters, True), table(npc_sides),
-                                                     table(classifications), table(dungeon_entries))) + ")\n", encoding="utf-8")
+                                                     table(classifications), table(dungeon_entries), table(maps.outdoor_zones))) + ")\n", encoding="utf-8")
     (folder / "PROVENANCE.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")
     if license_file:
         shutil.copy2(license_file, folder / "LICENSE.txt")

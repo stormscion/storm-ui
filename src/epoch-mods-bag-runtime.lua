@@ -88,8 +88,9 @@ local function isSellable(visit,bag,slot,link,count,locked)
  if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
  local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
  if type(price)~='number'or price<=0 then return end
- if quality==0 and not visit.exceptions[id]then return price end
- if quality==1 and (visit.exceptions[id]or (visit.supplies and Q.CanSellSupply(visit.supplies,bag,slot,count,locked)))then
+ local automatic=quality==0 and not visit.exceptions[id]
+  or quality==1 and (visit.exceptions[id]or (visit.supplies and Q.CanSellSupply(visit.supplies,bag,slot,count,locked)))
+ if automatic and not (B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id))then
   return price
  end
 end

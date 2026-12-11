@@ -9,11 +9,40 @@ local driver=CreateFrame('Frame')
 M.driver=driver
 local config
 local watched,registered,cooldowns,pending,only={},{},{},{},{}
-local due,nextReadyScan,lastPower,lastCP
+local due,nextReadyScan,lastCP
 local renderWork
 local tick
 local budgets,budgetProfile={},nil
 local budgetPowerEvents={[0]='UNIT_MANA',[1]='UNIT_RAGE',[2]='UNIT_FOCUS',[3]='UNIT_ENERGY',[6]='UNIT_RUNIC_POWER'}
+local naturalPowerOptions={[0]='powerManaNatural',[1]='powerRageNatural',[3]='powerEnergyNatural'}
+local naturalPowerByEvent={UNIT_MANA=0,UNIT_RAGE=1,UNIT_ENERGY=3}
+local powerResetEvents={PLAYER_ENTERING_WORLD=true,PLAYER_DEAD=true,PLAYER_ALIVE=true,PLAYER_UNGHOST=true}
+local powerSamples={}
+local activePower,powerWork
+local powerMatchWindow=.18
+local catEnergy
+local catEnergyLogWindow=.4
+local catFormID,furorID=768,17099
+local catTalentEvents={PLAYER_TALENT_UPDATE=true,ACTIVE_TALENT_GROUP_CHANGED=true,PLAYER_ENTERING_WORLD=true}
+local function learnedFuror()
+ local name=GetSpellInfo and GetSpellInfo(17056)
+ if name and GetNumTalentTabs and GetNumTalents and GetTalentInfo then
+  local group=GetActiveTalentGroup and GetActiveTalentGroup()
+  for tab=1,GetNumTalentTabs()or 0 do
+   for index=1,GetNumTalents(tab)or 0 do
+    local talent,_,_,_,rank=GetTalentInfo(tab,index,false,false,group)
+    if talent==name then return (rank or 0)>0 end
+   end
+  end
+ end
+ if IsSpellKnown then
+  for _,id in ipairs({17056,17058,17059,17060,17061})do
+   local known=IsSpellKnown(id)
+   if known==true or known==1 then return true end
+  end
+ end
+ return false
+end
 local budgetCostEvents={PLAYER_ENTERING_WORLD=true,SPELLS_CHANGED=true,PLAYER_TALENT_UPDATE=true,
  ACTIVE_TALENT_GROUP_CHANGED=true,PLAYER_LEVEL_UP=true,UNIT_AURA=true,UNIT_MAXMANA=true}
 local function refreshBudgetCost(budget)
@@ -83,6 +112,129 @@ end
 local function wakeDriver()
  if not driver:GetScript('OnUpdate')then driver:SetScript('OnUpdate',tick)end
 end
+local function resetCatEnergy()
+ local inCat=UnitPowerType('player')==3
+ catEnergy={inCat=inCat,value=inCat and UnitPower('player',3)or 0,
+  catName=GetSpellInfo and GetSpellInfo(catFormID),furor=learnedFuror()}
+end
+local function observeCatEnergy(event,unit,spell,spellID)
+ if not catEnergy then return end
+ if catTalentEvents[event]or powerResetEvents[event]then resetCatEnergy();return end
+ if not catEnergy.furor then return end
+ local cast=event=='UNIT_SPELLCAST_SUCCEEDED'and unit=='player'
+  and (tonumber(spellID)==catFormID or spell and spell==catEnergy.catName)
+ if not cast and event~='UPDATE_SHAPESHIFT_FORM'
+    and (unit~='player'or (event~='UNIT_DISPLAYPOWER'and event~='UNIT_ENERGY'))then return end
+ local state=catEnergy
+ local inCat=UnitPowerType('player')==3
+ local value=inCat and UnitPower('player',3)or 0
+ local now=GetTime()
+ local entered=inCat and not state.inCat
+ if entered then
+  state.enteredAt=now
+  state.base=0
+ elseif state.inCat and not inCat then
+  state.due,state.amount=nil,nil
+ end
+ local sameEntry=state.enteredAt and now-state.enteredAt<catEnergyLogWindow
+ if not state.due and (entered or cast and not sameEntry)then
+  state.base=entered and 0 or state.value
+  state.due,state.amount,state.otherGain=now+powerMatchWindow,nil,0
+  wakeDriver()
+ end
+ state.inCat,state.value=inCat,value
+ if not inCat or not state.due or state.amount or (cast and not entered)then return end
+ local gain=value-state.base
+ if gain>0 then state.amount=gain;return gain end
+end
+local function settleCatEnergy(now)
+ local state=catEnergy
+ if not state or not state.due or now<state.due then return end
+ local logged=state.loggedAt and state.loggedAt>=state.due-powerMatchWindow-catEnergyLogWindow
+ state.due=nil
+ local amount=(state.amount or 0)-state.otherGain
+ if not logged and amount>0 and state.inCat and M.ShowCatEnergyGain(amount)then
+  state.reportedUntil=now+catEnergyLogWindow
+ end
+end
+local function resetPowerSample(state,power)
+ state.value=UnitPower('player',power)
+ state.maximum=UnitPowerMax and UnitPowerMax('player',power)
+ state.gain,state.due,state.credit,state.creditUntil=nil,nil,nil,nil
+end
+local function resetPowerSamples()
+ activePower=UnitPowerType('player')
+ for power,state in pairs(powerSamples)do resetPowerSample(state,power)end
+ powerWork=nil
+end
+local function flushPowerSample(state,power,now)
+ if state.due and now>=state.due then
+  if state.gain>0 then M.ShowNaturalPowerGain(power,state.gain)end
+  state.gain,state.due=nil,nil
+ end
+ return state.due~=nil
+end
+-- An energize log and its UNIT_* update can arrive in either order.
+-- Only the unmatched portion of a power increase is treated as regeneration.
+function M.RecordPowerAbility(power,gain,spellID)
+ local now
+ if power==3 and catEnergy then
+  now=GetTime()
+  if spellID==furorID then
+   catEnergy.loggedAt=now
+   if catEnergy.reportedUntil and now<=catEnergy.reportedUntil then
+    catEnergy.reportedUntil=nil
+    return true
+   end
+   if catEnergy.due and catEnergy.amount then return end
+  elseif catEnergy.due then catEnergy.otherGain=catEnergy.otherGain+gain end
+ end
+ local state=powerSamples[power]
+ if not state then return end
+ now=now or GetTime()
+ flushPowerSample(state,power,now)
+ if state.gain then
+  local matched=math.min(state.gain,gain)
+  state.gain,gain=state.gain-matched,gain-matched
+  if state.gain==0 then state.gain,state.due=nil,nil end
+ end
+ if gain>0 then
+  local credit=state.creditUntil and now<state.creditUntil and state.credit or 0
+  state.credit,state.creditUntil=credit+gain,now+powerMatchWindow
+ end
+end
+local function observePower(event,unit,catGain)
+ if not next(powerSamples)then return end
+ if powerResetEvents[event]then resetPowerSamples();return end
+ local power=naturalPowerByEvent[event]
+ if unit~='player'or (event~='UNIT_DISPLAYPOWER'and power==nil)then return end
+ local current=UnitPowerType('player')
+ if current~=activePower then
+  activePower=current
+  for id,state in pairs(powerSamples)do if id~=0 then resetPowerSample(state,id)end end
+ end
+ local state=powerSamples[power]
+ if not state or (power~=0 and power~=current)or (UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))then return end
+ local value,maximum=UnitPower('player',power),UnitPowerMax and UnitPowerMax('player',power)
+ if maximum~=state.maximum then resetPowerSample(state,power);return end
+ local delta=(value or 0)-(state.value or value or 0)
+ state.value=value
+ if delta<=0 then return end
+ local now=GetTime()
+ flushPowerSample(state,power,now)
+ local matched=0
+ if state.creditUntil and now<state.creditUntil then
+  matched=math.min(delta,state.credit)
+  delta,state.credit=delta-matched,state.credit-matched
+ end
+ if state.credit==0 or value==maximum then state.credit,state.creditUntil=nil,nil end
+ if power==3 and catGain then delta=delta-math.max(0,catGain-matched)end
+ if delta<=0 then return end
+ state.gain=(state.gain or 0)+delta
+ state.due=state.due or now+powerMatchWindow
+ powerWork=true
+ wakeDriver()
+end
 local function readyEnabled()
  return M.EventIsEnabled('NOTIFICATION_COOLDOWN')or M.HasTrigger('SKILL_COOLDOWN')
 end
@@ -142,6 +294,9 @@ local function compile(format)
 end
 local function syncEvents(enabled,triggerEvents)
  wipe(watched)
+ wipe(powerSamples)
+ powerWork=nil
+ catEnergy=nil
  if enabled then
   watched.COMBAT_LOG_EVENT_UNFILTERED=true;watched.UNIT_PET=true;watched.PLAYER_ENTERING_WORLD=true
   watched.PLAYER_REGEN_DISABLED=true;watched.PLAYER_REGEN_ENABLED=true
@@ -157,9 +312,25 @@ local function syncEvents(enabled,triggerEvents)
    watched.UNIT_COMBO_POINTS=true;watched.PLAYER_TARGET_CHANGED=true
   end
   if M.EventIsEnabled('NOTIFICATION_MONSTER_EMOTE')then watched.CHAT_MSG_MONSTER_EMOTE=true;watched.CHAT_MSG_RAID_BOSS_EMOTE=true end
-  if config.allPowerGains and M.EventIsEnabled('NOTIFICATION_POWER_GAIN')then
-   watched.UNIT_DISPLAYPOWER=true
-   for _,entry in ipairs({'UNIT_MANA','UNIT_ENERGY','UNIT_RAGE','UNIT_FOCUS','UNIT_RUNIC_POWER'})do watched[entry]=true end
+  if UnitPower and UnitPowerType and M.EventIsEnabled('NOTIFICATION_POWER_GAIN')then
+   if config.powerEnergyAbilities and UnitClass and select(2,UnitClass('player'))=='DRUID'then
+    resetCatEnergy()
+    watched.UNIT_DISPLAYPOWER=true;watched.UNIT_ENERGY=true
+    watched.UPDATE_SHAPESHIFT_FORM=true;watched.UNIT_SPELLCAST_SUCCEEDED=true
+    for event in pairs(catTalentEvents)do watched[event]=true end
+    for event in pairs(powerResetEvents)do watched[event]=true end
+   end
+   for power,key in pairs(naturalPowerOptions)do
+    if config[key]then
+     powerSamples[power]={}
+     watched[budgetPowerEvents[power]]=true
+    end
+   end
+   if next(powerSamples)then
+    resetPowerSamples()
+    watched.UNIT_DISPLAYPOWER=true
+    for event in pairs(powerResetEvents)do watched[event]=true end
+   end
   end
   if next(budgets)then
    for event in pairs(budgetCostEvents)do watched[event]=true end
@@ -263,6 +434,13 @@ tick=function()
  local now=GetTime()
  if next(pending)and nextReadyScan and now>=nextReadyScan then M.ScanCooldowns(true)end
  if due and now>=due then M.ScanCooldowns(false)end
+ settleCatEnergy(now)
+ if powerWork then
+  powerWork=nil
+  for power,state in pairs(powerSamples)do
+   if flushPowerSample(state,power,now)then powerWork=true end
+  end
+ end
  if renderWork then
   renderWork=false
   local batches=M.FlushBatches(now)
@@ -270,7 +448,7 @@ tick=function()
   local rows=M.DrawPending(now)
   renderWork=renderWork or batches or rows or preview
  end
- if not(renderWork or due or next(pending))then driver:SetScript('OnUpdate',nil)end
+ if not(renderWork or powerWork or due or (catEnergy and catEnergy.due)or next(pending))then driver:SetScript('OnUpdate',nil)end
 end
 local function updateComboPoints(notify)
  if not GetComboPoints then return end
@@ -286,10 +464,14 @@ end
 driver:SetScript('OnEvent',function(_,event,...)
  local unit,spell,_,_,spellID=...
  if event~='COMBAT_LOG_EVENT_UNFILTERED'and next(budgets)then handleBudgetEvent(event,unit)end
+ local catGain=observeCatEnergy(event,unit,spell,spellID)
+ if catGain then observePower('UNIT_ENERGY','player',catGain)
+ elseif event=='UNIT_DISPLAYPOWER'or naturalPowerByEvent[event]or powerResetEvents[event]then observePower(event,unit)
+ elseif catEnergy and event=='UPDATE_SHAPESHIFT_FORM'then observePower('UNIT_DISPLAYPOWER','player')end
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then
   if select('#',...)==0 and CombatLogGetCurrentEventInfo then M.OnCombatLog(CombatLogGetCurrentEventInfo())else M.OnCombatLog(...)end
  elseif event=='UNIT_PET'or event=='PLAYER_ENTERING_WORLD'then
-  M.RefreshUnits();lastPower=nil
+  M.RefreshUnits()
   if event=='PLAYER_ENTERING_WORLD'and watched.UNIT_COMBO_POINTS then updateComboPoints(false)end
  elseif event=='PLAYER_TARGET_CHANGED'then
   updateComboPoints(false)
@@ -297,7 +479,7 @@ driver:SetScript('OnEvent',function(_,event,...)
   if M.SetUnlocked then M.SetUnlocked(false)end
   M.Preview(false);M.Notify('NOTIFICATION_COMBAT_ENTER')
  elseif event=='PLAYER_REGEN_ENABLED'then M.Notify('NOTIFICATION_COMBAT_LEAVE')
- elseif event=='UNIT_SPELLCAST_SUCCEEDED'and unit=='player'and type(spell)=='string'then
+ elseif event=='UNIT_SPELLCAST_SUCCEEDED'and watched.SPELL_UPDATE_COOLDOWN and unit=='player'and type(spell)=='string'then
   pending[spell]=tonumber(spellID)or 0
   nextReadyScan=GetTime()+.22;wakeDriver()
  elseif event=='SPELL_UPDATE_COOLDOWN'then M.ScanCooldowns(true)
@@ -307,11 +489,6 @@ driver:SetScript('OnEvent',function(_,event,...)
  elseif chatFormats[event]then showNotice(event,unit)
  elseif event:find('^UNIT_')then
   M.UnitTrigger(event,unit)
-  if config.allPowerGains and unit=='player'and (event=='UNIT_MANA'or event=='UNIT_ENERGY'or event=='UNIT_RAGE'or event=='UNIT_DISPLAYPOWER'or event=='UNIT_FOCUS'or event=='UNIT_RUNIC_POWER')then
-   local power=UnitPowerType('player');local value=UnitPower('player',power)
-   if M.DetectPowerGain then M.DetectPowerGain(event,power,value,lastPower)end
-   lastPower=value
-  end
  end
 end)
 end

@@ -116,6 +116,7 @@ local schema={title='Combat Text',description='Scrolling combat events, notifica
  {id='combat_notifications',title='Notifications',fields={
    {key='events.NOTIFICATION_EXECUTE.enabled',label='Execute below 20% health',type='toggle',getDefault=function()return true end,
     tooltip='Shows Execute! once when the selected enemy falls below 20% health or you select an enemy already in range.'},
+   action('Edit power gains','EditPowerGain','Open the Power gain event to choose which ability gains and natural ticks to show.'),
    {key='events.NOTIFICATION_CASTS_REMAINING.enabled',label='Casts remaining alert',type='toggle',default=false},
    action('Edit cast alerts','EditCastBudgets','Add spells and choose a threshold and sound for each alert.'),
    {type='action',label='Use Last powershift preset',visible=function()
@@ -130,7 +131,6 @@ local schema={title='Combat Text',description='Scrolling combat events, notifica
    field('minDamage','Minimum damage','range',0,nil,0,100000,1),
    field('minHealing','Minimum healing','range',0,nil,0,100000,1),
    field('minPower','Minimum power change','range',0,nil,0,10000,1),
-   field('allPowerGains','Include passive resource regeneration','toggle',false),
    field('ignoreFullOverheal','Hide fully overhealed HoTs','toggle',true),
    field('merge','Merge matching combat events','toggle',true),
    field('mergeWindow','Merge window (ms)','range',200,nil,0,1000,10),
