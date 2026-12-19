@@ -1,0 +1,3 @@
+# These files are verified byte-for-byte against the media manifest.
+src/native-frame-media/*.txt text eol=lf
+src/native-frame-media/*.blp binary
