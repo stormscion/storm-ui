@@ -10,7 +10,7 @@ M.Register('interface','minimapPing',function(s)return{enabled=M.On(s,'ShowWhoPi
 local function layout()return M.Group('interface','minimapLayout')end
 local function buttons()return M.Group('interface','minimapButtons')end
 local function active()return E.ModuleEnabled('minimapControls')and M.CanOwnFeature('minimapClaimed')and layout().enabled end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local driver=CreateFrame('Frame');N.driver=driver
 local pingAt
 local function stopPing()
@@ -295,11 +295,7 @@ function N.ApplySettings()
  applyVisibility()
  if not(IsAddOnLoaded and IsAddOnLoaded('Blizzard_TimeManager'))then driver:RegisterEvent('ADDON_LOADED')end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('minimapControls',N.ApplySettings)
-else
- local base=I.ApplySettings
- I.ApplySettings=function(...)base(...);N.ApplySettings()end
-end
+I.RegisterSurfaceApply('minimapControls',N.ApplySettings)
 function I.ResetMinimapLayout()return M.Reset('interface','minimapLayout')end
 function I.ResetMinimapButtons()return M.Reset('interface','minimapButtons')end
 function I.ResetMinimapPing()return M.Reset('interface','minimapPing')end

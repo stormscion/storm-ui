@@ -1,5 +1,5 @@
 local E=EpochModsStormscion
-local A=E.AuctionHouse
+local A,P=E.AuctionHouse,E.MarketPrices
 if not A then return end
 
 local floor,min,max=math.floor,math.min,math.max
@@ -67,6 +67,8 @@ function A.BuildSell(parent,buyPanel)
  local priceHint=U.Text(form,'',14,-303,10,340)
  local deposit=U.Text(form,'',0,0,11,220)
  deposit:ClearAllPoints();deposit:SetPoint('BOTTOMLEFT',form,'BOTTOMLEFT',14,17)
+ local proceeds=U.Text(form,'',14,-321,10,450)
+ proceeds:SetTextColor(.83,.82,.76)
  local status=U.Text(offerInset,'',0,0,10,351)
  status:ClearAllPoints();status:SetPoint('BOTTOMLEFT',offerInset,'BOTTOMLEFT',14,4)
 
@@ -101,7 +103,12 @@ function A.BuildSell(parent,buyPanel)
  local durations={}
  local duration=2
  local rows,catalog,filtered={},{},{}
- local stage,lastPrice,market,looking,posting,scanning,busy
+ local stage,lastPrice,cachedQuote,market,looking,posting,scanning,busy
+ local function preferences()
+  local settings=E.Settings('auctions')
+  settings.postingPreferences=settings.postingPreferences or {}
+  return settings.postingPreferences
+ end
  local manualPrice
  local offset=0
  local watcher=CreateFrame('Frame')
@@ -188,12 +195,15 @@ function A.BuildSell(parent,buyPanel)
   local key=GetAuctionSellItemLink and itemKey(GetAuctionSellItemLink())
   return name,texture,count,quality,max(count or 0,total or 0),key
  end
- local post
+ local post,selectLot
  local function competition(quantity)
   local overall=market and market.lowest
   local sameSize=market and market.bySize[quantity]
   if sameSize and (sameSize.corroborated or not overall or not overall.corroborated)then return sameSize,true end
   return overall,false
+ end
+ local function useCached(listing)
+  return lastPrice and (not listing or not listing.corroborated and cachedQuote and (cachedQuote.sellers or 0)>=3)
  end
  local function validate()
   if not stage or posting or (looking and not manualPrice)or not panel:IsVisible()or (GetCursorInfo and GetCursorInfo())then return end
@@ -234,8 +244,11 @@ function A.BuildSell(parent,buyPanel)
   local hint=''
   if not manualPrice then
    if looking then hint='Waiting for the market price. Edit a price to post manually.'
+   elseif useCached(listing) then
+    local source=cachedQuote and cachedQuote.source or 'Market history'
+    local coverage=cachedQuote and cachedQuote.coverage
+    hint='Suggested from '..source..(coverage and (' · '..coverage) or '')..'.'
    elseif listing then hint=''
-   elseif lastPrice then hint='Suggested from last observed price.'
    elseif not lastPrice and stage.vendor>0 then hint='Suggested from vendor value + 25%.'
    elseif not lastPrice then hint='Enter a bid and optional buyout.'end
   end
@@ -245,6 +258,10 @@ function A.BuildSell(parent,buyPanel)
   elseif n==1 and buyoutTotal>0 then offer:SetText('Buyout  '..coin(buyoutTotal)..' per item')
   else offer:SetText('')end
   local order=validate()
+  local cut,feeLabel=.05,'Estimated AH fee'
+  if P then cut,feeLabel=P.Cut() end
+  proceeds:SetText(n>0 and buyoutTotal>0 and
+   ('After %.0f%% fee  %s per stack  ·  %s'):format(cut*100,coin(floor(buyoutTotal*(1-cut))),feeLabel) or '')
   if order and order.belowVendor then
    priceHint:SetTextColor(1,.48,.28)
    priceHint:SetText('Starting bid is below vendor value  '..coin(order.vendor))
@@ -258,7 +275,7 @@ function A.BuildSell(parent,buyPanel)
   if not stage or manualPrice then details();return end
   local n=max(1,editNumber(size))
   local listing=competition(n)
-  local marketUnit=listing and listing.buyout/listing.count or lastPrice
+  local marketUnit=useCached(listing) and lastPrice or listing and listing.buyout/listing.count
   local price,start=suggestedPrice(marketUnit,stage.vendor,n,A.Undercut())
   MoneyInputFrame_SetCopper(buyout,price or 0);MoneyInputFrame_SetCopper(bid,start or 0)
   details()
@@ -270,22 +287,42 @@ function A.BuildSell(parent,buyPanel)
   looking=A.RequestSellQuote(selected.name,selected.link,function(result)
    if selected~=stage or posting then return end
    market,looking=result,nil
-   if result.priced then lastPrice=nil end
+   if result.priced and not result.lowest then lastPrice=nil;cachedQuote=nil end
    applyPrice()
   end)
   details()
  end
  marketRefresh:SetScript('OnClick',refreshQuote)
  local function clearStage()
-  stage,lastPrice,market,looking,manualPrice=nil,nil,nil,nil,nil
+  stage,lastPrice,cachedQuote,market,looking,manualPrice=nil,nil,nil,nil,nil,nil
   A.CancelSellQuote()
  end
  local function stageItem(lot,name,texture,quality,total)
   stage={name=name,texture=texture,quality=quality,key=lot.key,link=lot.link,maxStack=lot.maxStack,vendor=lot.vendor}
-  lastPrice=A.LastPrice(name)
-  local n=max(1,min(lot.maxStack,total))
+  cachedQuote=P and P.Get(lot.link,86400)
+  lastPrice=cachedQuote and cachedQuote.status~='empty' and cachedQuote.status~='no_buyout' and cachedQuote.unitPrice or nil
+  local key=P and P.Key(lot.link) or lot.key
+  local saved=preferences()[key]
+  duration=saved and saved.duration or 2
+  if duration<1 or duration>#durations then duration=2 end
+  for index,control in ipairs(durations)do if index==duration then control:Disable()else control:Enable()end end
+  local n=max(1,min(saved and saved.size or lot.maxStack,lot.maxStack,total))
   size:SetText(tostring(n));stacks:SetText(tostring(max(1,floor(total/n))))
   applyPrice();refreshQuote()
+ end
+ function panel.StageItem(link,quantity)
+  if not panel:IsVisible() or posting then return end
+  local key=P and P.Key(link) or itemKey(link)
+  for _,lot in ipairs(catalog) do
+   if (P and P.Key(lot.link) or lot.key)==key then
+    selectLot(lot)
+    if stage and quantity and quantity>0 and quantity<=stage.maxStack and quantity<=lot.count then
+     size:SetText(tostring(quantity));stacks:SetText('1')
+    end
+    return stage~=nil
+   end
+  end
+  status:SetText('There is no matching item in your bags. Retrieve returned auctions from your mailbox.')
  end
  local function syncSellSlot()
   local name,texture,count,quality,total,key=sellSlot()
@@ -305,7 +342,7 @@ function A.BuildSell(parent,buyPanel)
   end
   details()
  end
- local function selectLot(lot)
+ selectLot=function(lot)
   if not lot or posting or GetCursorInfo()then return end
   if itemKey(GetContainerItemLink(lot.bag,lot.slot))~=lot.key then
    status:SetText('Your bags changed. Select the item again.');rebuild();filter();return
@@ -371,7 +408,19 @@ function A.BuildSell(parent,buyPanel)
  end
  durations[duration]:Disable()
  local confirmation='STORM_UI_MARKET_SELL'
+ local function remember(order)
+  local book=preferences()
+  local key=P and P.Key(order.stage.link) or order.stage.key
+  book[key]={size=order.size,duration=order.duration,time=time()}
+  local keys={}
+  for id in pairs(book) do keys[#keys+1]=id end
+  if #keys>256 then
+   table.sort(keys,function(a,b) return (book[a].time or 0)>(book[b].time or 0) end)
+   for i=257,#keys do book[keys[i]]=nil end
+  end
+ end
  local function finish(message)
+  if posting and posting.completed>0 then remember(posting.order) end
   posting,panel.posting=nil,nil
   clearStage()
   watcher:SetScript('OnUpdate',nil)
@@ -390,7 +439,7 @@ function A.BuildSell(parent,buyPanel)
   end
   panel.posting=true
   A.CancelSellQuote();looking=nil
-  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0}
+  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0,order=order}
   watcher:SetScript('OnUpdate',function()
    if posting and GetTime()>posting.deadline then finish('Posting status unknown. Check the Auctions tab before trying again.')end
   end)
@@ -436,7 +485,9 @@ function A.BuildSell(parent,buyPanel)
    elseif event=='AUCTION_MULTISELL_FAILURE'then
     finish(('Posting stopped after %d of %d stacks. Check the Auctions tab.'):format(posting.completed,posting.stacks))
    elseif event=='AUCTION_MULTISELL_START'then posting.deadline=GetTime()+30
-   elseif event=='AUCTION_OWNED_LIST_UPDATE'and posting.stacks==1 and not GetAuctionSellItemInfo()then finish('Posted 1 stack.')end
+   elseif event=='AUCTION_OWNED_LIST_UPDATE'and posting.stacks==1 and not GetAuctionSellItemInfo()then
+    posting.completed=1;finish('Posted 1 stack.')
+   end
   elseif panel:IsVisible()and not busy then
    if event=='NEW_AUCTION_UPDATE'then
     syncSellSlot();showRows()

@@ -45,8 +45,23 @@ end
 local function action(f,label,width,x,y,callback)
  local b=widgets().button(f,label,width,callback);b:SetPoint('TOPLEFT',f,'TOPLEFT',x,y);return b
 end
-local mockNames={'Alyra','Brennan','Liora','Dorian','Mira','Arlen','Seren','Kara','Soren','Neth'}
-local mockClass={'WARRIOR','PRIEST','DRUID','MAGE','ROGUE','PALADIN','HUNTER','SHAMAN','WARLOCK','WARRIOR'}
+local mockNames={'Alyra','Brennan','Liora','Dorian','Mira','Arlen','Seren','Kara','Soren','Neth',
+ 'Vessa','Ilyan','Talia','Renn','Maelis','Rowan','Nessa','Eryn','Cassia','Bram'}
+local mockClass={'WARRIOR','PRIEST','DRUID','MAGE','ROGUE','PALADIN','HUNTER','SHAMAN','WARLOCK','WARRIOR',
+ 'PALADIN','DEATHKNIGHT','DRUID','MAGE','ROGUE','PRIEST','PALADIN','SHAMAN','HUNTER','WARLOCK'}
+local raidGroupSize,raidGroupCount=5,4
+local raidSize=raidGroupSize*raidGroupCount
+local raidStates={
+ [1]={hp=680,mark=1},[2]={hp=1090,shield=380},[3]={target=false},
+ [7]={hp=0,offline=true},[8]={hp=1200,info='|cff79e28aReady|r',ready='ready'},
+ [9]={hp=935,info='|cffff6e65Not ready|r',ready='notready'},
+ [10]={hp=1040,info='?',ready='waiting',powerType=1,power=310},
+ [11]={hp=0,dead=true,info='|cff9befffRes|r'},[12]={hp=1120,target=true,mark=8,powerType=6},
+ [13]={hp=895,heal=220},[14]={hp=760,shield=270},[15]={hp=570,inRange=false,powerType=3},
+ [16]={hp=190,heal=460,aggro=true},[17]={hp=1200,shield=190},
+ [18]={hp=1030,power=80},[19]={hp=940,mark=4},[20]={hp=1200},
+}
+local sampleDefensive=[[Interface\Icons\Ability_Warrior_ShieldWall]]
 local hotDuration=15
 local embeddedPreviews=setmetatable({},{__mode='k'})
 local sampleDebuffs={
@@ -60,7 +75,7 @@ local moverInset=4
 local function hotEnd(now)
  return now+hotDuration-(now-draft.previewStart+5)%hotDuration
 end
-local function previewHots(opts,now,frozen)
+local function previewHots(opts,now,frozen,raid)
  if not opts.showHots then return end
  local hots,seen={},{}
  for _,rule in pairs(G.Compile(opts).ids)do
@@ -70,10 +85,14 @@ local function previewHots(opts,now,frozen)
     duration=hotDuration,expires=frozen and now+8 or hotEnd(now)}
   end
  end
+ if raid and #hots==0 then
+  hots[1]={id=139,kind='hot',icon=[[Interface\Icons\Spell_Holy_Renew]],priority=1,strip=true,
+   duration=hotDuration,expires=frozen and now+8 or hotEnd(now)}
+ end
  table.sort(hots,function(a,b)if a.priority==b.priority then return a.id<b.id end;return a.priority>b.priority end)
  return hots
 end
-local function sample(now,i,opts,hots,role,selfIndex)
+local function sample(now,i,opts,hots,role,selfIndex,raid)
  local values={hp=math.max(250,1000-i*57),max=1200,name=mockNames[i],class=mockClass[i],
   power=475,powerMax=500,powerType=i==1 and 1 or 0,heal=i==1 and 400 or 0,shield=i==2 and 220 or 0,
   aggro=i==1,dispel=i==1 and 'Magic' or nil,target=i==3,inRange=i~=5,
@@ -87,7 +106,7 @@ local function sample(now,i,opts,hots,role,selfIndex)
   values.debuff={{icon=debuff[2],debuffType=debuff[1],duration=16,expires=now+8,count=i==1 and 2 or 0}}
  end
  if i==1 then
-  values.defensive={{icon=[[Interface\Icons\Ability_Warrior_ShieldWall]],kind='defensive',duration=12,expires=now+7}}
+  values.defensive={{icon=sampleDefensive,kind='defensive',duration=12,expires=now+7}}
   values.hot=hots
  end
  if role==4 then
@@ -103,33 +122,80 @@ local function sample(now,i,opts,hots,role,selfIndex)
    if opts.personalThreatWarning~=false then values.threat=86 end
   end
  end
+ if raid then
+  for key,value in pairs(raidStates[i] or {})do values[key]=value end
+  if i==1 and role~=3 and opts.threatBar then values.threat=88 end
+  if i==13 or i==16 then
+   values.hot=hots
+   if i==13 and opts.showRoles then values.role='healer' end
+  elseif i==14 then
+   values.defensive={{icon=[[Interface\Icons\Spell_Frost_Frost]],kind='defensive',duration=10,expires=now+4}}
+  elseif i==18 and opts.showPreparation then
+   values.prep={{icon=[[Interface\Icons\Spell_Nature_TotemMastery]],duration=0}}
+  end
+ end
  return values
+end
+local function gridGeometry(width,height,gap,groupGap,horizontal,groupsVertical,members,groups)
+ local groupWidth=horizontal and members*width+(members-1)*gap or width
+ local groupHeight=horizontal and height or members*height+(members-1)*gap
+ local xStep,yStep=horizontal and width+gap or 0,horizontal and 0 or height+gap
+ local groupX=groupsVertical and 0 or groupWidth+groupGap
+ local groupY=groupsVertical and groupHeight+groupGap or 0
+ return xStep,yStep,groupX,groupY,groupWidth+groupX*(groups-1),groupHeight+groupY*(groups-1)
+end
+local function sampleOffset(index,members,xStep,yStep,groupX,groupY)
+ local member,group=(index-1)%members,math.floor((index-1)/members)
+ return member*xStep+group*groupX,-(member*yStep+group*groupY)
 end
 function G.RenderConfigEmbedded(view,scene,profile,context)
  local container=view.groupFrameSample
  if not container then
   container=CreateFrame('Frame',nil,view);container:SetAllPoints(view);container.tiles={}
+  container.grid=CreateFrame('Frame',nil,container)
   view.groupFrameSample=container
  end
  local config=profile and profile.groupFrames or L.Settings()
  local options=setmetatable({}, {__index=config or C.defaults.groupFrames})
  context=context or 'party'
+ if not profile and draft and context=='raid'then options.raid=draft.raid end
  local layout=options[context] or C.defaults.groupFrames[context]
+ local now=GetTime()
+ local role=scene=='healingTiles'and 2 or G.ResolveRolePreset(options)
+ local raid=context=='raid'
+ local hots=previewHots(options,now,true,raid)
+ if raid then layout=L.RaidLayout(layout,role)end
  local height,powerHeight=layout.height
  if context=='party'then height,powerHeight=G.PartyGeometry(layout)end
- local now=GetTime()
- local role,hots=G.ResolveRolePreset(options),previewHots(options,now,true)
- local width=math.min(145,math.floor((view:GetWidth()-40)/3))
- for i=1,3 do
+ local grid=container.grid
+ grid:ClearAllPoints()
+ local count,width=3,math.min(145,math.floor((view:GetWidth()-40)/3))
+ local members,xStep,yStep,groupX,groupY=count,width+6,0,0,0
+ if raid then
+  count,width,members=raidSize,layout.width,raidGroupSize
+  local gridWidth,gridHeight
+  xStep,yStep,groupX,groupY,gridWidth,gridHeight=gridGeometry(width,height,layout.gap,layout.groupGap,
+   layout.horizontal,layout.groupsVertical,members,raidGroupCount)
+  local top,availableHeight=26,math.max(1,view:GetHeight()-34)
+  local fit=math.min(1,math.max(1,view:GetWidth()-28)/gridWidth,availableHeight/gridHeight)
+  grid:SetSize(gridWidth,gridHeight);grid:SetScale(fit)
+  grid:SetPoint('CENTER',container,'TOP',0,-(top+availableHeight/2)/fit)
+ else
+  height=math.min(58,height)
+  grid:SetSize(3*width+12,height);grid:SetScale(1)
+  grid:SetPoint('TOPLEFT',container,'TOPLEFT',14,-42)
+ end
+ for i=1,count do
   local frame=container.tiles[i]
   if not frame then
-   frame=CreateFrame('Frame',nil,container);frame.art=G.Tile(frame);container.tiles[i]=frame
+   frame=CreateFrame('Frame',nil,grid);frame.art=G.Tile(frame);container.tiles[i]=frame
   end
-  frame:SetSize(width,math.min(58,height));frame:ClearAllPoints()
-  frame:SetPoint('TOPLEFT',container,'TOPLEFT',14+(i-1)*(width+6),-42)
-  G.Style(frame.art,width,nil,powerHeight,layout.barTexture)
-  local model=sample(now,i,options,hots,role,1)
-  if role==4 and i==3 then
+  local x,y=sampleOffset(i,members,xStep,yStep,groupX,groupY)
+  frame:SetSize(width,height);frame:ClearAllPoints()
+  frame:SetPoint('TOPLEFT',grid,'TOPLEFT',x,y)
+  G.Style(frame.art,width,nil,powerHeight,layout.barTexture,raid and layout or nil)
+  local model=sample(now,i,options,hots,role,raid and raidSize or 1,raid)
+  if role==4 and i==3 and not raid then
    model.name,model.hp,model.dead,model.target=mockNames[5],890,nil,nil
    model.class,model.threatStatus=mockClass[5],1
   end
@@ -137,7 +203,9 @@ function G.RenderConfigEmbedded(view,scene,profile,context)
    model.prep={{icon=[[Interface\Icons\Spell_Holy_WordFortitude]],missing=true}}
   end
   G.Paint(frame.art,model,options,context,role,now)
+  frame:Show()
  end
+ for i=count+1,#container.tiles do container.tiles[i]:Hide()end
  container:Show()
  if not profile then
   local preview=embeddedPreviews[view] or {}
@@ -150,9 +218,21 @@ end
 local refresh
 local layoutFields={width={48,245},height={21,76},gap={1,24},scale={50,160},
  powerHeight={0,G.MaxPartyPowerHeight},groupGap={1,36}}
-local function setLayoutNumber(layout,key,value)
+local raidTileFields={width=true,height=true,gap=true,groupGap=true,horizontal=true,groupsVertical=true,showSelf=true}
+local function draftLayout(role)
+ if draft.context=='raid'then return L.RaidLayout(draft.raid,role or G.ResolveRolePreset(L.Settings()))end
+ return draft.party
+end
+local function setArrangementOption(key,value)
+ local raw=draft[draft.context]
  local bounds=layoutFields[key]
- layout[key]=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))
+ local target=raw
+ if draft.context=='raid' and raidTileFields[key] and draftLayout().vertical then
+  raw.tile=raw.tile or {};target=raw.tile
+  if key=='width' or key=='height'then bounds={L.RaidTileMinSize,L.RaidTileMaxSize}end
+ end
+ if bounds then value=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))end
+ target[key]=value
 end
 local function closeMoverMenu(frame)
  if E.Setup and E.Setup.CloseMoverMenu then E.Setup.CloseMoverMenu(frame)end
@@ -163,6 +243,7 @@ local function hideArrangement()
  arrange:SetScript('OnUpdate',nil)
  wipe(arrange.hotTargets);wipe(arrange.threatTargets)
  arrange:Hide();arrange.options:Hide();arrange.mover:Hide();arrange.tankMover:Hide()
+ G.RefreshEmbeddedPreviews()
 end
 local function finish(save)
  if not draft or draft.shared then return end
@@ -219,7 +300,7 @@ local function mover(label,lookup,tanks)
  f:SetScript('OnMouseWheel',function(_,steps)
   if not draft or InCombatLockdown()then return end
   local layout=draft[draft.context]
-  setLayoutNumber(layout,'scale',layout.scale+steps*5);refresh()
+  setArrangementOption('scale',layout.scale+steps*5);refresh()
  end)
  local function optionKey(option)
   if option=='tileGap'then return 'gap'end
@@ -228,11 +309,11 @@ local function mover(label,lookup,tanks)
  end
  f.getOption=function(option)
   local key=draft and optionKey(option)
-  if key then return draft[draft.context][key]end
+  if key then return draftLayout()[key]end
  end
  f.setOption=function(option,value)
   local key=draft and optionKey(option)
-  if key then setLayoutNumber(draft[draft.context],key,value)end
+  if key then setArrangementOption(key,value)end
  end
  f.apply=refresh
  f.settingsModule,f.settingsSection='groupFrames','group_layout'
@@ -257,7 +338,7 @@ local function field(panel,label,key,y)
  edit.label=W.text(panel,label,13,y-4,10,182)
  local function commit(value)
   if not draft or InCombatLockdown()then return false end
-  setLayoutNumber(draft[draft.context],key,value)
+  setArrangementOption(key,value)
   refresh()
  end
  controls.BindNumber(edit,commit,refresh)
@@ -277,28 +358,29 @@ local function field(panel,label,key,y)
 end
 local function switch(panel,key,label,y)
  local b=widgets().checkbox(panel,label,y-arrangementStatusHeight,false,function(value)
-  draft[draft.context][key]=value
+  if not draft or InCombatLockdown()then return end
+  setArrangementOption(key,value)
   refresh()
  end)
  panel.fields[key]=b
 end
-local function nameVisibilityField(panel,y)
+local function choiceField(panel,key,label,labels,y)
  local W=widgets()
  local options={}
- for value,label in ipairs(L.NameVisibilityLabels)do options[value]={value=value,label=label}end
+ for value,text in ipairs(labels)do options[value]={value=value,label=text}end
  local selector=W.dropdown(panel,'',157,function(button)
   if not draft or InCombatLockdown()then return end
   local layout=draft[draft.context]
-  E.ResourceChoiceMenu(button,options,layout.nameVisibility,function(value)
+  E.ResourceChoiceMenu(button,options,layout[key] or 1,function(value)
    if not draft or InCombatLockdown()or draft[draft.context]~=layout then return end
-   layout.nameVisibility=value
+   layout[key]=value
    refresh()
   end)
  end)
  y=y-arrangementStatusHeight
  selector:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-13,y)
- selector.label=W.text(panel,'Show player names',13,y-4,10,99)
- panel.fields.nameVisibility=selector
+ selector.label=W.text(panel,label,13,y-4,10,99)
+ panel.fields[key]=selector
 end
 local function updateLayoutStatus(panel)
  local context=G.Context()
@@ -309,15 +391,21 @@ local function updateLayoutStatus(panel)
  if context=='solo'then custom=cfg.enabled and cfg.solo and not conflict
  else custom=G.UsesLiveArrangement(context)end
  if custom then
-  local preset=L.RolePresetNames[G.ResolveRolePreset(cfg)]
-  label='Storm UI '..label..(preset and ' · '..preset or '')
+  local role=G.ResolveRolePreset(cfg)
+  if context=='raid'then
+   local layout=draft and draft.live and draft.raid or cfg.raid
+   label=L.RaidUsesTiles(layout,role)and 'Raid healing tiles' or 'Raid horizontal bars'
+  else
+   local preset=L.RolePresetNames[role]
+   label='Storm UI '..label..(preset and ' · '..preset or '')
+  end
  elseif context~='solo'then
   label=(conflict and 'Grid2 ' or 'Blizzard ')..label
  end
  panel.layoutStatus:SetText('Active layout: '..label)
 end
 local function makeOptions()
- local p=window('StormUIGroupArrangeOptions',276,394+arrangementStatusHeight)
+ local p=window('StormUIGroupArrangeOptions',276,422+arrangementStatusHeight)
  p:SetPoint('TOP',arrange,'BOTTOM',0,-6);p.fields={}
  p.title=widgets().text(p,'',12,-7,16,218)
  p.title:SetHeight(23);p.title:SetTextColor(1,.86,.56,1)
@@ -332,14 +420,15 @@ local function makeOptions()
  field(p,'Scale (%)','scale',-123)
  switch(p,'horizontal','Members grow horizontally',-157)
  switch(p,'hidePortrait','Hide native player portrait',-182)
- nameVisibilityField(p,-205)
+ choiceField(p,'nameVisibility','Show player names',L.NameVisibilityLabels,-205)
  switch(p,'pets','Show party pets',-232)
  switch(p,'groupsVertical','Raid groups grow vertically',-232)
  field(p,'Power bar height (0 = off)','powerHeight',-258)
  field(p,'Raid group spacing','groupGap',-258)
  switch(p,'tanks','Separate assigned tanks',-289)
  switch(p,'keepTanks','Keep tanks in raid subgroups',-314)
- p.tankDirection=action(p,'',241,15,-347-arrangementStatusHeight,function()draft.tanks.horizontal=not draft.tanks.horizontal;refresh()end)
+ choiceField(p,'layoutMode','Raid layout mode',L.RaidLayoutModes,-347)
+ p.tankDirection=action(p,'',241,15,-375-arrangementStatusHeight,function()draft.tanks.horizontal=not draft.tanks.horizontal;refresh()end)
  return p
 end
 local previewTiles={}
@@ -359,37 +448,31 @@ local function tickPreview(self,elapsed)
  for bar in pairs(self.threatTargets)do G.PaintThreatBar(bar,value)end
 end
 local function renderSamples(frame,l,raid,opts,role,hots,now)
- local count=raid and 10 or (l.showSelf and 5 or 4)
+ local count=raid and raidSize or (l.showSelf and 5 or 4)
+ local members=raid and raidGroupSize or count
  local height,powerHeight=l.height,nil
  if not raid then height,powerHeight=G.PartyGeometry(l)end
- local dx=l.horizontal and l.width+l.gap or 0
- local dy=l.horizontal and 0 or -(height+l.gap)
- local regionW=l.horizontal and (dx*5-l.gap)or l.width
- local regionH=l.horizontal and height or ((-dy)*5-l.gap)
- local gx=raid and not l.groupsVertical and regionW+l.groupGap or 0
- local gy=raid and l.groupsVertical and -(regionH+l.groupGap)or 0
+ local dx,dy,gx,gy,regionW,regionH=gridGeometry(l.width,height,l.gap,l.groupGap or 0,l.horizontal,
+  l.groupsVertical,members,raid and raidGroupCount or 1)
  local separateTank=raid and l.tanks and not l.keepTanks
  for i=1,count do
   local holder=previewTiles[i]
   if not holder then holder=CreateFrame('Frame',nil,frame);holder.art=G.Tile(holder);previewTiles[i]=holder end
-  local j=i-1;local column=math.floor(j/5)
+  local x,y=sampleOffset(i,members,dx,dy,gx,gy)
   holder:ClearAllPoints()
-  holder:SetPoint('TOPLEFT',frame,'TOPLEFT',moverInset+dx*(j%5)+gx*column,-moverInset+dy*(j%5)+gy*column)
-  holder:SetSize(l.width,height);G.Style(holder.art,l.width,nil,powerHeight,l.barTexture)
-  local selfIndex=raid and 10 or 1
-  local model=sample(now,i,opts,hots,role,l.showSelf and selfIndex or nil)
+  holder:SetPoint('TOPLEFT',frame,'TOPLEFT',moverInset+x,-moverInset+y)
+  holder:SetSize(l.width,height);G.Style(holder.art,l.width,nil,powerHeight,l.barTexture,raid and l or nil)
+  local selfIndex=raid and raidSize or 1
+  local model=sample(now,i,opts,hots,role,l.showSelf and selfIndex or nil,raid)
   if l.showSelf and i==selfIndex then model.name=UnitName('player');model.class=select(2,UnitClass('player'))end
   G.Paint(holder.art,model,opts,raid and 'raid'or 'party',role,now)
-  local shown=draft.preview and (not raid or i~=selfIndex or l.showSelf)and(not separateTank or i~=1)
+  local shown=draft.preview and (not raid or i~=selfIndex or l.showSelf)and(not separateTank or (i~=1 and i~=10))
   G.Show(holder,shown)
   if shown and holder.art.hotAura then arrange.hotTargets[holder.art]=holder.art.hotAura end
-  if shown and model.threat then arrange.threatTargets[holder.art.personalThreat]=true end
+  if shown and holder.art.personalThreat:IsShown()then arrange.threatTargets[holder.art.personalThreat]=true end
  end
  for i=count+1,#previewTiles do previewTiles[i]:Hide()end
- if not raid then
-  if l.horizontal then regionW=dx*count-l.gap else regionH=-dy*count-l.gap end
- end
- frame:SetSize(regionW+gx+2*moverInset,regionH-gy+2*moverInset)
+ frame:SetSize(regionW+2*moverInset,regionH+2*moverInset)
 end
 local function liveBounds(frame,group)
  if frame.dragging then return end
@@ -414,9 +497,9 @@ local function renderTankSamples(t,l,opts,role,hots,now)
   local x=horizontal and (i-1)*(l.width+l.gap)or 0
   local y=horizontal and 0 or -(i-1)*(l.height+l.gap)
   f:ClearAllPoints();f:SetPoint('TOPLEFT',t,'TOPLEFT',moverInset+x,-moverInset+y);f:SetSize(l.width,l.height)
-  local model=sample(now,i==1 and 1 or 10,opts,hots,role)
+  local model=sample(now,i==1 and 1 or 10,opts,hots,role,nil,true)
   if role==3 and opts.showRoles then model.role='tank' end
-  G.Style(f.art,l.width,nil,nil,l.barTexture);G.Paint(f.art,model,opts,'raid',role,now)
+  G.Style(f.art,l.width,nil,nil,l.barTexture,l);G.Paint(f.art,model,opts,'raid',role,now)
   G.Show(f,draft.preview)
   if draft.preview and f.art.hotAura then arrange.hotTargets[f.art]=f.art.hotAura end
  end
@@ -424,7 +507,8 @@ end
 function G.UpdateArrangementBounds()
  if not draft or InCombatLockdown()then return end
  if arrange.options:IsShown()then updateLayoutStatus(arrange.options)end
- if G.UsesLiveArrangement(draft.context)~=draft.live then refresh();return end
+ if G.UsesLiveArrangement(draft.context)~=draft.live or
+  (draft.context=='raid' and G.ResolveRolePreset(L.Settings())~=draft.role)then refresh();return end
  if not draft.live then return end
  liveBounds(arrange.mover,draft.context)
  if draft.context=='raid' and draft.raid.tanks then liveBounds(arrange.tankMover,'tanks')
@@ -433,7 +517,11 @@ end
 refresh=function()
  if not draft then return end
  local raid=draft.context=='raid'
- local l=draft[draft.context]
+ local raw=draft[draft.context]
+ local cfg=setmetatable({party=draft.party,raid=draft.raid},{__index=L.Settings()})
+ local role=G.ResolveRolePreset(cfg)
+ local l=draftLayout(role)
+ draft.role=role
  draft.live=G.UsesLiveArrangement(draft.context)
  if raid then arrange.party:UnlockHighlight();arrange.raid:LockHighlight()
  else arrange.raid:UnlockHighlight();arrange.party:LockHighlight()end
@@ -451,10 +539,9 @@ refresh=function()
   G.UpdateArrangementBounds()
  else
   arrange.mover.liveScale,t.liveScale=nil,nil
-  position(arrange.mover,l.x,l.y);arrange.mover:SetScale(l.scale/100)
-  local cfg=setmetatable({party=draft.party,raid=draft.raid},{__index=L.Settings()})
+  position(arrange.mover,raw.x,raw.y);arrange.mover:SetScale(raw.scale/100)
   local now=GetTime()
-  local role,hots=G.ResolveRolePreset(cfg),draft.preview and previewHots(cfg,now)
+  local hots=draft.preview and previewHots(cfg,now,false,raid)
   renderSamples(arrange.mover,l,raid,cfg,role,hots,now);arrange.mover:Show()
   if draft.preview and role==3 and cfg.personalThreatWarning~=false and not l.showSelf then
    G.Show(arrange.threatDemo,true)
@@ -466,23 +553,27 @@ refresh=function()
  arrange:SetScript('OnUpdate',(next(arrange.hotTargets) or next(arrange.threatTargets)) and tickPreview or nil)
  local panel=arrange.options
  panel.title:SetText(raid and 'Raid layout'or 'Party layout')
- panel:SetHeight((raid and 394 or 295)+arrangementStatusHeight)
+ panel:SetHeight((raid and 422 or 295)+arrangementStatusHeight)
  if panel:IsShown()then updateLayoutStatus(panel)end
  panel.fields.height.label:SetText(raid and 'Tile height' or 'Health tile height')
  for key,control in pairs(panel.fields)do
-  local value=l[key]
-  local shown=value~=nil and (key~='keepTanks' or l.tanks)
+  local value=raw[key]
+  if raid and raidTileFields[key]then value=l[key]end
+  if raid and key=='layoutMode'then value=value or 1 end
+  local shown=value~=nil and (key~='keepTanks' or raw.tanks)
   G.Show(control,shown)
   if control.label then G.Show(control.label,shown)end
   if key=='nameVisibility'then control:SetText(L.NameVisibilityLabels[value])
+  elseif key=='layoutMode'then control:SetText(L.RaidLayoutModes[value])
   elseif type(value)=='boolean'then control:SetChecked(value)
   elseif type(value)=='number'then control:SetText(tostring(value))end
  end
  panel.syncScale=true
- panel.scaleSlider:SetValue(l.scale)
+ panel.scaleSlider:SetValue(raw.scale)
  panel.syncScale=nil
  panel.tankDirection:SetText(draft.tanks.horizontal and 'Tanks grow horizontally' or 'Tanks grow vertically')
- G.Show(panel.tankDirection,raid and l.tanks)
+ G.Show(panel.tankDirection,raid and raw.tanks)
+ G.RefreshEmbeddedPreviews()
 end
 function G.RefreshEmbeddedPreviews()
  for view,preview in pairs(embeddedPreviews)do
@@ -515,7 +606,10 @@ function G.OpenArrange(shared)
   f.party=action(f,'Party',82,13,-11,function()selectContext('party')end)
   f.raid=action(f,'Raid',82,101,-11,function()selectContext('raid')end)
   f.preview=action(f,'Preview',94,189,-11,function()if not draft.live then draft.preview=not draft.preview;refresh()end end)
-  f.self=action(f,'Show self',94,289,-11,function()local l=draft[draft.context];l.showSelf=not l.showSelf;refresh()end)
+  f.self=action(f,'Show self',94,289,-11,function()
+   if not draft or InCombatLockdown()then return end
+   setArrangementOption('showSelf',not draftLayout().showSelf);refresh()
+  end)
   f.lock=action(f,'Lock layout',101,389,-11,function()finish(true)end)
   f.cancel=action(f,'Cancel',83,496,-11,function()finish(false)end)
   f.hint=widgets().text(f,'Drag to move. Scroll to scale. Right-click for quick layout controls.',13,-41,10,574)

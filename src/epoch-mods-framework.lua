@@ -43,10 +43,16 @@ function E.UpgradeCombatTextSettings(settings)
     if settings.suppressNativeHealing==nil then settings.suppressNativeHealing=legacy end
     settings.replaceNativeOutgoing=nil
 end
+local function selectDefaults(profile,module)
+    if not profile then return {} end
+    if module then return {[module]=profile[module]} end
+    return profile
+end
 function E.DefaultProfile(module)
-    local db=database();local profile=copy(db.defaultProfile or {})
+    -- A module reset should never copy unrelated presets, spell lists or layouts.
+    local profile=copy(selectDefaults(database().defaultProfile,module))
     E.UpgradeCombatTextSettings(profile.combatText)
-    missing(profile,E.bundledDefaults or {})
+    missing(profile,selectDefaults(E.bundledDefaults,module))
     if profile.interface then profile.interface.minimapTray=nil end
     if module then return profile[module]end
     return profile
@@ -68,16 +74,16 @@ function E.Settings(module)
     if not baselineApplied[c[module]]then
         if module=='combatText'then E.UpgradeCombatTextSettings(c[module])end
         missing(c[module],E.ProfileDefaults and E.ProfileDefaults(c,module)or E.DefaultProfile(module))
-        baselineApplied[c[module]]=true
-    end
-    if module=='interface' then
-        c[module].minimapTray=nil
-    elseif module=='playerframe' then
-        -- Explicitly retired player-frame bars; ignore old saved enable flags.
-        for _,key in ipairs(retiredPlayerSettings)do
-            c[module][key]=nil
-            if db.defaultProfile and db.defaultProfile.playerframe then db.defaultProfile.playerframe[key]=nil end
+        if module=='interface' then
+            c[module].minimapTray=nil
+        elseif module=='playerframe' then
+            local defaults=db.defaultProfile and db.defaultProfile.playerframe
+            for _,key in ipairs(retiredPlayerSettings)do
+                c[module][key]=nil
+                if defaults then defaults[key]=nil end
+            end
         end
+        baselineApplied[c[module]]=true
     end
     return c[module]
 end

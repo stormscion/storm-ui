@@ -3419,8 +3419,14 @@ local function questing(view,section)
  else draw(section.id=='quest_minimap'and'minimap'or'zone',16,math.min(155,width*.44),true)end
 end
 local function groupSample(view,section,get)
- local raid=section.id=='group_raid_text'
+ local tiles=section.id=='group_raid_tiles'
+ local raid=tiles or section.id=='group_raid_text'
  local missing=view.sampleScene=='missing'
+ if raid and E.GroupFramesLoader and
+  E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,'raid')then
+  top(view,'20-player raid preview')
+  return
+ end
  top(view,raid and'Raid frames'or section.id=='group_party_text'and'Party frames'or missing and'Missing group buff'or'Incoming party healing')
  if E.GroupFrames and E.GroupFrames.RenderConfigEmbedded then
   E.GroupFrames.RenderConfigEmbedded(view,view.sampleScene,view.savedSampleProfile,raid and'raid'or'party')
@@ -3646,7 +3652,8 @@ local groupedTitles={
   tracker_procs='Buff: Proc Tracker',tracker_priorityDebuffs='Debuff: Priority'},
  nameplates={appearance='Global: Appearance',auraIcons='Global: Aura display',buffs='Buff: Icons',debuffs='Debuff: Icons'},
  groupFrames={group_layout='Global: Layout',group_tracking='Global: Tracking',group_badges='Global: Indicators',
-  group_bindings='Global: Bindings',group_party_text='Party: Text',group_raid_text='Raid: Text'},
+  group_bindings='Global: Bindings',group_party_text='Party: Text',group_raid_text='Raid: Text',
+  group_raid_tiles='Raid: Healing Tiles'},
  questing={quest_pins='Map: Pins',quest_map='Map: World',quest_minimap='Map: Minimap',quest_tracking='Map: Tracking'},
 }
 function E.ConfigSectionLabel(module,section)
@@ -3872,6 +3879,10 @@ end
 local function layoutSample(page,rail,x,y,width)
  local sample=rail.sample
  sample:ClearAllPoints();sample:SetPoint('TOPLEFT',rail,'TOPLEFT',x,y)
+ if page.module=='groupFrames'then
+  local id=rail.selected.id
+  sample:SetHeight((id=='group_raid_tiles'or id=='group_raid_text')and 248 or 117)
+ end
  sample:SetWidth(width);sample:Show()
  if rail.preview then E.DisplayConfigInspector(rail.preview,page.module,rail.selected)
  else E.RenderConfigSample(sample,page.module,rail.selected)end
@@ -4725,7 +4736,7 @@ local function draw(panel,items,model)
      count=count+1;local t=texture(panel,panel.art,count,ready and-1 or-2)
      t:SetTexture(native and [[Interface\ComboFrame\ComboPoint]]or [[Interface\AddOns\EpochModsStormscion\Media\CPA\Circle.tga]])
      t:ClearAllPoints()
-     local width,height,dx,dy=size,size,-size/2,size/2
+     local width,height,dx,dy
      if native then width,height,dx,dy=combo.NativeArtBounds(size,ready)
      else width,height,dx,dy=fillSize,fillSize,-fillSize/2,fillSize/2 end
      t:SetPoint('TOPLEFT',panel,'TOPLEFT',xx+dx,-yy+dy)
@@ -13279,7 +13290,7 @@ end
 do
 local E=EpochModsStormscion;local P,W=E.Profiles,E.ConfigWidgets
 if not P or not W then return end
-local menu,confirm
+local confirm
 local function status(ok,message)
  if message then E.Print(message)end
  E.RefreshProfileControls()
@@ -13330,7 +13341,7 @@ local function confirmation(kind,name)
 end
 local function choose(anchor,mode)
  local options={};for _,name in ipairs(P.List())do if mode~='delete'or not P.CanDelete or P.CanDelete(name)then options[#options+1]={value=name,label=name}end end
- menu=E.ResourceChoiceMenu(anchor,options,mode=='select'and P.Info()or nil,function(name)
+ E.ResourceChoiceMenu(anchor,options,mode=='select'and P.Info()or nil,function(name)
   if mode=='delete'then confirmation('delete',name)else status((mode=='copy'and P.CopyFrom or P.Select)(name))end
  end)
 end
@@ -13530,16 +13541,19 @@ end
 do
 local E=EpochModsStormscion;local T=E.PlayerAuras and E.PlayerAuras.Trackers;local W=E.ConfigWidgets
 if not T or not W then return end
+local FX=E.AlertEffects
 local window
-local function list()return T.List.GetItems(window.group)end
 local function index()
- for i,item in ipairs(list())do if item.id==window.id then return i,item end end
+ return T.List.FindItem(window.group,window.id)
 end
 local function set(key,value)
  local i=index();if not i then window:Hide();return end
  local ok,message=T.List.SetAction(window.group,i,key,value)
  if ok==false and message then E.Print(message)end
- window.refresh();local f=E.configWindow;if f and f.pages[f.selectedTab].refresh then f.pages[f.selectedTab].refresh()end
+ window.refresh()
+ local f=E.configWindow
+ local page=f and f.pages and f.pages[f.selectedTab]
+ if page and page.refresh then page.refresh()end
 end
 local function build()
  local f=CreateFrame('Frame','StormUITrackerEntry',UIParent);window=f;T.entryWindow=f
@@ -13569,9 +13583,9 @@ local function build()
    play:SetPoint('LEFT',button,'RIGHT',6,0)
    W.tip(play,'Play the selected '..label:lower()..'.')
   end
-  f.choices[key]={button=button,options=options,caption=caption,play=play}
+  f.choices[key]={button=button,labels=isSound and FX.SoundLabels or FX.EmoteLabels,caption=caption,play=play}
  end
- local sounds,emotes=E.AlertEffects.SoundChoices,E.AlertEffects.EmoteOptions
+ local sounds,emotes=FX.SoundChoices,FX.EmoteOptions
  choice('startSound','Start sound',-119,sounds,true);choice('endSound','End sound',-151,sounds,true)
  choice('startEmote','Start emote',-183,emotes);choice('endEmote','End emote',-215,emotes)
  f.castOnly=W.checkbox(f,'Start actions on own successful cast',-245,false,function(value)set('castOnly',value)end,true);f.castOnly.label:SetWidth(365)
@@ -13597,8 +13611,8 @@ local function build()
     row.caption:Hide();row.button:Hide()
     if row.play then row.play:Hide()end
    else
-    local value=item[key];local selected='None';for _,option in ipairs(row.options)do if option.value==value then selected=option.label end end
-    row.button:SetText(selected);row.caption:Show();row.button:Show()
+    local value=item[key]
+    row.button:SetText(row.labels[value]or 'None');row.caption:Show();row.button:Show()
     if row.play then
      if T.SoundPaths[tonumber(value)or 0]then row.play:Enable()else row.play:Disable()end
      row.play:Show()
@@ -15391,7 +15405,6 @@ function S.EndLayout(keepArrangement)
   S.openedBackpack=nil
  end
 end
-local function apply(module)E.CPA.ApplyNow(module)end
 function S.AttachPreview(kind)
  local function colored(target,label,scale,save,applyChanges,low,high,cosmetic,independent)
   return add(target,label,scale,save,applyChanges,low,high,cosmetic,kind,independent)
@@ -16005,19 +16018,19 @@ local function oneEdit(a,b)
  local na,nb=#a,#b;if math.abs(na-nb)>1 then return false end
  local i,j,used=1,1,false
  while i<=na and j<=nb do
-  if a:sub(i,i)==b:sub(j,j)then i=i+1;j=j+1
+  if a:byte(i)==b:byte(j)then i=i+1;j=j+1
   else
    if used then return false end;used=true
-   if na==nb and a:sub(i,i)==b:sub(j+1,j+1)and a:sub(i+1,i+1)==b:sub(j,j)then i=i+2;j=j+2
+   if na==nb and a:byte(i)==b:byte(j+1)and a:byte(i+1)==b:byte(j)then i=i+2;j=j+2
    elseif na>nb then i=i+1 elseif nb>na then j=j+1 else i=i+1;j=j+1 end
   end
  end
  return not used or(i>na and j>nb)
 end
 local function subsequence(query,word)
- if #query<3 or #word-#query>math.floor(#query*.65)then return false end
+ if #word<#query or #word-#query>math.floor(#query*.65)then return false end
  local at=1
- for i=1,#word do if word:sub(i,i)==query:sub(at,at)then at=at+1;if at>#query then return true end end end
+ for i=1,#word do if word:byte(i)==query:byte(at)then at=at+1;if at>#query then return true end end end
  return false
 end
 local aliases={hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
@@ -16026,21 +16039,31 @@ local function tokens(query)
  for word in query:gmatch('%S+')do words[#words+1]=word end
  return words
 end
-local function match(words,entry)
+-- Settings repeat the same module names and help text. Cache both hits and
+-- misses for this render only, so previous queries never accumulate.
+local function fuzzy(token,text,cache)
+ if #token<3 then return false end
+ local results=cache and cache[token]
+ if cache and not results then results={};cache[token]=results end
+ for word in text:gmatch('%S+')do
+  local found=results and results[word]
+  if found==nil then
+   found=subsequence(token,word)or(#token>=4 and oneEdit(token,word))
+   if results then results[word]=found end
+  end
+  if found then return true end
+ end
+ return false
+end
+local function match(words,entry,cache)
  local text=entry.search
  for _,token in ipairs(words)do
-  if aliases[token]and not text:find(token,1,true)then
-   if not match(aliases[token],entry)then return false end
-  else
   local found=text:find(token,1,true)
-  if not found then
+  if not found and aliases[token]then
+   if not match(aliases[token],entry,cache)then return false end
+  elseif not found then
    entry.compact=entry.compact or text:gsub(' ','')
-   found=entry.compact:find(token,1,true)
-  end
-  if not found then for word in text:gmatch('%S+')do
-   if subsequence(token,word)or(#token>=4 and oneEdit(token,word))then found=true;break end
-  end end
-  if not found then return false end
+   if not entry.compact:find(token,1,true)and not fuzzy(token,text,cache)then return false end
   end
  end
  return true
@@ -16185,18 +16208,18 @@ local function activate(group,entry)
  end
  highlight(f,f.pages[f.selectedTab],entry.key,entry.owner)
 end
-local function score(entry,words,query)
+local function score(entry,words,query,cache)
  local label=entry.normalLabel or normalize(entry.label)
  entry.normalLabel=label
  if entry.destination and (label==query or entry.category==query
      or (' '..entry.aliases..' '):find(' '..query..' ',1,true)
      or entry.master and (query=='module'or query=='modules'))then return 6 end
  if label==query then return 5 end
- if label:find(query,1,true)==1 then return 4 end
+ local position=label:find(query,1,true)
+ if position==1 then return 4 end
  if entry.aliases and entry.aliases:find(query,1,true)then return 3 end
- if label:find(query,1,true)then return 2 end
- if match(words,{search=label})then return 2 end
- if match(words,entry)then return 1 end
+ if position or match(words,{search=label},cache)then return 2 end
+ if match(words,entry,cache)then return 1 end
 end
 local function resultRow(panel)
  local row=CreateFrame('Button',nil,panel)
@@ -16234,7 +16257,7 @@ local function render(f)
   f.searchResults=panel
  end
  local words=tokens(S.query)
- local matches,bestBySetting={},{}
+ local matches,bestBySetting,cache={},{},{}
  local modulesOnly=S.query=='module'or S.query=='modules'
  local contextOnly=false
  for _,group in ipairs(S.index)do
@@ -16245,7 +16268,7 @@ local function render(f)
   for _,entry in ipairs(group.entries)do
    local include=not modulesOnly and not contextOnly
      or entry.destination and (modulesOnly and entry.master or contextOnly and group.context==S.query)
-   local weight=include and score(entry,words,S.query)
+   local weight=include and score(entry,words,S.query,cache)
    if weight and (not entry.sectionVisible or entry.sectionVisible())
      and E.ConfigFieldVisible(entry.owner or group.module,entry.field)then
     local result={group=group,entry=entry,score=weight,status=status,order=#matches+1}

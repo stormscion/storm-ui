@@ -549,11 +549,7 @@ function I.RefreshActionKeyRouting()
  local enabled,prowl,ranks=wanted()
  if enabled~=active or prowl~=prowlCondition or (not not ranks)~=rankRouting then driver:SetScript('OnUpdate',nil);apply()end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',I.RefreshActionKeyRouting)
-else
- local applyInterface=I.ApplySettings
- I.ApplySettings=function(...)applyInterface(...);I.RefreshActionKeyRouting()end
-end
+I.RegisterSurfaceApply('actionBars',I.RefreshActionKeyRouting)
 driver:RegisterEvent('PLAYER_LOGIN')
 driver:SetScript('OnEvent',function(self,event)
  if event=='PLAYER_LOGIN' then

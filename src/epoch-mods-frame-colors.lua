@@ -25,7 +25,7 @@ end
 local driver=CreateFrame('Frame');N.driver=driver
 local function enabled(key)return owns()and settings()[key]end
 local reactions={friendly={r=0,g=1,b=0},neutral={r=1,g=1,b=0},orange={r=1,g=.5,b=0},hostile={r=1,g=0,b=0}}
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function unitColor(unit)
  if unit~='player'and UnitExists and not yes(UnitExists(unit))then return end
  local key=unit=='player'and'player'or'target'

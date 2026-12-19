@@ -294,7 +294,8 @@ function A.Preview(value)
  end
  if E.Setup and E.Setup.layoutEditing then return true end
  -- Message examples are always local and do not alter episode/rate state.
- if A.cfg.ccEnabled then for _,rule in ipairs(A.rules)do A.Send('LOCAL',A.Format(rule.message,{type=A.StatusNames[rule.kind],remaining=6},rule.timer),true);break end end
+ local rule=A.cfg.ccEnabled and A.rules[1]
+ if rule then A.Send('LOCAL',A.Format(rule.message,{type=A.StatusNames[rule.kind],remaining=6},rule.timer),true)end
  if A.cfg.outgoing.enabled then
   A.OutgoingMessage('LOCAL',false,{type='interrupt',ability='Kick',enemy='Enemy',interrupted='Heal'},true)
   if A.cfg.outgoing.silence then A.OutgoingMessage('LOCAL',true,{type='silence',ability='Silence',enemy='Enemy'},true)end

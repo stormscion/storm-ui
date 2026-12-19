@@ -22,7 +22,8 @@ local groupedTitles={
   tracker_procs='Buff: Proc Tracker',tracker_priorityDebuffs='Debuff: Priority'},
  nameplates={appearance='Global: Appearance',auraIcons='Global: Aura display',buffs='Buff: Icons',debuffs='Debuff: Icons'},
  groupFrames={group_layout='Global: Layout',group_tracking='Global: Tracking',group_badges='Global: Indicators',
-  group_bindings='Global: Bindings',group_party_text='Party: Text',group_raid_text='Raid: Text'},
+  group_bindings='Global: Bindings',group_party_text='Party: Text',group_raid_text='Raid: Text',
+  group_raid_tiles='Raid: Healing Tiles'},
  questing={quest_pins='Map: Pins',quest_map='Map: World',quest_minimap='Map: Minimap',quest_tracking='Map: Tracking'},
 }
 function E.ConfigSectionLabel(module,section)
@@ -248,6 +249,10 @@ end
 local function layoutSample(page,rail,x,y,width)
  local sample=rail.sample
  sample:ClearAllPoints();sample:SetPoint('TOPLEFT',rail,'TOPLEFT',x,y)
+ if page.module=='groupFrames'then
+  local id=rail.selected.id
+  sample:SetHeight((id=='group_raid_tiles'or id=='group_raid_text')and 248 or 117)
+ end
  sample:SetWidth(width);sample:Show()
  if rail.preview then E.DisplayConfigInspector(rail.preview,page.module,rail.selected)
  else E.RenderConfigSample(sample,page.module,rail.selected)end

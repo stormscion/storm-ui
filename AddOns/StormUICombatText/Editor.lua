@@ -850,8 +850,8 @@ function M.OpenEditor(which,key,anchor)
   w:ClearAllPoints()
   local left,right,top
   if anchor and E.FrameRectInUI then
-   local bottom
-   left,right,bottom,top=E.FrameRectInUI(anchor)
+   local _
+   left,right,_,top=E.FrameRectInUI(anchor)
   end
   if left and right and top then
    local scale=editor.scale

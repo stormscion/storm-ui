@@ -5,3 +5,8 @@ WTF/
 SavedVariables/
 *.zip
 *.wtf
+/src/cpa-nameplates.lua
+/src/cpa-resource.lua
+/src/cpa-resource-provenance.json
+/src/staging-public/
+/src/staging-local-data/

@@ -3176,7 +3176,7 @@ local manaReadout=field(list,'druidManaReadout','Show mana below form power');ma
 local energy=field(list,'druidEnergyColor','Energy color','color');energy.rgbOnly=true;energy.default={1,.85,.12};energy.visible=function()return druid()or select(2,UnitClass('player'))=='ROGUE'end
 local rage=field(list,'druidRageColor','Rage color','color');rage.rgbOnly=true;rage.default={1,.16,.12};rage.visible=function()return druid()or select(2,UnitClass('player'))=='WARRIOR'end
 function L.EnsureEditorSection(key)
- local id='lane_'..key;local original=old[id]
+ local id='lane_'..key
  for _,s in ipairs(sections)do if s.id==id then if E.AddResourceSearchSection then E.AddResourceSearchSection(s)end;return end end
  list=section(id,'Bar settings',nil,true)
  separator(list,'Effects and priority')

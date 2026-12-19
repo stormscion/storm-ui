@@ -502,7 +502,7 @@ local function priorityHasPower(model)
  local slot=model.prioritySpellSlot
  local usable,shortPower
  if slot then usable,shortPower=IsUsableSpell(slot,BOOKTYPE_SPELL or 'spell')end
- if usable==nil and shortPower==nil then usable,shortPower=IsUsableSpell(model.name)end
+ if usable==nil and shortPower==nil then shortPower=select(2,IsUsableSpell(model.name))end
  return shortPower~=true and shortPower~=1
 end
 local function scanPriorityDebuffs(now,baseline,onlyIfChanged)

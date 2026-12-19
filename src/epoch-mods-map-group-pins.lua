@@ -27,10 +27,9 @@ local function restore(pin)
 end
 
 local function paint(surface,frame,cell)
- if not frame then return end
- local pin=surface.pins[frame]
  local stock=frame.icon
- if not cell or not stock then if pin then restore(pin)end;return end
+ if not stock then return end
+ local pin=surface.pins[frame]
  if not pin then
   local art=frame:CreateTexture(nil,'ARTWORK',nil,1)
   art:SetPoint('CENTER',frame,'CENTER')
@@ -61,6 +60,7 @@ local function paint(surface,frame,cell)
   end
  end
  if not pin.active then art:Show();pin.active=true end
+ surface.active[pin]=surface.refreshID
 end
 
 local function unitCell(unit)
@@ -73,8 +73,8 @@ local function unitCell(unit)
 end
 
 local function refresh(surface)
- local current=surface.current
- for frame in pairs(current)do current[frame]=nil end
+ local refreshID=surface.refreshID+1
+ surface.refreshID=refreshID
  local raid=raidSize>0
  local names=raid and surface.raid or surface.party
  for i=1,raid and raidSize or partySize do
@@ -84,17 +84,19 @@ local function refresh(surface)
    local unit
    if raid then unit=frame.unit else unit=surface.units[i]end
    local cell=unit and unitCell(unit)
-   if cell then current[frame]=true;paint(surface,frame,cell)end
+   if cell then paint(surface,frame,cell)end
   end
  end
- for frame,pin in pairs(surface.pins)do if not current[frame]then restore(pin)end end
+ for pin,seen in pairs(surface.active)do
+  if seen~=refreshID then restore(pin);surface.active[pin]=nil end
+ end
 end
 
 local function stopSurface(surface)
  if not surface.ticking then return end
  surface.driver:SetScript('OnUpdate',nil)
  surface.ticking=nil
- for _,pin in pairs(surface.pins)do restore(pin)end
+ for pin in pairs(surface.active)do restore(pin);surface.active[pin]=nil end
 end
 local function syncSurface(surface)
  if not(mode and (raidSize>0 or partySize>0)and surface.map:IsVisible())then
@@ -114,7 +116,7 @@ local function attach(map,prefix,size)
  for i=1,40 do raid[i]=prefix..'Raid'..i end
  for i=1,4 do party[i]=prefix..'Party'..i end
  local surface={map=map,raid=raid,party=party,units={'party1','party2','party3','party4'},
-  size=size,pins={},current={},driver=CreateFrame('Frame',nil,map)}
+  size=size,pins={},active={},refreshID=0,driver=CreateFrame('Frame',nil,map)}
  surface.tick=function(_,elapsed)
   local accumulated=surface.elapsed+elapsed
   if accumulated<.15 then surface.elapsed=accumulated;return end
@@ -178,11 +180,7 @@ driver:SetScript('OnEvent',function(self,event,addon)
   roster()
  end
 end)
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('minimapControls',apply)
-else
- local applyInterface=I.ApplySettings
- I.ApplySettings=function(...)applyInterface(...);apply()end
-end
+I.RegisterSurfaceApply('minimapControls',apply)
 function I.ResetGroupMapPins()C.Set('interface','groupMapPins',{});apply()end
 local fields={
  {key='groupMapPins.mode',label='Party and raid pins',type='select',default=1,

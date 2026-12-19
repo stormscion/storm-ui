@@ -1,0 +1,12 @@
+{
+  "source": "https://github.com/azerothcore/azerothcore-wotlk/tree/4d9d1d4b5723e819c5c390f6ca1177283dbfb8e3",
+  "revision": "4d9d1d4b5723e819c5c390f6ca1177283dbfb8e3",
+  "sha256": {
+    "LICENSE": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505",
+    "data/sql/base/db_world/item_template.sql": "bd4859be01946ca1521f7896f558f665e1e1d98890757a3df30e717b62768cc6",
+    "data/sql/base/db_world/disenchant_loot_template.sql": "241a5b646cfbf42c2a657eacaaf4c4f896a38c28d1d7c6e8be6853bc29ea4931",
+    "data/sql/base/db_world/conditions.sql": "1a40806e454211118e0b459e09eb70e0e09807987ead6b321bbd371b93ffeb7d"
+  },
+  "unsupportedLootTemplates": [],
+  "assumptions": "Base world snapshot, default rates and unconditional loot."
+}

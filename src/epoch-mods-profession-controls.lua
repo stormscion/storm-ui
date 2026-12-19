@@ -351,7 +351,7 @@ local function expandWindow(group)
   end)
  end
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function CanTrainLayout()return states.trainers.owned and active('trainers')end
 local function CanTrain()return CanTrainLayout()and M.Group('interface','trainers').trainAll and ClassTrainerFrame:IsShown()and not InCombatLockdown()end
 local function createTraining()

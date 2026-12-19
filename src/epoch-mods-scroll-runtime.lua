@@ -462,15 +462,17 @@ local function updateComboPoints(notify)
  end
 end
 driver:SetScript('OnEvent',function(_,event,...)
+ if event=='COMBAT_LOG_EVENT_UNFILTERED'then
+  if select('#',...)==0 and CombatLogGetCurrentEventInfo then M.OnCombatLog(CombatLogGetCurrentEventInfo())else M.OnCombatLog(...)end
+  return
+ end
  local unit,spell,_,_,spellID=...
- if event~='COMBAT_LOG_EVENT_UNFILTERED'and next(budgets)then handleBudgetEvent(event,unit)end
+ if next(budgets)then handleBudgetEvent(event,unit)end
  local catGain=observeCatEnergy(event,unit,spell,spellID)
  if catGain then observePower('UNIT_ENERGY','player',catGain)
  elseif event=='UNIT_DISPLAYPOWER'or naturalPowerByEvent[event]or powerResetEvents[event]then observePower(event,unit)
  elseif catEnergy and event=='UPDATE_SHAPESHIFT_FORM'then observePower('UNIT_DISPLAYPOWER','player')end
- if event=='COMBAT_LOG_EVENT_UNFILTERED'then
-  if select('#',...)==0 and CombatLogGetCurrentEventInfo then M.OnCombatLog(CombatLogGetCurrentEventInfo())else M.OnCombatLog(...)end
- elseif event=='UNIT_PET'or event=='PLAYER_ENTERING_WORLD'then
+ if event=='UNIT_PET'or event=='PLAYER_ENTERING_WORLD'then
   M.RefreshUnits()
   if event=='PLAYER_ENTERING_WORLD'and watched.UNIT_COMBO_POINTS then updateComboPoints(false)end
  elseif event=='PLAYER_TARGET_CHANGED'then

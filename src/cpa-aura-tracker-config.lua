@@ -6,12 +6,22 @@ local function values(key)if T.defaults[key]and T.defaults[key].items then retur
 local function selected(key,index)local items=values(key);return items and items[index]end
 local function save()return T.ApplySettings()end
 function A.GetSettings()return A end
+local function displayItem(key,item)
+ local entry=T.Copy(item)
+ local name,_,icon=GetSpellInfo(entry.id)
+ entry.type,entry.name,entry.icon='spell',name,icon
+ if key=='triggers'then entry.threshold=T.TriggerThreshold(entry)end
+ return entry
+end
 function A.GetItems(key)
- local result={};for _,item in ipairs(values(key)or{})do
-  local e=T.Copy(item);e.type='spell';e.name=GetSpellInfo(e.id);e.icon=select(3,GetSpellInfo(e.id))
-  if key=='triggers'then e.threshold=T.TriggerThreshold(e)end
-  result[#result+1]=e
- end;return result
+ local result={}
+ for i,item in ipairs(values(key)or{})do result[i]=displayItem(key,item)end
+ return result
+end
+function A.FindItem(key,id)
+ for i,item in ipairs(values(key)or{})do
+  if item.id==id then return i,displayItem(key,item)end
+ end
 end
 function A.ItemName(item)
  return (item.enabled==false and'[off] 'or'')..(item.name or GetSpellInfo(item.id)or tostring(item.id))

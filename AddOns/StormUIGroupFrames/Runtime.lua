@@ -1,11 +1,11 @@
 do
 local E=EpochModsStormscion
-local G=E.GroupFrames
+local G,L=E.GroupFrames,E.GroupFramesLoader
 local driver=CreateFrame('Frame')
 local members,hosts,visible,cache,dirty={},{},{},{},{}
 local active,cfg,compiled,reindex,rangeAt,healAt,role,context,pvp
 local unitListening=false
-local arrangeLayout,restoreLayout
+local arrangeLayout,restoreLayout,raidLayout
 local assignedRole,tankOrderDirty
 local partyOrder={}
 local heal,healListening,portrait,portraitAlpha
@@ -190,7 +190,8 @@ local function anchor(f,l,height)
  f:SetSize(l.width,height or l.height);f:SetScale(l.scale/100)
 end
 local function styleTile(f)
- G.Style(f.tile,f:GetWidth(),f.pet,f.partyPowerHeight,f:GetParent().barTexture)
+ local parent=f:GetParent()
+ G.Style(f.tile,f:GetWidth(),f.pet,f.partyPowerHeight,parent.barTexture,parent.raidLayout)
 end
 local function positionTile(f,parent,x,y)
  f:ClearAllPoints();f:SetPoint('TOPLEFT',parent,'TOPLEFT',x,y)
@@ -204,7 +205,7 @@ local function placeHeader(f,l,horizontal,x,y,tanksFirst)
  f:Hide()
  f:ClearAllPoints();f:SetPoint('TOPLEFT',f:GetParent(),'TOPLEFT',x,y)
  f.tileWidth,f.tileHeight=l.width,l.height
- f.barTexture=l.barTexture
+ f.barTexture,f.raidLayout=l.barTexture,l
  f:SetAttribute('point',horizontal and 'LEFT' or 'TOP')
  f:SetAttribute('xOffset',horizontal and l.gap or 0)
  f:SetAttribute('yOffset',horizontal and 0 or -l.gap)
@@ -314,7 +315,8 @@ end
 local function layout()
  local p,r,s,t=hosts.party,hosts.raid,hosts.solo,hosts.tanks
  local settings=arrangeLayout or cfg
- local a,b=settings.party,settings.raid
+ raidLayout=L.RaidLayout(settings.raid,G.ResolveRolePreset(cfg))
+ local a,b=settings.party,raidLayout
  p.barTexture,s.barTexture=a.barTexture,a.barTexture
  anchor(r,b);anchor(s,a)
  placePartyTiles(a,true)
@@ -405,6 +407,7 @@ local function groupInfo(m,unit)
  end
  m.expectedTank=assigned=='tank' or role==4 and UnitIsUnit(unit,'player')
  local ready=GetReadyCheckStatus and GetReadyCheckStatus(unit)
+ m.ready=ready
  if ready=='ready'then return '|cff79e28aReady|r'
  elseif ready=='notready'then return '|cffff6e65Not ready|r'
  elseif ready=='waiting'then return '?'
@@ -474,7 +477,7 @@ end
 local function include(f,unit,mode)
  if not f:IsVisible()or not unit or not UnitExists(unit)then return false end
  if mode=='raid'then
-  local raid=(arrangeLayout or cfg).raid
+  local raid=raidLayout
   if not raid.showSelf and UnitIsUnit(unit,'player')then return false end
   if raid.tanks and not raid.keepTanks and f:GetParent()~=hosts.tanks.header
    and GetPartyAssignment and GetPartyAssignment('MAINTANK',unit)then return false end
@@ -518,8 +521,13 @@ end
 local function indexRoster()
  local previousRole=role
  context=kind()
+ role=G.ResolveRolePreset(cfg)
+ local requested=(arrangeLayout or cfg).raid
+ if context=='raid' and not requested.native and L.RaidUsesTiles(requested,role)~=(raidLayout.vertical==true)then
+  if InCombatLockdown()then restoreLayout=true else layout()end
+ end
  refreshTankOrder(context)
- reindex=false;role=G.ResolveRolePreset(cfg)
+ reindex=false
  local _,instance=IsInInstance()
  pvp=instance=='pvp' or instance=='arena'
  for guid,b in pairs(visible)do visible[guid]=nil;for i=#b,1,-1 do b[i]=nil end end

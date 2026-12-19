@@ -2,16 +2,19 @@
 do
 local E=EpochModsStormscion;local T=E.PlayerAuras and E.PlayerAuras.Trackers;local W=E.ConfigWidgets
 if not T or not W then return end
+local FX=E.AlertEffects
 local window
-local function list()return T.List.GetItems(window.group)end
 local function index()
- for i,item in ipairs(list())do if item.id==window.id then return i,item end end
+ return T.List.FindItem(window.group,window.id)
 end
 local function set(key,value)
  local i=index();if not i then window:Hide();return end
  local ok,message=T.List.SetAction(window.group,i,key,value)
  if ok==false and message then E.Print(message)end
- window.refresh();local f=E.configWindow;if f and f.pages[f.selectedTab].refresh then f.pages[f.selectedTab].refresh()end
+ window.refresh()
+ local f=E.configWindow
+ local page=f and f.pages and f.pages[f.selectedTab]
+ if page and page.refresh then page.refresh()end
 end
 local function build()
  local f=CreateFrame('Frame','StormUITrackerEntry',UIParent);window=f;T.entryWindow=f
@@ -41,9 +44,9 @@ local function build()
    play:SetPoint('LEFT',button,'RIGHT',6,0)
    W.tip(play,'Play the selected '..label:lower()..'.')
   end
-  f.choices[key]={button=button,options=options,caption=caption,play=play}
+  f.choices[key]={button=button,labels=isSound and FX.SoundLabels or FX.EmoteLabels,caption=caption,play=play}
  end
- local sounds,emotes=E.AlertEffects.SoundChoices,E.AlertEffects.EmoteOptions
+ local sounds,emotes=FX.SoundChoices,FX.EmoteOptions
  choice('startSound','Start sound',-119,sounds,true);choice('endSound','End sound',-151,sounds,true)
  choice('startEmote','Start emote',-183,emotes);choice('endEmote','End emote',-215,emotes)
  f.castOnly=W.checkbox(f,'Start actions on own successful cast',-245,false,function(value)set('castOnly',value)end,true);f.castOnly.label:SetWidth(365)
@@ -69,8 +72,8 @@ local function build()
     row.caption:Hide();row.button:Hide()
     if row.play then row.play:Hide()end
    else
-    local value=item[key];local selected='None';for _,option in ipairs(row.options)do if option.value==value then selected=option.label end end
-    row.button:SetText(selected);row.caption:Show();row.button:Show()
+    local value=item[key]
+    row.button:SetText(row.labels[value]or 'None');row.caption:Show();row.button:Show()
     if row.play then
      if T.SoundPaths[tonumber(value)or 0]then row.play:Enable()else row.play:Disable()end
      row.play:Show()

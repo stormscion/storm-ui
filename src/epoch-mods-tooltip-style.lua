@@ -63,7 +63,7 @@ local function setDragScripts()
   T.driver:UnregisterEvent('PLAYER_REGEN_DISABLED')
  end)
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function plain(text)return (text or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')end
 local function fontLine(tooltip,index)return _G[tooltip:GetName()..'TextLeft'..index]end
 local function colorCode(r,g,b)return string.format('|cff%02x%02x%02x',r*255,g*255,b*255)end
@@ -284,11 +284,7 @@ function I.PreviewTooltipPlacement()
  GameTooltip:Show()
  return true
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('tooltips',T.ApplySettings)
-else
- local base=I.ApplySettings
- I.ApplySettings=function(...)base(...);T.ApplySettings()end
-end
+I.RegisterSurfaceApply('tooltips',T.ApplySettings)
 local function reset(group,method)I[method]=function()return M.Reset('interface',group)end;return{type='action',label='Reset defaults',method=method}end
 local function field(key,label,kind,extra)local f={key=key,label=label,type=kind or'toggle'};for k,v in pairs(extra or{})do f[k]=v end;return f end
 local schema=C.schemas.interface

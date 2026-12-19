@@ -122,34 +122,46 @@ refreshSpells()
 local unitAuras={}
 local auraDirty={}
 local function own(caster)return caster=='player'or caster=='pet'or(caster and UnitIsUnit and UnitIsUnit(caster,'player'))end
+local function auraPriority(a,b)return a.kind<b.kind end
 local function scanAuras(unit,guid)
  local now=GetTime();local cache=unitAuras[unit]
  if cache and cache.guid==guid and not auraDirty[unit]and now-cache.time<.5 then return cache end
  cache=cache or {spells={}};cache.guid=guid;cache.time=now;cache.n=0;unitAuras[unit]=cache;auraDirty[unit]=nil
  cache.revision=(cache.revision or 0)+1
- local seen=cache.seen or {};cache.seen=seen;for k in pairs(seen)do seen[k]=nil end
- for group=1,2 do local api=group==1 and UnitDebuff or UnitBuff
- local allowed=group==1 and on('npDebuffs')or(group==2 and on('npBuffs'))
- if allowed and api then for index=1,40 do
-  local name,_,texture,count,_,duration,expires,caster,_,_,id=api(unit,index)
-  if not name then break end
-  local priority=spellMap[id]or spellMap[name]
-  local match=group==1 and(not on('npDebuffsListedOnly')or priority)or(group==2 and(not on('npMajorBuffsOnly')or buffMap[id]or buffMap[name]))
-  local identity=tostring(group)..':'..tostring(id or name)
-  if match and not seen[identity]and(group==2 or not on('npOnlyMine')or own(caster))then
-   seen[identity]=true;cache.n=cache.n+1
-   local a=cache.spells[cache.n]or {};cache.spells[cache.n]=a
-   a.name=name;a.texture=texture;a.count=count or 0;a.duration=tonumber(duration)or 0
-   a.expires=tonumber(expires)or 0;a.index=index;a.kind=(group-1)*1000+(priority or index+100);a.helpful=group==2
-   a.spellId=id;a.caster=caster
+ local cfg=settings()
+ local seen=cache.seen or {};cache.seen=seen
+ local onlyMine=cfg.npOnlyMine~=false
+ for group=1,2 do
+  local helpful=group==2
+  local api,allowed,listed,filter
+  if helpful then api,allowed,listed,filter=UnitBuff,cfg.npBuffs,cfg.npMajorBuffsOnly,buffMap
+  else api,allowed,listed,filter=UnitDebuff,cfg.npDebuffs,cfg.npDebuffsListedOnly,spellMap end
+  if allowed~=false and api then
+   for key in pairs(seen)do seen[key]=nil end
+   for index=1,40 do
+    local name,_,texture,count,_,duration,expires,caster,_,_,id=api(unit,index)
+    if not name then break end
+    local identity=tostring(id or name)
+    if (listed==false or filter[id]or filter[name])and not seen[identity]and(helpful or not onlyMine or own(caster))then
+     seen[identity]=true;cache.n=cache.n+1
+     local a=cache.spells[cache.n]or {};cache.spells[cache.n]=a
+     local priority=spellMap[id]or spellMap[name]
+     a.name=name;a.texture=texture;a.count=count or 0;a.duration=tonumber(duration)or 0
+     a.expires=tonumber(expires)or 0;a.index=index;a.kind=(group-1)*1000+(priority or index+100);a.helpful=helpful
+     a.spellId=id;a.caster=caster
+    end
+   end
   end
- end end end
+ end
  for i=#cache.spells,cache.n+1,-1 do cache.spells[i]=nil end
- table.sort(cache.spells,function(a,b)return(a.kind or 999)<(b.kind or 999)end)
+ table.sort(cache.spells,auraPriority)
  cache.debuffs=cache.debuffs or{spells={}};cache.buffs=cache.buffs or{spells={}}
  cache.debuffs.n=0;cache.buffs.n=0
  for _,a in ipairs(cache.spells)do local row=a.helpful and cache.buffs or cache.debuffs;row.n=row.n+1;row.spells[row.n]=a end
- for _,row in ipairs({cache.debuffs,cache.buffs})do for i=#row.spells,row.n+1,-1 do row.spells[i]=nil end end
+ for group=1,2 do
+  local row=group==1 and cache.debuffs or cache.buffs
+  for i=#row.spells,row.n+1,-1 do row.spells[i]=nil end
+ end
  return cache
 end
 N.ReadAuras=scanAuras
@@ -642,9 +654,11 @@ local function render(rec,camera)
  local hover=rec.embedded and rec.demoHover or not rec.embedded and N.IsHovered(rec)
  local auras=on('npDots')
  local all=auras and on('npAllPlateDebuffs')
+ local debuffs=auras and on('npDebuffs')
+ local buffs=auras and on('npBuffs')
  local selected=selectedPlate(rec,hover)
  local now=GetTime()
- local data=rec.preview and rec.aura or(auras and rec.unit and rec.guid and(on('npBuffs')or on('npDebuffs')and (all or selected))and scanAuras(rec.unit,rec.guid))
+ local data=rec.preview and rec.aura or(auras and rec.unit and rec.guid and(buffs or debuffs and (all or selected))and scanAuras(rec.unit,rec.guid))
  if auras and not rec.preview then
   if all then
    if data then
@@ -660,8 +674,6 @@ local function render(rec,camera)
  local helpful=data and data.buffs
  local limit=number('npMaxIcons',1,20)
  local arranging=rec.preview and E.Setup and E.Setup.layoutEditing
- local debuffs=on('npDots')and on('npDebuffs')
- local buffs=on('npDots')and on('npBuffs')
  local points=debuffs and on('npComboPoints')and (rec.preview and 5 or rec.guid and rec.guid==N.comboGUID and N.comboPoints)
  local combo=points and 1 or 0
  local newBadge=points and not rec.comboBadge

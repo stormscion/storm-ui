@@ -296,11 +296,7 @@ local function bindSettings()
     if not I.CanStartQuickBind()then stop(false)
     elseif banner and banner:IsShown()then banner.refreshSlots=true end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',bindSettings)
-else
-    local apply=I.ApplySettings
-    I.ApplySettings=function(...)apply(...);bindSettings()end
-end
+I.RegisterSurfaceApply('actionBars',bindSettings)
 end
 
 -- Use Blizzard's binding rows and command handlers with a filtered index.
@@ -435,11 +431,7 @@ local function searchSettings()
         if enabled()then startSearch()else stopSearch();KeyBindingFrame_Update()end
     end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',searchSettings)
-else
-    local apply=I.ApplySettings
-    I.ApplySettings=function(...)apply(...);searchSettings()end
-end
+I.RegisterSurfaceApply('actionBars',searchSettings)
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='keybinding_search',title='Key bindings',fields={
     {key='keybindingSearch',label='Search Blizzard Key Bindings',type='toggle',default=true,
      tooltip='Filter the native Key Bindings list by command, category or assigned key.'},

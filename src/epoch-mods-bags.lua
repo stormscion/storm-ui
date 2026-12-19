@@ -220,7 +220,7 @@ function B.Subgroup(item)
     end
     return sub
 end
-function B.ItemLess(a,b,s)
+local function itemLess(a,b,s,aPosition,bPosition)
     local ac,bc=categoryOrder[a.category] or 9,categoryOrder[b.category] or 9
     if ac~=bc then return ac<bc end
     local ag,bg=B.Subgroup(a),B.Subgroup(b)
@@ -243,7 +243,11 @@ function B.ItemLess(a,b,s)
     if an~=bn then return an<bn end
     if a.id~=b.id then return a.id<b.id end
     if a.link~=b.link then return a.link<b.link end
-    return a.count>b.count
+    if a.count~=b.count then return a.count>b.count end
+    return aPosition~=nil and aPosition<bPosition
+end
+function B.ItemLess(a,b,s)
+    return itemLess(a,b,s)
 end
 
 local function groupAcrossBags(slots,s,placementOnly,checkpoint)
@@ -263,7 +267,7 @@ local function groupAcrossBags(slots,s,placementOnly,checkpoint)
                 if b and source.bag~=target.bag and ((same and not placementOnly)or equipment)and not sameItem(a,b) then
                     local newRank=B.Rank(s,a,target.bag)
                     if oldRank>newRank and newRank<1000 and canHold(target,a) and canHold(source,b) then
-                        if same and B.ItemLess(a,b,s) then return {source=source,target=target}end
+                        if same and itemLess(a,b,s) then return {source=source,target=target}end
                         if equipment then
                             local oldOther,newOther=B.Rank(s,b,target.bag),B.Rank(s,b,source.bag)
                             -- Resolve equal affinity totals in favor of equipment;
@@ -289,9 +293,7 @@ local function groupWithinBags(slots,s)
         end
         table.sort(positions,function(a,b)return a.slot<b.slot end)
         table.sort(occupied,function(a,b)
-            if B.ItemLess(a.item,b.item,s) then return true end
-            if B.ItemLess(b.item,a.item,s) then return false end
-            return a.slot<b.slot
+            return itemLess(a.item,b.item,s,a.slot,b.slot)
         end)
         for i,wanted in ipairs(occupied) do
             local target=positions[i]
@@ -588,7 +590,7 @@ local function placeSpecialty(positions,unrestricted,count,s,move,checkpoint)
             if checkpoint then checkpoint() end
             local source=positions[j]
             local item=source.item
-            if item and canHold(target,item) and (not best or B.ItemLess(item,best.item,s)) then
+            if item and canHold(target,item) and (not best or itemLess(item,best.item,s)) then
                 if not target.item or canHold(source,target.item) then best,via=source,nil
                 else
                     local buffer=specialtyBuffer(source,unrestricted)
@@ -609,9 +611,7 @@ local function placeGeneral(slots,s,move,checkpoint)
         if item then items[#items+1]=item;position[item]=slot;rank[item]=index end
     end
     table.sort(items,function(a,b)
-        if B.ItemLess(a,b,s) then return true end
-        if B.ItemLess(b,a,s) then return false end
-        return rank[a]<rank[b]
+        return itemLess(a,b,s,rank[a],rank[b])
     end)
     for i,item in ipairs(items) do rank[item]=i end
     -- Reserve every stack already in a valid destination before choosing sources.

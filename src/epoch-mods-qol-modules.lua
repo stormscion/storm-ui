@@ -11,7 +11,8 @@ function I.RegisterSurfaceApply(module,apply)
  handlers[#handlers+1]=apply
 end
 function I.ApplySurface(module)
- for _,apply in ipairs(surfaceApplies[module]or{})do apply()end
+ local handlers=surfaceApplies[module]
+ if handlers then for _,apply in ipairs(handlers)do apply()end end
 end
 M.Register('interface','errorLayout',function(s)return{enabled=M.On(s,'FasterLooting'),compact=M.On(s,'SmallerErrorFrame',true),quickFade=M.On(s,'FasterErrorFrame',true)}end)
 local originalHeight,originalTime

@@ -4,7 +4,7 @@ local E=EpochModsStormscion
 local A=E.Alerts
 local min,max,ceil=math.min,math.max,math.ceil
 local fallback=[[Interface\Icons\INV_Misc_QuestionMark]]
-local function yes(value)return value==true or value==1 end
+
 
 -- Base spell IDs recognize ranked spells through their localized spell names.
 -- Treat uncertain effects as custom entries rather than guessing from an icon.

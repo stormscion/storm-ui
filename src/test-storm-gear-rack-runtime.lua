@@ -36,6 +36,36 @@ T.tick(3)
 assert(not R.driver:GetScript('OnUpdate'))
 
 do
+ local originalBag=T.bags[0]
+ T.bags[0]={T.link(1400),T.link(1300,2),T.link(1300,2),T.link(1400,2)}
+ T.inventory[14]=T.link(1400)
+ T.locked='0:1'
+ local link,freeSlots=GetContainerItemLink,GetContainerNumFreeSlots
+ local lockedReads,familyReads=0,0
+ GetContainerItemLink=function(bag,index)
+  if bag==0 and index==1 then lockedReads=lockedReads+1 end
+  return link(bag,index)
+ end
+ GetContainerNumFreeSlots=function(bag)familyReads=familyReads+1;return freeSlots(bag)end
+ local priorItem,priorLocation,hideTradables=C_Item,ItemLocation,saved.options.HideTradables
+ C_Item={IsBound=function(index)return index~=2 end}
+ ItemLocation={CreateFromBagAndSlot=function(_,_,index)return index end}
+ saved.options.HideTradables=true
+ local choices=R.Choices(13,false,false)
+ assert(#choices==3 and choices[1].bag==0 and choices[1].index==3,
+  'an eligible copy remains selectable after a tradable copy of the same variant')
+ assert(choices[2].slot==14 and choices[3].index==4,'paired equipment and distinct carried variants stay available')
+ assert(lockedReads==0 and familyReads==0,'choices skip locked links and do not query bag families')
+ T.locked=nil
+ choices=R.Choices(13,false,false)
+ assert(choices[2].index==1 and lockedReads==1,'newly unlocked carried item replaces its paired duplicate')
+ saved.options.HideTradables=hideTradables
+ C_Item,ItemLocation=priorItem,priorLocation
+ GetContainerItemLink,GetContainerNumFreeSlots=link,freeSlots
+ T.bags[0],T.inventory[14]=originalBag,nil
+end
+
+do
  S.trinkets=true
  host.ApplySettings()
  local equipped,empty=unpack(host.live.buttons)
@@ -73,10 +103,15 @@ do
   return true
  end
  function SaveBindings(set)savedBindingSet=set end
- local I={ApplySettings=function()end}
+ local handlers={}
+ local I={RegisterSurfaceApply=function(surface,handler)
+  assert(surface=='actionBars')
+  handlers[#handlers+1]=handler
+ end}
  T.E.Interface=I;T.E.ModuleEnabled=function(module)return module=='itemrack'end
  dofile('epoch-mods-ui-search.lua')
  dofile('epoch-mods-action-bindings.lua')
+ assert(#handlers==2,'binding and search handlers register independently')
  local bind
  for _,field in ipairs(schemas.itemrack.sections[1].fields)do
   if field.label=='Bind Mode'then bind=field end
@@ -427,4 +462,69 @@ do
  assert(T.inventory[1]==T.link(2200)and T.inventory[2]==T.link(2202)and name=='Old gear',
   'the corrected confirmation retains both original items for undo')
 end
-print('Storm UI Gear Rack migration, combat swaps and queue, exact swaps, rules, secure slot bindings, layout, and cleanup passed')
+do
+ local T=dofile('test-storm-gear-rack-fixture.lua')
+ T.loadGearRack('Runtime',stage)
+ local R=T.E.GearRackRuntime
+ T.items={
+  [2300]={'Sword','INVTYPE_WEAPON'},[2301]={'Dagger','INVTYPE_WEAPONOFFHAND'},
+  [2302]={'Greatsword','INVTYPE_2HWEAPON'},[2303]={'Shield','INVTYPE_SHIELD'},
+  [2304]={'Tome','INVTYPE_HOLDABLE'},[2305]={'Class shield','INVTYPE_SHIELD'},
+  [2306]={'Main-hand sword','INVTYPE_WEAPONMAINHAND'},[2307]={'Spare shield','INVTYPE_SHIELD'},
+ }
+ T.bags[0]={T.link(2300),T.link(2301),T.link(2302),T.link(2303),T.link(2304),
+  T.link(2305,2),T.link(2303),T.link(2306),T.link(2307)}
+ T.slotCount=9
+ local level=39
+ function UnitClass()return 'Paladin','PALADIN'end
+ function UnitLevel()return level end
+ local itemInfo=GetItemInfo
+ GetItemInfo=function(item)
+  if type(item)=='string'and item:match('^item:2304:')then return end
+  local name,link,quality,_,_,_,_,_,where,icon=itemInfo(item)
+  return name,link,quality,nil,item==2304 and 40 or 0,nil,nil,nil,where,icon
+ end
+ C_PlayerInfo={CanUseItem=function(id)
+  assert(T.items[id],'class eligibility receives the base item ID')
+  return id==2305 and 0 or 1
+ end}
+ local function choices(slot)
+  local byID={}
+  for _,entry in ipairs(R.Choices(slot,false,false))do byID[R.BaseID(entry.id)]=entry end
+  return byID
+ end
+ local offhand=choices(17)
+ assert(offhand[2303]and not offhand[2300]and not offhand[2301]and not offhand[2305],
+  'class fallback keeps shields and excludes unusable off-hand items')
+ assert(not offhand[2304],'level requirements survive the base-item metadata fallback')
+ local mainHand=choices(16)
+ assert(mainHand[2300]and mainHand[2302]and mainHand[2306]and not mainHand[2301],
+  'main-hand eligibility is independent of dual wielding')
+ function CanDualWield()return 1 end
+ offhand=choices(17)
+ assert(offhand[2300]and offhand[2301]and not offhand[2302],'dual wield allows one-handed weapons')
+ function IsSpellKnown(id)return id==46917 end
+ assert(choices(17)[2302],'Titan Grip falls back to its learned spell')
+ function CanTitanGrip()return 0 end
+ level=40
+ offhand=choices(17)
+ assert(offhand[2304]and not offhand[2302],'exact required level is eligible and the native Titan Grip result takes priority')
+
+ local locations={
+  [10]={1,0,1,7,0},[20]={1,0,1,4,0},[30]={1,1,1,9,0},[40]={0,0,1,9,0},
+  [50]={1,0,0,9,0},[60]={1,0,1,9,5},[70]={1,0,1,2,0},[80]={1,0,1,6,0},
+ }
+ function GetInventoryItemsForSlot(slot,items)
+  assert(slot==17)
+  for key in pairs(locations)do items[key]=true end
+  items[-1],items.metadata=true,true
+ end
+ assert(choices(17)[2307],'one missing native API leaves the carried-bag scan available')
+ function EquipmentManager_UnpackLocation(location)return unpack(assert(locations[location]))end
+ function GetContainerNumSlots()error('native eligibility does not scan all carried slots')end
+ T.locked='0:2'
+ offhand=choices(17)
+ assert(offhand[2303].index==7 and not offhand[2301]and not offhand[2305]and not offhand[2307],
+  'native choices keep the first eligible carried location and exclude locked, bank, non-player, and unusable items')
+end
+print('Storm UI Gear Rack migration, combat swaps and queue, exact swaps, rules, secure slot bindings, layout, cleanup, and eligibility passed')

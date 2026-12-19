@@ -68,7 +68,7 @@ function I.RefreshXPAnchor()
  local width=get('width')
  if (dock or width==nil) and E.FrameRectInUI then
   local l,r,top=barBounds(primaryBars)
-  if not l then local bottom; l,r,bottom,top=E.FrameRectInUI(MainMenuBar)end
+  if not l then local _; l,r,_,top=E.FrameRectInUI(MainMenuBar)end
   local centerX,centerY=UIParent:GetCenter()
   if dock and l then
    for i,name in ipairs(endCaps)do

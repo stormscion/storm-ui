@@ -12,6 +12,8 @@ local barTextures={[2]=frameMedia..'Minimalist.tga',[3]=[[Interface\Buttons\WHIT
 function C.ResolveBarTexture(selection,customOnly)
  return barTextures[selection]or not customOnly and [[Interface\TargetingFrame\UI-StatusBar]]or nil
 end
+-- Wrath APIs can return either a boolean or a numeric flag. Zero is truthy in Lua.
+function C.IsClientFlag(value)return value==true or value==1 end
 function C.Copy(t)
  if type(t)~='table'then return t end
  local r={};for k,v in pairs(t)do r[k]=C.Copy(v)end;return r

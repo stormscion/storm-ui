@@ -49,13 +49,13 @@ function R.ItemLink(item)
  return 'item:'..item..':'..(UnitLevel and UnitLevel('player')or 0)
 end
 local function itemInfo(item)
- local name,link,quality,_,_,_,_,_,where,icon=GetItemInfo(item)
- return name,link,quality,where,icon
+ local name,link,quality,_,requiredLevel,_,_,_,where,icon=GetItemInfo(item)
+ return name,link,quality,where,icon,requiredLevel
 end
 function R.ItemInfo(item)
- local name,link,quality,where,icon=itemInfo(R.ItemLink(item))
+ local name,link,quality,where,icon,requiredLevel=itemInfo(R.ItemLink(item))
  if not name then return itemInfo(R.BaseID(item))end
- return name,link,quality,where,icon
+ return name,link,quality,where,icon,requiredLevel
 end
 function R.GetID(bag,index)
  local link
@@ -587,37 +587,80 @@ function R.DeleteSet(name)
  R.RefreshBindings()
  R.Paint()
 end
-local function fits(slot,equip)
+local cannotDualWield={DRUID=true,MAGE=true,PALADIN=true,PRIEST=true,WARLOCK=true}
+local function wieldingCapabilities()
+ local dualWield
+ if CanDualWield then dualWield=flag(CanDualWield())
+ else
+  local class=UnitClass and select(2,UnitClass('player'))
+  dualWield=not cannotDualWield[class]
+ end
+ local titanGrip
+ if CanTitanGrip then titanGrip=flag(CanTitanGrip())
+ elseif IsSpellKnown then titanGrip=flag(IsSpellKnown(46917))end
+ return dualWield,titanGrip
+end
+local function fits(slot,equip,dualWield,titanGrip)
  local kind=slotTypes[slot]
  if not kind then return false end
  if kind=='WEAPON'then
-  if equip=='INVTYPE_WEAPON'or equip=='INVTYPE_2HWEAPON'then return slot==16 or equip=='INVTYPE_WEAPON' end
-  if slot==16 then return equip=='INVTYPE_WEAPONMAINHAND'end
-  return equip=='INVTYPE_WEAPONOFFHAND'or equip=='INVTYPE_SHIELD'or equip=='INVTYPE_HOLDABLE'
+  if slot==16 then return equip=='INVTYPE_WEAPON'or equip=='INVTYPE_2HWEAPON'or equip=='INVTYPE_WEAPONMAINHAND'end
+  if equip=='INVTYPE_WEAPON'or equip=='INVTYPE_WEAPONOFFHAND'then return dualWield end
+  if equip=='INVTYPE_2HWEAPON'then return dualWield and titanGrip end
+  return equip=='INVTYPE_SHIELD'or equip=='INVTYPE_HOLDABLE'
  end
  if kind=='RANGED'then return equip=='INVTYPE_RANGED'or equip=='INVTYPE_RANGEDRIGHT'or equip=='INVTYPE_THROWN'or equip=='INVTYPE_RELIC'end
  return equip=='INVTYPE_'..kind or kind=='CHEST'and equip=='INVTYPE_ROBE'
+end
+local function offerNativeBagItems(slot,offerBagItem)
+ if not (GetInventoryItemsForSlot and EquipmentManager_UnpackLocation)then return false end
+ local items={}
+ GetInventoryItemsForSlot(slot,items)
+ local locations={}
+ for location in pairs(items)do
+  if type(location)=='number'and location>=0 then locations[#locations+1]=location end
+ end
+ table.sort(locations)
+ for _,location in ipairs(locations)do
+  local player,bank,bags,index,bag=EquipmentManager_UnpackLocation(location)
+  if flag(player)and not flag(bank)and flag(bags)and bag and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then
+   offerBagItem(bag,index)
+  end
+ end
+ return true
 end
 function R.Choices(slot,includeCurrent,includeEmpty)
  local out,seen={},{}
  local current=R.GetID(slot)
  local saved=R.Data()
- local function offer(id,location)
+ local level=UnitLevel and UnitLevel('player')
+ local dualWield,titanGrip
+ if slot==17 then dualWield,titanGrip=wieldingCapabilities()end
+ local function offer(id,wornSlot,bag,index)
   if id==0 or seen[id]or not includeCurrent and current==id
    or saved.options.AllowHidden and R.IsHidden(id)then return end
-  local name,link,quality,where,icon=R.ItemInfo(id)
-  if not name or not fits(slot,where)then return end
-  if saved.options.HideTradables and location.bag and C_Item and C_Item.IsBound and ItemLocation then
-   if not C_Item.IsBound(ItemLocation:CreateFromBagAndSlot(location.bag,location.index))then return end
+  local name,link,quality,where,icon,requiredLevel=R.ItemInfo(id)
+  if not name or not fits(slot,where,dualWield,titanGrip)or (level and requiredLevel and level<requiredLevel)then return end
+  if bag and C_PlayerInfo and C_PlayerInfo.CanUseItem and not flag(C_PlayerInfo.CanUseItem(R.BaseID(id)))then return end
+  if saved.options.HideTradables and bag and C_Item and C_Item.IsBound and ItemLocation then
+   if not C_Item.IsBound(ItemLocation:CreateFromBagAndSlot(bag,index))then return end
   end
   seen[id]=true
-  out[#out+1]={id=id,name=name,link=link,quality=quality,icon=icon,slot=location.slot,bag=location.bag,index=location.index}
+  out[#out+1]={id=id,name=name,link=link,quality=quality,icon=icon,slot=wornSlot,bag=bag,index=index}
  end
- for _,entry in ipairs(carried())do if not entry.locked then offer(entry.id,entry)end end
- offer(current,{slot=slot})
+ local function offerBagItem(bag,index)
+  local _,_,locked=GetContainerItemInfo(bag,index)
+  if not flag(locked)then offer(R.GetID(bag,index),nil,bag,index)end
+ end
+ if not offerNativeBagItems(slot,offerBagItem)then
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for index=1,GetContainerNumSlots(bag)do offerBagItem(bag,index)end
+  end
+ end
+ offer(current,slot)
  if slot==11 or slot==12 or slot==13 or slot==14 then
   local pairedSlot=slot%2==0 and slot-1 or slot+1
-  offer(R.GetID(pairedSlot),{slot=pairedSlot})
+  offer(R.GetID(pairedSlot),pairedSlot)
  end
  table.sort(out,function(a,b)return a.name<b.name or a.name==b.name and a.id<b.id end)
  if includeEmpty~=false and saved.options.AllowEmpty and (includeCurrent or current~=0)then

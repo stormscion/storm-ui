@@ -132,7 +132,7 @@ local function restoreProps()
 end
 local buttonWheel=setmetatable({},{__mode='k'})
 local unread=setmetatable({},{__mode='k'})
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function makeButtons()
  local SetScript,HookScript=binders('buttons')
  local scrollMethods={{'ScrollDown','PageDown','ScrollToBottom'},{'ScrollUp','PageUp','ScrollToTop'}}

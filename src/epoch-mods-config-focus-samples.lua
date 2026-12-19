@@ -869,8 +869,14 @@ local function questing(view,section)
  else draw(section.id=='quest_minimap'and'minimap'or'zone',16,math.min(155,width*.44),true)end
 end
 local function groupSample(view,section,get)
- local raid=section.id=='group_raid_text'
+ local tiles=section.id=='group_raid_tiles'
+ local raid=tiles or section.id=='group_raid_text'
  local missing=view.sampleScene=='missing'
+ if raid and E.GroupFramesLoader and
+  E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,'raid')then
+  top(view,'20-player raid preview')
+  return
+ end
  top(view,raid and'Raid frames'or section.id=='group_party_text'and'Party frames'or missing and'Missing group buff'or'Incoming party healing')
  if E.GroupFrames and E.GroupFrames.RenderConfigEmbedded then
   E.GroupFrames.RenderConfigEmbedded(view,view.sampleScene,view.savedSampleProfile,raid and'raid'or'party')

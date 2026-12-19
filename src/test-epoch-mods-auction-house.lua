@@ -1,0 +1,500 @@
+-- Run from the repository root or src with the Lua 5.1 fixture runner.
+local source='epoch-mods-auction-house.lua'
+local file=io.open(source)
+if file then file:close()else source='src/'..source end
+
+local function equal(actual,expected,message)
+ assert(actual==expected,('%s (expected %s, got %s)'):format(message,tostring(expected),tostring(actual)))
+end
+
+local function fixture(auctionator)
+ local h={now=0,frames={},sent={},observed={},checked={},bids={},items={},names={},rows={},total=0,
+  classes={},subclasses={},throttle=true,auctionator=auctionator}
+ local noop=function()end
+ local methods={}
+ function methods:IsShown()return self.shown end
+ function methods:IsVisible()return self.shown and (not self.parent or self.parent:IsVisible())end
+ local function visibility(frame,shown)
+  local was={}
+  for _,child in ipairs(h.frames)do was[child]=child:IsVisible()end
+  frame.shown=shown
+  for _,child in ipairs(h.frames)do
+   local visible=child:IsVisible()
+   if visible~=was[child]then
+    local callback=child.scripts[visible and 'OnShow' or 'OnHide']
+    if callback then callback(child)end
+   end
+  end
+ end
+ function methods:Show()if not self.shown then visibility(self,true)end end
+ function methods:Hide()if self.shown then visibility(self,false)end end
+ function methods:SetScript(key,callback)self.scripts[key]=callback end
+ function methods:HookScript(key,callback)
+  local prior=self.scripts[key]
+  self.scripts[key]=function(...)
+   if prior then prior(...)end
+   callback(...)
+  end
+ end
+ function methods:RegisterEvent(event)self.events[event]=true end
+ function methods:UnregisterEvent(event)self.events[event]=nil end
+ function methods:UnregisterAllEvents()self.events={}end
+ function methods:SetText(value)self.text=value end
+ function methods:GetText()return self.text or ''end
+ function methods:SetID(value)self.id=value end
+ function methods:GetID()return self.id end
+ function methods:GetHeight()return 435 end
+ function methods:GetFrameLevel()return 1 end
+ function methods:Enable()self.enabled=true end
+ function methods:Disable()self.enabled=false end
+ function methods:Click()if self.scripts.OnClick then self.scripts.OnClick(self)end end
+ local function frame(_,name,parent)
+  local widget=setmetatable({parent=parent,shown=true,events={},scripts={}},
+   {__index=function(_,key)return methods[key]or key:match('^[A-Z]')and noop end})
+  h.frames[#h.frames+1]=widget
+  if name then _G[name]=widget end
+  return widget
+ end
+ methods.CreateFontString=function(self)return frame('FontString',nil,self)end
+ methods.CreateTexture=function(self)return frame('Texture',nil,self)end
+ CreateFrame=frame
+ function h.fire(event,...)
+  for _,widget in ipairs(h.frames)do
+   if widget.events[event]and widget.scripts.OnEvent then widget.scripts.OnEvent(widget,event,...)end
+  end
+ end
+ function h.advance(seconds)
+  local stop=h.now+seconds
+  while h.now<stop do
+   h.now=math.min(stop,h.now+.05)
+   for _,widget in ipairs(h.frames)do
+    if widget.scripts.OnUpdate then widget.scripts.OnUpdate(widget,.05)end
+   end
+  end
+ end
+ function h.awaitRequest(count)
+  local stop=h.now+4
+  while #h.sent<count and h.now<stop do h.advance(.05)end
+  equal(#h.sent,count,'number of requests')
+  return h.sent[count]
+ end
+ function h.change(rows,total)h.rows,h.total=rows,total end
+ function h.publish(rows,total)h.change(rows,total);h.fire('AUCTION_ITEM_LIST_UPDATE')end
+ function h.item(id,name,class,subclass)
+  local item={id=id,name=name,class=class,subclass=subclass,link=('|Hitem:%d:0:0:0:0:0:0|h[%s]|h'):format(id,name)}
+  h.items[id],h.names[name:lower()]=item,item
+  return item
+ end
+ function h.lot(item,owner,count,buyout)
+  return {name=item.name,link=item.link,owner=owner,count=count,buyout=buyout}
+ end
+
+ NUM_AUCTION_ITEMS_PER_PAGE=2
+ AUCTION_QUERY_RESULT_LIMIT,MAX_AUCTION_RESULTS,MAX_AUCTION_ITEMS,MAX_AUCTION_PAGES=nil,nil,nil,nil
+ GetTime=function()return h.now end
+ time=function()return math.floor(100000+h.now)end
+ IsAddOnLoaded=function(name)return name=='Auctionator'and h.auctionator end
+ GetRealmName=function()return 'Reborn'end
+ UnitFactionGroup=function()return 'Alliance'end
+ UnitName=function()return 'Player'end
+ GetMoney=function()return 100000 end
+ GetNumAuctionItems=function(kind)assert(kind=='list');return #h.rows,h.total end
+ GetAuctionItemInfo=function(kind,index)
+  assert(kind=='list')
+  local row=h.rows[index]
+  if row then return row.name,'texture',row.count,1,nil,nil,row.minBid,nil,row.buyout,nil,nil,row.owner end
+ end
+ GetAuctionItemLink=function(kind,index)assert(kind=='list');return h.rows[index]and h.rows[index].link end
+ GetAuctionItemClasses=function()return unpack(h.classes)end
+ GetAuctionItemSubClasses=function(class)return unpack(h.subclasses[class]or {})end
+ GetItemInfo=function(value)
+  local id=tonumber(value)
+  if not id and type(value)=='string'then id=tonumber(value:match('item:(%d+)'))end
+  local item=id and h.items[id]or type(value)=='string'and h.names[value:lower()]
+  if item then return item.name,item.link,1,nil,nil,item.class,item.subclass end
+ end
+ CanSendAuctionQuery=function()return h.throttle,true end
+ QueryAuctionItems=function(...)
+  local term,minimum,maximum,slot,class,subclass,page,usable,quality,getAll=...
+  if not h.manual then
+   equal(select('#',...),9,'standard Reborn query arguments')
+   assert(minimum==''and maximum==''and slot==nil and usable==nil and quality==nil and getAll==nil)
+   assert(h.throttle and h.throttle~=0,'query sent while throttled')
+  end
+  h.sent[#h.sent+1]={term=term,class=class,subclass=subclass,page=page,manual=h.manual,time=h.now}
+ end
+ PlaceAuctionBid=function(kind,index,copper)
+  h.bids[#h.bids+1]={kind=kind,index=index,copper=copper}
+ end
+ hooksecurefunc=function(name,callback)
+  local prior=_G[name]
+  _G[name]=function(...)prior(...);callback(...)end
+ end
+ AuctionFrame=frame('Frame')
+ AuctionFrame.selectedTab,AuctionFrame.numTabs=1,3
+ AuctionFrameBrowse=frame('Frame',nil,AuctionFrame)
+ AuctionFrameBrowse.page=0
+ AuctionFrameTab4=nil
+ for i=1,3 do
+  local tab=frame('Button','AuctionFrameTab'..i,AuctionFrame)
+  tab:SetID(i)
+  tab:SetScript('OnClick',function(self)AuctionFrameTab_OnClick(self,i)end)
+ end
+ AuctionFrameTab_OnClick=function(_,index)
+  AuctionFrame.selectedTab=index
+  if index==1 then AuctionFrameBrowse:Show()else AuctionFrameBrowse:Hide()end
+ end
+ PanelTemplates_SetNumTabs=function(self,count)self.numTabs=count end
+ PanelTemplates_SetTab=function(self,tab)self.selectedTab=tab end
+ PanelTemplates_TabResize,PanelTemplates_UpdateTabs=noop,noop
+ AuctionFrameMoneyFrame,AuctionFrameAuctions=nil,nil
+ StaticPopupDialogs={}
+ StaticPopup_Show=function(_,_,_,lot)h.confirm=lot end
+ StaticPopup_Hide=function()h.confirm=nil end
+ function h.native(term,page)
+  AuctionFrameBrowse.page=page
+  h.manual=true
+  QueryAuctionItems(term,'','',nil,0,0,page,nil,nil)
+  h.manual=nil
+ end
+ local ui={}
+ ui.Button=function(parent,label,_,action)
+  local widget=frame('Button',nil,parent)
+  widget:SetText(label);widget:SetScript('OnClick',action)
+  return widget
+ end
+ ui.Dropdown=ui.Button
+ ui.Text=function(parent,label)
+  local widget=frame('FontString',nil,parent);widget:SetText(label);return widget
+ end
+ ui.EditBox=function(parent)return frame('EditBox',nil,parent)end
+ ui.Tip,ui.Divider=noop,noop
+ h.settings={enabled=true,shopping={},lists={},recent={},scanScope=2,undercutCopper=1}
+ EpochModsStormscionDB={}
+ EpochModsStormscion={CPA={RegisterModule=noop},ResourceConfigUI=ui,Settings=function()return h.settings end,
+  ModuleEnabled=function()return h.settings.enabled end,
+  UISearch={Attach=function(box,options)return function()options.onSubmit(box:GetText())end end},
+  MarketPrices={
+   Key=function(item)
+    local id=tonumber(item)or type(item)=='string'and tonumber(item:match('item:(%d+)'))
+    if id then return tostring(id),id,0 end
+    if type(item)=='string'then return 'name:'..item:lower()end
+   end,
+   Get=function()return {unitPrice=105,sellers=3,source='native'}end,
+   Observe=function(rows,context)
+    assert(type(context.complete)=='boolean'and type(context.fullItems)=='boolean','coverage must be boolean')
+    assert(not context.fullItems or context.complete,'partial exact coverage')
+    for _,row in ipairs(rows)do
+     assert(row.name and row.buyout>0 and row.count>0 and not row.index and not row.price,'observation row shape')
+    end
+    h.observed[#h.observed+1]={rows=rows,context=context}
+   end,
+   MarkChecked=function(item,status,context)
+    h.checked[#h.checked+1]={item=item,status=status,context=context}
+   end,
+  }}
+ dofile(source)
+ local A=EpochModsStormscion.AuctionHouse
+ h.A=A
+ A.BuildSell=function(parent)
+  local panel=frame('Frame',nil,parent);panel:Hide();return panel
+ end
+ A.BuildMarketExtras=function(market,panel)
+  assert(market==A.market and panel==A.panel and A.sell and A.buyMode and A.sellMode and A.buyHeader and A.open)
+  A.extraPanels,A.extraModes={},{}
+  for _,mode in ipairs({'shopping','owned','prices'})do
+   A.extraPanels[mode]=frame('Frame',nil,market)
+   A.extraModes[mode]=frame('Button',nil,market)
+  end
+  h.built=true
+ end
+ A.InstallMarketExtras=function()assert(h.built);h.installed=true end
+ h.fire('PLAYER_LOGIN')
+ h.fire('AUCTION_HOUSE_SHOW')
+ return h,A
+end
+
+local function passiveBrowse()
+ local h,A=fixture(true)
+ local item=h.item(1,'Arcane Dust')
+ local complete=h.lot(item,'Seller',3,99)
+ h.native('Arcane Dust',0)
+ h.publish({{name=item.name,count=3,buyout=99}},1)
+ h.advance(.5)
+ equal(#h.observed,0,'native enrichment window')
+ h.change({complete},1)
+ h.advance(.5)
+ equal(#h.observed,1,'one native observation after silent enrichment')
+ local observed=h.observed[1]
+ equal(observed.rows[1].owner,'Seller','settled native seller')
+ equal(observed.rows[1].itemID,1,'settled native link')
+ equal(observed.context.source,'native','native source')
+ assert(observed.context.complete and not observed.context.fullItems)
+ h.publish({complete},1);h.advance(.6)
+ equal(#h.observed,1,'duplicate native event')
+ h.native('Arcane Dust',1)
+ h.publish({h.lot(item,nil,5,120)},3);h.advance(2)
+ equal(h.observed[2].rows[1].owner,nil,'unknown seller still observed')
+ assert(not h.observed[2].context.complete and not h.observed[2].context.fullItems)
+ equal(#h.sent,2,'only the two native queries were sent')
+ assert(not A.Show() and not A.QueuePriceRefresh({1}))
+ equal(A.LastPrice(item.link),105,'compatibility price from shared store')
+end
+
+local function nativePageIdentity()
+ local h=fixture(true)
+ local item=h.item(4,'Arcane Dust')
+ local first,second=h.lot(item,'First Seller',2,90),h.lot(item,'Second Seller',2,90)
+ h.native(item.name,0)
+ h.publish({first,second},2);h.advance(.8)
+ equal(#h.observed,1,'same item, quantity and buyout can occur twice on a page')
+ h.publish({second,first},2);h.advance(.8)
+ equal(#h.observed,1,'reordering those rows preserves the page signature')
+ local replaced=h.lot(item,'Third Seller',2,90)
+ h.publish({second,replaced},2);h.advance(.8)
+ equal(#h.observed,2,'seller changes distinguish an otherwise identical page')
+ replaced.minBid=50
+ h.publish({replaced,second},2);h.advance(.8)
+ equal(#h.observed,3,'minimum bid changes distinguish an otherwise identical page')
+end
+
+local function exactBuyAndPurchase()
+ local h,A=fixture()
+ local item=h.item(2,'Copper Ore')
+ local other=h.item(3,'Copper Ore Sample')
+ local first={h.lot(item,'Best',5,50),h.lot(item,'Small stack',1,1)}
+ local second={h.lot(other,'Other item',5,20),h.lot(item,'Above budget',4,400)}
+ local third={h.lot(item,'Other seller',2,40),h.lot(item,'Player-Reborn',2,2)}
+ h.throttle=0
+ assert(A.ShowExact(item,2,50,item.name))
+ assert(h.built and h.installed)
+ h.advance(1)
+ equal(#h.sent,0,'numeric throttle closed the query slot')
+ h.throttle=true
+ equal(h.awaitRequest(1).page,0,'exact search starts at page one')
+ h.publish({},0);h.advance(.6)
+ equal(A.total,0,'empty preliminary update')
+ h.publish(first,6)
+ equal(h.awaitRequest(2).page,1,'exact search auto-pages')
+ equal(A.total,1,'minimum stack filter during progressive results')
+ h.publish(first,6);h.advance(.85)
+ equal(#h.sent,2,'duplicate page cannot advance the cursor')
+ equal(A.total,1,'duplicate page cannot add a listing')
+ h.publish(second,6)
+ equal(h.awaitRequest(3).page,2,'validated second auction page')
+ h.publish(third,6);h.advance(.8)
+ equal(A.total,3,'search filters apply across all pages')
+ equal(A.results[1].owner,'Player-Reborn','sort compares unit price across pages')
+ equal(A.results[2].owner,'Best','cheapest stack from a competing seller')
+ equal(A.results[3].owner,'Other seller','second competing listing')
+ equal(h.observed[1].context.fullItems,false,'first page has partial item coverage')
+ assert(h.observed[3].context.fullItems and #h.observed[3].rows==5)
+ local lot=A.results[2]
+ A.buyNext:Click()
+ assert(h.confirm==lot and A.selected==lot)
+ equal(#h.bids,0,'Buy next stack only opens confirmation')
+ StaticPopupDialogs.STORM_UI_MARKET_BUY.OnAccept(nil,h.confirm)
+ equal(#h.bids,0,'off-page confirmation never buys automatically')
+ equal(h.awaitRequest(4).page,0,'selected auction page is requested again')
+ h.publish({first[2],first[1]},6);h.advance(.85)
+ equal(#h.bids,0,'successful re-resolution waits for another click')
+ A.buy:Click()
+ StaticPopupDialogs.STORM_UI_MARKET_BUY.OnAccept(nil,h.confirm)
+ equal(#h.bids,1,'second explicit confirmation submits one buyout')
+ equal(h.bids[1].index,2,'buyout uses the current row index')
+ equal(h.bids[1].copper,50,'buyout uses the confirmed stack total')
+end
+
+local function ownedQuoteAndRefresh()
+ local h,A=fixture()
+ local item=h.item(4,'Silver Bar')
+ local empty=h.item(5,'Gold Bar')
+ assert(A.Show() and A.SetMode('owned'))
+ assert(A.extraPanels.owned:IsVisible()and not A.panel:IsVisible()and A.buyMode.enabled)
+ assert(A.extraModes.owned.enabled==false)
+ local quote,result
+ assert(A.RequestSellQuote(item.name,item.link,function(value)quote=value end))
+ assert(A.QueuePriceRefresh({item.id,empty.link,item.link},'Materials',function(value)result=value end))
+ equal(h.awaitRequest(1).term,item.name,'owned quote uses coordinator priority')
+ h.publish({h.lot(item,'Player-Reborn',1,1),h.lot(item,'Vendor A',1,10)},4)
+ equal(h.awaitRequest(2).page,1,'owned quote follows every page')
+ h.publish({h.lot(item,'Vendor B',2,40),h.lot(item,'Vendor C',2,60)},4)
+ equal(h.awaitRequest(3).term,item.name,'exact refresh waits for the quote')
+ assert(quote.complete and quote.priced and quote.read)
+ equal(quote.units,6,'quote counts include own listings')
+ equal(quote.lowest.buyout,40,'second of three independent sellers')
+ equal(quote.lowestOffer.buyout,10,'raw cheapest independent seller')
+ assert(h.observed[2].context.source=='sell'and h.observed[2].context.fullItems)
+ h.publish({h.lot(empty,'Wrong result',1,1)},1);h.advance(.7)
+ equal(#h.sent,3,'unrelated update cannot release the refresh flight')
+ h.publish({h.lot(item,'Vendor A',1,10),h.lot(item,'Vendor B',2,40)},2)
+ equal(h.awaitRequest(4).term,empty.name,'deduplicated refresh proceeds to the next item')
+ h.publish({},0);h.advance(2)
+ assert(result.complete and not result.cancelled)
+ equal(result.completed,2,'both exact items finished')
+ equal(result.results[2].status,'empty','zero listings are marked only after a settled complete search')
+ equal(h.checked[#h.checked].status,'empty','shared store receives empty status')
+ assert(h.checked[#h.checked].context.fullItems)
+ local cancelled=0
+ assert(A.QueuePriceRefresh({item.id,empty.id},'Materials',function(value)
+  assert(value.cancelled and not value.complete)
+  cancelled=cancelled+1
+ end))
+ h.awaitRequest(5)
+ assert(A.SetMode('prices'))
+ equal(cancelled,1,'changing mode finishes the refresh callback')
+ assert(A.extraPanels.prices:IsVisible()and not A.extraPanels.owned:IsShown())
+ h.publish({h.lot(item,'Vendor A',1,10)},1)
+ h.advance(.8)
+ equal(#h.sent,5,'cancelled refresh never sends another item')
+ local reason
+ assert(A.QueuePriceRefresh({item.id},'Leaving',function(value)reason=value.reason end))
+ AuctionFrameTab1:Click()
+ equal(reason,'Market closed','native tab also finishes callback')
+ assert(not A.market:IsShown()and not A.extraPanels.prices:IsShown())
+end
+
+local function watchedScan()
+ local h,A=fixture()
+ h.settings.scanScope=1
+ for i=1,14 do h.settings.shopping[i]=('Watch %02d'):format(i)end
+ assert(A.Show()and A.Query('',0,true))
+ local item=h.item(10,'Watch 01')
+ equal(h.awaitRequest(1).term,'watch 01','first watched term')
+ h.publish({h.lot(item,'A',1,10),h.lot(item,'B',1,12)},3)
+ equal(h.awaitRequest(2).page,1,'watched scan validates the next page')
+ h.publish({h.lot(item,'C',1,14)},3)
+ for i=2,14 do
+  equal(h.awaitRequest(i+1).term,('watch %02d'):format(i),'all watched terms are visited')
+  h.publish({},0)
+ end
+ h.advance(2)
+ assert(A.ScanProgress.complete)
+ equal(A.ScanProgress.completed,14,'watched term count')
+ equal(A.ScanProgress.listings,3,'only validated listings count')
+ equal(A.ScanProgress.pages,15,'both watched pages and all empty pages count')
+end
+
+local function lateCancelledPage()
+ local h,A=fixture()
+ local former=h.item(25,'Old Item')
+ local current=h.item(26,'Current Item')
+ assert(A.ShowExact(former))
+ h.awaitRequest(1)
+ assert(A.ShowExact(current))
+ h.advance(14.2)
+ equal(#h.sent,1,'replacing a query does not abandon its in-flight page')
+ h.publish({h.lot(former,'Late seller',1,1)},1)
+ h.advance(1)
+ equal(#h.sent,1,'late response stays within the drain window')
+ equal(#h.observed,0,'cancelled pages never become buy observations')
+ equal(h.awaitRequest(2).term,current.name,'replacement sends after draining')
+ h.publish({h.lot(former,'Late seller',1,1)},1)
+ h.advance(1)
+ equal(A.total,0,'late stale page cannot populate a different exact search')
+ h.publish({h.lot(current,'Current seller',2,200)},1)
+ h.advance(.8)
+ equal(A.total,1,'replacement accepts its own settled page')
+ equal(h.observed[1].rows[1].itemID,current.id,'only replacement data was stored')
+end
+
+local function extendedThrottle()
+ local h,A=fixture()
+ local item=h.item(27,'Throttled Item')
+ h.throttle=false
+ assert(A.ShowExact(item))
+ h.advance(89)
+ assert(A.busy,'query remains queued after prolonged Reborn throttling')
+ equal(#h.sent,0,'no query sent while the gate is closed')
+ h.throttle=true
+ equal(h.awaitRequest(1).term,item.name,'query sends when the gate reopens')
+end
+
+local function resumedScanAndCap()
+ local h,A=fixture()
+ h.classes={'Armor','Weapons'}
+ local armor=h.item(11,'Cap','Armor')
+ local sword=h.item(12,'Sword','Weapons','Swords')
+ local axe=h.item(13,'Axe','Weapons','Axes')
+ assert(A.Show()and A.Query('',0,true))
+ equal(h.awaitRequest(1).class,1,'Armor category')
+ h.publish({h.lot(armor,'Armor vendor',1,75)},1)
+ equal(h.awaitRequest(2).class,2,'Weapons category')
+ h.publish({h.lot(sword,'Swordsman',1,100),h.lot(axe,'Axeman',1,200)},3)
+ equal(h.awaitRequest(3).page,1,'interrupted category reached page two')
+ h.fire('AUCTION_HOUSE_CLOSED')
+ assert(not A.ScanProgress.complete)
+ equal(A.ScanProgress.completed,1,'only Armor checkpointed')
+ equal(A.ScanProgress.listings,3,'partial progress reflects validated pages')
+ AuctionFrame:Hide()
+ h.change({},0)
+ AuctionFrame:Show();h.fire('AUCTION_HOUSE_SHOW')
+ assert(A.Show()and A.Query('',0,true))
+ local resumed=h.awaitRequest(4)
+ equal(resumed.class,2,'resume skips the completed category')
+ equal(resumed.page,0,'resume starts the interrupted category at page one')
+ h.publish({h.lot(sword,'Swordsman',1,100),h.lot(axe,'Axeman',1,200)},3)
+ equal(h.awaitRequest(5).page,1,'resumed category visits every page')
+ h.publish({h.lot(axe,'Second axe',1,240)},3);h.advance(.8)
+ assert(A.ScanProgress.complete)
+ equal(A.ScanProgress.listings,4,'partial pages from the first run are not counted twice')
+
+ MAX_AUCTION_RESULTS=4
+ h.classes={'Weapons'}
+ h.subclasses[1]={'Swords','Axes'}
+ assert(A.Query('',0,true))
+ h.awaitRequest(6)
+ h.publish({h.lot(sword,'Swordsman',1,100),h.lot(axe,'Axeman',1,200)},4)
+ equal(h.awaitRequest(7).subclass,1,'capped category is split by client subclass')
+ h.publish({h.lot(sword,'Swordsman',1,100),h.lot(sword,'Second sword',1,120)},2)
+ equal(h.awaitRequest(8).subclass,2,'all subclasses are visited')
+ h.publish({h.lot(axe,'Axeman',1,200),h.lot(axe,'Second axe',1,240)},2);h.advance(1)
+ assert(A.ScanProgress.complete)
+ equal(A.ScanProgress.listings,4,'split excludes the capped discovery page from totals')
+ h.subclasses[1]={}
+ assert(A.Query('',0,true))
+ h.awaitRequest(9)
+ h.publish({h.lot(sword,'Swordsman',1,100),h.lot(axe,'Axeman',1,200)},4)
+ equal(h.awaitRequest(10).page,1,'capped category still records accessible pages')
+ h.publish({h.lot(sword,'Second sword',1,120),h.lot(axe,'Second axe',1,240)},4);h.advance(.8)
+ assert(not A.ScanProgress.complete)
+ equal(A.ScanProgress.completed,0,'capped scope cannot become complete')
+ equal(A.ScanProgress.listings,4,'capped scope reports validated partial listings')
+end
+
+local function expiredScanCheckpoint()
+ local h,A=fixture()
+ h.classes={'Armor','Weapons','Trade Goods'}
+ local armor=h.item(28,'Test Armor','Armor')
+ local weapon=h.item(29,'Test Weapon','Weapons')
+ local clock,elapsed=time,0
+ time=function()return clock()+elapsed end
+ assert(A.Show()and A.Query('',0,true))
+ h.awaitRequest(1)
+ h.publish({h.lot(armor,'Armor vendor',1,75)},1)
+ h.awaitRequest(2)
+ elapsed=23*3600
+ h.publish({h.lot(weapon,'Weapon vendor',1,80)},1)
+ equal(h.awaitRequest(3).class,3,'both categories were checkpointed')
+ h.fire('AUCTION_HOUSE_CLOSED')
+ AuctionFrame:Hide()
+ h.change({},0)
+ elapsed=25*3600
+ AuctionFrame:Show();h.fire('AUCTION_HOUSE_SHOW')
+ assert(A.Show()and A.Query('',0,true))
+ equal(A.ScanProgress.completed,1,'only the recent category survives checkpoint expiry')
+ equal(h.awaitRequest(4).class,1,'expired category restarts on resume')
+ h.publish({h.lot(armor,'Armor vendor',1,75)},1)
+ equal(h.awaitRequest(5).class,3,'resume still skips the fresh checkpoint')
+end
+
+passiveBrowse()
+nativePageIdentity()
+exactBuyAndPurchase()
+ownedQuoteAndRefresh()
+watchedScan()
+lateCancelledPage()
+extendedThrottle()
+resumedScanAndCap()
+expiredScanCheckpoint()
+print('Auction coordinator tests passed')

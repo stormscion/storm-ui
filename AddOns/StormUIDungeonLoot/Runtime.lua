@@ -105,7 +105,6 @@ local function searchIndex(view)
  return entries
 end
 local function matchScore(word,query)
- if word==query then return 100 end
  local first=word:find(query,1,true)
  if first then return first==1 and 80 or 60 end
  if #query>=#word then return 0 end
@@ -124,10 +123,9 @@ local function search(view)
  for _,entry in ipairs(view.searchIndex)do
   local score=0
   for _,query in ipairs(terms)do
-   local best=0
-   for word in pairs(entry.terms)do
-    best=math.max(best,matchScore(word,query))
-    if best==100 then break end
+   local best=entry.terms[query]and 100 or 0
+   if best==0 then
+    for word in pairs(entry.terms)do best=math.max(best,matchScore(word,query))end
    end
    if best==0 then score=0;break end
    score=score+best
@@ -184,6 +182,16 @@ local function pagesFor(items,cols,budget)
   previous,first=category,last+1
  end
  return pages
+end
+local function bossLayout(view,boss,cols,budget)
+ local layout=view.bossLayout
+ if not layout or layout.boss~=boss or layout.mode~=view.mode or layout.cols~=cols or layout.budget~=budget then
+  local items=boss and bossVariant(boss,view.mode)or {}
+  table.sort(items,sortItem)
+  layout={boss=boss,mode=view.mode,cols=cols,budget=budget,items=items,pages=pagesFor(items,cols,budget)}
+  view.bossLayout=layout
+ end
+ return layout.items,layout.pages
 end
 
 local function hideTooltip(slot)
@@ -494,7 +502,7 @@ local function makePane(canvas)
   view.search:ClearFocus()
   for _,slot in ipairs(view.slots)do hideSlot(slot)end
   hideResults(view)
-  view.matches,view.searchIndex=nil,nil
+  view.matches,view.searchIndex,view.bossLayout=nil,nil,nil
   if CloseDropDownMenus and (UIDROPDOWNMENU_OPEN_MENU==view.bossChoice or UIDROPDOWNMENU_OPEN_MENU==view.modeChoice)then CloseDropDownMenus()end
  end)
  canvas:HookScript('OnSizeChanged',function()
@@ -573,10 +581,8 @@ paint=function(view,fromSearchInput)
  end
  hideResults(view)
  view.resultCount:Hide()
- local items=boss and bossVariant(boss,view.mode)or {}
- table.sort(items,sortItem)
  local cols=math.max(1,math.floor((width-24)/step))
- local pages=pagesFor(items,cols,maxHeight-heading-27)
+ local items,pages=bossLayout(view,boss,cols,maxHeight-heading-27)
  view.pageCount=#pages;view.page=math.min(view.page,#pages)
  local layout=pages[view.page]
  local multi=#pages>1

@@ -517,15 +517,14 @@ function M.Paint(now,second)
  local _,_,limit=L.Geometry(cfg)
  local total=data and data[metric]or 0
  local largest=frame.largest or 0
- if dirty then
+ local stable=frame.hoverRow and frame.data==data and frame.metric==metric and frame.offset==offset
+ if dirty and stable then
+  -- Keep the hovered row in place while scaling to the current leader.
   largest=0
   if data then
    for _,actor in pairs(data.actors)do largest=max(largest,actor[metric])end
   end
-  frame.largest=largest
- end
- local stable=frame.hoverRow and frame.data==data and frame.metric==metric and frame.offset==offset
- if not stable and dirty then
+ elseif dirty then
   clearTooltip(frame)
   wipe(sorted);wipe(shown)
   if data then
@@ -534,6 +533,7 @@ function M.Paint(now,second)
    end
    table.sort(sorted,ranked)
   end
+  largest=sorted[1]and sorted[1][metric]or 0
   frame.scrollLimit=max(0,#sorted-limit)
   offset=min(offset,frame.scrollLimit)
   local first,last=offset+1,min(#sorted,offset+limit)
@@ -555,6 +555,7 @@ function M.Paint(now,second)
   for i=first,last do shown[#shown+1]=sorted[i]end
   if pinnedBelow then shown[#shown+1]=pinnedBelow end
  end
+ if dirty then frame.largest=largest end
  frame.data,frame.metric,frame.offset=data,metric,offset
  for i,row in ipairs(frame.rows)do
   local actor=i<=limit and shown[i]

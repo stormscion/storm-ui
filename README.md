@@ -13,7 +13,12 @@ enable and arrange the modules you want to use.
 - Follow quest pins and objectives, open quest chains, and browse
   dungeon loot by boss, wing, or item.
 - Customize party and raid frames, incoming healing and absorbs,
-  action bars, and the combat HUD.
+  action bars, and the combat HUD. Preview 20 raid members with
+  different health and status effects. The healer preset uses compact
+  tiles with health filling upward.
+- Collect prices from auction searches, refresh selected items, and
+  compare recipe costs with estimated sale proceeds. Enable the Ctrl
+  disenchant tooltip for Wrath reference estimates where available.
 - Track buffs, procs, cooldowns, damage, and healing. Configure alerts
   and group announcements for the spells you care about.
 - Search unified bags, sort the bank, and configure merchant repairs,

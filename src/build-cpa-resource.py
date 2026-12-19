@@ -132,9 +132,25 @@ s=s.replace('m.alertAlpha:SetToAlpha(s.flashMinimum/100)', 'm.alertAnimation:Set
 # These are modern raster snapping controls, not required for geometry.
 s=re.sub(r';?[A-Za-z0-9_.]+:SetSnapToPixelGrid\(false\)','',s)
 s=re.sub(r';?[A-Za-z0-9_.]+:SetTexelSnappingBias\(0\)','',s)
-start=s.index('local function CostsMana(')
+# Wrath owns the result animation, scheduler and spell cost lookup. Drop the
+# original duration-object rewind and its two timers as one unit.
+start=s.index('local function ClearCastFlash()')
 end=s.index('StartFiveSecond=function(', start)
-s=s[:start]+s[end:]
+s=s[:start]+'local ClearCastFlash, FlashCastResult\n'+s[end:]
+s=s.replace('local castFlash,castFlashSerial=nil,0\nlocal castResetDuration','local castFlash')
+s=s.replace('    local resetting=flashing and castResetDuration~=nil\n','')
+start=s.index('        if resetting then')
+end=s.index('        m.cast.endCap:SetColorTexture',start)
+s=s[:start]+'''        for _,texture in ipairs(m.cast.textures) do texture:SetVertexColor(unpack(color)) end
+        for _,texture in ipairs(m.cast.sparkStroke.textures) do texture:SetVertexColor(0.95,1,0.95,1) end
+'''+s[end:]
+start=s.index('            if resetting then')
+end=s.index('elseif editing or flashing then',start)
+s=s[:start]+'            '+s[end+4:]
+s=s.replace('(resetting or (db.castSpark and not flashing))','db.castSpark and not flashing')
+start=s.index('        -- The fixed top spark')
+end=s.index('        m.cast.endMarker:SetShown',start)
+s=s[:start]+s[end:].replace('(m.cast.active or resetting)','m.cast.active')
 s=s.replace('StartFiveSecond=function(spellID)', 'StartFiveSecond=function(spellName,rank,spellID)', 1)
 s=s.replace("or not db.mana.fiveSecondLine or not CostsMana(spellID) then return end", "or (not db.mana.fiveSecondLine and not laneMode) or (spellName~=false and not CostsMana(spellName,rank,spellID)) then return end")
 s=s.replace("'UNIT_POWER_UPDATE','UNIT_MAXPOWER'", "'UNIT_MANA','UNIT_MAXMANA'")
@@ -146,7 +162,7 @@ s=s.replace("elseif s.textInherit then m.text:SetTextColor(s.color[1],s.color[2]
 s=s.replace("    local m=meters[kind];if not m then return end\n    if not db.enabled", "    local m=meters[kind];if not m then return end\n    if kind=='mana'then HUD.ApplyPowerColor()end\n    if not db.enabled")
 s=s.replace('not db.timerLines or not db.mana.enabled', '(not laneMode and (not db.timerLines or not db.mana.enabled))')
 s=s.replace('    fiveSecondExpires=GetTime()+5', '    fiveSecondExpires=GetTime()+5\n    if laneMode then wakeRuntime();return end')
-s=s.replace('local getter=_G[name]', "local getter=name=='UnitCastingDuration'and UnitCastingDuration or UnitChannelDuration")
+s=s[:s.index('local ABBREVIATIONS=')]+s[s.index('local meters, db, refreshOptions'):]
 s=s.replace('if not timer.button then','if true then -- Legacy aura frames may be laid out while active.')
 s=s.replace("label:SetPoint('TOP',0,16);label:SetText", "label:SetFont(E.GetUIFontPath and E.GetUIFontPath()or FONT,12,'');label:SetPoint('TOP',0,16);label:SetText")
 # Avoid recreating modern source's option UI; the host owns all controls.

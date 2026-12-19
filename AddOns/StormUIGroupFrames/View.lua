@@ -27,6 +27,14 @@ local badgeSize,badgeGap=9,1
 local powerGap=1
 local defensiveSize,defensiveOffset=13,11
 local hotSize,prepSize,debuffSize,iconGap=11,9,13,2
+local tileEdges={'Off','TOP','LEFT','RIGHT','BOTTOM'}
+local tileCorners={'TOPLEFT','TOPRIGHT','BOTTOMLEFT','BOTTOMRIGHT'}
+local tileTextPoints={'TOP','CENTER','BOTTOM'}
+local tileIconOrder={'debuff','hot','defensive','mark','prep','badge'}
+local stockAuraSlots={
+ hot={'BOTTOMLEFT',1,2,hotSize,1}, prep={'BOTTOMLEFT',1,2,prepSize,1},
+ defensive={'TOPRIGHT',-2,-defensiveOffset,defensiveSize,-1},debuff={'BOTTOMRIGHT',-2,2,debuffSize,-1},
+}
 G.MaxPartyPowerHeight=10
 function G.PartyGeometry(layout)
  local power=math.max(0,math.min(G.MaxPartyPowerHeight,tonumber(layout.powerHeight) or 0))
@@ -43,11 +51,11 @@ G.Show=show
 local function texture(f,layer,path)
  local t=f:CreateTexture(nil,layer);t:SetTexture(path or WHITE);return t
 end
-local function border(f,width,r,g,b,a,outset)
- local result={}
- outset=outset or 0
- for i,edge in ipairs({'TOP','BOTTOM','LEFT','RIGHT'})do
-  local t=texture(f,'OVERLAY');t:SetVertexColor(r,g,b,a)
+local borderEdges={'TOP','BOTTOM','LEFT','RIGHT'}
+local function placeBorder(result,f,width,outset)
+ for i,edge in ipairs(borderEdges)do
+  local t=result[i]
+  t:ClearAllPoints()
   if i<3 then
    local y=i==1 and outset or -outset
    t:SetPoint(edge..'LEFT',f,edge..'LEFT',-outset,y);t:SetPoint(edge..'RIGHT',f,edge..'RIGHT',outset,y)
@@ -57,8 +65,14 @@ local function border(f,width,r,g,b,a,outset)
    t:SetPoint('TOP'..edge,f,'TOP'..edge,x,outset-width);t:SetPoint('BOTTOM'..edge,f,'BOTTOM'..edge,x,width-outset)
    t:SetWidth(width)
   end
-  result[i]=t
  end
+end
+local function border(f,width,r,g,b,a,outset)
+ local result={}
+ for i=1,#borderEdges do
+  local t=texture(f,'OVERLAY');t:SetVertexColor(r,g,b,a);result[i]=t
+ end
+ placeBorder(result,f,width,outset or 0)
  return result
 end
 local function lines(list,wanted,color)
@@ -183,8 +197,107 @@ function G.SetBarTextures(f,choice)
   f.power:SetStatusBarTexture(power)
  end
 end
-function G.Style(f,width,pet,partyPowerHeight,textureChoice)
+local function placeEdge(bar,f,edge,offset,thickness,insets)
+ local vertical=edge=='LEFT' or edge=='RIGHT'
+ bar:ClearAllPoints()
+ bar:SetOrientation(vertical and 'VERTICAL' or 'HORIZONTAL')
+ if vertical then
+  local x=edge=='LEFT' and offset or -offset
+  bar:SetPoint('TOP'..edge,f,'TOP'..edge,x,-insets.TOP)
+  bar:SetPoint('BOTTOM'..edge,f,'BOTTOM'..edge,x,insets.BOTTOM)
+  bar:SetWidth(thickness)
+ elseif edge~='Off' then
+  local y=edge=='TOP' and -offset or offset
+  bar:SetPoint(edge..'LEFT',f,edge..'LEFT',insets.LEFT,y)
+  bar:SetPoint(edge..'RIGHT',f,edge..'RIGHT',-insets.RIGHT,y)
+  bar:SetHeight(thickness)
+ end
+end
+local function raidEdge(f,bar,key,fallback,insets)
+ local edge=tileEdges[f.raidTile[key]] or fallback
+ bar.tileEdge,bar.tileOffset=edge,insets[edge]
+ if edge~='Off' then insets[edge]=insets[edge]+3 end
+end
+local function styleRaidTile(f,layout)
+ f.raidTile=layout.tile
+ f.powerInset=0
+ local insets={TOP=2,BOTTOM=2,LEFT=2,RIGHT=2}
+ raidEdge(f,f.power,'powerEdge','LEFT',insets)
+ raidEdge(f,f.hot,'hotEdge','TOP',insets)
+ raidEdge(f,f.threat,'threatEdge','RIGHT',insets)
+ f.personalThreat.tileEdge,f.personalThreat.tileOffset=f.threat.tileEdge,f.threat.tileOffset
+ for _,bar in ipairs({f.power,f.hot,f.threat,f.personalThreat})do
+  placeEdge(bar,f,bar.tileEdge,bar.tileOffset,2,insets)
+ end
+ f.health:ClearAllPoints()
+ f.health:SetPoint('TOPLEFT',f,'TOPLEFT',insets.LEFT,-insets.TOP)
+ f.health:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-insets.RIGHT,insets.BOTTOM)
+ f.health:SetOrientation('VERTICAL')
+ f.overflow:ClearAllPoints()
+ f.overflow:SetPoint('TOPLEFT',f.health,'TOPLEFT')
+ f.overflow:SetPoint('TOPRIGHT',f.health,'TOPRIGHT')
+ f.overflow:SetHeight(2)
+ placeBorder(f.aggro,f.art,1,-1)
+ placeBorder(f.aggroGlow,f.art,1,-2)
+ f.name:SetJustifyH('CENTER')
+ for _,label in ipairs({f.name,f.hp,f.info})do
+  if label.SetWordWrap then label:SetWordWrap(false)end
+ end
+ f.raidInsets=insets
+end
+local function restoreHorizontal(f)
+ f.raidTile,f.raidInsets=nil,nil
+ f.powerInset=-1
+ f.health:SetOrientation('HORIZONTAL')
+ f.overflow:ClearAllPoints()
+ f.overflow:SetPoint('TOPRIGHT',f.health,'TOPRIGHT')
+ f.overflow:SetPoint('BOTTOMRIGHT',f.health,'BOTTOMRIGHT')
+ f.overflow:SetWidth(2)
+ placeBorder(f.aggro,f.art,2,2)
+ placeBorder(f.aggroGlow,f.art,1,3)
+ for _,bar in ipairs({f.power,f.hot,f.threat,f.personalThreat})do
+  bar.tileEdge,bar.tileOffset=nil,nil
+  bar:ClearAllPoints();bar:SetOrientation('HORIZONTAL')
+ end
+ f.power:SetPoint('BOTTOMLEFT',2,2);f.power:SetPoint('BOTTOMRIGHT',-2,2)
+ f.hot:SetPoint('TOPLEFT',2,-1);f.hot:SetPoint('TOPRIGHT',-2,-1);f.hot:SetHeight(3)
+ f.threat:SetPoint('BOTTOMLEFT',f.health,'BOTTOMLEFT',0,3)
+ f.threat:SetPoint('BOTTOMRIGHT',f.health,'BOTTOMRIGHT',0,3);f.threat:SetHeight(2)
+ f.personalThreat:SetPoint('TOPLEFT',f.health,'TOPLEFT',1,-1)
+ f.personalThreat:SetPoint('TOPRIGHT',f.health,'TOPRIGHT',-1,-1);f.personalThreat:SetHeight(3)
+ f.hp:ClearAllPoints();f.hp:SetPoint('CENTER',f.health,'CENTER')
+ f.info:ClearAllPoints();f.info:SetPoint('TOPRIGHT',-4,-4)
+ f.stateIcon:ClearAllPoints();f.stateIcon:SetPoint('CENTER',f.health,'CENTER')
+ f.stateIcon:SetSize(15,15)
+ f.raidStateSize=nil
+ f.name:SetJustifyH('LEFT')
+ f.hp:SetWidth(0);f.info:SetWidth(0)
+ for _,label in ipairs({f.name,f.hp,f.info,f.stateIcon})do
+  label.raidPoint,label.raidTextWidth=nil,nil
+  if label.SetWordWrap then label:SetWordWrap(true)end
+ end
+ f.nameX,f.nameWidth=nil,nil
+ f.defensiveInset,f.prepShift=defensiveOffset,0
+ f.mark:SetSize(12,12);f.mark:ClearAllPoints();f.mark:SetPoint('LEFT',f.health,'LEFT',-9,0)
+ f.mark.raidCorner=nil
+ for _,badge in pairs(f.badges)do badge:SetSize(badgeSize,badgeSize);badge.badgeX,badge.raidCorner=nil,nil end
+ for band,icons in pairs(f.groups)do
+  local point,x,y,size,direction=unpack(stockAuraSlots[band])
+  for i,icon in ipairs(icons)do
+   icon:SetSize(size,size);icon:ClearAllPoints();icon.raidCorner=nil
+   icon:SetPoint(point,f.health,point,x+(i-1)*(size+iconGap)*direction,y)
+  end
+ end
+end
+function G.Style(f,width,pet,partyPowerHeight,textureChoice,raidLayout)
  G.SetBarTextures(f,textureChoice)
+ f.partyPowerHeight=partyPowerHeight
+ f.tileWidth=width;f.pet=pet
+ if raidLayout and raidLayout.vertical then
+  styleRaidTile(f,raidLayout)
+  return
+ end
+ if f.raidTile then restoreHorizontal(f)end
  local extra=partyPowerHeight and partyPowerHeight>0 and partyPowerHeight+powerGap or 0
  if (f.powerInset or 0)~=extra then
   f.powerInset=extra
@@ -205,22 +318,21 @@ function G.Style(f,width,pet,partyPowerHeight,textureChoice)
    icon:SetPoint('TOPRIGHT',f.health,'TOPRIGHT',-2-(i-1)*(defensiveSize+2),-defensiveInset)
   end
  end
- f.partyPowerHeight=partyPowerHeight
- f.tileWidth=width;f.pet=pet
 end
 local function paintName(f,m,name,hasStatus)
  local x=4
  for _,slot in ipairs(badgeOrder)do
   local key=slot=='role' and m.role or m[slot] and slot
-  local art=name~=nil and not hasStatus and badges[key]
+  local art=(f.raidTile or name~=nil and not hasStatus)and badges[key]
   local t=f.badges[slot]
   if art then
    if t.badgeKey~=key then t:SetTexture(art[1]);t:SetTexCoord(unpack(art,2));t.badgeKey=key end
-   if t.badgeX~=x then t:ClearAllPoints();t:SetPoint('TOPLEFT',f.art,'TOPLEFT',x,-4);t.badgeX=x end
+   if not f.raidTile and t.badgeX~=x then t:ClearAllPoints();t:SetPoint('TOPLEFT',f.art,'TOPLEFT',x,-4);t.badgeX=x end
    x=x+badgeSize+badgeGap
   end
   show(t,art)
  end
+ if f.raidTile then f.name:SetText(name or '');return end
  if x>4 then x=x+1 end
  if x~=f.nameX then
   f.name:ClearAllPoints();f.name:SetPoint('TOPLEFT',f.art,'TOPLEFT',x,-4);f.nameX=x
@@ -229,13 +341,19 @@ local function paintName(f,m,name,hasStatus)
  if width~=f.nameWidth then f.name:SetWidth(width);f.nameWidth=width end
  f.name:SetText(name or '')
 end
-local function clip(t,bar,from,to)
+local function clip(t,bar,from,to,vertical)
  if to<=from then show(t,false);return end
- if from~=t.from or to~=t.to or bar:GetWidth()~=t.barWidth then
-  local width=bar:GetWidth()
-  t.from,t.to,t.barWidth=from,to,width
-  t:ClearAllPoints();t:SetPoint('TOPLEFT',bar,'TOPLEFT',width*from,0)
-  t:SetPoint('BOTTOMRIGHT',bar,'BOTTOMLEFT',width*to,0)
+ local length=vertical and bar:GetHeight()or bar:GetWidth()
+ if from~=t.from or to~=t.to or length~=t.barLength or vertical~=t.vertical then
+  t.from,t.to,t.barLength,t.vertical=from,to,length,vertical
+  t:ClearAllPoints()
+  if vertical then
+   t:SetPoint('BOTTOMLEFT',bar,'BOTTOMLEFT',0,length*from)
+   t:SetPoint('TOPRIGHT',bar,'BOTTOMRIGHT',0,length*to)
+  else
+   t:SetPoint('TOPLEFT',bar,'TOPLEFT',length*from,0)
+   t:SetPoint('BOTTOMRIGHT',bar,'BOTTOMLEFT',length*to,0)
+  end
  end
  show(t,true)
 end
@@ -312,7 +430,7 @@ function G.HoverAura(f)
  end
 end
 function G.PaintHotStrip(f,strip,now)
- local visible=strip and strip.duration>0 and strip.expires>now
+ local visible=f.hot.tileEdge~='Off' and strip and strip.duration>0 and strip.expires>now
  f.hotAura=visible and strip or nil
  show(f.hot,visible)
  if visible then f.hot:SetValue(math.min(1,(strip.expires-now)/strip.duration))end
@@ -359,9 +477,93 @@ local function formatHealth(amount)
  if amount>=1000 then return ('%.1fk'):format(amount/1000)end
  return tostring(amount)
 end
+local function raidTextPoint(region,health,point,y,width)
+ if region.raidPoint~=point or region.raidY~=y then
+  region:ClearAllPoints();region:SetPoint(point,health,point,0,y)
+  region.raidPoint,region.raidY=point,y
+ end
+ if width and region.raidTextWidth~=width then
+  region:SetWidth(width);region.raidTextWidth=width
+ end
+end
+local function layoutRaidText(f,nameMode,nameSize,healthSize)
+ local nameAt=f.raidTile.nameAnchor or 3
+ local healthAt=f.raidTile.healthAnchor or 1
+ if not tileTextPoints[nameAt]then nameAt=3 end
+ if not tileTextPoints[healthAt]then healthAt=1 end
+ local nameHeight=nameMode~=2 and nameSize+1 or 0
+ local iconSize=math.min(12,healthSize)
+ local healthHeight=math.max(healthSize,iconSize,8)+1
+ local space=f.textSpace or {}
+ f.textSpace=space
+ space[1],space[2],space[3]=0,0,0
+ space[nameAt]=nameHeight
+ space[healthAt]=space[healthAt]+healthHeight
+ local nameY,healthY
+ if nameAt==2 then nameY=nameAt==healthAt and healthHeight/2 or 0
+ else nameY=nameAt==1 and -1 or 1 end
+ if healthAt==2 then healthY=nameAt==healthAt and -nameHeight/2 or 0
+ else
+  local offset=1+(nameAt==healthAt and nameHeight or 0)
+  healthY=healthAt==1 and -offset or offset
+ end
+ local width=math.max(1,f.tileWidth-f.raidInsets.LEFT-f.raidInsets.RIGHT-4)
+ raidTextPoint(f.name,f.health,tileTextPoints[nameAt],nameY,width)
+ raidTextPoint(f.hp,f.health,tileTextPoints[healthAt],healthY,width)
+ raidTextPoint(f.info,f.health,tileTextPoints[healthAt],healthY,width)
+ raidTextPoint(f.stateIcon,f.health,tileTextPoints[healthAt],healthY)
+ if f.raidStateSize~=iconSize then f.stateIcon:SetSize(iconSize,iconSize);f.raidStateSize=iconSize end
+end
+local function placeRaidIcon(f,icon,anchor,size,columns,room,centerRoom)
+ if not icon:IsShown()then return end
+ local used=f.raidIconSlots
+ local index=used[anchor]
+ local top=anchor<=2
+ local other=used[top and anchor+2 or anchor-2]
+ local step=size+1
+ local row=math.floor(index/columns)
+ local occupied=math.ceil(other/columns)*step
+ if (row+1)*step>(centerRoom or room-occupied)then icon:Hide();return end
+ used[anchor]=index+1
+ local left=anchor%2==1
+ local x=2+index%columns*step
+ local y=2+f.textSpace[top and 1 or 3]+row*step
+ local corner=tileCorners[anchor]
+ x=left and x or -x
+ y=top and -y or y
+ if icon.raidCorner~=corner or icon.raidX~=x or icon.raidY~=y or icon.raidSize~=size then
+  icon:SetSize(size,size)
+  icon:ClearAllPoints();icon:SetPoint(corner,f.health,corner,x,y)
+  icon.raidCorner,icon.raidX,icon.raidY,icon.raidSize=corner,x,y,size
+ end
+end
+local raidIconAnchors={debuff=2,defensive=1,mark=4,hot=3,prep=3,badge=1}
+local function paintRaidIcons(f,height)
+ local used=f.raidIconSlots or {}
+ f.raidIconSlots=used
+ used[1],used[2],used[3],used[4]=0,0,0,0
+ local width=f.tileWidth-f.raidInsets.LEFT-f.raidInsets.RIGHT
+ local size=width<42 and 8 or 9
+ local columns=math.max(1,math.floor((width/2-1)/(size+1)))
+ local space=f.textSpace
+ local room=height-space[1]-space[3]-4
+ for _,band in ipairs(tileIconOrder)do
+  local anchor=f.raidTile[band..'Anchor']
+  if not tileCorners[anchor]then anchor=raidIconAnchors[band] end
+  local centerRoom=space[2]>0 and (height-space[2])/2-space[anchor<=2 and 1 or 3]-2 or nil
+  if band=='mark'then
+   placeRaidIcon(f,f.mark,anchor,size,columns,room,centerRoom)
+  elseif band=='badge'then
+   for _,slot in ipairs(badgeOrder)do placeRaidIcon(f,f.badges[slot],anchor,size,columns,room,centerRoom)end
+  else
+   for _,icon in ipairs(f.groups[band])do placeRaidIcon(f,icon,anchor,size,columns,room,centerRoom)end
+  end
+ end
+end
 function G.Paint(f,m,cfg,layout,role,now,textLayout)
  local dead=m.dead or m.ghost or m.offline
- local fraction=not dead and m.max>0 and math.min(1,m.hp/m.max)or 0
+ local alive=not dead and m.max>0
+ local fraction=alive and math.min(1,m.hp/m.max)or 0
  f.health:SetValue(fraction)
  local color=RAID_CLASS_COLORS and RAID_CLASS_COLORS[m.class]
  f.health:SetStatusBarColor(color and color.r or .32,color and color.g or .66,color and color.b or .45)
@@ -369,21 +571,20 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
  local powerEnabled
  if f.partyPowerHeight then powerEnabled=f.partyPowerHeight>0
  else powerEnabled=cfg.power~=1 and (cfg.power==3 or m.powerType==0)end
- local hasPower=not dead and not f.pet and m.powerMax>0 and powerEnabled
+ local hasPower=not dead and not f.pet and m.powerMax>0 and powerEnabled and f.power.tileEdge~='Off'
  show(f.power,hasPower)
  if hasPower then
   f.power:SetStatusBarColor(powerColor and powerColor.r or .24,powerColor and powerColor.g or .45,powerColor and powerColor.b or .96)
   f.power:SetValue(math.min(1,m.power/m.powerMax))
  end
- local function amt(value)return m.max>0 and (value or 0)/m.max or 0 end
- local incoming=not dead and cfg.showHeals and amt(m.heal)or 0
+ local incoming=alive and cfg.showHeals and (m.heal or 0)/m.max or 0
  if incoming>0 and (f.healRed~=healColor[1] or f.healGreen~=healColor[2] or f.healBlue~=healColor[3] or f.healAlpha~=healAlpha)then
   f.healRed,f.healGreen,f.healBlue,f.healAlpha=healColor[1],healColor[2],healColor[3],healAlpha
   f.heal:SetVertexColor(f.healRed,f.healGreen,f.healBlue,f.healAlpha)
  end
- local shield=not dead and cfg.showShields and amt(m.shield)or 0
- clip(f.heal,f.health,fraction,math.min(1,fraction+incoming))
- clip(f.absorb,f.health,fraction,math.min(1,fraction+shield))
+ local shield=alive and cfg.showShields and (m.shield or 0)/m.max or 0
+ clip(f.heal,f.health,fraction,math.min(1,fraction+incoming),f.raidTile~=nil)
+ clip(f.absorb,f.health,fraction,math.min(1,fraction+shield),f.raidTile~=nil)
  show(f.overflow,shield>0 and fraction+shield>1)
  local textConfig=textLayout or cfg[layout=='raid'and 'raid'or 'party']or emptyTextConfig
  local outline=textOutlines[cfg.textOutline]or 'OUTLINE'
@@ -405,11 +606,13 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
   elseif textConfig.healthText~=3 and deficit>0 then healthText='-'..formatHealth(deficit)end
  end
  local nameMode=L.NameVisibility(textConfig,cfg)
- local name=not f.pet and not dead and not(nameMode==3 and m.combat)and m.name or nil
+ local name=not f.pet and (f.raidTile or not dead)and not(nameMode==3 and m.combat)and m.name or nil
  if name and nameMode==2 then name=''end
  local nameSize,hpSize=textConfig.nameSize or 9,textConfig.healthSize or 10
- if name and name~='' and healthText~=''then
-  local height=math.max(12,f:GetParent():GetHeight()-(f.powerInset or 0)-6)
+ local insets=f.raidInsets
+ local raidHeight=insets and f:GetParent():GetHeight()-insets.TOP-insets.BOTTOM
+ if raidHeight or name and name~='' and healthText~=''then
+  local height=math.max(12,(raidHeight or f:GetParent():GetHeight()-(f.powerInset or 0))-6)
   if nameSize+hpSize>height then
    nameSize=math.max(6,math.min(height-6,math.floor(height*nameSize/(nameSize+hpSize))))
    hpSize=height-nameSize
@@ -420,10 +623,15 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
   textStyle(f.name,nameSize,textConfig.nameColor,outline)
   textStyle(f.info,8,whiteText,outline)
  end
- show(f.stateIcon,not f.pet and stateIcon)
- f.hp:SetText(healthText)
+ local info=not f.pet and (m.info or '')or ''
+ if f.raidTile then
+  layoutRaidText(f,nameMode,nameSize,hpSize)
+  if m.ready=='notready'then info='|cffff6e65No|r' end
+ end
+ show(f.stateIcon,not f.pet and stateIcon and (not f.raidTile or info==''))
+ f.hp:SetText(f.raidTile and info~='' and '' or healthText)
  paintName(f,m,name,m.info and m.info~='')
- f.info:SetText(not f.pet and(m.info or '')or '')
+ f.info:SetText(info)
  if m.mark and SetRaidTargetIconTexture then SetRaidTargetIconTexture(f.mark,m.mark)end
  show(f.mark,not f.pet and m.mark~=nil)
  local inRange=m.fadeInRange
@@ -438,12 +646,13 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
  lines(f.aggro,aggro or approaching,approaching and rising or danger)
  lines(f.aggroGlow,aggro)
  lines(f.dispel,not dead and cfg.showDispels and m.dispel~=nil,debuffColors[m.dispel])
- show(f.threat,not dead and role~=3 and cfg.threatBar and m.threat~=nil)
+ show(f.threat,not dead and role~=3 and cfg.threatBar and m.threat~=nil and f.threat.tileEdge~='Off')
  if m.threat and role~=3 then f.threat:SetValue(math.min(m.threat,100))end
- G.PaintThreatBar(f.personalThreat,not dead and role==3 and cfg.personalThreatWarning~=false and m.threat or nil)
+ G.PaintThreatBar(f.personalThreat,not dead and role==3 and cfg.personalThreatWarning~=false and
+  f.personalThreat.tileEdge~='Off' and m.threat or nil)
  local visible=not dead and not f.pet
  local hots=visible and cfg.showHots and m.hot
- local strip,hotCount=chooseHot(m,hots,role==2,now)
+ local strip,hotCount=chooseHot(m,hots,role==2 and f.hot.tileEdge~='Off',now)
  G.PaintHotStrip(f,strip,now)
  local hotLimit,prepLimit=layout=='raid'and 1 or 2,layout=='raid'and 1 or 3
  local prep=visible and not m.combat and m.prep
@@ -470,6 +679,7 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
   role==4 and defensiveBorder or nil,D,buffPolicy,now)
  applyIcons(f.groups.debuff,visible and m.debuff,layout=='raid'and 1 or 2,nil,cfg.colorDebuffIcons~=false,D,debuffPolicy,now)
  applyIcons(f.groups.prep,prep,prepLimit,nil,nil,D,buffPolicy,now)
+ if raidHeight then paintRaidIcons(f,raidHeight)end
 end
 function G.PaintTimerPresentation(tile,now)
  local D=E.Cooldowns

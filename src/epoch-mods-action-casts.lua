@@ -267,11 +267,7 @@ local function apply()
   logStarts.name,logSuccess.name=nil,nil
  end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',apply)
-else
- local earlier=I.ApplySettings
- I.ApplySettings=function(...)earlier(...);apply()end
-end
+I.RegisterSurfaceApply('actionBars',apply)
 local login=CreateFrame('Frame');login:RegisterEvent('PLAYER_LOGIN')
 login:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_LOGIN');apply()end)
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='action_cast',title='Action button cast effects',fields={

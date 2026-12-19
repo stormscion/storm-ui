@@ -153,7 +153,6 @@ local DEFAULT_DISTANCE=94
 local QUICK_MOVEMENT_SQ=64
 local FADE_IN,FADE_OUT=.27,.37
 local ANNULUS=[[Interface\AddOns\EpochModsStormscion\Media\RadialRings\Annulus]]
-local SOLID=[[Interface\Buttons\WHITE8X8]]
 local function ringDistance(data)
  local value=tonumber(data.distance)
  if not value or value~=value then return DEFAULT_DISTANCE end

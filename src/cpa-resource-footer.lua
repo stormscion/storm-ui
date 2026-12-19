@@ -465,7 +465,7 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
  if event=='UNIT_SPELLCAST_SUCCEEDED'then
   lastSuccess=GetTime();StartFiveSecond(spellName,rank,spellID)
   if not(nativeUnitChannelInfo and nativeUnitChannelInfo('player'))then
-   if not castResetDuration then FlashCastResult(false)end
+   FlashCastResult(false)
    castPending=false;castScheduleSerial=castScheduleSerial+1
   end
   RefreshCast()

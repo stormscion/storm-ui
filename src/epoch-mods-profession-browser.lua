@@ -1,4 +1,4 @@
--- Native crafting and trainer search, plus a read-only recipe catalogue.
+-- Native crafting and trainer search, recipe pricing, and an unlearned recipe catalogue.
 do
 local E=EpochModsStormscion
 local P=E.Interface and E.Interface.Professions
@@ -19,12 +19,18 @@ local categories={[0]='Enchantments',[1]='Consumables',[3]='Weapons',[4]='Gems',
 local trainerSeen={}
 local unpack=unpack
 local ROW=18
+local scheduleRefresh,updateExpandedRows
 
 local function enabled(state)
  return E.ModuleEnabled('interface')and E.Settings('interface')[state.setting]~=false
 end
 local function catalogueEnabled()
  return E.ModuleEnabled('interface')and E.Settings('interface').professionRecipes~=false
+end
+local function pricingEnabled()
+ return E.ModuleEnabled('interface')and E.Settings('interface').professionPricing~=false
+  and (not E.FeatureSettings or E.FeatureSettings.CanOwnFeature('professionsClaimed'))
+  and not (IsAddOnLoaded and IsAddOnLoaded('ElvUI'))
 end
 
 local function skillKey(name)
@@ -92,8 +98,9 @@ local function clearTip(button)
  if not GameTooltip.GetOwner or GameTooltip:GetOwner()==button then GameTooltip:Hide()end
 end
 
-local function makeList(parent)
+local function makeList(parent,priceColumns)
  local list=CreateFrame('Frame',nil,parent)
+ list.priceColumns=priceColumns
  list:EnableMouse(true);list:EnableMouseWheel(true);list.rows={};list.entries={};list.offset=0
  local background=list:CreateTexture(nil,'BACKGROUND')
  background:SetAllPoints(list);background:SetTexture(.047,.039,.029,1)
@@ -101,7 +108,8 @@ local function makeList(parent)
  empty:SetPoint('TOPLEFT',6,-8);empty:SetPoint('TOPRIGHT',-6,-8)
  empty:SetJustifyH('CENTER');empty:SetText('No matches')
  local scroll=CreateFrame('Slider',nil,list)
- scroll:SetPoint('TOPRIGHT',-3,-17);scroll:SetPoint('BOTTOMRIGHT',-3,17);scroll:SetWidth(16)
+ local scrollbarX=priceColumns and 19 or -3
+ scroll:SetPoint('TOPRIGHT',scrollbarX,-17);scroll:SetPoint('BOTTOMRIGHT',scrollbarX,17);scroll:SetWidth(16)
  scroll:SetOrientation('VERTICAL');scroll:SetValueStep(1);scroll:EnableMouse(true);scroll:EnableMouseWheel(true)
  scroll:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
@@ -111,7 +119,7 @@ local function makeList(parent)
  thumb:SetSize(16,21)
  local function arrow(direction,edge,offset,step)
   local b=CreateFrame('Button',nil,list);b:SetSize(16,16)
-  b:SetPoint(edge,list,edge,-3,offset)
+  b:SetPoint(edge,list,edge,scrollbarX,offset)
   local path=[[Interface\Buttons\UI-ScrollBar-Scroll]]..direction..'Button-'
   b:SetNormalTexture(path..'Up');b:SetPushedTexture(path..'Down')
   b:SetDisabledTexture(path..'Disabled')
@@ -127,22 +135,36 @@ local function makeList(parent)
    local row=self.rows[i]
    if not row then
     row=CreateFrame('Button',nil,self);self.rows[i]=row
-    row:SetHeight(ROW);row:SetPoint('TOPLEFT',5,-(i-1)*ROW-2);row:SetPoint('TOPRIGHT',-23,-(i-1)*ROW-2)
+    row:SetHeight(ROW);row:SetPoint('TOPLEFT',5,-(i-1)*ROW-2)
+    row:SetPoint('TOPRIGHT',priceColumns and -4 or -23,-(i-1)*ROW-2)
     row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]],'ADD')
     row.left=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
     row.left:SetPoint('LEFT',4,0);row.left:SetJustifyH('LEFT');row.left:SetWordWrap(false)
     row.right=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
     row.right:SetPoint('RIGHT',-3,0);row.right:SetJustifyH('RIGHT')
     row.left:SetPoint('RIGHT',row.right,'LEFT',-6,0)
+    if self.priceColumns then
+     row.right:SetWidth(63);row.right:SetWordWrap(false)
+     row.cost=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
+     row.cost:SetPoint('RIGHT',row.right,'LEFT',-3,0)
+     row.cost:SetWidth(63);row.cost:SetWordWrap(false);row.cost:SetJustifyH('RIGHT')
+    end
     row:SetScript('OnClick',function(button)if button.entry and button.entry.click then button.entry.click(button.entry)end end)
     row:SetScript('OnEnter',function(button)if button.entry and button.entry.tip then button.entry.tip(button,button.entry)end end)
     row:SetScript('OnLeave',clearTip)
    end
    local entry=self.entries[self.offset+i]
-   local changed=row.entry~=entry
+   local changed=row.entry~=entry or row.result~=(entry and entry.result)
    row.entry=entry
+   row.result=entry and entry.result
    if entry then
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
+    if row.cost then
+     row.cost:SetText(entry.costLabel or'')
+     row.left:ClearAllPoints();row.left:SetPoint('LEFT',4,0)
+     row.left:SetPoint('RIGHT',entry.result and row.cost or row.right,'LEFT',-5,0)
+    end
+    if entry.selected then row:LockHighlight()else row:UnlockHighlight()end
     row.left:SetTextColor(unpack(entry.color));row:Show()
    else row:Hide()end
    if changed and hoveredRecipe==row then
@@ -214,32 +236,363 @@ local function restoreSelection(state,name,rank,spell)
  end
 end
 
-local function updateSearch(state)
- if state.busy or not state.box or state.query==''or not enabled(state)or not _G[state.frame]:IsShown()then return end
- local list=state.list;local entries,header={},''
- local craft=state==configs.craft
- for index=1,_G[state.count]()do
-  local name,sub,third=_G[state.info](index)
-  local kind=craft and sub or third
-  if kind=='header'then header=name or''
-  elseif name then
-   local rank=not craft and GetTrainerServiceSkillReq and tonumber((select(2,GetTrainerServiceSkillReq(index))))
-   local subtitle=craft and ''or sub or''
-   if queryMatches(state.query,name,header,subtitle,tostring(rank or''))then
-    local r,g,b
-    local color=craft and TradeSkillTypeColor and TradeSkillTypeColor[kind]
-    if color then r,g,b=color.r,color.g,color.b end
-    entries[#entries+1]={label=name,detail=rank and rank>0 and tostring(rank)or subtitle,
-     color=r and {r,g,b}or trainerColors[kind]or ordinary,index=index,
-     click=function(entry)_G[state.select](entry.index)end}
-   end
+local priceAge=24*60*60
+local bindScanner,bindCache
+-- Maximum base yields for the variable recipes in the Reborn Spell.dbc
+-- snapshot. The companion catalogue supplies the corresponding minimums.
+local trainerMaximumYield={
+ [3931]=3,[3937]=4,[3941]=3,[3946]=5,[3950]=4,[3962]=4,[8339]=3,[23787]=3,
+}
+local function itemRef(link,id,name)
+ id=id or type(link)=='string' and tonumber(link:match('item:(%d+)'))
+ return {id=id or nil,link=id and link or nil,name=name}
+end
+local function itemKey(item)
+ local prices=E.MarketPrices
+ if prices and prices.Key then return prices.Key(item)end
+ return item.id or item.link or item.name and item.name:lower()
+end
+local function mergeMaterial(materials,byItem,item,quantity,have)
+ local key=itemKey(item)
+ local existing=key and byItem[key]
+ if not existing then
+  item.quantity,item.have=quantity,have
+  materials[#materials+1]=item
+  if key then byItem[key]=item end
+ else
+  existing.quantity=existing.quantity and quantity and existing.quantity+quantity
+ end
+end
+local function craftRecipe(index,name)
+ local link=GetTradeSkillItemLink and GetTradeSkillItemLink(index)
+ local first,last
+ if GetTradeSkillNumMade then first,last=GetTradeSkillNumMade(index)end
+ local product=itemRef(link)
+ local service=type(link)=='string'and link:find('enchant:',1,true)~=nil
+ local recipe={name=name,product=product.id and product or nil,service=service,first=first,last=last,materials={}}
+ local byItem={}
+ local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(index)
+ recipe.incomplete=type(count)~='number'
+ for i=1,count or 0 do
+  local reagent,_,quantity,have=GetTradeSkillReagentInfo(index,i)
+  local item=itemRef(GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(index,i),nil,reagent)
+  mergeMaterial(recipe.materials,byItem,item,quantity,have)
+ end
+ return recipe
+end
+local function trainerRecipe(row)
+ local minimum=E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[row[1]]
+ local maximum=E.ProfessionMaximumCraftYield and E.ProfessionMaximumCraftYield[row[1]]
+ local recipe={name=GetSpellInfo(row[1]),product=row[4]>0 and itemRef(nil,row[4])or nil,
+  service=row[4]==0,first=minimum,last=maximum or trainerMaximumYield[row[1]] or minimum,
+  materials={}}
+ local byItem={}
+ for i=10,#row,2 do mergeMaterial(recipe.materials,byItem,itemRef(nil,row[i]),row[i+1])end
+ return recipe
+end
+local function statusOf(record)
+ local status=record and record.status
+ return type(status)=='string'and status:lower():gsub('[%s%-]','_')or ''
+end
+local function cannotTrade(item)
+ if not item.id then return end
+ bindCache=bindCache or {}
+ if bindCache[item.id]~=nil then return bindCache[item.id]end
+ local _,link=GetItemInfo(item.id)
+ if not link then return end
+ if not bindScanner then
+  bindScanner=CreateFrame('GameTooltip','StormUIProfessionBindingScanner',UIParent,'GameTooltipTemplate')
+ end
+ bindScanner:SetOwner(UIParent,'ANCHOR_NONE');bindScanner:ClearLines();bindScanner:SetHyperlink(link)
+ local lines=bindScanner:NumLines()or 0
+ local bound=false
+ for i=2,lines do
+  local region=_G['StormUIProfessionBindingScannerTextLeft'..i]
+  local label=region and region:GetText()
+  if label and (label==ITEM_BIND_ON_PICKUP or label==ITEM_SOULBOUND or label==ITEM_BIND_TO_ACCOUNT
+   or label==ITEM_BIND_TO_BNETACCOUNT or label==ITEM_ACCOUNTBOUND or label==ITEM_QUEST_ITEM or label==ITEM_BIND_QUEST)then
+   bound=true
+   break
   end
  end
- list:Show();list:Refresh(entries)
+ bindScanner:Hide()
+ if lines>0 then bindCache[item.id]=bound;return bound end
+end
+local function unitPrice(record)
+ local value=record and record.unitPrice
+ if type(value)=='number'and value>=0 and value<math.huge then return value end
+end
+local function marketQuote(context,item)
+ local key=itemKey(item)
+ if not key then return {reason='Item unknown'}end
+ if context.quotes[key]then return context.quotes[key]end
+ local prices=context.prices
+ local record=prices and prices.Get and prices.Get(item,priceAge)
+ local status=statusOf(record)
+ local quote={record=record}
+ local bound=cannotTrade(item)
+ if bound==nil and item.id then context.pending[item.id]=true end
+ if status=='untradeable'or status=='not_tradeable'or status=='bound'or bound then
+  quote.reason='Untradeable';quote.untradeable=true
+ elseif status=='stale'then quote.reason='Stale AH data'
+ elseif status=='absent'or status=='empty'or status=='no_listings'or status=='no_auctions' then
+  quote.reason='No AH listings'
+ elseif status=='no_buyout'then quote.reason='No AH buyout'
+ else
+  quote.unit=unitPrice(record)
+  if not quote.unit then
+   quote.reason=status=='pending'and 'AH check in progress'or status=='partial'and 'AH check incomplete'or 'AH price unknown'
+  end
+ end
+ context.quotes[key]=quote
+ return quote
+end
+local function materialQuote(context,item,quantity)
+ local market=marketQuote(context,item)
+ local key=itemKey(item)
+ local prices=context.prices
+ local vendor=key and context.vendors[key]
+ if vendor==nil and key then
+  vendor=prices and prices.GetVendor and prices.GetVendor(item)or false
+  context.vendors[key]=vendor
+ end
+ local unit=unitPrice(vendor~=false and vendor)
+ local stock=type(vendor)=='table'and (vendor.availableQuantity or vendor.stock)
+ local unlimited=type(vendor)=='table'and (vendor.unlimited or vendor.unlimited==nil and (not stock or stock<0))
+ if unit and vendor.available~=false and (unlimited or quantity and stock and stock>=quantity and not market.unit)
+  and (not market.unit or unit<=market.unit)then
+  return {unit=unit,source='Vendor',record=vendor,untradeable=market.untradeable}
+ end
+ return {unit=market.unit,source=market.unit and 'AH',record=market.record,reason=market.reason,
+  untradeable=market.untradeable}
+end
+local function priceContext()
+ local prices=E.MarketPrices
+ local fraction,provenance
+ if prices and prices.Cut then fraction,provenance=prices.Cut()end
+ if type(fraction)=='table'then provenance=fraction;fraction=provenance.fraction or provenance.rate end
+ if type(fraction)~='number'or fraction<0 or fraction>1 or fraction~=fraction then fraction=nil end
+ local metadata=type(provenance)=='table'and provenance or nil
+ return {prices=prices,quotes={},vendors={},pending={},cut=fraction,cutMarket=metadata and metadata.market,
+  cutLabel=metadata and (metadata.source or metadata.label)or type(provenance)=='string'and provenance,
+  cutEstimate=metadata and (metadata.verified==false or metadata.estimated or statusOf(metadata)=='estimated')
+   or type(provenance)=='string'and provenance:lower():find('estimat',1,true)~=nil}
+end
+local function estimate(recipe,context)
+ local result={materials={},knownCost=0,missing=recipe.incomplete and 1 or 0}
+ for _,item in ipairs(recipe.materials)do
+  local quantity=item.quantity
+  local quote=materialQuote(context,item,quantity)
+  local subtotal=quantity and quantity>0 and quote.unit and quantity*quote.unit
+  if subtotal then result.knownCost=result.knownCost+subtotal
+  else result.missing=result.missing+1 end
+  result.materials[#result.materials+1]={item=item,quote=quote,subtotal=subtotal}
+ end
+ if result.missing==0 then result.cost=result.knownCost end
+ if not recipe.product then
+  result.saleReason=recipe.service and 'Service · sale unknown'or 'Crafted item unknown'
+  return result
+ end
+ local sale=marketQuote(context,recipe.product)
+ result.sale=sale
+ if not sale.unit then result.saleReason=sale.reason;return result end
+ local first,last=recipe.first,recipe.last or recipe.first
+ if not first or not last or first<1 or last<first then result.saleReason='Yield unknown';return result end
+ result.yield=(first+last)/2
+ result.gross=sale.unit*result.yield
+ local cut=context.cut
+ if context.cutMarket and context.cutMarket~=sale.record.market then cut=nil end
+ if cut then
+  result.net=result.gross*(1-cut)
+  result.cutText=('%.1f%% AH cut%s%s'):format(cut*100,context.cutEstimate and ' est.'or '',
+  type(context.cutLabel)=='string'and (' · '..context.cutLabel)or '')
+ else result.cutText='AH cut unverified · before cut'end
+ if result.cost then result.profit=(result.net or result.gross)-result.cost end
+ return result
+end
+local function coins(copper)
+ local amount=math.floor(math.abs(copper)+.5)
+ local sign=copper<0 and amount>0 and '-'or ''
+ return sign..(amount==0 and '0c'or GetCoinTextureString and GetCoinTextureString(amount,10)or tostring(amount)..'c')
+end
+local function compactCoins(copper)
+ local value=math.floor(math.abs(copper)+.5)
+ local g,s,c=math.floor(value/10000),math.floor(value/100)%100,value%100
+ local label=g>0 and ('%dg%02ds'):format(g,s)or s>0 and ('%ds%02dc'):format(s,c)or c..'c'
+ return copper<0 and value>0 and '-'..label or label
+end
+local function costText(result)
+ if result.cost then return 'Est. cost '..coins(result.cost)end
+ if result.knownCost>0 then return 'Known cost '..coins(result.knownCost)..(' · %d missing'):format(result.missing)end
+ return ('Cost unknown · %d missing'):format(result.missing)
+end
+local function profitText(result)
+ if result.profit then return (result.net and 'Est. profit 'or 'Before-cut margin ')..coins(result.profit)end
+ return 'Profit unknown · '..(result.saleReason or 'material prices missing')
+end
+local function quoteText(quote)
+ if not quote.unit then return quote.reason end
+ local record=quote.record
+ local source=quote.source or 'AH'
+ if type(record.source)=='string'and record.source~=source then source=source..' · '..record.source end
+ local coverage=record.coverage
+ if type(coverage)=='string'and coverage~=''then source=source..' · '..coverage end
+ if quote.source=='Vendor'and record.unlimited==false then source=source..' · limited stock when seen'end
+ if type(record.time)=='number'and time then
+  local minutes=math.max(0,math.floor((time()-record.time)/60))
+  source=source..(minutes<1 and ' · <1m ago'or (' · %dm ago'):format(minutes))
+ elseif statusOf(record)=='unverified_age'then source=source..' · age unverified'
+ end
+ if statusOf(record)=='unverified_identity'then source=source..' · identity unverified'end
+ return source..' · '..coins(quote.unit)..' each'
+end
+local function addPriceTooltip(result)
+ GameTooltip:AddLine(costText(result),1,.82,.35,true)
+ GameTooltip:AddLine(profitText(result),1,1,1,true)
+ if result.yield then
+  GameTooltip:AddLine(('Yield %g per craft · %s'):format(result.yield,quoteText(result.sale)),.88,.88,.88,true)
+  GameTooltip:AddLine(result.cutText,.88,.88,.88,true)
+ end
+end
+local function itemName(item)
+ return item.id and GetItemInfo(item.id)or item.name or item.id and ('Item '..item.id)or 'Unknown ingredient'
+end
+local function bagCount(item)
+ local identity=item.id or item.link or item.name
+ if identity and GetItemCount then return GetItemCount(identity,false)end
+ return item.have
+end
+local function actionItems(recipe,result,crafts,context)
+ local targets,byKey,known,unknown={}, {},0,0
+ local function add(item,quantity)
+  local key=itemKey(item)
+  if not (key and quantity and quantity>0)then return end
+  local prior=byKey[key]
+  if prior then prior.quantity=math.max(prior.quantity,math.ceil(quantity));return end
+  local target={id=item.id,link=item.link,name=itemName(item),quantity=math.ceil(quantity)}
+  targets[#targets+1]=target;byKey[key]=target
+  return true
+ end
+ for _,material in ipairs(result.materials)do
+  local item,quote=material.item,material.quote
+  local quantity=item.quantity
+  if crafts then
+   local have=bagCount(item)
+   quantity=have and quantity and quantity*crafts-have
+   if quantity and quantity>0 then quote=materialQuote(context,item,quantity)end
+  end
+  if not quote.untradeable and (not crafts or quote.source~='Vendor')and add(item,quantity)and crafts then
+   if quote.unit then known=known+quantity*quote.unit else unknown=unknown+1 end
+  end
+ end
+ if not crafts and recipe.product and not (result.sale and result.sale.untradeable)then
+  add(recipe.product,recipe.last or recipe.first or 1)
+ end
+ return targets,known,unknown
+end
+
+local function learnedPriceTip(button,entry)
+ local result=entry.result
+ hoveredRecipe=button
+ GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
+ GameTooltip:AddLine(entry.recipe.name,1,.82,.35)
+ addPriceTooltip(result)
+ GameTooltip:Show()
+end
+local function selectEntry(state,entry)
+ local index=entry.index
+ if entry.header then
+  local name,rank,spell=selection(state)
+  if entry.expanded then _G[state.collapse](index)else _G[state.expand](index)end
+  _G[state.update]()
+  restoreSelection(state,name,rank,spell)
+ elseif state==configs.craft and IsModifiedClick and IsModifiedClick()and HandleModifiedItemClick then
+  local link=GetTradeSkillRecipeLink and GetTradeSkillRecipeLink(index)
+  if link then HandleModifiedItemClick(link)end
+ else _G[state.select](index)end
+end
+local saleLabels={
+ ['No AH listings']='No listings',['No AH buyout']='No buyout',['Untradeable']='Bound',
+ ['Service · sale unknown']='Service',['Stale AH data']='Stale',
+}
+local function updatePriceColumns(state,entries)
+ local context=priceContext()
+ local selected=_G[state.frame].selectedSkill
+ for _,entry in ipairs(entries)do
+  if entry.recipe then
+   local result=estimate(entry.recipe,context)
+   entry.result,entry.tip=result,learnedPriceTip
+   entry.costLabel=result.cost and compactCoins(result.cost)or result.knownCost>0 and 'Partial'or '?'
+   entry.detail=result.profit and ((result.net and ''or '*')..compactCoins(result.profit))or saleLabels[result.saleReason]or '?'
+   entry.selected=selected==entry.index
+  end
+ end
+ if state.sort then
+  local field,descending=state.sort,state.descending
+  table.sort(entries,function(a,b)
+   local first,second=a.result[field],b.result[field]
+   if first==second then
+    if a.recipe.name==b.recipe.name then return a.index<b.index end
+    return a.recipe.name<b.recipe.name
+   end
+   if first==nil then return false end
+   if second==nil then return true end
+   if descending then return first>second end
+   return first<second
+  end)
+ end
+ state.listPending=context.pending
+end
+
+local function updateSearch(state)
+ local craft=state==configs.craft
+ local pricing=craft and pricingEnabled()
+ if state.busy or not state.box or not _G[state.frame]:IsShown()then return end
+ local list=state.list
+ local query=enabled(state)and state.query or ''
+ if query==''and not pricing then list:Hide();return end
+ if not pricing or not state.learnedEntries then
+  if craft and (query~=''or state.sort)then updateExpandedRows(state,true)end
+  local entries,header={},''
+  for index=1,_G[state.count]()do
+   local name,sub,third,expanded=_G[state.info](index)
+   local kind=craft and sub or third
+   if kind=='header'then
+    header=name or''
+    if pricing and not state.sort and query==''then
+     local open=expanded==1 or expanded==true
+     entries[#entries+1]={label=(open and '−  'or '+  ')..header,color=gold,index=index,
+      header=true,expanded=open,click=function(entry)selectEntry(state,entry)end}
+    end
+   elseif name then
+    local rank=not craft and GetTrainerServiceSkillReq and tonumber((select(2,GetTrainerServiceSkillReq(index))))
+    local subtitle=craft and ''or sub or''
+    if queryMatches(query,name,header,subtitle,tostring(rank or''))then
+     local color=craft and TradeSkillTypeColor and TradeSkillTypeColor[kind]
+     local available=craft and type(third)=='number'and third>0 and (' ['..third..']')or ''
+     entries[#entries+1]={label=name..available,detail=rank and rank>0 and tostring(rank)or subtitle,
+      color=color and {color.r,color.g,color.b}or trainerColors[kind]or ordinary,index=index,
+      recipe=pricing and craftRecipe(index,name),click=function(entry)selectEntry(state,entry)end}
+    end
+   end
+  end
+  state.learnedEntries=pricing and entries or nil
+  if pricing then updatePriceColumns(state,entries)end
+  list:Show();list:Refresh(entries)
+ else
+  local entries=state.learnedEntries
+  if state.marketDirty then updatePriceColumns(state,entries)
+  else
+   local selected=TradeSkillFrame.selectedSkill
+   for _,entry in ipairs(entries)do entry.selected=entry.recipe and entry.index==selected end
+  end
+  list:Show();list:Refresh(entries)
+ end
+ state.marketDirty=nil
 end
 
 local function trainerInfo(index)
- local name,sub,kind=GetTrainerServiceInfo(index)
+ local name,_,kind=GetTrainerServiceInfo(index)
  if not name or kind=='header'then return end
  local skill,rank=GetTrainerServiceSkillReq(index)
  local key=skillKey(skill)or(GetTrainerServiceSkillLine and skillKey(GetTrainerServiceSkillLine(index)))
@@ -279,21 +632,51 @@ local function markTrainerRows()
  end
 end
 
-local function setQuery(state,value)
- if state.busy or state.query==value then return end
+updateExpandedRows=function(state,recheck)
+ local expanded=state.query~=''or state.sort~=nil
+ if expanded and state==configs.craft then
+  local profession=GetTradeSkillLine()
+  if state.restoreProfession~=profession then state.restore=nil;state.restoreProfession=profession end
+ end
+ if expanded==(state.restore~=nil)and not recheck then return end
  state.busy=true
  local name,rank,id=selection(state)
- local prior=state.query;state.query=value
- if value~=''and prior==''then
-  state.restore=openHeaders(state)
- elseif value==''then
+ if expanded then
+  local opened=openHeaders(state)
+  if state.restore then
+   if not next(opened)then state.busy=false;return end
+   for header in pairs(opened)do state.restore[header]=true end
+  else state.restore=opened end
+ else
+  if state==configs.craft and name and TradeSkillFrame:IsVisible()then
+   for i=TradeSkillFrame.selectedSkill-1,1,-1 do
+    local header,kind=GetTradeSkillInfo(i)
+    if kind=='header'then state.restore[header]=nil;break end
+   end
+  end
   closeHeaders(state,state.restore);state.restore=nil
-  state.list:Hide()
   _G[state.update]()
  end
- if prior==''or value==''then restoreSelection(state,name,rank,id)end
- if state==configs.trainer and prior==''then markTrainerRows()end
+ restoreSelection(state,name,rank,id)
+ if state==configs.trainer and expanded then markTrainerRows()end
+ state.busy=false
+ if state==configs.craft then scheduleRefresh(state)end
+end
+local function setQuery(state,value)
+ if state.busy or state.query==value then return end
+ state.query=value;state.learnedEntries=nil
+ updateExpandedRows(state)
  state.list:ResetScroll();state.busy=false
+ updateSearch(state)
+end
+
+local function sortRecipes(state,field)
+ if not pricingEnabled()then return end
+ if state.sort==field and field then state.descending=not state.descending
+ else state.sort=field;state.descending=field=='profit'end
+ state.learnedEntries=nil
+ updateExpandedRows(state)
+ state.list:ResetScroll()
  updateSearch(state)
 end
 
@@ -458,46 +841,42 @@ end
 local detailsMaxHeight=214
 local detailsPadding=9
 local productScanner
-local function estimate(link,yield,reagents,readMaterial,recipe)
- local market=E.AuctionHouse
- local price=market and market.ProfessionPriceProvider and market.ProfessionPriceProvider()
- if not (price and link and yield and yield>0 and reagents>0)then return end
- local name=GetItemInfo(link)
- local sale=name and price(name)
- if type(sale)~='number'or sale<=0 then return end
- local cost=0
- for i=1,reagents do
-  local reagent,quantity=readMaterial(recipe,i)
-  local unit=reagent and price(reagent)
-  if type(unit)~='number'or unit<=0 or not quantity or quantity<=0 then return end
-  cost=cost+unit*quantity
- end
- return math.floor(cost+.5),math.floor(sale*yield-cost+.5)
-end
-local function trainerMaterial(recipe,index)
- return GetItemInfo(recipe[8+index*2]),recipe[9+index*2]
-end
-local function craftMaterial(recipe,index)
- local name,_,quantity=GetTradeSkillReagentInfo(recipe,index)
- return name,quantity
-end
-local function coins(copper)
- if copper==0 then return '0c'end
- return GetCoinTextureString and GetCoinTextureString(copper,10)or tostring(copper)..'c'
-end
-local function drawEstimate(frame,y,width,cost,profit)
- local row=frame.marketEstimate
- if not cost then if row then row:Hide()end;return 0 end
+local function detailLine(frame,key,y,width,label)
+ local row=frame[key]
  if not row then
-  row=frame:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall');frame.marketEstimate=row
-  row:SetJustifyH('LEFT');row:SetWordWrap(false)
+  row=frame:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall');frame[key]=row
+  row:SetJustifyH('LEFT');row:SetWordWrap(true)
  end
  row:ClearAllPoints();row:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-y);row:SetWidth(width)
- local sign=profit<0 and '-' or profit>0 and '+' or ''
- local color=profit<0 and '|cffff7777'or profit>0 and '|cff73d886'or '|cffffffff'
- row:SetText('Make '..coins(cost)..'    Est. profit '..color..sign..coins(math.abs(profit))..'|r')
- row:Show()
- return 16
+ row:SetText(label);row:Show()
+ local height=row.GetStringHeight and row:GetStringHeight()or row:GetHeight()
+ return math.max(14,math.ceil(height)+2)
+end
+local function drawEstimate(frame,y,width,result)
+ if not result then
+  for _,key in ipairs({'marketCost','marketProfit','marketYield'})do if frame[key]then frame[key]:Hide()end end
+  return 0
+ end
+ local top=y
+ y=y+detailLine(frame,'marketCost',y,width,costText(result))
+ local color=result.profit and (result.profit<0 and '|cffff9999'or '|cff9ad88e')or '|cffffd48c'
+ y=y+detailLine(frame,'marketProfit',y,width,color..profitText(result)..'|r')
+ if result.yield then
+  y=y+detailLine(frame,'marketYield',y,width,('Yield %g · %s'):format(result.yield,result.cutText))
+ elseif frame.marketYield then frame.marketYield:Hide()end
+ return y-top
+end
+local function drawDisenchant(frame,y,width,link)
+ local D=E.Disenchant
+ local result=link and D and D.Value and D.Value(link)
+ local amount=result and (result.net or result.gross or result.knownValue or result.knownGross)
+ if not amount then if frame.disenchant then frame.disenchant:Hide()end;return 0 end
+ local partial=not result.net and not result.gross
+ local label=partial and 'Priced disenchant materials' or 'Est. disenchant value'
+ local fee=result.net or not result.gross and result.knownValue
+ local basis=fee and 'AH net' or 'before cut'
+ if fee and type(result.cutSource)=='string'and result.cutSource:lower():find('estimat',1,true)then basis='est. AH net'end
+ return detailLine(frame,'disenchant',y,width,label..' / item '..coins(amount)..' · '..basis)
 end
 local function productTip(self)
  if not self.link then return end
@@ -565,7 +944,9 @@ end
 local function displayDetails()
  local state=configs.trainer
  local frame=state.details
- if not P.states.trainers.owned or not ClassTrainerFrame:IsShown()or not IsTradeskillTrainer()then
+ state.detailItems=nil
+ if not E.ModuleEnabled('interface')or not P.states.trainers.owned or not ClassTrainerFrame:IsVisible()
+  or not (IsTradeskillTrainer and IsTradeskillTrainer())then
   if frame then frame:Hide()end
   return
  end
@@ -576,6 +957,8 @@ local function displayDetails()
  trainerSeen[recipe[1]]=rank or recipe[3]
  if not frame then frame=newDetails();state.details=frame end
  local count=(#recipe-9)/2
+ local items={};state.detailItems=items
+ if recipe[4]>0 then items[recipe[4]]=true end
  for i=1,count do
   local row=frame.reagents[i]
   if not row then
@@ -588,11 +971,14 @@ local function displayDetails()
    row.label:SetPoint('LEFT',icon,'RIGHT',5,0);row.label:SetPoint('RIGHT',-2,0)
    row.label:SetJustifyH('LEFT');row.label:SetWordWrap(false)
    row:SetScript('OnEnter',function(button)
-    GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('item:'..button.item);GameTooltip:Show()
+    GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('item:'..button.item)
+    if button.price then GameTooltip:AddLine(quoteText(button.price),1,.82,.35,true)end
+    GameTooltip:Show()
    end)
    row:SetScript('OnLeave',function()GameTooltip:Hide()end)
   end
   local item,needed=recipe[8+i*2],recipe[9+i*2]
+  items[item]=true
   row.item=item
   local name=GetItemInfo(item)
   row.icon:SetTexture(GetItemIcon(item)or [[Interface\Icons\INV_Misc_QuestionMark]])
@@ -603,9 +989,19 @@ local function displayDetails()
  for i=count+1,#frame.reagents do frame.reagents[i]:Hide()end
  local offset=detailsPadding+22+math.ceil(count/2)*31
  local link=recipe[4]>0 and select(2,GetItemInfo(recipe[4]))
- local output=E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[recipe[1]]
- local cost,profit=estimate(link,output,count,trainerMaterial,recipe)
- offset=offset+drawEstimate(frame,offset,284-2*detailsPadding,cost,profit)
+ local result
+ if pricingEnabled()then
+  local model,context=trainerRecipe(recipe),priceContext()
+  result=estimate(model,context)
+  for i=1,count do
+   local item=itemRef(nil,frame.reagents[i].item)
+   frame.reagents[i].price=materialQuote(context,item,recipe[9+i*2])
+  end
+ else
+  for i=1,count do frame.reagents[i].price=nil end
+ end
+ offset=offset+drawEstimate(frame,offset,284-2*detailsPadding,result)
+ offset=offset+drawDisenchant(frame,offset,284-2*detailsPadding,result and link)
  local product=frame.product
  product:ClearAllPoints();product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-offset)
  product:SetWidth(284-2*detailsPadding)
@@ -681,23 +1077,167 @@ end
 local function settleCraftProduct(self)
  self:SetScript('OnUpdate',nil)
  local frame=craft.productPanel
- if frame and frame.product.link and TradeSkillFrame:IsVisible()then
+ if frame and frame:IsShown()and TradeSkillFrame:IsVisible()then
   local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(TradeSkillFrame.selectedSkill)or 0
   positionCraftProduct(frame,TradeSkillDetailScrollChildFrame,count)
  end
 end
+local function requestedCrafts()
+ local box=TradeSkillInputBox
+ local value=box and box:IsVisible()and box:GetNumber()
+ return value and math.max(1,math.floor(value))or 1
+end
+local function runRecipeAction(shopping,disenchant)
+ if not pricingEnabled()or not TradeSkillFrame:IsVisible()then return end
+ local index=TradeSkillFrame.selectedSkill
+ local name,kind
+ if index and index>0 then name,kind=GetTradeSkillInfo(index)end
+ if not name or kind=='header'then return end
+ local recipe=craftRecipe(index,name)
+ local market=E.AuctionHouse
+ local action=market and market[shopping and 'OpenShoppingItems'or 'QueuePriceRefresh']
+ local targets,label
+ if disenchant then
+  action=E.Disenchant and E.Disenchant.QueueMaterialRefresh
+  targets=recipe.product and {recipe.product}or {}
+  label='Disenchant · '..recipe.name
+ else
+  local context=priceContext()
+  targets=actionItems(recipe,estimate(recipe,context),shopping and requestedCrafts()or nil,context)
+  label=recipe.name
+ end
+ local function report(message)
+  craft.actionMessage=message
+  scheduleRefresh(craft)
+ end
+ if not action then report('Market action unavailable');return end
+ if #targets==0 then report(shopping and 'No missing materials for the AH list.'or 'No auctionable recipe items identified.');return end
+ if shopping then
+  local ok,reason=action(targets,label)
+  report(reason or ok==false and 'Shopping list unavailable' or nil)
+ elseif market and market.OpenShoppingItems and not (AuctionFrame and AuctionFrame:IsShown())then
+  if disenchant then
+   local limited
+   targets,limited=E.Disenchant.CollectMaterials(targets)
+   if limited or #targets==0 then report('Disenchant materials are unavailable for this recipe.');return end
+  end
+  local ok,reason=market.OpenShoppingItems(targets,'Refresh prices · '..label)
+  report(ok and 'Queued for Market → Shopping → Refresh prices.' or reason)
+ elseif not craft.refreshJob then
+  local job={}
+  craft.refreshJob=job
+  report('Refreshing prices for '..label..'…')
+  local ok,reason=action(targets,label,function(success,message)
+   if craft.refreshJob~=job then return end
+   craft.refreshJob=nil
+   if type(success)=='table'then
+    local summary=success
+    if summary.cancelled then report(summary.reason or 'Price refresh cancelled')
+    elseif summary.complete then report('Price refresh finished for '..label..'.')
+    else report(('Price refresh incomplete · %d/%d items checked'):format(summary.completed or 0,summary.total or #targets))end
+    return
+   end
+   report(type(message)=='string'and message or success==false and 'Price refresh interrupted' or
+    ('Price refresh finished for '..label..'.'))
+  end)
+  if not ok and craft.refreshJob==job then
+   craft.refreshJob=nil
+   report(reason or 'Price refresh unavailable')
+  end
+ end
+end
+local function reagentPriceTip(button)
+ local material=button.material
+ local item=material.item
+ GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
+ local link=item.link or item.id and select(2,GetItemInfo(item.id))
+ if link then GameTooltip:SetHyperlink(link)else GameTooltip:AddLine(itemName(item),1,.82,.35)end
+ GameTooltip:AddLine(quoteText(material.quote),1,.82,.35,true)
+ if material.subtotal then GameTooltip:AddLine('Est. ingredient cost '..coins(material.subtotal),1,1,1,true)end
+ GameTooltip:Show()
+end
+local function drawCraftPricing(frame,y,width,recipe,result,context,link)
+ local panel=frame.pricing
+ if not result then if panel then panel:Hide()end;return 0 end
+ if not panel then
+  panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
+  panel.materials={}
+  panel.refresh=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
+  panel.refresh:SetText('Refresh prices')
+  panel.refresh:SetScript('OnClick',function(button)
+   runRecipeAction(false,button.canRefreshDisenchant and IsShiftKeyDown and IsShiftKeyDown())
+  end)
+  panel.refresh:SetScript('OnEnter',function(button)
+   GameTooltip:SetOwner(button,'ANCHOR_TOP');GameTooltip:ClearLines()
+   GameTooltip:AddLine('Refresh auction prices for this recipe’s items.',1,.82,.35,true)
+   if button.canRefreshDisenchant then
+    GameTooltip:AddLine('Shift-click to refresh prices for possible disenchant materials.',1,1,1,true)
+   end
+   GameTooltip:Show()
+  end)
+  panel.refresh:SetScript('OnLeave',clearTip)
+  panel.refresh:SetScript('OnHide',clearTip)
+  panel.shop=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
+  panel.shop:SetText('Buy missing mats');panel.shop:SetScript('OnClick',function()runRecipeAction(true)end)
+ end
+ panel.refresh.canRefreshDisenchant=recipe.product and E.Disenchant and E.Disenchant.QueueMaterialRefresh~=nil
+ panel:ClearAllPoints();panel:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-y);panel:SetWidth(width+2*detailsPadding)
+ local offset=drawEstimate(panel,0,width,result)
+ offset=offset+drawDisenchant(panel,offset,width,link)
+ for i,material in ipairs(result.materials)do
+  local row=panel.materials[i]
+  if not row then
+   row=CreateFrame('Button',nil,panel);panel.materials[i]=row
+   row:SetScript('OnEnter',reagentPriceTip);row:SetScript('OnLeave',clearTip);row:SetScript('OnHide',clearTip)
+  end
+  row.material=material
+  row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset);row:SetWidth(width)
+  local item,quote=material.item,material.quote
+  local have,need=bagCount(item),item.quantity
+  local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
+  local price=quote.unit and (quote.source..' '..coins(quote.unit)..' each')or quote.reason
+  local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
+  row:SetHeight(height);row:Show();offset=offset+height
+ end
+ for i=#result.materials+1,#panel.materials do panel.materials[i]:Hide()end
+ local crafts=requestedCrafts()
+ local shopping,known,unknown=actionItems(recipe,result,crafts,context)
+ if #shopping>0 then
+  local label=unknown==#shopping and 'AH shopping estimate unknown'
+   or (unknown>0 and 'Known AH shopping estimate 'or 'AH shopping estimate ')..coins(known)
+  if unknown>0 and unknown<#shopping then label=label..(' · %d missing prices'):format(unknown)end
+  local batch=crafts==1 and '1 craft'or crafts..' crafts'
+  offset=offset+detailLine(panel,'shopping',offset,width,batch..' · '..label..' · whole stacks may cost more')
+ elseif panel.shopping then panel.shopping:Hide()end
+ local actionWidth=math.min(124,(width-4)/2)
+ panel.refresh:ClearAllPoints();panel.refresh:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset)
+ panel.refresh:SetSize(actionWidth,20)
+ panel.shop:ClearAllPoints();panel.shop:SetPoint('LEFT',panel.refresh,'RIGHT',4,0)
+ panel.shop:SetSize(actionWidth,20)
+ if craft.refreshJob then panel.refresh:Disable()else panel.refresh:Enable()end
+ if #shopping>0 then panel.shop:Enable()else panel.shop:Disable()end
+ offset=offset+24
+ if craft.actionMessage then offset=offset+detailLine(panel,'message',offset,width,craft.actionMessage)
+ elseif panel.message then panel.message:Hide()end
+ panel:SetHeight(offset);panel:Show()
+ return offset
+end
 local function displayCraftProduct()
  local child=TradeSkillDetailScrollChildFrame
  if not child then return end
- local link=E.ModuleEnabled('interface') and TradeSkillFrame:IsShown() and craftingLink()
+ local visible=E.ModuleEnabled('interface') and TradeSkillFrame:IsVisible()
+ local index=visible and TradeSkillFrame.selectedSkill
+ local name,kind
+ if index and index>0 then name,kind=GetTradeSkillInfo(index)end
+ local recipe=name and kind~='header'and pricingEnabled()and craftRecipe(index,name)
+ local link=visible and craftingLink()
  local id=link and tonumber(link:match('item:(%d+)'))
  local waiting=id and not GetItemInfo(id)
  craft.pendingProduct=waiting and id or nil
- if not link or waiting then
+ if not recipe and (not link or waiting)then
   if craft.productPanel then craft.productPanel:Hide();craftHeight()end
   return
  end
- local index=TradeSkillFrame.selectedSkill
  local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(index)or 0
  local frame=craft.productPanel
  if not frame then
@@ -707,15 +1247,20 @@ local function displayCraftProduct()
  end
  local width=math.max(80,child:GetWidth()-12)
  if frame:GetWidth()~=width then frame:SetWidth(width);frame.product:SetWidth(width-2*detailsPadding)end
- local output=GetTradeSkillNumMade and GetTradeSkillNumMade(index)
- local cost,profit=estimate(link,output,count,craftMaterial,index)
- local marketHeight=drawEstimate(frame,detailsPadding,width-2*detailsPadding,cost,profit)
+ local result,context
+ craft.detailPending=nil
+ if recipe then
+  context=priceContext()
+  result=estimate(recipe,context)
+  craft.detailPending=context.pending
+ end
+ local marketHeight=drawCraftPricing(frame,detailsPadding,width-2*detailsPadding,recipe,result,context,not waiting and link)
  if frame.marketHeight~=marketHeight then
   frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-detailsPadding-marketHeight)
   frame.marketHeight=marketHeight
  end
- local height=drawProduct(frame.product,link)
- if height==0 then frame:Hide();craftHeight();return end
+ local height=drawProduct(frame.product,not waiting and link)
+ if height+marketHeight==0 then frame:Hide();craftHeight();return end
  frame:SetHeight(height+marketHeight+2*detailsPadding)
  positionCraftProduct(frame,child,count)
  return true
@@ -730,13 +1275,67 @@ local function updateCraftProduct()
   craft.listening=visible
   if visible then events:RegisterEvent('TRADE_SKILL_UPDATE')else events:UnregisterEvent('TRADE_SKILL_UPDATE')end
  end
- local waiting=visible and craft.pendingProduct~=nil
+ local pricing=visible and pricingEnabled()
+ if pricing~=craft.listeningBags then
+  craft.listeningBags=pricing
+  if pricing then events:RegisterEvent('BAG_UPDATE')else events:UnregisterEvent('BAG_UPDATE')end
+ end
+ local waiting=visible and (pricing or craft.pendingProduct~=nil)
  if waiting~=craft.waiting then
   craft.waiting=waiting
   if waiting then events:RegisterEvent('GET_ITEM_INFO_RECEIVED')else events:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
  end
 end
 
+local function newPriceHeader(state,root)
+ local frame=CreateFrame('Frame',nil,root)
+ local background=frame:CreateTexture(nil,'BACKGROUND')
+ background:SetAllPoints(frame);background:SetTexture(.047,.039,.029,1)
+ local function button(label,width,field,help)
+  local control=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+  control:SetSize(width,18);control:SetText(label)
+  control:SetNormalFontObject(GameFontNormalSmall)
+  control:SetScript('OnClick',function()sortRecipes(state,field);frame:Update()end)
+  control:SetScript('OnEnter',function(self)
+   GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:ClearLines()
+   GameTooltip:AddLine(help,1,.82,.35,true);GameTooltip:Show()
+  end)
+  control:SetScript('OnLeave',clearTip)
+  return control
+ end
+ local name=button('Recipe',65,nil,'Restore profession category order')
+ name:SetPoint('LEFT',4,0)
+ local profit=button('Est. profit',64,'profit','Sort estimated profit. ? = unknown. * = before an unverified AH cut.')
+ profit:SetPoint('RIGHT',-5,0)
+ local cost=button('Est. cost',64,'cost','Sort estimated material cost. Partial = some materials priced. ? = cost unknown.')
+ cost:SetPoint('RIGHT',profit,'LEFT',-2,0)
+ function frame:Update()
+  local mark=state.descending and ' v'or ' ^'
+  cost:SetText('Est. cost'..(state.sort=='cost'and mark or ''))
+  profit:SetText('Est. profit'..(state.sort=='profit'and mark or ''))
+ end
+ return frame
+end
+local function manageNativeScrollbar(list,state)
+ local saved
+ list:HookScript('OnShow',function()
+  local prefix=state.scroll..'ScrollBar'
+  local bar=_G[prefix]
+  if not bar or saved then return end
+  saved={bar=bar,alpha=bar:GetAlpha(),mouse={}}
+  bar:SetAlpha(0)
+  for _,control in pairs({bar,_G[prefix..'ScrollUpButton'],_G[prefix..'ScrollDownButton']})do
+   saved.mouse[control]=control:IsMouseEnabled()
+   control:EnableMouse(false)
+  end
+ end)
+ list:HookScript('OnHide',function()
+  if not saved then return end
+  saved.bar:SetAlpha(saved.alpha)
+  for control,mouse in pairs(saved.mouse)do control:EnableMouse(mouse)end
+  saved=nil
+ end)
+end
 local function layout(state)
  if not state.box then return end
  local root=_G[state.frame];local list=_G[state.scroll];local craft=state==configs.craft
@@ -746,8 +1345,16 @@ local function layout(state)
   state.box:SetPoint('TOPRIGHT',TradeSkillFrameEditBox,'TOPRIGHT',0,1)
  elseif wide then state.box:SetPoint('RIGHT',ClassTrainerFrameFilterDropDown,'LEFT',-41,-2)
  else state.box:SetPoint('TOPRIGHT',root,'TOPRIGHT',-127,-54)end
- state.list:ClearAllPoints();state.list:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1)
- state.list:SetSize(list:GetWidth(),math.max(1,list:GetHeight()-2))
+ local header=state.priceHeader
+ local priceHeight=header and pricingEnabled()and 19 or 0
+ if header then
+  header:ClearAllPoints();header:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1)
+  header:SetSize(list:GetWidth(),18);header:SetFrameLevel(root:GetFrameLevel()+8)
+  header:Update()
+  if priceHeight>0 then header:Show()else header:Hide()end
+ end
+ state.list:ClearAllPoints();state.list:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1-priceHeight)
+ state.list:SetSize(list:GetWidth(),math.max(1,list:GetHeight()-2-priceHeight))
  state.list:SetFrameLevel(root:GetFrameLevel()+7)
  if craft then
   state.open:ClearAllPoints()
@@ -758,40 +1365,89 @@ end
 
 local watcher=CreateFrame('Frame')
 local function watchTrainer()
+ local state=configs.trainer
+ local visible=state.details and state.details:IsVisible()and P.states.trainers.owned or false
+ if visible==state.watching then return end
+ state.watching=visible
  for _,event in ipairs({'BAG_UPDATE','TRAINER_UPDATE','GET_ITEM_INFO_RECEIVED'})do
-  if configs.trainer.details and configs.trainer.details:IsShown()and ClassTrainerFrame:IsShown()and P.states.trainers.owned then watcher:RegisterEvent(event)
-  else watcher:UnregisterEvent(event)end
+  if visible then watcher:RegisterEvent(event)else watcher:UnregisterEvent(event)end
  end
 end
-watcher:SetScript('OnEvent',function()displayDetails();watchTrainer()end)
+watcher:SetScript('OnEvent',function(_,event,item,cached)
+ local state=configs.trainer
+ if event~='GET_ITEM_INFO_RECEIVED'or cached~=false and state.detailItems and state.detailItems[item]then
+  scheduleRefresh(state)
+ end
+end)
+local dirty,refreshDriver={},CreateFrame('Frame')
+scheduleRefresh=function(state)
+ local root=_G[state.frame]
+ if not root or not root:IsVisible()then return end
+ dirty[state]=true
+ refreshDriver:SetScript('OnUpdate',function(self)
+  self:SetScript('OnUpdate',nil)
+  for owner in pairs(dirty)do
+   dirty[owner]=nil
+   if _G[owner.frame]:IsVisible()and not owner.busy then
+    if owner==craft then
+     updateSearch(owner);updateCraftProduct()
+    else displayDetails();watchTrainer()end
+   end
+  end
+ end)
+end
+local function marketChanged(state)
+ state.marketDirty=true
+ scheduleRefresh(state)
+end
+local function watchMarket(state,visible)
+ local prices=visible and pricingEnabled()and E.MarketPrices or nil
+ if prices==state.marketSubscription then return end
+ local old=state.marketSubscription
+ if old and old.Unsubscribe then old.Unsubscribe(state)end
+ state.marketSubscription=prices
+ if prices and prices.Subscribe then prices.Subscribe(state,marketChanged)end
+end
 
 local function prepare(state)
  local root=_G[state.frame]
  if not root or not _G[state.scroll]or not _G[state.info]or not _G[state.update]then return end
  local craft=state==configs.craft
  if not state.box then
-  state.query='';state.list=makeList(root)
+  state.query='';state.list=makeList(root,craft)
   state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
+   manageNativeScrollbar(state.list,state)
+   state.priceHeader=newPriceHeader(state,root)
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
    state.open=open;open:SetSize(144,20);open:SetText('Unlearned recipes')
    open:SetScript('OnClick',function()openCatalogue(state)end)
   end
   hooksecurefunc(state.update,function()
-   if state.busy or not enabled(state)or not root:IsShown()then return end
-   if craft and TradeSkillFrameEditBox then TradeSkillFrameEditBox:Hide()end
-   updateSearch(state)
+   if state.busy or not root:IsVisible()then return end
+   if craft then
+    if enabled(state)and TradeSkillFrameEditBox then TradeSkillFrameEditBox:Hide()end
+    state.learnedEntries=nil;scheduleRefresh(state)
+   elseif enabled(state)then updateSearch(state)end
   end)
   if not craft then hooksecurefunc(state.select,function()
    if not state.busy then displayDetails();watchTrainer()end
   end)end
   if craft then
-   hooksecurefunc(state.select,function()if not state.busy then updateCraftProduct()end end)
+   hooksecurefunc(state.select,function()if not state.busy then scheduleRefresh(state)end end)
+   if TradeSkillInputBox then TradeSkillInputBox:HookScript('OnTextChanged',function()
+    if pricingEnabled() then scheduleRefresh(state)end
+   end)end
    if TradeSkillSkillIcon and TradeSkillItem_OnEnter then TradeSkillSkillIcon:HookScript('OnEnter',watchCraftIcon)end
   end
   root:HookScript('OnShow',function()B.Apply();if not craft then markTrainerRows();displayDetails();watchTrainer()end end)
   root:HookScript('OnHide',function()
+   watchMarket(state,false)
+   dirty[state]=nil
+   state.sort=nil;state.learnedEntries=nil
    state.box:SetText('');state.box:ClearFocus()
+   updateExpandedRows(state)
+   state.list:Hide()
    if state.pane then state.pane:Hide();state.pane.open=nil end
    if state.details then state.details:Hide();watchTrainer()end
    if craft then updateCraftProduct()end
@@ -800,10 +1456,15 @@ local function prepare(state)
    local events=CreateFrame('Frame',nil,root);state.events=events
    events:SetScript('OnEvent',function(_,event,item,cached)
     if event=='GET_ITEM_INFO_RECEIVED'then
-     if item==state.pendingProduct and cached~=false then updateCraftProduct()end
+     if cached~=false then
+      if state.listPending and state.listPending[item]then state.learnedEntries=nil;scheduleRefresh(state)
+      elseif item==state.pendingProduct or state.detailPending and state.detailPending[item]then scheduleRefresh(state)end
+     end
      return
     end
-    if root:IsShown() and not state.busy then updateCraftProduct()end
+    if not root:IsVisible()or state.busy then return end
+    if event=='BAG_UPDATE'then scheduleRefresh(state);return end
+    state.learnedEntries=nil;scheduleRefresh(state)
     if state.pane and state.pane:IsVisible()and not(state.busy or state.pane.building)then
      if state.pane.learned then scanLearned(state.pane.learned)end
      recipeList(state)
@@ -820,10 +1481,16 @@ function B.Apply()
    or state==configs.trainer and P.states.trainers.owned then prepare(state)end
   if state.box then
    local active=enabled(state)
-   if active or catalogue then layout(state)end
+   local pricing=state==craft and pricingEnabled()
+   if active or catalogue or state==craft then layout(state)end
+   if not pricing and state.sort then state.sort=nil;updateExpandedRows(state)end
    if active then state.box:Show()
    else state.box:SetText('');state.box:Hide();state.list:Hide()end
+   watchMarket(state,_G[state.frame]:IsVisible()and
+    (state==craft or P.states.trainers.owned and IsTradeskillTrainer and IsTradeskillTrainer()))
    if state==configs.craft then
+    state.learnedEntries=nil
+    updateSearch(state)
     updateCraftProduct()
     if active then
      if TradeSkillFrameEditBox then TradeSkillFrameEditBox:Hide()end
@@ -837,6 +1504,24 @@ function B.Apply()
  end
 end
 
+local I=E.Interface
+local reset=I.ResetProfessions
+if reset then
+ I.ResetProfessions=function(...)
+  E.Settings('interface').professionPricing=true
+  return reset(...)
+ end
+end
+local schema=E.CPA.schemas and E.CPA.schemas.interface
+if schema then
+ for _,section in ipairs(schema.sections)do
+  if section.id=='professions'then
+   table.insert(section.fields,#section.fields,{key='professionPricing',type='toggle',default=true,
+    label='Recipe pricing',tooltip='Shows material costs, estimated profit, and a shopping list for missing recipe materials.'})
+   break
+  end
+ end
+end
 local prior=P.ApplySettings
 P.ApplySettings=function(...)
  prior(...)

@@ -2,7 +2,7 @@
 do
 local E=EpochModsStormscion;local P,W=E.Profiles,E.ConfigWidgets
 if not P or not W then return end
-local menu,confirm
+local confirm
 local function status(ok,message)
  if message then E.Print(message)end
  E.RefreshProfileControls()
@@ -53,7 +53,7 @@ local function confirmation(kind,name)
 end
 local function choose(anchor,mode)
  local options={};for _,name in ipairs(P.List())do if mode~='delete'or not P.CanDelete or P.CanDelete(name)then options[#options+1]={value=name,label=name}end end
- menu=E.ResourceChoiceMenu(anchor,options,mode=='select'and P.Info()or nil,function(name)
+ E.ResourceChoiceMenu(anchor,options,mode=='select'and P.Info()or nil,function(name)
   if mode=='delete'then confirmation('delete',name)else status((mode=='copy'and P.CopyFrom or P.Select)(name))end
  end)
 end

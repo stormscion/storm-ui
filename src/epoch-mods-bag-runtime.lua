@@ -11,7 +11,7 @@ local function FormatMerchantCoins(amount)
  if text and text:find('%S')then return text end
  return tostring(amount)..'c'
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function merchantActionsSafe()
  return not InCombatLockdown()and not GetCursorInfo()and not B.IsOrganizing()
   and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))
@@ -83,7 +83,7 @@ local function finishSale()
  end
 end
 local function isSellable(visit,bag,slot,link,count,locked)
- if not link or not count or count<1 then return end
+ if not link then return end
  local id=tonumber(link:match('item:(%d+)'))
  if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
  local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
@@ -102,9 +102,13 @@ updateSale=function(now)
  for index=#pending,1,-1 do
   local request=pending[index]
   local link=GetContainerItemLink(request.bag,request.slot)
-  local _,count=GetContainerItemInfo(request.bag,request.slot)
-  if link~=request.link or (count or 0)<request.count then
-   local removed=link==request.link and request.count-(count or 0)or request.count
+  local remaining=0
+  if link==request.link then
+   local _,count=GetContainerItemInfo(request.bag,request.slot)
+   remaining=count or 0
+  end
+  if remaining<request.count then
+   local removed=request.count-remaining
    visit.total=visit.total+removed*request.price
    table.remove(pending,index)
   elseif now>=request.deadline then table.remove(pending,index)end
@@ -115,8 +119,8 @@ updateSale=function(now)
   for slot=1,GetContainerNumSlots(bag)do
    local key=bag*1000+slot
    if not visit.attempted[key]then
-    local link=GetContainerItemLink(bag,slot)
     local _,count,locked=GetContainerItemInfo(bag,slot)
+    local link=count and count>=1 and GetContainerItemLink(bag,slot)
     locked=yes(locked)
     local price=isSellable(visit,bag,slot,link,count,locked)
     if price and locked then lockedItems=true
@@ -150,9 +154,6 @@ local repairWindow,confirmWindow=1.5,1.25
 local stockedVendorWait=.2
 local merchantWait=5
 local maxRepairAttempts=4
-local function stopSale()
- Q.StopSelling()
-end
 local function beginSale(now)
  saleAt=now
  seller:RegisterEvent('UI_ERROR_MESSAGE');wake()
@@ -328,7 +329,7 @@ end
 closeVisit=function()
  if autoUntil or pendingRepair and pendingRepair.attempt then lastRepairStatus='Merchant closed during auto-repair.'end
  visitStarted,merchantGUID,closeAt=nil,nil,nil
- clearRepair();stopSale()
+ clearRepair();Q.StopSelling()
  local automation=E.Automation
  if automation then automation.MerchantClosed()end
 end
@@ -378,7 +379,7 @@ RepairFrame:SetScript('OnEvent',function(_,event)
   repairQuote=getRepairQuote()or repairQuote
  end
 end)
-local function applyMerchant(selling)
+local function applyMerchant()
  local cfg=M.Group('bags','vendorRepair')
  repairSettings=E.ModuleEnabled('bags')and M.CanOwn()and (cfg.enabled or cfg.summary)and cfg or nil
  if not repairSettings then clearRepair()end
@@ -401,7 +402,7 @@ saleTick=function(now)
  saleUntil=saleUntil or now+merchantWait
  local selling=Q.Active('vendorSell')
  if not selling or now>=saleUntil then
-  stopSale();return
+  Q.StopSelling();return
  end
  if not canUseMerchant()then saleAt=now+.05;return end
  saleAt,saleUntil=nil,nil
@@ -410,7 +411,7 @@ end
 seller:SetScript('OnEvent',function(_,event,code,message)
  if event=='ITEM_LOCK_CHANGED'or event=='BAG_UPDATE'then
   if sale then sale.next=GetTime()end
- elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then stopSale()end
+ elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then Q.StopSelling()end
 end)
 local inventorySounds={
  [[Sound\Interface\Pickup\putDownRocks_Ore01.wav]],
@@ -651,9 +652,8 @@ local function fastApply(enabled)
 end
 function Q.ApplySettings()
  M.Initialize('bags')
- local selling=Q.Active('vendorSell')
- if not selling then stopSale()end
- applyMerchant(selling)
+ if not Q.Active('vendorSell')then Q.StopSelling()end
+ applyMerchant()
  fastApply(not not Q.Active('fastLoot'))
  if Q.Active('search')then
   createSearch()

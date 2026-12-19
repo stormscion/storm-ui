@@ -691,7 +691,7 @@ local function draw(panel,items,model)
      count=count+1;local t=texture(panel,panel.art,count,ready and-1 or-2)
      t:SetTexture(native and [[Interface\ComboFrame\ComboPoint]]or [[Interface\AddOns\EpochModsStormscion\Media\CPA\Circle.tga]])
      t:ClearAllPoints()
-     local width,height,dx,dy=size,size,-size/2,size/2
+     local width,height,dx,dy
      if native then width,height,dx,dy=combo.NativeArtBounds(size,ready)
      else width,height,dx,dy=fillSize,fillSize,-fillSize/2,fillSize/2 end
      t:SetPoint('TOPLEFT',panel,'TOPLEFT',xx+dx,-yy+dy)

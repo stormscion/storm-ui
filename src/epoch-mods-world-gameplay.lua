@@ -20,7 +20,7 @@ end
 local function scheduleWeather(callback)
  weatherAt=GetTime()+.1;weatherCallback=callback;driver:SetScript('OnUpdate',weatherTick)
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function manualDialogue(event)
  if event~='GOSSIP_SHOW'and event~='QUEST_GREETING'then return false end
  return yes(IsShiftKeyDown())

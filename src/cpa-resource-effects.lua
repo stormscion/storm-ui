@@ -389,9 +389,8 @@ RefreshCast=function(forceStop)
   castReadout(m,GetTime())
  end
 end
-local originalClear=ClearCastFlash
 ClearCastFlash=function()
- originalClear();FX.result=nil
+ castFlash=nil;FX.result=nil
  for _,p in pairs(FX.pools)do p.host:Hide()end
 end
 FlashCastResult=function(interrupted,started)
@@ -401,7 +400,7 @@ FlashCastResult=function(interrupted,started)
  if not active then return end -- no red flare for unrelated instant spell failures
  FX.result={started=started or GetTime(),duration=interrupted and .48 or .6,interrupted=not not interrupted,fraction=f}
  if HUD.TimerLanes and HUD.TimerLanes.HoldCastLayout then HUD.TimerLanes.HoldCastLayout(FX.result)end
- castFlash=interrupted and {1,.12,.06,1}or {1,.84,.35,1};castResetDuration=nil
+ castFlash=interrupted and {1,.12,.06,1}or {1,.84,.35,1}
  -- Freeze the interrupted edge; discard its old numeric duration updater.
  for _,m in pairs(meters)do activeGates[m.cast.gate]=nil end
  RefreshCast()

@@ -89,10 +89,8 @@ local function applyLabels()
 end
 function A.ApplySettings()applyLabels();errors()end
 local base=I.ApplySettings
-if I.RegisterSurfaceApply then
- I.RegisterSurfaceApply('actionBars',applyLabels)
- I.ApplySettings=function(...)base(...);errors()end
-else I.ApplySettings=function(...)base(...);A.ApplySettings()end end
+I.RegisterSurfaceApply('actionBars',applyLabels)
+I.ApplySettings=function(...)base(...);errors()end
 function I.ResetActionLabels()return M.Reset('interface','actionLabels')end
 local schema=C.schemas.interface
 schema.sections[#schema.sections+1]={id='actionLabels',title='Action-button labels',fields={

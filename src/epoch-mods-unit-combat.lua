@@ -3,7 +3,7 @@ do
 local E=EpochModsStormscion;local P=E and E.PlayerFrame
 if not P then return end
 local F={};P.CombatGlow=F
-local function yes(v)return v==true or v==1 end
+local yes=E.CPA.IsClientFlag
 local function art()
  local expanded=P.ExpandedHealth
  return expanded and expanded.active and expanded.texture or PlayerFrameTexture

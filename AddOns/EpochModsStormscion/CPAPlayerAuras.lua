@@ -205,7 +205,7 @@ E.CPA.schemas.auras={title='Player Auras',sections=sections}
 E.CPA.schemas.auras.colors={key='debuffColors',labels={magic='Magic',disease='Disease',curse='Curse',poison='Poison',other='Other'},defaults=copy(categoryColors)}
 E.CPA.schemas.auras.priority={key='debuffPriorityOrder',options=copy(categoryOrder)}
 local function aura(api,index)
- local name,rank,texture,count,dtype,duration,expires,caster,steal,consolidate,id=api('player',index)
+ local name,rank,texture,count,dtype,duration,expires,caster,_,_,id=api('player',index)
  return name,rank,texture,count,dtype,duration,expires,caster,id
 end
 local function auraRowPosition(holder)
@@ -749,14 +749,15 @@ local function installNativeHooks()
  if hooksecurefunc and TemporaryEnchantFrame_OnUpdate then hooksecurefunc('TemporaryEnchantFrame_OnUpdate',hideStockEnchants)end
  nativeHooksInstalled=true
 end
-local function backdrop(s,rescan)
+local function backdrop(s,rescan,now)
  local h=M.bars.Debuffs
  if not h then return end
  if not h.background then h.background=newDebuffBackdrop(h)end
  local f=h.background
  if s.priestDebuffBackground==false or not h:IsShown()or h.visibleCount==0 then setShown(f,false);return end
  local seen=M.debuffSeen
- local preview=M.previewExpires and M.previewExpires>GetTime()
+ now=now or GetTime()
+ local preview=M.previewExpires and M.previewExpires>now
  if not M.staticPreview and (rescan or not seen)then
   seen=seen or{};M.debuffSeen=seen;for key in pairs(seen)do seen[key]=nil end
   local first=1
@@ -785,7 +786,7 @@ local function backdrop(s,rescan)
  f.category=selected
  local opacity=clamp(s.debuffBackgroundOpacity,0,100,33)/100
  local speed=clamp(s.debuffPulseSeconds,.5,3,1.1)
- if not M.staticPreview and (selected=='magic'or selected=='disease')then opacity=opacity*(.5-.5*math.cos(GetTime()*math.pi/speed))end
+ if not M.staticPreview and (selected=='magic'or selected=='disease')then opacity=opacity*(.5-.5*math.cos(now*math.pi/speed))end
  paintDebuffBackdrop(f,h,s,c,opacity)
 end
 local function levelAnchor()
@@ -1119,12 +1120,14 @@ refresh=function()
 end
 M.Refresh=refresh
 local function paintAuraCountdowns(h,s,now,combat,swipeChange)
+ h.hasVisibleCountdown=false
+ local count=h.visibleCount or 0
+ if count==0 then return end
  local D=E.Cooldowns
  local policy=D and D.Policy and D.Policy(h.buff and 'playerBuffs'or'playerDebuffs')
  local format=policy and D.Format or formatTime
  local warning=expiryPulseWindow(h.buff,s,policy)
- h.hasVisibleCountdown=false
- for index=1,h.visibleCount or 0 do
+ for index=1,count do
   local b=h.buttons[index]
   if b.auraName and b:IsShown()then
    if swipeChange and policy then applyAuraSwipe(b,policy.alpha,now,M.staticPreview)end
@@ -1270,10 +1273,11 @@ local elapsed,enchantElapsed=0,0
 local function tick(_,delta)
  if not M.loggedIn then return end
  elapsed=elapsed+delta;enchantElapsed=enchantElapsed+delta;if elapsed<.05 then return end;elapsed=0
- local s=settings();local now=GetTime()
+ local now=GetTime()
  if M.previewExpires and M.previewExpires>0 and now>=M.previewExpires then M.previewExpires=0;refresh()end
- -- Expirations/charges do not reliably emit UNIT_AURA on the original client.
  if M.ready and enabled()and not M.staticPreview then
+  local s=settings()
+  -- Expirations/charges do not reliably emit UNIT_AURA on the original client.
   if enchantElapsed>=.25 then
    enchantElapsed=0
    if scanEnchants()then
@@ -1282,11 +1286,10 @@ local function tick(_,delta)
     stockVisibility()
    end
   end
+  local combat=InCombatLockdown()
+  for _,h in pairs(M.bars)do paintAuraCountdowns(h,s,now,combat)end
+  backdrop(s,nil,now)
  end
- if M.ready and enabled()and not M.staticPreview then
- local combat=InCombatLockdown()
- for _,h in pairs(M.bars)do paintAuraCountdowns(h,s,now,combat)end
- backdrop(s)end
  local energyWasPulsing=M.energyGainAt
  local energyWasVisible=M.ring and M.ring.mode=='energyTick'
  local manaWasLocked=M.ring and M.ring.mode=='lockout'
@@ -2762,7 +2765,7 @@ local function priorityHasPower(model)
  local slot=model.prioritySpellSlot
  local usable,shortPower
  if slot then usable,shortPower=IsUsableSpell(slot,BOOKTYPE_SPELL or 'spell')end
- if usable==nil and shortPower==nil then usable,shortPower=IsUsableSpell(model.name)end
+ if usable==nil and shortPower==nil then shortPower=select(2,IsUsableSpell(model.name))end
  return shortPower~=true and shortPower~=1
 end
 local function scanPriorityDebuffs(now,baseline,onlyIfChanged)
@@ -3529,12 +3532,22 @@ local function values(key)if T.defaults[key]and T.defaults[key].items then retur
 local function selected(key,index)local items=values(key);return items and items[index]end
 local function save()return T.ApplySettings()end
 function A.GetSettings()return A end
+local function displayItem(key,item)
+ local entry=T.Copy(item)
+ local name,_,icon=GetSpellInfo(entry.id)
+ entry.type,entry.name,entry.icon='spell',name,icon
+ if key=='triggers'then entry.threshold=T.TriggerThreshold(entry)end
+ return entry
+end
 function A.GetItems(key)
- local result={};for _,item in ipairs(values(key)or{})do
-  local e=T.Copy(item);e.type='spell';e.name=GetSpellInfo(e.id);e.icon=select(3,GetSpellInfo(e.id))
-  if key=='triggers'then e.threshold=T.TriggerThreshold(e)end
-  result[#result+1]=e
- end;return result
+ local result={}
+ for i,item in ipairs(values(key)or{})do result[i]=displayItem(key,item)end
+ return result
+end
+function A.FindItem(key,id)
+ for i,item in ipairs(values(key)or{})do
+  if item.id==id then return i,displayItem(key,item)end
+ end
 end
 function A.ItemName(item)
  return (item.enabled==false and'[off] 'or'')..(item.name or GetSpellInfo(item.id)or tostring(item.id))

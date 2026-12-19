@@ -1,0 +1,36 @@
+local function noop()end
+local widget={Hide=noop,Show=noop,SetHeight=noop,GetHeight=function()return 200 end}
+local rows={}
+for i=1,5 do
+ local label={SetText=noop,SetTextColor=noop}
+ rows[i]={label=label,section=label,ClearAllPoints=noop,SetPoint=noop,Show=noop,Hide=noop}
+end
+local panel={rows=rows,empty=widget,more=widget,SetHeight=noop,Show=noop,Hide=noop}
+EpochModsStormscion={
+ ResourceConfigUI={Tip=noop},ConfigModuleStatus=function()return 'On'end,
+ ConfigFieldVisible=function()return true end,PaintConfigModuleIcon=noop,
+ configWindow={pages={widget},selectedTab=1,searchResults=panel,content=widget,
+  scroll=widget,UpdateScrollRange=noop,ScrollTo=noop},
+}
+dofile('epoch-mods-config-search.lua')
+local S=EpochModsStormscion.ConfigSearch
+assert(S.Match('fsr','Five-second rule'))
+assert(S.Match('pws','|cff00ff00Shield|r'))
+assert(S.Match('healbar','Heal bar'))
+assert(S.Match('helath','Health'))
+assert(S.Match('hlth','Health'))
+assert(not S.Match('hp mana','Health only'))
+local entries={}
+for i,label in ipairs({'Off','Healing','Health','Health bar','Mana'})do
+ entries[i]={label=label,search=label:lower()..' settings'}
+end
+S.index={{title='Player',category='General',entries=entries}}
+S.SetQuery('health')
+assert(rows[1].entry==entries[3] and rows[2].entry==entries[4])
+S.SetQuery('helath')
+assert(rows[1].entry==entries[3] and rows[2].entry==entries[4] and not rows[3].entry)
+S.SetQuery('mp')
+assert(rows[1].entry==entries[5] and not rows[2].entry)
+S.SetQuery('unrelated')
+assert(not rows[1].entry)
+print('Settings search passed aliases, ranking, fuzzy matches and query changes')

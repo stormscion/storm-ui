@@ -1,0 +1,6 @@
+## Interface: 30300
+## Title: Storm UI Disenchant Data (Wrath)
+## Notes: Local 3.3.5 reference generated from AzerothCore.
+## Dependencies: EpochModsStormscion
+## LoadOnDemand: 1
+Data.lua

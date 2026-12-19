@@ -220,7 +220,7 @@ function B.Subgroup(item)
     end
     return sub
 end
-function B.ItemLess(a,b,s)
+local function itemLess(a,b,s,aPosition,bPosition)
     local ac,bc=categoryOrder[a.category] or 9,categoryOrder[b.category] or 9
     if ac~=bc then return ac<bc end
     local ag,bg=B.Subgroup(a),B.Subgroup(b)
@@ -243,7 +243,11 @@ function B.ItemLess(a,b,s)
     if an~=bn then return an<bn end
     if a.id~=b.id then return a.id<b.id end
     if a.link~=b.link then return a.link<b.link end
-    return a.count>b.count
+    if a.count~=b.count then return a.count>b.count end
+    return aPosition~=nil and aPosition<bPosition
+end
+function B.ItemLess(a,b,s)
+    return itemLess(a,b,s)
 end
 
 local function groupAcrossBags(slots,s,placementOnly,checkpoint)
@@ -263,7 +267,7 @@ local function groupAcrossBags(slots,s,placementOnly,checkpoint)
                 if b and source.bag~=target.bag and ((same and not placementOnly)or equipment)and not sameItem(a,b) then
                     local newRank=B.Rank(s,a,target.bag)
                     if oldRank>newRank and newRank<1000 and canHold(target,a) and canHold(source,b) then
-                        if same and B.ItemLess(a,b,s) then return {source=source,target=target}end
+                        if same and itemLess(a,b,s) then return {source=source,target=target}end
                         if equipment then
                             local oldOther,newOther=B.Rank(s,b,target.bag),B.Rank(s,b,source.bag)
                             -- Resolve equal affinity totals in favor of equipment;
@@ -289,9 +293,7 @@ local function groupWithinBags(slots,s)
         end
         table.sort(positions,function(a,b)return a.slot<b.slot end)
         table.sort(occupied,function(a,b)
-            if B.ItemLess(a.item,b.item,s) then return true end
-            if B.ItemLess(b.item,a.item,s) then return false end
-            return a.slot<b.slot
+            return itemLess(a.item,b.item,s,a.slot,b.slot)
         end)
         for i,wanted in ipairs(occupied) do
             local target=positions[i]
@@ -588,7 +590,7 @@ local function placeSpecialty(positions,unrestricted,count,s,move,checkpoint)
             if checkpoint then checkpoint() end
             local source=positions[j]
             local item=source.item
-            if item and canHold(target,item) and (not best or B.ItemLess(item,best.item,s)) then
+            if item and canHold(target,item) and (not best or itemLess(item,best.item,s)) then
                 if not target.item or canHold(source,target.item) then best,via=source,nil
                 else
                     local buffer=specialtyBuffer(source,unrestricted)
@@ -609,9 +611,7 @@ local function placeGeneral(slots,s,move,checkpoint)
         if item then items[#items+1]=item;position[item]=slot;rank[item]=index end
     end
     table.sort(items,function(a,b)
-        if B.ItemLess(a,b,s) then return true end
-        if B.ItemLess(b,a,s) then return false end
-        return rank[a]<rank[b]
+        return itemLess(a,b,s,rank[a],rank[b])
     end)
     for i,item in ipairs(items) do rank[item]=i end
     -- Reserve every stack already in a valid destination before choosing sources.
@@ -1956,7 +1956,7 @@ local function FormatMerchantCoins(amount)
  if text and text:find('%S')then return text end
  return tostring(amount)..'c'
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function merchantActionsSafe()
  return not InCombatLockdown()and not GetCursorInfo()and not B.IsOrganizing()
   and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))
@@ -2028,7 +2028,7 @@ local function finishSale()
  end
 end
 local function isSellable(visit,bag,slot,link,count,locked)
- if not link or not count or count<1 then return end
+ if not link then return end
  local id=tonumber(link:match('item:(%d+)'))
  if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
  local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
@@ -2047,9 +2047,13 @@ updateSale=function(now)
  for index=#pending,1,-1 do
   local request=pending[index]
   local link=GetContainerItemLink(request.bag,request.slot)
-  local _,count=GetContainerItemInfo(request.bag,request.slot)
-  if link~=request.link or (count or 0)<request.count then
-   local removed=link==request.link and request.count-(count or 0)or request.count
+  local remaining=0
+  if link==request.link then
+   local _,count=GetContainerItemInfo(request.bag,request.slot)
+   remaining=count or 0
+  end
+  if remaining<request.count then
+   local removed=request.count-remaining
    visit.total=visit.total+removed*request.price
    table.remove(pending,index)
   elseif now>=request.deadline then table.remove(pending,index)end
@@ -2060,8 +2064,8 @@ updateSale=function(now)
   for slot=1,GetContainerNumSlots(bag)do
    local key=bag*1000+slot
    if not visit.attempted[key]then
-    local link=GetContainerItemLink(bag,slot)
     local _,count,locked=GetContainerItemInfo(bag,slot)
+    local link=count and count>=1 and GetContainerItemLink(bag,slot)
     locked=yes(locked)
     local price=isSellable(visit,bag,slot,link,count,locked)
     if price and locked then lockedItems=true
@@ -2095,9 +2099,6 @@ local repairWindow,confirmWindow=1.5,1.25
 local stockedVendorWait=.2
 local merchantWait=5
 local maxRepairAttempts=4
-local function stopSale()
- Q.StopSelling()
-end
 local function beginSale(now)
  saleAt=now
  seller:RegisterEvent('UI_ERROR_MESSAGE');wake()
@@ -2273,7 +2274,7 @@ end
 closeVisit=function()
  if autoUntil or pendingRepair and pendingRepair.attempt then lastRepairStatus='Merchant closed during auto-repair.'end
  visitStarted,merchantGUID,closeAt=nil,nil,nil
- clearRepair();stopSale()
+ clearRepair();Q.StopSelling()
  local automation=E.Automation
  if automation then automation.MerchantClosed()end
 end
@@ -2323,7 +2324,7 @@ RepairFrame:SetScript('OnEvent',function(_,event)
   repairQuote=getRepairQuote()or repairQuote
  end
 end)
-local function applyMerchant(selling)
+local function applyMerchant()
  local cfg=M.Group('bags','vendorRepair')
  repairSettings=E.ModuleEnabled('bags')and M.CanOwn()and (cfg.enabled or cfg.summary)and cfg or nil
  if not repairSettings then clearRepair()end
@@ -2346,7 +2347,7 @@ saleTick=function(now)
  saleUntil=saleUntil or now+merchantWait
  local selling=Q.Active('vendorSell')
  if not selling or now>=saleUntil then
-  stopSale();return
+  Q.StopSelling();return
  end
  if not canUseMerchant()then saleAt=now+.05;return end
  saleAt,saleUntil=nil,nil
@@ -2355,7 +2356,7 @@ end
 seller:SetScript('OnEvent',function(_,event,code,message)
  if event=='ITEM_LOCK_CHANGED'or event=='BAG_UPDATE'then
   if sale then sale.next=GetTime()end
- elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then stopSale()end
+ elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then Q.StopSelling()end
 end)
 local inventorySounds={
  [[Sound\Interface\Pickup\putDownRocks_Ore01.wav]],
@@ -2596,9 +2597,8 @@ local function fastApply(enabled)
 end
 function Q.ApplySettings()
  M.Initialize('bags')
- local selling=Q.Active('vendorSell')
- if not selling then stopSale()end
- applyMerchant(selling)
+ if not Q.Active('vendorSell')then Q.StopSelling()end
+ applyMerchant()
  fastApply(not not Q.Active('fastLoot'))
  if Q.Active('search')then
   createSearch()
@@ -2629,7 +2629,8 @@ function I.RegisterSurfaceApply(module,apply)
  handlers[#handlers+1]=apply
 end
 function I.ApplySurface(module)
- for _,apply in ipairs(surfaceApplies[module]or{})do apply()end
+ local handlers=surfaceApplies[module]
+ if handlers then for _,apply in ipairs(handlers)do apply()end end
 end
 M.Register('interface','errorLayout',function(s)return{enabled=M.On(s,'FasterLooting'),compact=M.On(s,'SmallerErrorFrame',true),quickFade=M.On(s,'FasterErrorFrame',true)}end)
 local originalHeight,originalTime
@@ -2673,7 +2674,7 @@ end
 local function scheduleWeather(callback)
  weatherAt=GetTime()+.1;weatherCallback=callback;driver:SetScript('OnUpdate',weatherTick)
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function manualDialogue(event)
  if event~='GOSSIP_SHOW'and event~='QUEST_GREETING'then return false end
  return yes(IsShiftKeyDown())
@@ -3131,7 +3132,7 @@ local function restoreProps()
 end
 local buttonWheel=setmetatable({},{__mode='k'})
 local unread=setmetatable({},{__mode='k'})
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function makeButtons()
  local SetScript,HookScript=binders('buttons')
  local scrollMethods={{'ScrollDown','PageDown','ScrollToBottom'},{'ScrollUp','PageUp','ScrollToTop'}}
@@ -3431,7 +3432,7 @@ M.Register('interface','minimapPing',function(s)return{enabled=M.On(s,'ShowWhoPi
 local function layout()return M.Group('interface','minimapLayout')end
 local function buttons()return M.Group('interface','minimapButtons')end
 local function active()return E.ModuleEnabled('minimapControls')and M.CanOwnFeature('minimapClaimed')and layout().enabled end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local driver=CreateFrame('Frame');N.driver=driver
 local pingAt
 local function stopPing()
@@ -3716,11 +3717,7 @@ function N.ApplySettings()
  applyVisibility()
  if not(IsAddOnLoaded and IsAddOnLoaded('Blizzard_TimeManager'))then driver:RegisterEvent('ADDON_LOADED')end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('minimapControls',N.ApplySettings)
-else
- local base=I.ApplySettings
- I.ApplySettings=function(...)base(...);N.ApplySettings()end
-end
+I.RegisterSurfaceApply('minimapControls',N.ApplySettings)
 function I.ResetMinimapLayout()return M.Reset('interface','minimapLayout')end
 function I.ResetMinimapButtons()return M.Reset('interface','minimapButtons')end
 function I.ResetMinimapPing()return M.Reset('interface','minimapPing')end
@@ -3814,7 +3811,7 @@ local function setDragScripts()
   T.driver:UnregisterEvent('PLAYER_REGEN_DISABLED')
  end)
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function plain(text)return (text or ''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')end
 local function fontLine(tooltip,index)return _G[tooltip:GetName()..'TextLeft'..index]end
 local function colorCode(r,g,b)return string.format('|cff%02x%02x%02x',r*255,g*255,b*255)end
@@ -4035,11 +4032,7 @@ function I.PreviewTooltipPlacement()
  GameTooltip:Show()
  return true
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('tooltips',T.ApplySettings)
-else
- local base=I.ApplySettings
- I.ApplySettings=function(...)base(...);T.ApplySettings()end
-end
+I.RegisterSurfaceApply('tooltips',T.ApplySettings)
 local function reset(group,method)I[method]=function()return M.Reset('interface',group)end;return{type='action',label='Reset defaults',method=method}end
 local function field(key,label,kind,extra)local f={key=key,label=label,type=kind or'toggle'};for k,v in pairs(extra or{})do f[k]=v end;return f end
 local schema=C.schemas.interface
@@ -4165,10 +4158,8 @@ local function applyLabels()
 end
 function A.ApplySettings()applyLabels();errors()end
 local base=I.ApplySettings
-if I.RegisterSurfaceApply then
- I.RegisterSurfaceApply('actionBars',applyLabels)
- I.ApplySettings=function(...)base(...);errors()end
-else I.ApplySettings=function(...)base(...);A.ApplySettings()end end
+I.RegisterSurfaceApply('actionBars',applyLabels)
+I.ApplySettings=function(...)base(...);errors()end
 function I.ResetActionLabels()return M.Reset('interface','actionLabels')end
 local schema=C.schemas.interface
 schema.sections[#schema.sections+1]={id='actionLabels',title='Action-button labels',fields={
@@ -4540,7 +4531,7 @@ local function expandWindow(group)
   end)
  end
 end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function CanTrainLayout()return states.trainers.owned and active('trainers')end
 local function CanTrain()return CanTrainLayout()and M.Group('interface','trainers').trainAll and ClassTrainerFrame:IsShown()and not InCombatLockdown()end
 local function createTraining()
@@ -5063,7 +5054,7 @@ end
 local driver=CreateFrame('Frame');N.driver=driver
 local function enabled(key)return owns()and settings()[key]end
 local reactions={friendly={r=0,g=1,b=0},neutral={r=1,g=1,b=0},orange={r=1,g=.5,b=0},hostile={r=1,g=0,b=0}}
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function unitColor(unit)
  if unit~='player'and UnitExists and not yes(UnitExists(unit))then return end
  local key=unit=='player'and'player'or'target'
@@ -8826,7 +8817,7 @@ local E=EpochModsStormscion
 local A=E.Alerts
 local min,max,ceil=math.min,math.max,math.ceil
 local fallback=[[Interface\Icons\INV_Misc_QuestionMark]]
-local function yes(value)return value==true or value==1 end
+
 
 -- Base spell IDs recognize ranked spells through their localized spell names.
 -- Treat uncertain effects as custom entries rather than guessing from an icon.
@@ -9824,7 +9815,8 @@ function A.Preview(value)
  end
  if E.Setup and E.Setup.layoutEditing then return true end
  -- Message examples are always local and do not alter episode/rate state.
- if A.cfg.ccEnabled then for _,rule in ipairs(A.rules)do A.Send('LOCAL',A.Format(rule.message,{type=A.StatusNames[rule.kind],remaining=6},rule.timer),true);break end end
+ local rule=A.cfg.ccEnabled and A.rules[1]
+ if rule then A.Send('LOCAL',A.Format(rule.message,{type=A.StatusNames[rule.kind],remaining=6},rule.timer),true)end
  if A.cfg.outgoing.enabled then
   A.OutgoingMessage('LOCAL',false,{type='interrupt',ability='Kick',enemy='Enemy',interrupted='Heal'},true)
   if A.cfg.outgoing.silence then A.OutgoingMessage('LOCAL',true,{type='silence',ability='Silence',enemy='Enemy'},true)end
@@ -10838,10 +10830,9 @@ local function restore(pin)
 end
 
 local function paint(surface,frame,cell)
- if not frame then return end
- local pin=surface.pins[frame]
  local stock=frame.icon
- if not cell or not stock then if pin then restore(pin)end;return end
+ if not stock then return end
+ local pin=surface.pins[frame]
  if not pin then
   local art=frame:CreateTexture(nil,'ARTWORK',nil,1)
   art:SetPoint('CENTER',frame,'CENTER')
@@ -10872,6 +10863,7 @@ local function paint(surface,frame,cell)
   end
  end
  if not pin.active then art:Show();pin.active=true end
+ surface.active[pin]=surface.refreshID
 end
 
 local function unitCell(unit)
@@ -10884,8 +10876,8 @@ local function unitCell(unit)
 end
 
 local function refresh(surface)
- local current=surface.current
- for frame in pairs(current)do current[frame]=nil end
+ local refreshID=surface.refreshID+1
+ surface.refreshID=refreshID
  local raid=raidSize>0
  local names=raid and surface.raid or surface.party
  for i=1,raid and raidSize or partySize do
@@ -10895,17 +10887,19 @@ local function refresh(surface)
    local unit
    if raid then unit=frame.unit else unit=surface.units[i]end
    local cell=unit and unitCell(unit)
-   if cell then current[frame]=true;paint(surface,frame,cell)end
+   if cell then paint(surface,frame,cell)end
   end
  end
- for frame,pin in pairs(surface.pins)do if not current[frame]then restore(pin)end end
+ for pin,seen in pairs(surface.active)do
+  if seen~=refreshID then restore(pin);surface.active[pin]=nil end
+ end
 end
 
 local function stopSurface(surface)
  if not surface.ticking then return end
  surface.driver:SetScript('OnUpdate',nil)
  surface.ticking=nil
- for _,pin in pairs(surface.pins)do restore(pin)end
+ for pin in pairs(surface.active)do restore(pin);surface.active[pin]=nil end
 end
 local function syncSurface(surface)
  if not(mode and (raidSize>0 or partySize>0)and surface.map:IsVisible())then
@@ -10925,7 +10919,7 @@ local function attach(map,prefix,size)
  for i=1,40 do raid[i]=prefix..'Raid'..i end
  for i=1,4 do party[i]=prefix..'Party'..i end
  local surface={map=map,raid=raid,party=party,units={'party1','party2','party3','party4'},
-  size=size,pins={},current={},driver=CreateFrame('Frame',nil,map)}
+  size=size,pins={},active={},refreshID=0,driver=CreateFrame('Frame',nil,map)}
  surface.tick=function(_,elapsed)
   local accumulated=surface.elapsed+elapsed
   if accumulated<.15 then surface.elapsed=accumulated;return end
@@ -10989,11 +10983,7 @@ driver:SetScript('OnEvent',function(self,event,addon)
   roster()
  end
 end)
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('minimapControls',apply)
-else
- local applyInterface=I.ApplySettings
- I.ApplySettings=function(...)applyInterface(...);apply()end
-end
+I.RegisterSurfaceApply('minimapControls',apply)
 function I.ResetGroupMapPins()C.Set('interface','groupMapPins',{});apply()end
 local fields={
  {key='groupMapPins.mode',label='Party and raid pins',type='select',default=1,
@@ -11137,7 +11127,7 @@ local function supported()
   and type(HybridScrollFrame_GetOffset)=='function'and type(QuestLogTitleButton_Resize)=='function'
 end
 local function setShown(region,value)if value then region:Show()else region:Hide()end end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function clear(t)for k in pairs(t)do t[k]=nil end end
 local RECENT_DURATION=600
 local recent={}
@@ -11237,7 +11227,6 @@ local function revealAccepted(retry)
  Q.selectingAccepted=nil
 end
 local function matches(title,zone)
- title=string.lower(title or'');zone=string.lower(zone or'')
  for _,token in ipairs(Q.tokens)do
   if not string.find(title,token,1,true)and not string.find(zone,token,1,true)then return false end
  end
@@ -11253,9 +11242,9 @@ function Q.BuildMatches()
  for index=1,count do
   local title,_,_,_,isHeader=GetQuestLogTitle(index)
   if yes(isHeader)then
-   zone,header=title or'',index
-   if matches(zone)then Q.matches[#Q.matches+1]=index;added=index end
-  elseif title and matches(title,zone)then
+   zone,header=string.lower(title or''),index
+   if matches(zone,'')then Q.matches[#Q.matches+1]=index;added=index end
+  elseif title and matches(string.lower(title),zone)then
    if header and added~=header then Q.matches[#Q.matches+1]=header;added=header end
    Q.matches[#Q.matches+1]=index
    if single==nil then single=index else single=false end
@@ -11524,7 +11513,7 @@ end
 end)()
 
 ;(function()
--- Native crafting and trainer search, plus a read-only recipe catalogue.
+-- Native crafting and trainer search, recipe pricing, and an unlearned recipe catalogue.
 do
 local E=EpochModsStormscion
 local P=E.Interface and E.Interface.Professions
@@ -11545,12 +11534,18 @@ local categories={[0]='Enchantments',[1]='Consumables',[3]='Weapons',[4]='Gems',
 local trainerSeen={}
 local unpack=unpack
 local ROW=18
+local scheduleRefresh,updateExpandedRows
 
 local function enabled(state)
  return E.ModuleEnabled('interface')and E.Settings('interface')[state.setting]~=false
 end
 local function catalogueEnabled()
  return E.ModuleEnabled('interface')and E.Settings('interface').professionRecipes~=false
+end
+local function pricingEnabled()
+ return E.ModuleEnabled('interface')and E.Settings('interface').professionPricing~=false
+  and (not E.FeatureSettings or E.FeatureSettings.CanOwnFeature('professionsClaimed'))
+  and not (IsAddOnLoaded and IsAddOnLoaded('ElvUI'))
 end
 
 local function skillKey(name)
@@ -11618,8 +11613,9 @@ local function clearTip(button)
  if not GameTooltip.GetOwner or GameTooltip:GetOwner()==button then GameTooltip:Hide()end
 end
 
-local function makeList(parent)
+local function makeList(parent,priceColumns)
  local list=CreateFrame('Frame',nil,parent)
+ list.priceColumns=priceColumns
  list:EnableMouse(true);list:EnableMouseWheel(true);list.rows={};list.entries={};list.offset=0
  local background=list:CreateTexture(nil,'BACKGROUND')
  background:SetAllPoints(list);background:SetTexture(.047,.039,.029,1)
@@ -11627,7 +11623,8 @@ local function makeList(parent)
  empty:SetPoint('TOPLEFT',6,-8);empty:SetPoint('TOPRIGHT',-6,-8)
  empty:SetJustifyH('CENTER');empty:SetText('No matches')
  local scroll=CreateFrame('Slider',nil,list)
- scroll:SetPoint('TOPRIGHT',-3,-17);scroll:SetPoint('BOTTOMRIGHT',-3,17);scroll:SetWidth(16)
+ local scrollbarX=priceColumns and 19 or -3
+ scroll:SetPoint('TOPRIGHT',scrollbarX,-17);scroll:SetPoint('BOTTOMRIGHT',scrollbarX,17);scroll:SetWidth(16)
  scroll:SetOrientation('VERTICAL');scroll:SetValueStep(1);scroll:EnableMouse(true);scroll:EnableMouseWheel(true)
  scroll:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
@@ -11637,7 +11634,7 @@ local function makeList(parent)
  thumb:SetSize(16,21)
  local function arrow(direction,edge,offset,step)
   local b=CreateFrame('Button',nil,list);b:SetSize(16,16)
-  b:SetPoint(edge,list,edge,-3,offset)
+  b:SetPoint(edge,list,edge,scrollbarX,offset)
   local path=[[Interface\Buttons\UI-ScrollBar-Scroll]]..direction..'Button-'
   b:SetNormalTexture(path..'Up');b:SetPushedTexture(path..'Down')
   b:SetDisabledTexture(path..'Disabled')
@@ -11653,22 +11650,36 @@ local function makeList(parent)
    local row=self.rows[i]
    if not row then
     row=CreateFrame('Button',nil,self);self.rows[i]=row
-    row:SetHeight(ROW);row:SetPoint('TOPLEFT',5,-(i-1)*ROW-2);row:SetPoint('TOPRIGHT',-23,-(i-1)*ROW-2)
+    row:SetHeight(ROW);row:SetPoint('TOPLEFT',5,-(i-1)*ROW-2)
+    row:SetPoint('TOPRIGHT',priceColumns and -4 or -23,-(i-1)*ROW-2)
     row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]],'ADD')
     row.left=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
     row.left:SetPoint('LEFT',4,0);row.left:SetJustifyH('LEFT');row.left:SetWordWrap(false)
     row.right=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
     row.right:SetPoint('RIGHT',-3,0);row.right:SetJustifyH('RIGHT')
     row.left:SetPoint('RIGHT',row.right,'LEFT',-6,0)
+    if self.priceColumns then
+     row.right:SetWidth(63);row.right:SetWordWrap(false)
+     row.cost=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
+     row.cost:SetPoint('RIGHT',row.right,'LEFT',-3,0)
+     row.cost:SetWidth(63);row.cost:SetWordWrap(false);row.cost:SetJustifyH('RIGHT')
+    end
     row:SetScript('OnClick',function(button)if button.entry and button.entry.click then button.entry.click(button.entry)end end)
     row:SetScript('OnEnter',function(button)if button.entry and button.entry.tip then button.entry.tip(button,button.entry)end end)
     row:SetScript('OnLeave',clearTip)
    end
    local entry=self.entries[self.offset+i]
-   local changed=row.entry~=entry
+   local changed=row.entry~=entry or row.result~=(entry and entry.result)
    row.entry=entry
+   row.result=entry and entry.result
    if entry then
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
+    if row.cost then
+     row.cost:SetText(entry.costLabel or'')
+     row.left:ClearAllPoints();row.left:SetPoint('LEFT',4,0)
+     row.left:SetPoint('RIGHT',entry.result and row.cost or row.right,'LEFT',-5,0)
+    end
+    if entry.selected then row:LockHighlight()else row:UnlockHighlight()end
     row.left:SetTextColor(unpack(entry.color));row:Show()
    else row:Hide()end
    if changed and hoveredRecipe==row then
@@ -11740,32 +11751,363 @@ local function restoreSelection(state,name,rank,spell)
  end
 end
 
-local function updateSearch(state)
- if state.busy or not state.box or state.query==''or not enabled(state)or not _G[state.frame]:IsShown()then return end
- local list=state.list;local entries,header={},''
- local craft=state==configs.craft
- for index=1,_G[state.count]()do
-  local name,sub,third=_G[state.info](index)
-  local kind=craft and sub or third
-  if kind=='header'then header=name or''
-  elseif name then
-   local rank=not craft and GetTrainerServiceSkillReq and tonumber((select(2,GetTrainerServiceSkillReq(index))))
-   local subtitle=craft and ''or sub or''
-   if queryMatches(state.query,name,header,subtitle,tostring(rank or''))then
-    local r,g,b
-    local color=craft and TradeSkillTypeColor and TradeSkillTypeColor[kind]
-    if color then r,g,b=color.r,color.g,color.b end
-    entries[#entries+1]={label=name,detail=rank and rank>0 and tostring(rank)or subtitle,
-     color=r and {r,g,b}or trainerColors[kind]or ordinary,index=index,
-     click=function(entry)_G[state.select](entry.index)end}
-   end
+local priceAge=24*60*60
+local bindScanner,bindCache
+-- Maximum base yields for the variable recipes in the Reborn Spell.dbc
+-- snapshot. The companion catalogue supplies the corresponding minimums.
+local trainerMaximumYield={
+ [3931]=3,[3937]=4,[3941]=3,[3946]=5,[3950]=4,[3962]=4,[8339]=3,[23787]=3,
+}
+local function itemRef(link,id,name)
+ id=id or type(link)=='string' and tonumber(link:match('item:(%d+)'))
+ return {id=id or nil,link=id and link or nil,name=name}
+end
+local function itemKey(item)
+ local prices=E.MarketPrices
+ if prices and prices.Key then return prices.Key(item)end
+ return item.id or item.link or item.name and item.name:lower()
+end
+local function mergeMaterial(materials,byItem,item,quantity,have)
+ local key=itemKey(item)
+ local existing=key and byItem[key]
+ if not existing then
+  item.quantity,item.have=quantity,have
+  materials[#materials+1]=item
+  if key then byItem[key]=item end
+ else
+  existing.quantity=existing.quantity and quantity and existing.quantity+quantity
+ end
+end
+local function craftRecipe(index,name)
+ local link=GetTradeSkillItemLink and GetTradeSkillItemLink(index)
+ local first,last
+ if GetTradeSkillNumMade then first,last=GetTradeSkillNumMade(index)end
+ local product=itemRef(link)
+ local service=type(link)=='string'and link:find('enchant:',1,true)~=nil
+ local recipe={name=name,product=product.id and product or nil,service=service,first=first,last=last,materials={}}
+ local byItem={}
+ local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(index)
+ recipe.incomplete=type(count)~='number'
+ for i=1,count or 0 do
+  local reagent,_,quantity,have=GetTradeSkillReagentInfo(index,i)
+  local item=itemRef(GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(index,i),nil,reagent)
+  mergeMaterial(recipe.materials,byItem,item,quantity,have)
+ end
+ return recipe
+end
+local function trainerRecipe(row)
+ local minimum=E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[row[1]]
+ local maximum=E.ProfessionMaximumCraftYield and E.ProfessionMaximumCraftYield[row[1]]
+ local recipe={name=GetSpellInfo(row[1]),product=row[4]>0 and itemRef(nil,row[4])or nil,
+  service=row[4]==0,first=minimum,last=maximum or trainerMaximumYield[row[1]] or minimum,
+  materials={}}
+ local byItem={}
+ for i=10,#row,2 do mergeMaterial(recipe.materials,byItem,itemRef(nil,row[i]),row[i+1])end
+ return recipe
+end
+local function statusOf(record)
+ local status=record and record.status
+ return type(status)=='string'and status:lower():gsub('[%s%-]','_')or ''
+end
+local function cannotTrade(item)
+ if not item.id then return end
+ bindCache=bindCache or {}
+ if bindCache[item.id]~=nil then return bindCache[item.id]end
+ local _,link=GetItemInfo(item.id)
+ if not link then return end
+ if not bindScanner then
+  bindScanner=CreateFrame('GameTooltip','StormUIProfessionBindingScanner',UIParent,'GameTooltipTemplate')
+ end
+ bindScanner:SetOwner(UIParent,'ANCHOR_NONE');bindScanner:ClearLines();bindScanner:SetHyperlink(link)
+ local lines=bindScanner:NumLines()or 0
+ local bound=false
+ for i=2,lines do
+  local region=_G['StormUIProfessionBindingScannerTextLeft'..i]
+  local label=region and region:GetText()
+  if label and (label==ITEM_BIND_ON_PICKUP or label==ITEM_SOULBOUND or label==ITEM_BIND_TO_ACCOUNT
+   or label==ITEM_BIND_TO_BNETACCOUNT or label==ITEM_ACCOUNTBOUND or label==ITEM_QUEST_ITEM or label==ITEM_BIND_QUEST)then
+   bound=true
+   break
   end
  end
- list:Show();list:Refresh(entries)
+ bindScanner:Hide()
+ if lines>0 then bindCache[item.id]=bound;return bound end
+end
+local function unitPrice(record)
+ local value=record and record.unitPrice
+ if type(value)=='number'and value>=0 and value<math.huge then return value end
+end
+local function marketQuote(context,item)
+ local key=itemKey(item)
+ if not key then return {reason='Item unknown'}end
+ if context.quotes[key]then return context.quotes[key]end
+ local prices=context.prices
+ local record=prices and prices.Get and prices.Get(item,priceAge)
+ local status=statusOf(record)
+ local quote={record=record}
+ local bound=cannotTrade(item)
+ if bound==nil and item.id then context.pending[item.id]=true end
+ if status=='untradeable'or status=='not_tradeable'or status=='bound'or bound then
+  quote.reason='Untradeable';quote.untradeable=true
+ elseif status=='stale'then quote.reason='Stale AH data'
+ elseif status=='absent'or status=='empty'or status=='no_listings'or status=='no_auctions' then
+  quote.reason='No AH listings'
+ elseif status=='no_buyout'then quote.reason='No AH buyout'
+ else
+  quote.unit=unitPrice(record)
+  if not quote.unit then
+   quote.reason=status=='pending'and 'AH check in progress'or status=='partial'and 'AH check incomplete'or 'AH price unknown'
+  end
+ end
+ context.quotes[key]=quote
+ return quote
+end
+local function materialQuote(context,item,quantity)
+ local market=marketQuote(context,item)
+ local key=itemKey(item)
+ local prices=context.prices
+ local vendor=key and context.vendors[key]
+ if vendor==nil and key then
+  vendor=prices and prices.GetVendor and prices.GetVendor(item)or false
+  context.vendors[key]=vendor
+ end
+ local unit=unitPrice(vendor~=false and vendor)
+ local stock=type(vendor)=='table'and (vendor.availableQuantity or vendor.stock)
+ local unlimited=type(vendor)=='table'and (vendor.unlimited or vendor.unlimited==nil and (not stock or stock<0))
+ if unit and vendor.available~=false and (unlimited or quantity and stock and stock>=quantity and not market.unit)
+  and (not market.unit or unit<=market.unit)then
+  return {unit=unit,source='Vendor',record=vendor,untradeable=market.untradeable}
+ end
+ return {unit=market.unit,source=market.unit and 'AH',record=market.record,reason=market.reason,
+  untradeable=market.untradeable}
+end
+local function priceContext()
+ local prices=E.MarketPrices
+ local fraction,provenance
+ if prices and prices.Cut then fraction,provenance=prices.Cut()end
+ if type(fraction)=='table'then provenance=fraction;fraction=provenance.fraction or provenance.rate end
+ if type(fraction)~='number'or fraction<0 or fraction>1 or fraction~=fraction then fraction=nil end
+ local metadata=type(provenance)=='table'and provenance or nil
+ return {prices=prices,quotes={},vendors={},pending={},cut=fraction,cutMarket=metadata and metadata.market,
+  cutLabel=metadata and (metadata.source or metadata.label)or type(provenance)=='string'and provenance,
+  cutEstimate=metadata and (metadata.verified==false or metadata.estimated or statusOf(metadata)=='estimated')
+   or type(provenance)=='string'and provenance:lower():find('estimat',1,true)~=nil}
+end
+local function estimate(recipe,context)
+ local result={materials={},knownCost=0,missing=recipe.incomplete and 1 or 0}
+ for _,item in ipairs(recipe.materials)do
+  local quantity=item.quantity
+  local quote=materialQuote(context,item,quantity)
+  local subtotal=quantity and quantity>0 and quote.unit and quantity*quote.unit
+  if subtotal then result.knownCost=result.knownCost+subtotal
+  else result.missing=result.missing+1 end
+  result.materials[#result.materials+1]={item=item,quote=quote,subtotal=subtotal}
+ end
+ if result.missing==0 then result.cost=result.knownCost end
+ if not recipe.product then
+  result.saleReason=recipe.service and 'Service · sale unknown'or 'Crafted item unknown'
+  return result
+ end
+ local sale=marketQuote(context,recipe.product)
+ result.sale=sale
+ if not sale.unit then result.saleReason=sale.reason;return result end
+ local first,last=recipe.first,recipe.last or recipe.first
+ if not first or not last or first<1 or last<first then result.saleReason='Yield unknown';return result end
+ result.yield=(first+last)/2
+ result.gross=sale.unit*result.yield
+ local cut=context.cut
+ if context.cutMarket and context.cutMarket~=sale.record.market then cut=nil end
+ if cut then
+  result.net=result.gross*(1-cut)
+  result.cutText=('%.1f%% AH cut%s%s'):format(cut*100,context.cutEstimate and ' est.'or '',
+  type(context.cutLabel)=='string'and (' · '..context.cutLabel)or '')
+ else result.cutText='AH cut unverified · before cut'end
+ if result.cost then result.profit=(result.net or result.gross)-result.cost end
+ return result
+end
+local function coins(copper)
+ local amount=math.floor(math.abs(copper)+.5)
+ local sign=copper<0 and amount>0 and '-'or ''
+ return sign..(amount==0 and '0c'or GetCoinTextureString and GetCoinTextureString(amount,10)or tostring(amount)..'c')
+end
+local function compactCoins(copper)
+ local value=math.floor(math.abs(copper)+.5)
+ local g,s,c=math.floor(value/10000),math.floor(value/100)%100,value%100
+ local label=g>0 and ('%dg%02ds'):format(g,s)or s>0 and ('%ds%02dc'):format(s,c)or c..'c'
+ return copper<0 and value>0 and '-'..label or label
+end
+local function costText(result)
+ if result.cost then return 'Est. cost '..coins(result.cost)end
+ if result.knownCost>0 then return 'Known cost '..coins(result.knownCost)..(' · %d missing'):format(result.missing)end
+ return ('Cost unknown · %d missing'):format(result.missing)
+end
+local function profitText(result)
+ if result.profit then return (result.net and 'Est. profit 'or 'Before-cut margin ')..coins(result.profit)end
+ return 'Profit unknown · '..(result.saleReason or 'material prices missing')
+end
+local function quoteText(quote)
+ if not quote.unit then return quote.reason end
+ local record=quote.record
+ local source=quote.source or 'AH'
+ if type(record.source)=='string'and record.source~=source then source=source..' · '..record.source end
+ local coverage=record.coverage
+ if type(coverage)=='string'and coverage~=''then source=source..' · '..coverage end
+ if quote.source=='Vendor'and record.unlimited==false then source=source..' · limited stock when seen'end
+ if type(record.time)=='number'and time then
+  local minutes=math.max(0,math.floor((time()-record.time)/60))
+  source=source..(minutes<1 and ' · <1m ago'or (' · %dm ago'):format(minutes))
+ elseif statusOf(record)=='unverified_age'then source=source..' · age unverified'
+ end
+ if statusOf(record)=='unverified_identity'then source=source..' · identity unverified'end
+ return source..' · '..coins(quote.unit)..' each'
+end
+local function addPriceTooltip(result)
+ GameTooltip:AddLine(costText(result),1,.82,.35,true)
+ GameTooltip:AddLine(profitText(result),1,1,1,true)
+ if result.yield then
+  GameTooltip:AddLine(('Yield %g per craft · %s'):format(result.yield,quoteText(result.sale)),.88,.88,.88,true)
+  GameTooltip:AddLine(result.cutText,.88,.88,.88,true)
+ end
+end
+local function itemName(item)
+ return item.id and GetItemInfo(item.id)or item.name or item.id and ('Item '..item.id)or 'Unknown ingredient'
+end
+local function bagCount(item)
+ local identity=item.id or item.link or item.name
+ if identity and GetItemCount then return GetItemCount(identity,false)end
+ return item.have
+end
+local function actionItems(recipe,result,crafts,context)
+ local targets,byKey,known,unknown={}, {},0,0
+ local function add(item,quantity)
+  local key=itemKey(item)
+  if not (key and quantity and quantity>0)then return end
+  local prior=byKey[key]
+  if prior then prior.quantity=math.max(prior.quantity,math.ceil(quantity));return end
+  local target={id=item.id,link=item.link,name=itemName(item),quantity=math.ceil(quantity)}
+  targets[#targets+1]=target;byKey[key]=target
+  return true
+ end
+ for _,material in ipairs(result.materials)do
+  local item,quote=material.item,material.quote
+  local quantity=item.quantity
+  if crafts then
+   local have=bagCount(item)
+   quantity=have and quantity and quantity*crafts-have
+   if quantity and quantity>0 then quote=materialQuote(context,item,quantity)end
+  end
+  if not quote.untradeable and (not crafts or quote.source~='Vendor')and add(item,quantity)and crafts then
+   if quote.unit then known=known+quantity*quote.unit else unknown=unknown+1 end
+  end
+ end
+ if not crafts and recipe.product and not (result.sale and result.sale.untradeable)then
+  add(recipe.product,recipe.last or recipe.first or 1)
+ end
+ return targets,known,unknown
+end
+
+local function learnedPriceTip(button,entry)
+ local result=entry.result
+ hoveredRecipe=button
+ GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
+ GameTooltip:AddLine(entry.recipe.name,1,.82,.35)
+ addPriceTooltip(result)
+ GameTooltip:Show()
+end
+local function selectEntry(state,entry)
+ local index=entry.index
+ if entry.header then
+  local name,rank,spell=selection(state)
+  if entry.expanded then _G[state.collapse](index)else _G[state.expand](index)end
+  _G[state.update]()
+  restoreSelection(state,name,rank,spell)
+ elseif state==configs.craft and IsModifiedClick and IsModifiedClick()and HandleModifiedItemClick then
+  local link=GetTradeSkillRecipeLink and GetTradeSkillRecipeLink(index)
+  if link then HandleModifiedItemClick(link)end
+ else _G[state.select](index)end
+end
+local saleLabels={
+ ['No AH listings']='No listings',['No AH buyout']='No buyout',['Untradeable']='Bound',
+ ['Service · sale unknown']='Service',['Stale AH data']='Stale',
+}
+local function updatePriceColumns(state,entries)
+ local context=priceContext()
+ local selected=_G[state.frame].selectedSkill
+ for _,entry in ipairs(entries)do
+  if entry.recipe then
+   local result=estimate(entry.recipe,context)
+   entry.result,entry.tip=result,learnedPriceTip
+   entry.costLabel=result.cost and compactCoins(result.cost)or result.knownCost>0 and 'Partial'or '?'
+   entry.detail=result.profit and ((result.net and ''or '*')..compactCoins(result.profit))or saleLabels[result.saleReason]or '?'
+   entry.selected=selected==entry.index
+  end
+ end
+ if state.sort then
+  local field,descending=state.sort,state.descending
+  table.sort(entries,function(a,b)
+   local first,second=a.result[field],b.result[field]
+   if first==second then
+    if a.recipe.name==b.recipe.name then return a.index<b.index end
+    return a.recipe.name<b.recipe.name
+   end
+   if first==nil then return false end
+   if second==nil then return true end
+   if descending then return first>second end
+   return first<second
+  end)
+ end
+ state.listPending=context.pending
+end
+
+local function updateSearch(state)
+ local craft=state==configs.craft
+ local pricing=craft and pricingEnabled()
+ if state.busy or not state.box or not _G[state.frame]:IsShown()then return end
+ local list=state.list
+ local query=enabled(state)and state.query or ''
+ if query==''and not pricing then list:Hide();return end
+ if not pricing or not state.learnedEntries then
+  if craft and (query~=''or state.sort)then updateExpandedRows(state,true)end
+  local entries,header={},''
+  for index=1,_G[state.count]()do
+   local name,sub,third,expanded=_G[state.info](index)
+   local kind=craft and sub or third
+   if kind=='header'then
+    header=name or''
+    if pricing and not state.sort and query==''then
+     local open=expanded==1 or expanded==true
+     entries[#entries+1]={label=(open and '−  'or '+  ')..header,color=gold,index=index,
+      header=true,expanded=open,click=function(entry)selectEntry(state,entry)end}
+    end
+   elseif name then
+    local rank=not craft and GetTrainerServiceSkillReq and tonumber((select(2,GetTrainerServiceSkillReq(index))))
+    local subtitle=craft and ''or sub or''
+    if queryMatches(query,name,header,subtitle,tostring(rank or''))then
+     local color=craft and TradeSkillTypeColor and TradeSkillTypeColor[kind]
+     local available=craft and type(third)=='number'and third>0 and (' ['..third..']')or ''
+     entries[#entries+1]={label=name..available,detail=rank and rank>0 and tostring(rank)or subtitle,
+      color=color and {color.r,color.g,color.b}or trainerColors[kind]or ordinary,index=index,
+      recipe=pricing and craftRecipe(index,name),click=function(entry)selectEntry(state,entry)end}
+    end
+   end
+  end
+  state.learnedEntries=pricing and entries or nil
+  if pricing then updatePriceColumns(state,entries)end
+  list:Show();list:Refresh(entries)
+ else
+  local entries=state.learnedEntries
+  if state.marketDirty then updatePriceColumns(state,entries)
+  else
+   local selected=TradeSkillFrame.selectedSkill
+   for _,entry in ipairs(entries)do entry.selected=entry.recipe and entry.index==selected end
+  end
+  list:Show();list:Refresh(entries)
+ end
+ state.marketDirty=nil
 end
 
 local function trainerInfo(index)
- local name,sub,kind=GetTrainerServiceInfo(index)
+ local name,_,kind=GetTrainerServiceInfo(index)
  if not name or kind=='header'then return end
  local skill,rank=GetTrainerServiceSkillReq(index)
  local key=skillKey(skill)or(GetTrainerServiceSkillLine and skillKey(GetTrainerServiceSkillLine(index)))
@@ -11805,21 +12147,51 @@ local function markTrainerRows()
  end
 end
 
-local function setQuery(state,value)
- if state.busy or state.query==value then return end
+updateExpandedRows=function(state,recheck)
+ local expanded=state.query~=''or state.sort~=nil
+ if expanded and state==configs.craft then
+  local profession=GetTradeSkillLine()
+  if state.restoreProfession~=profession then state.restore=nil;state.restoreProfession=profession end
+ end
+ if expanded==(state.restore~=nil)and not recheck then return end
  state.busy=true
  local name,rank,id=selection(state)
- local prior=state.query;state.query=value
- if value~=''and prior==''then
-  state.restore=openHeaders(state)
- elseif value==''then
+ if expanded then
+  local opened=openHeaders(state)
+  if state.restore then
+   if not next(opened)then state.busy=false;return end
+   for header in pairs(opened)do state.restore[header]=true end
+  else state.restore=opened end
+ else
+  if state==configs.craft and name and TradeSkillFrame:IsVisible()then
+   for i=TradeSkillFrame.selectedSkill-1,1,-1 do
+    local header,kind=GetTradeSkillInfo(i)
+    if kind=='header'then state.restore[header]=nil;break end
+   end
+  end
   closeHeaders(state,state.restore);state.restore=nil
-  state.list:Hide()
   _G[state.update]()
  end
- if prior==''or value==''then restoreSelection(state,name,rank,id)end
- if state==configs.trainer and prior==''then markTrainerRows()end
+ restoreSelection(state,name,rank,id)
+ if state==configs.trainer and expanded then markTrainerRows()end
+ state.busy=false
+ if state==configs.craft then scheduleRefresh(state)end
+end
+local function setQuery(state,value)
+ if state.busy or state.query==value then return end
+ state.query=value;state.learnedEntries=nil
+ updateExpandedRows(state)
  state.list:ResetScroll();state.busy=false
+ updateSearch(state)
+end
+
+local function sortRecipes(state,field)
+ if not pricingEnabled()then return end
+ if state.sort==field and field then state.descending=not state.descending
+ else state.sort=field;state.descending=field=='profit'end
+ state.learnedEntries=nil
+ updateExpandedRows(state)
+ state.list:ResetScroll()
  updateSearch(state)
 end
 
@@ -11984,46 +12356,42 @@ end
 local detailsMaxHeight=214
 local detailsPadding=9
 local productScanner
-local function estimate(link,yield,reagents,readMaterial,recipe)
- local market=E.AuctionHouse
- local price=market and market.ProfessionPriceProvider and market.ProfessionPriceProvider()
- if not (price and link and yield and yield>0 and reagents>0)then return end
- local name=GetItemInfo(link)
- local sale=name and price(name)
- if type(sale)~='number'or sale<=0 then return end
- local cost=0
- for i=1,reagents do
-  local reagent,quantity=readMaterial(recipe,i)
-  local unit=reagent and price(reagent)
-  if type(unit)~='number'or unit<=0 or not quantity or quantity<=0 then return end
-  cost=cost+unit*quantity
- end
- return math.floor(cost+.5),math.floor(sale*yield-cost+.5)
-end
-local function trainerMaterial(recipe,index)
- return GetItemInfo(recipe[8+index*2]),recipe[9+index*2]
-end
-local function craftMaterial(recipe,index)
- local name,_,quantity=GetTradeSkillReagentInfo(recipe,index)
- return name,quantity
-end
-local function coins(copper)
- if copper==0 then return '0c'end
- return GetCoinTextureString and GetCoinTextureString(copper,10)or tostring(copper)..'c'
-end
-local function drawEstimate(frame,y,width,cost,profit)
- local row=frame.marketEstimate
- if not cost then if row then row:Hide()end;return 0 end
+local function detailLine(frame,key,y,width,label)
+ local row=frame[key]
  if not row then
-  row=frame:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall');frame.marketEstimate=row
-  row:SetJustifyH('LEFT');row:SetWordWrap(false)
+  row=frame:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall');frame[key]=row
+  row:SetJustifyH('LEFT');row:SetWordWrap(true)
  end
  row:ClearAllPoints();row:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-y);row:SetWidth(width)
- local sign=profit<0 and '-' or profit>0 and '+' or ''
- local color=profit<0 and '|cffff7777'or profit>0 and '|cff73d886'or '|cffffffff'
- row:SetText('Make '..coins(cost)..'    Est. profit '..color..sign..coins(math.abs(profit))..'|r')
- row:Show()
- return 16
+ row:SetText(label);row:Show()
+ local height=row.GetStringHeight and row:GetStringHeight()or row:GetHeight()
+ return math.max(14,math.ceil(height)+2)
+end
+local function drawEstimate(frame,y,width,result)
+ if not result then
+  for _,key in ipairs({'marketCost','marketProfit','marketYield'})do if frame[key]then frame[key]:Hide()end end
+  return 0
+ end
+ local top=y
+ y=y+detailLine(frame,'marketCost',y,width,costText(result))
+ local color=result.profit and (result.profit<0 and '|cffff9999'or '|cff9ad88e')or '|cffffd48c'
+ y=y+detailLine(frame,'marketProfit',y,width,color..profitText(result)..'|r')
+ if result.yield then
+  y=y+detailLine(frame,'marketYield',y,width,('Yield %g · %s'):format(result.yield,result.cutText))
+ elseif frame.marketYield then frame.marketYield:Hide()end
+ return y-top
+end
+local function drawDisenchant(frame,y,width,link)
+ local D=E.Disenchant
+ local result=link and D and D.Value and D.Value(link)
+ local amount=result and (result.net or result.gross or result.knownValue or result.knownGross)
+ if not amount then if frame.disenchant then frame.disenchant:Hide()end;return 0 end
+ local partial=not result.net and not result.gross
+ local label=partial and 'Priced disenchant materials' or 'Est. disenchant value'
+ local fee=result.net or not result.gross and result.knownValue
+ local basis=fee and 'AH net' or 'before cut'
+ if fee and type(result.cutSource)=='string'and result.cutSource:lower():find('estimat',1,true)then basis='est. AH net'end
+ return detailLine(frame,'disenchant',y,width,label..' / item '..coins(amount)..' · '..basis)
 end
 local function productTip(self)
  if not self.link then return end
@@ -12091,7 +12459,9 @@ end
 local function displayDetails()
  local state=configs.trainer
  local frame=state.details
- if not P.states.trainers.owned or not ClassTrainerFrame:IsShown()or not IsTradeskillTrainer()then
+ state.detailItems=nil
+ if not E.ModuleEnabled('interface')or not P.states.trainers.owned or not ClassTrainerFrame:IsVisible()
+  or not (IsTradeskillTrainer and IsTradeskillTrainer())then
   if frame then frame:Hide()end
   return
  end
@@ -12102,6 +12472,8 @@ local function displayDetails()
  trainerSeen[recipe[1]]=rank or recipe[3]
  if not frame then frame=newDetails();state.details=frame end
  local count=(#recipe-9)/2
+ local items={};state.detailItems=items
+ if recipe[4]>0 then items[recipe[4]]=true end
  for i=1,count do
   local row=frame.reagents[i]
   if not row then
@@ -12114,11 +12486,14 @@ local function displayDetails()
    row.label:SetPoint('LEFT',icon,'RIGHT',5,0);row.label:SetPoint('RIGHT',-2,0)
    row.label:SetJustifyH('LEFT');row.label:SetWordWrap(false)
    row:SetScript('OnEnter',function(button)
-    GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('item:'..button.item);GameTooltip:Show()
+    GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('item:'..button.item)
+    if button.price then GameTooltip:AddLine(quoteText(button.price),1,.82,.35,true)end
+    GameTooltip:Show()
    end)
    row:SetScript('OnLeave',function()GameTooltip:Hide()end)
   end
   local item,needed=recipe[8+i*2],recipe[9+i*2]
+  items[item]=true
   row.item=item
   local name=GetItemInfo(item)
   row.icon:SetTexture(GetItemIcon(item)or [[Interface\Icons\INV_Misc_QuestionMark]])
@@ -12129,9 +12504,19 @@ local function displayDetails()
  for i=count+1,#frame.reagents do frame.reagents[i]:Hide()end
  local offset=detailsPadding+22+math.ceil(count/2)*31
  local link=recipe[4]>0 and select(2,GetItemInfo(recipe[4]))
- local output=E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[recipe[1]]
- local cost,profit=estimate(link,output,count,trainerMaterial,recipe)
- offset=offset+drawEstimate(frame,offset,284-2*detailsPadding,cost,profit)
+ local result
+ if pricingEnabled()then
+  local model,context=trainerRecipe(recipe),priceContext()
+  result=estimate(model,context)
+  for i=1,count do
+   local item=itemRef(nil,frame.reagents[i].item)
+   frame.reagents[i].price=materialQuote(context,item,recipe[9+i*2])
+  end
+ else
+  for i=1,count do frame.reagents[i].price=nil end
+ end
+ offset=offset+drawEstimate(frame,offset,284-2*detailsPadding,result)
+ offset=offset+drawDisenchant(frame,offset,284-2*detailsPadding,result and link)
  local product=frame.product
  product:ClearAllPoints();product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-offset)
  product:SetWidth(284-2*detailsPadding)
@@ -12207,23 +12592,167 @@ end
 local function settleCraftProduct(self)
  self:SetScript('OnUpdate',nil)
  local frame=craft.productPanel
- if frame and frame.product.link and TradeSkillFrame:IsVisible()then
+ if frame and frame:IsShown()and TradeSkillFrame:IsVisible()then
   local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(TradeSkillFrame.selectedSkill)or 0
   positionCraftProduct(frame,TradeSkillDetailScrollChildFrame,count)
  end
 end
+local function requestedCrafts()
+ local box=TradeSkillInputBox
+ local value=box and box:IsVisible()and box:GetNumber()
+ return value and math.max(1,math.floor(value))or 1
+end
+local function runRecipeAction(shopping,disenchant)
+ if not pricingEnabled()or not TradeSkillFrame:IsVisible()then return end
+ local index=TradeSkillFrame.selectedSkill
+ local name,kind
+ if index and index>0 then name,kind=GetTradeSkillInfo(index)end
+ if not name or kind=='header'then return end
+ local recipe=craftRecipe(index,name)
+ local market=E.AuctionHouse
+ local action=market and market[shopping and 'OpenShoppingItems'or 'QueuePriceRefresh']
+ local targets,label
+ if disenchant then
+  action=E.Disenchant and E.Disenchant.QueueMaterialRefresh
+  targets=recipe.product and {recipe.product}or {}
+  label='Disenchant · '..recipe.name
+ else
+  local context=priceContext()
+  targets=actionItems(recipe,estimate(recipe,context),shopping and requestedCrafts()or nil,context)
+  label=recipe.name
+ end
+ local function report(message)
+  craft.actionMessage=message
+  scheduleRefresh(craft)
+ end
+ if not action then report('Market action unavailable');return end
+ if #targets==0 then report(shopping and 'No missing materials for the AH list.'or 'No auctionable recipe items identified.');return end
+ if shopping then
+  local ok,reason=action(targets,label)
+  report(reason or ok==false and 'Shopping list unavailable' or nil)
+ elseif market and market.OpenShoppingItems and not (AuctionFrame and AuctionFrame:IsShown())then
+  if disenchant then
+   local limited
+   targets,limited=E.Disenchant.CollectMaterials(targets)
+   if limited or #targets==0 then report('Disenchant materials are unavailable for this recipe.');return end
+  end
+  local ok,reason=market.OpenShoppingItems(targets,'Refresh prices · '..label)
+  report(ok and 'Queued for Market → Shopping → Refresh prices.' or reason)
+ elseif not craft.refreshJob then
+  local job={}
+  craft.refreshJob=job
+  report('Refreshing prices for '..label..'…')
+  local ok,reason=action(targets,label,function(success,message)
+   if craft.refreshJob~=job then return end
+   craft.refreshJob=nil
+   if type(success)=='table'then
+    local summary=success
+    if summary.cancelled then report(summary.reason or 'Price refresh cancelled')
+    elseif summary.complete then report('Price refresh finished for '..label..'.')
+    else report(('Price refresh incomplete · %d/%d items checked'):format(summary.completed or 0,summary.total or #targets))end
+    return
+   end
+   report(type(message)=='string'and message or success==false and 'Price refresh interrupted' or
+    ('Price refresh finished for '..label..'.'))
+  end)
+  if not ok and craft.refreshJob==job then
+   craft.refreshJob=nil
+   report(reason or 'Price refresh unavailable')
+  end
+ end
+end
+local function reagentPriceTip(button)
+ local material=button.material
+ local item=material.item
+ GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
+ local link=item.link or item.id and select(2,GetItemInfo(item.id))
+ if link then GameTooltip:SetHyperlink(link)else GameTooltip:AddLine(itemName(item),1,.82,.35)end
+ GameTooltip:AddLine(quoteText(material.quote),1,.82,.35,true)
+ if material.subtotal then GameTooltip:AddLine('Est. ingredient cost '..coins(material.subtotal),1,1,1,true)end
+ GameTooltip:Show()
+end
+local function drawCraftPricing(frame,y,width,recipe,result,context,link)
+ local panel=frame.pricing
+ if not result then if panel then panel:Hide()end;return 0 end
+ if not panel then
+  panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
+  panel.materials={}
+  panel.refresh=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
+  panel.refresh:SetText('Refresh prices')
+  panel.refresh:SetScript('OnClick',function(button)
+   runRecipeAction(false,button.canRefreshDisenchant and IsShiftKeyDown and IsShiftKeyDown())
+  end)
+  panel.refresh:SetScript('OnEnter',function(button)
+   GameTooltip:SetOwner(button,'ANCHOR_TOP');GameTooltip:ClearLines()
+   GameTooltip:AddLine('Refresh auction prices for this recipe’s items.',1,.82,.35,true)
+   if button.canRefreshDisenchant then
+    GameTooltip:AddLine('Shift-click to refresh prices for possible disenchant materials.',1,1,1,true)
+   end
+   GameTooltip:Show()
+  end)
+  panel.refresh:SetScript('OnLeave',clearTip)
+  panel.refresh:SetScript('OnHide',clearTip)
+  panel.shop=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
+  panel.shop:SetText('Buy missing mats');panel.shop:SetScript('OnClick',function()runRecipeAction(true)end)
+ end
+ panel.refresh.canRefreshDisenchant=recipe.product and E.Disenchant and E.Disenchant.QueueMaterialRefresh~=nil
+ panel:ClearAllPoints();panel:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-y);panel:SetWidth(width+2*detailsPadding)
+ local offset=drawEstimate(panel,0,width,result)
+ offset=offset+drawDisenchant(panel,offset,width,link)
+ for i,material in ipairs(result.materials)do
+  local row=panel.materials[i]
+  if not row then
+   row=CreateFrame('Button',nil,panel);panel.materials[i]=row
+   row:SetScript('OnEnter',reagentPriceTip);row:SetScript('OnLeave',clearTip);row:SetScript('OnHide',clearTip)
+  end
+  row.material=material
+  row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset);row:SetWidth(width)
+  local item,quote=material.item,material.quote
+  local have,need=bagCount(item),item.quantity
+  local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
+  local price=quote.unit and (quote.source..' '..coins(quote.unit)..' each')or quote.reason
+  local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
+  row:SetHeight(height);row:Show();offset=offset+height
+ end
+ for i=#result.materials+1,#panel.materials do panel.materials[i]:Hide()end
+ local crafts=requestedCrafts()
+ local shopping,known,unknown=actionItems(recipe,result,crafts,context)
+ if #shopping>0 then
+  local label=unknown==#shopping and 'AH shopping estimate unknown'
+   or (unknown>0 and 'Known AH shopping estimate 'or 'AH shopping estimate ')..coins(known)
+  if unknown>0 and unknown<#shopping then label=label..(' · %d missing prices'):format(unknown)end
+  local batch=crafts==1 and '1 craft'or crafts..' crafts'
+  offset=offset+detailLine(panel,'shopping',offset,width,batch..' · '..label..' · whole stacks may cost more')
+ elseif panel.shopping then panel.shopping:Hide()end
+ local actionWidth=math.min(124,(width-4)/2)
+ panel.refresh:ClearAllPoints();panel.refresh:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset)
+ panel.refresh:SetSize(actionWidth,20)
+ panel.shop:ClearAllPoints();panel.shop:SetPoint('LEFT',panel.refresh,'RIGHT',4,0)
+ panel.shop:SetSize(actionWidth,20)
+ if craft.refreshJob then panel.refresh:Disable()else panel.refresh:Enable()end
+ if #shopping>0 then panel.shop:Enable()else panel.shop:Disable()end
+ offset=offset+24
+ if craft.actionMessage then offset=offset+detailLine(panel,'message',offset,width,craft.actionMessage)
+ elseif panel.message then panel.message:Hide()end
+ panel:SetHeight(offset);panel:Show()
+ return offset
+end
 local function displayCraftProduct()
  local child=TradeSkillDetailScrollChildFrame
  if not child then return end
- local link=E.ModuleEnabled('interface') and TradeSkillFrame:IsShown() and craftingLink()
+ local visible=E.ModuleEnabled('interface') and TradeSkillFrame:IsVisible()
+ local index=visible and TradeSkillFrame.selectedSkill
+ local name,kind
+ if index and index>0 then name,kind=GetTradeSkillInfo(index)end
+ local recipe=name and kind~='header'and pricingEnabled()and craftRecipe(index,name)
+ local link=visible and craftingLink()
  local id=link and tonumber(link:match('item:(%d+)'))
  local waiting=id and not GetItemInfo(id)
  craft.pendingProduct=waiting and id or nil
- if not link or waiting then
+ if not recipe and (not link or waiting)then
   if craft.productPanel then craft.productPanel:Hide();craftHeight()end
   return
  end
- local index=TradeSkillFrame.selectedSkill
  local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(index)or 0
  local frame=craft.productPanel
  if not frame then
@@ -12233,15 +12762,20 @@ local function displayCraftProduct()
  end
  local width=math.max(80,child:GetWidth()-12)
  if frame:GetWidth()~=width then frame:SetWidth(width);frame.product:SetWidth(width-2*detailsPadding)end
- local output=GetTradeSkillNumMade and GetTradeSkillNumMade(index)
- local cost,profit=estimate(link,output,count,craftMaterial,index)
- local marketHeight=drawEstimate(frame,detailsPadding,width-2*detailsPadding,cost,profit)
+ local result,context
+ craft.detailPending=nil
+ if recipe then
+  context=priceContext()
+  result=estimate(recipe,context)
+  craft.detailPending=context.pending
+ end
+ local marketHeight=drawCraftPricing(frame,detailsPadding,width-2*detailsPadding,recipe,result,context,not waiting and link)
  if frame.marketHeight~=marketHeight then
   frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-detailsPadding-marketHeight)
   frame.marketHeight=marketHeight
  end
- local height=drawProduct(frame.product,link)
- if height==0 then frame:Hide();craftHeight();return end
+ local height=drawProduct(frame.product,not waiting and link)
+ if height+marketHeight==0 then frame:Hide();craftHeight();return end
  frame:SetHeight(height+marketHeight+2*detailsPadding)
  positionCraftProduct(frame,child,count)
  return true
@@ -12256,13 +12790,67 @@ local function updateCraftProduct()
   craft.listening=visible
   if visible then events:RegisterEvent('TRADE_SKILL_UPDATE')else events:UnregisterEvent('TRADE_SKILL_UPDATE')end
  end
- local waiting=visible and craft.pendingProduct~=nil
+ local pricing=visible and pricingEnabled()
+ if pricing~=craft.listeningBags then
+  craft.listeningBags=pricing
+  if pricing then events:RegisterEvent('BAG_UPDATE')else events:UnregisterEvent('BAG_UPDATE')end
+ end
+ local waiting=visible and (pricing or craft.pendingProduct~=nil)
  if waiting~=craft.waiting then
   craft.waiting=waiting
   if waiting then events:RegisterEvent('GET_ITEM_INFO_RECEIVED')else events:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
  end
 end
 
+local function newPriceHeader(state,root)
+ local frame=CreateFrame('Frame',nil,root)
+ local background=frame:CreateTexture(nil,'BACKGROUND')
+ background:SetAllPoints(frame);background:SetTexture(.047,.039,.029,1)
+ local function button(label,width,field,help)
+  local control=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+  control:SetSize(width,18);control:SetText(label)
+  control:SetNormalFontObject(GameFontNormalSmall)
+  control:SetScript('OnClick',function()sortRecipes(state,field);frame:Update()end)
+  control:SetScript('OnEnter',function(self)
+   GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:ClearLines()
+   GameTooltip:AddLine(help,1,.82,.35,true);GameTooltip:Show()
+  end)
+  control:SetScript('OnLeave',clearTip)
+  return control
+ end
+ local name=button('Recipe',65,nil,'Restore profession category order')
+ name:SetPoint('LEFT',4,0)
+ local profit=button('Est. profit',64,'profit','Sort estimated profit. ? = unknown. * = before an unverified AH cut.')
+ profit:SetPoint('RIGHT',-5,0)
+ local cost=button('Est. cost',64,'cost','Sort estimated material cost. Partial = some materials priced. ? = cost unknown.')
+ cost:SetPoint('RIGHT',profit,'LEFT',-2,0)
+ function frame:Update()
+  local mark=state.descending and ' v'or ' ^'
+  cost:SetText('Est. cost'..(state.sort=='cost'and mark or ''))
+  profit:SetText('Est. profit'..(state.sort=='profit'and mark or ''))
+ end
+ return frame
+end
+local function manageNativeScrollbar(list,state)
+ local saved
+ list:HookScript('OnShow',function()
+  local prefix=state.scroll..'ScrollBar'
+  local bar=_G[prefix]
+  if not bar or saved then return end
+  saved={bar=bar,alpha=bar:GetAlpha(),mouse={}}
+  bar:SetAlpha(0)
+  for _,control in pairs({bar,_G[prefix..'ScrollUpButton'],_G[prefix..'ScrollDownButton']})do
+   saved.mouse[control]=control:IsMouseEnabled()
+   control:EnableMouse(false)
+  end
+ end)
+ list:HookScript('OnHide',function()
+  if not saved then return end
+  saved.bar:SetAlpha(saved.alpha)
+  for control,mouse in pairs(saved.mouse)do control:EnableMouse(mouse)end
+  saved=nil
+ end)
+end
 local function layout(state)
  if not state.box then return end
  local root=_G[state.frame];local list=_G[state.scroll];local craft=state==configs.craft
@@ -12272,8 +12860,16 @@ local function layout(state)
   state.box:SetPoint('TOPRIGHT',TradeSkillFrameEditBox,'TOPRIGHT',0,1)
  elseif wide then state.box:SetPoint('RIGHT',ClassTrainerFrameFilterDropDown,'LEFT',-41,-2)
  else state.box:SetPoint('TOPRIGHT',root,'TOPRIGHT',-127,-54)end
- state.list:ClearAllPoints();state.list:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1)
- state.list:SetSize(list:GetWidth(),math.max(1,list:GetHeight()-2))
+ local header=state.priceHeader
+ local priceHeight=header and pricingEnabled()and 19 or 0
+ if header then
+  header:ClearAllPoints();header:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1)
+  header:SetSize(list:GetWidth(),18);header:SetFrameLevel(root:GetFrameLevel()+8)
+  header:Update()
+  if priceHeight>0 then header:Show()else header:Hide()end
+ end
+ state.list:ClearAllPoints();state.list:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1-priceHeight)
+ state.list:SetSize(list:GetWidth(),math.max(1,list:GetHeight()-2-priceHeight))
  state.list:SetFrameLevel(root:GetFrameLevel()+7)
  if craft then
   state.open:ClearAllPoints()
@@ -12284,40 +12880,89 @@ end
 
 local watcher=CreateFrame('Frame')
 local function watchTrainer()
+ local state=configs.trainer
+ local visible=state.details and state.details:IsVisible()and P.states.trainers.owned or false
+ if visible==state.watching then return end
+ state.watching=visible
  for _,event in ipairs({'BAG_UPDATE','TRAINER_UPDATE','GET_ITEM_INFO_RECEIVED'})do
-  if configs.trainer.details and configs.trainer.details:IsShown()and ClassTrainerFrame:IsShown()and P.states.trainers.owned then watcher:RegisterEvent(event)
-  else watcher:UnregisterEvent(event)end
+  if visible then watcher:RegisterEvent(event)else watcher:UnregisterEvent(event)end
  end
 end
-watcher:SetScript('OnEvent',function()displayDetails();watchTrainer()end)
+watcher:SetScript('OnEvent',function(_,event,item,cached)
+ local state=configs.trainer
+ if event~='GET_ITEM_INFO_RECEIVED'or cached~=false and state.detailItems and state.detailItems[item]then
+  scheduleRefresh(state)
+ end
+end)
+local dirty,refreshDriver={},CreateFrame('Frame')
+scheduleRefresh=function(state)
+ local root=_G[state.frame]
+ if not root or not root:IsVisible()then return end
+ dirty[state]=true
+ refreshDriver:SetScript('OnUpdate',function(self)
+  self:SetScript('OnUpdate',nil)
+  for owner in pairs(dirty)do
+   dirty[owner]=nil
+   if _G[owner.frame]:IsVisible()and not owner.busy then
+    if owner==craft then
+     updateSearch(owner);updateCraftProduct()
+    else displayDetails();watchTrainer()end
+   end
+  end
+ end)
+end
+local function marketChanged(state)
+ state.marketDirty=true
+ scheduleRefresh(state)
+end
+local function watchMarket(state,visible)
+ local prices=visible and pricingEnabled()and E.MarketPrices or nil
+ if prices==state.marketSubscription then return end
+ local old=state.marketSubscription
+ if old and old.Unsubscribe then old.Unsubscribe(state)end
+ state.marketSubscription=prices
+ if prices and prices.Subscribe then prices.Subscribe(state,marketChanged)end
+end
 
 local function prepare(state)
  local root=_G[state.frame]
  if not root or not _G[state.scroll]or not _G[state.info]or not _G[state.update]then return end
  local craft=state==configs.craft
  if not state.box then
-  state.query='';state.list=makeList(root)
+  state.query='';state.list=makeList(root,craft)
   state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
+   manageNativeScrollbar(state.list,state)
+   state.priceHeader=newPriceHeader(state,root)
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
    state.open=open;open:SetSize(144,20);open:SetText('Unlearned recipes')
    open:SetScript('OnClick',function()openCatalogue(state)end)
   end
   hooksecurefunc(state.update,function()
-   if state.busy or not enabled(state)or not root:IsShown()then return end
-   if craft and TradeSkillFrameEditBox then TradeSkillFrameEditBox:Hide()end
-   updateSearch(state)
+   if state.busy or not root:IsVisible()then return end
+   if craft then
+    if enabled(state)and TradeSkillFrameEditBox then TradeSkillFrameEditBox:Hide()end
+    state.learnedEntries=nil;scheduleRefresh(state)
+   elseif enabled(state)then updateSearch(state)end
   end)
   if not craft then hooksecurefunc(state.select,function()
    if not state.busy then displayDetails();watchTrainer()end
   end)end
   if craft then
-   hooksecurefunc(state.select,function()if not state.busy then updateCraftProduct()end end)
+   hooksecurefunc(state.select,function()if not state.busy then scheduleRefresh(state)end end)
+   if TradeSkillInputBox then TradeSkillInputBox:HookScript('OnTextChanged',function()
+    if pricingEnabled() then scheduleRefresh(state)end
+   end)end
    if TradeSkillSkillIcon and TradeSkillItem_OnEnter then TradeSkillSkillIcon:HookScript('OnEnter',watchCraftIcon)end
   end
   root:HookScript('OnShow',function()B.Apply();if not craft then markTrainerRows();displayDetails();watchTrainer()end end)
   root:HookScript('OnHide',function()
+   watchMarket(state,false)
+   dirty[state]=nil
+   state.sort=nil;state.learnedEntries=nil
    state.box:SetText('');state.box:ClearFocus()
+   updateExpandedRows(state)
+   state.list:Hide()
    if state.pane then state.pane:Hide();state.pane.open=nil end
    if state.details then state.details:Hide();watchTrainer()end
    if craft then updateCraftProduct()end
@@ -12326,10 +12971,15 @@ local function prepare(state)
    local events=CreateFrame('Frame',nil,root);state.events=events
    events:SetScript('OnEvent',function(_,event,item,cached)
     if event=='GET_ITEM_INFO_RECEIVED'then
-     if item==state.pendingProduct and cached~=false then updateCraftProduct()end
+     if cached~=false then
+      if state.listPending and state.listPending[item]then state.learnedEntries=nil;scheduleRefresh(state)
+      elseif item==state.pendingProduct or state.detailPending and state.detailPending[item]then scheduleRefresh(state)end
+     end
      return
     end
-    if root:IsShown() and not state.busy then updateCraftProduct()end
+    if not root:IsVisible()or state.busy then return end
+    if event=='BAG_UPDATE'then scheduleRefresh(state);return end
+    state.learnedEntries=nil;scheduleRefresh(state)
     if state.pane and state.pane:IsVisible()and not(state.busy or state.pane.building)then
      if state.pane.learned then scanLearned(state.pane.learned)end
      recipeList(state)
@@ -12346,10 +12996,16 @@ function B.Apply()
    or state==configs.trainer and P.states.trainers.owned then prepare(state)end
   if state.box then
    local active=enabled(state)
-   if active or catalogue then layout(state)end
+   local pricing=state==craft and pricingEnabled()
+   if active or catalogue or state==craft then layout(state)end
+   if not pricing and state.sort then state.sort=nil;updateExpandedRows(state)end
    if active then state.box:Show()
    else state.box:SetText('');state.box:Hide();state.list:Hide()end
+   watchMarket(state,_G[state.frame]:IsVisible()and
+    (state==craft or P.states.trainers.owned and IsTradeskillTrainer and IsTradeskillTrainer()))
    if state==configs.craft then
+    state.learnedEntries=nil
+    updateSearch(state)
     updateCraftProduct()
     if active then
      if TradeSkillFrameEditBox then TradeSkillFrameEditBox:Hide()end
@@ -12363,6 +13019,24 @@ function B.Apply()
  end
 end
 
+local I=E.Interface
+local reset=I.ResetProfessions
+if reset then
+ I.ResetProfessions=function(...)
+  E.Settings('interface').professionPricing=true
+  return reset(...)
+ end
+end
+local schema=E.CPA.schemas and E.CPA.schemas.interface
+if schema then
+ for _,section in ipairs(schema.sections)do
+  if section.id=='professions'then
+   table.insert(section.fields,#section.fields,{key='professionPricing',type='toggle',default=true,
+    label='Recipe pricing',tooltip='Shows material costs, estimated profit, and a shopping list for missing recipe materials.'})
+   break
+  end
+ end
+end
 local prior=P.ApplySettings
 P.ApplySettings=function(...)
  prior(...)
@@ -12766,7 +13440,7 @@ do
 local E=EpochModsStormscion;local P=E and E.PlayerFrame
 if not P then return end
 local F={};P.CombatGlow=F
-local function yes(v)return v==true or v==1 end
+local yes=E.CPA.IsClientFlag
 local function art()
  local expanded=P.ExpandedHealth
  return expanded and expanded.active and expanded.texture or PlayerFrameTexture
@@ -12860,7 +13534,7 @@ do
 local E=EpochModsStormscion
 local P,I,C=E.PlayerFrame,E.Interface,E.CPA
 if not P or not I or not C then return end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function vehicle()
  return PlayerFrame and PlayerFrame.state=='vehicle' or UnitHasVehicleUI and yes(UnitHasVehicleUI('player'))
 end
@@ -16031,11 +16705,7 @@ function I.RefreshActionKeyRouting()
  local enabled,prowl,ranks=wanted()
  if enabled~=active or prowl~=prowlCondition or (not not ranks)~=rankRouting then driver:SetScript('OnUpdate',nil);apply()end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',I.RefreshActionKeyRouting)
-else
- local applyInterface=I.ApplySettings
- I.ApplySettings=function(...)applyInterface(...);I.RefreshActionKeyRouting()end
-end
+I.RegisterSurfaceApply('actionBars',I.RefreshActionKeyRouting)
 driver:RegisterEvent('PLAYER_LOGIN')
 driver:SetScript('OnEvent',function(self,event)
  if event=='PLAYER_LOGIN' then
@@ -16550,6 +17220,454 @@ schema.sections[#schema.sections+1]={id='tooltipVendor',title='Item tooltip pric
 end)()
 
 ;(function()
+-- Disenchant outcomes, cached valuation, and a Ctrl companion to item tooltips.
+do
+local E=EpochModsStormscion
+local D={MaxQuoteAge=86400,RefreshLimit=24}
+E.Disenchant=D
+local stockLoadAttempted
+
+local function loadStockReference()
+ if not stockLoadAttempted and LoadAddOn then
+  stockLoadAttempted=true
+  LoadAddOn('StormUIDisenchantDataWrath')
+ end
+ return E.DisenchantDataWrath
+end
+
+local function itemID(item)
+ local kind=type(item)
+ if kind=='table' then return itemID(item.link) or itemID(item.id or item.itemID) end
+ local id=tonumber(item)
+ if kind=='string' and not id then
+  id=tonumber(item:match('^item:(%d+)') or item:match('|Hitem:(%d+)'))
+ end
+ if id and id>0 and id<math.huge and id%1==0 then return id end
+end
+
+local function gearClass(id)
+ return id==2 or id==4
+end
+
+local function classID(label)
+ if not label then return end
+ local weapon,armor
+ if GetAuctionItemClasses then weapon,armor=GetAuctionItemClasses() end
+ if label==(weapon or 'Weapon') then return 2 end
+ if label==(armor or 'Armor') then return 4 end
+end
+
+local function itemLink(item)
+ if type(item)=='table' then item=item.link end
+ if type(item)=='string' and (item:match('^item:%d+') or item:match('|Hitem:%d+')) then return item end
+end
+
+local function details(item,id,readInfo)
+ local input=type(item)=='table' and item or {}
+ local link=itemLink(item)
+ local name,quality,level,class,vendor,bindType,classKnown
+ if GetItemInfo and readInfo and not (input.classID and input.quality and input.itemLevel) then
+  local cachedName,_,q,ilvl,_,kind,_,_,_,_,price,numericClass,_,binding=GetItemInfo(link or id)
+  name,quality,level,class,vendor,bindType=cachedName,q,ilvl,numericClass or classID(kind),price,binding
+  classKnown=numericClass~=nil or kind~=nil
+ end
+ return {id=id,link=link or ('item:'..id),name=name or input.name or ('Item '..id),
+  classID=input.classID or class,quality=input.quality or quality,itemLevel=input.itemLevel or level,
+  vendor=input.vendor or vendor,bindType=input.bindType or bindType},input.classID~=nil or classKnown
+end
+
+local function rebornRealm()
+ local realm=GetRealmName and (GetRealmName() or ''):lower() or ''
+ return realm=='glittermurk' or realm:find('epoch',1,true)~=nil or realm:find('reborn',1,true)~=nil
+  or E.SpellRules and E.SpellRules.Active and E.SpellRules.Active()=='Epoch'
+end
+
+local function material(id,name,link)
+ return {id=id,name=name or ('Item '..id),link=link or ('item:'..id)}
+end
+
+local function appendOutcome(result,entry,name,link)
+ local id,chance,low,high,group=unpack(entry)
+ local outcome=material(id,name,link)
+ outcome.chance,outcome.min,outcome.max,outcome.group=chance,low,high,group
+ outcome.expected=chance*(low+high)/2
+ result.outcomes[#result.outcomes+1]=outcome
+end
+
+local function verified(result,record)
+ local item=result.item
+ if type(record)~='table' or type(record.provenance)~='string' or record.provenance=='' or not gearClass(record.classID)
+  or type(record.quality)~='number' or type(record.itemLevel)~='number' then return end
+ if (item.classID and record.classID~=item.classID) or (item.quality and record.quality~=item.quality)
+  or (item.itemLevel and record.itemLevel~=item.itemLevel) then return end
+ if record.eligible==false then
+  result.status='ineligible'
+ elseif type(record.outcomes)=='table' and #record.outcomes>0 then
+  for _,row in ipairs(record.outcomes) do
+   if not (type(row)=='table' and type(row.id)=='number' and itemID(row.id) and type(row.name)=='string' and row.name~=''
+    and type(row.chance)=='number' and row.chance>0
+    and row.chance<=1 and type(row.min)=='number' and type(row.max)=='number'
+    and row.min>=1 and row.min%1==0 and row.max>=row.min and row.max%1==0) then return end
+  end
+  result.status,result.outcomes='available',{}
+  for _,row in ipairs(record.outcomes) do
+   appendOutcome(result,{row.id,row.chance,row.min,row.max,row.group},row.name,row.link)
+  end
+ else return end
+ result.source,result.provenance='reborn-verified',record.provenance
+ result.noDrop,result.skill=record.noDrop,record.skill
+ result.isGear=true
+end
+
+local function lookup(item,fromTooltip)
+ local id=itemID(item)
+ if not id then return end
+ local reborn=rebornRealm()
+ local overrides=E.DisenchantDataReborn
+ local override=reborn and overrides and overrides[id]
+ local readInfo=fromTooltip or itemLink(item)
+ local info,classKnown=details(item,id,readInfo)
+ local result={item=info,status='unknown',source=reborn and 'reborn-unknown' or 'wrath-unknown',
+  isGear=gearClass(info.classID)}
+ if override then
+  if not classKnown or result.isGear then verified(result,override) end
+  return result
+ end
+
+ local stock=E.DisenchantDataWrath
+ local supportedQuality=not info.quality or (info.quality>=2 and info.quality<=4)
+ if not stock and supportedQuality and (result.isGear or not fromTooltip and not classKnown) then
+  stock=loadStockReference()
+  if not stock then result.reason='data-unavailable' end
+ end
+ local profileID=stock and stock.items[id]
+ local profile=profileID and stock.profiles[profileID]
+ local class,quality,level,template,skill,bindType,wrathBuild
+ if profile then class,quality,level,template,skill,bindType,wrathBuild=unpack(profile) end
+ if reborn and not readInfo and wrathBuild==1 then
+  info,classKnown=details(item,id,true)
+  result.item=info
+ end
+ result.isGear=gearClass(info.classID) or not classKnown and gearClass(class)
+ if profile and ((classKnown and info.classID~=class)
+  or (info.quality and info.quality~=quality) or (info.itemLevel and info.itemLevel~=level)) then
+  return result
+ end
+ if reborn then
+  -- Only a matching stock item is a basis for an estimate on a custom realm.
+  if not (wrathBuild==1 and info.classID==class and info.quality==quality and info.itemLevel==level) then return result end
+ elseif (classKnown and not gearClass(info.classID)) or (info.quality and (info.quality<2 or info.quality>4)) then
+  result.status,result.source='ineligible','wrath-stock'
+  return result
+ end
+ if not profile then return result end
+ if template==0 then
+  if not reborn then result.status,result.source,result.provenance='ineligible','wrath-stock',stock.provenance end
+  return result
+ end
+ local loot=stock.templates[template]
+ if not loot then return result end
+ result.status,result.source,result.provenance='available',reborn and 'wrath-estimate' or 'wrath-stock',stock.provenance
+ result.template,result.noDrop,result.outcomes=template,loot.noDrop,{}
+ info.classID,info.quality,info.itemLevel=class,quality,level
+ if not reborn then
+  result.skill=skill
+  info.bindType=info.bindType or bindType
+ end
+ for _,row in ipairs(loot) do appendOutcome(result,row,stock.names[row[1]]) end
+ return result
+end
+
+function D.Lookup(item)
+ return lookup(item)
+end
+
+local function priceStatus(quote)
+ if not quote then return 'missing' end
+ if quote.status=='stale' or (type(quote.time)=='number' and time and time()-quote.time>D.MaxQuoteAge) then return 'stale' end
+ if quote.status=='empty' or quote.status=='no_buyout' then return 'empty' end
+ local price=quote.unitPrice
+ if type(price)~='number' or not (price>0 and price<math.huge) then return 'missing' end
+ if quote.status=='unverified age' or quote.status=='unverified identity' then return 'unverified' end
+ return 'priced'
+end
+
+local function value(result)
+ if not result or result.status~='available' then return end
+ local prices=E.MarketPrices
+ local cut,cutSource
+ if prices and prices.Cut then cut,cutSource=prices.Cut() end
+ if type(cut)~='number' or not (cut>=0 and cut<=1) then cut,cutSource=nil,nil end
+ local get=prices and prices.Get
+ local byID,subtotal,priced={},0,0
+ result.missing,result.stale,result.unverified={},{},{}
+ for _,outcome in ipairs(result.outcomes) do
+  local quote=byID[outcome.id]
+  if not quote then
+   local record=get and get(outcome,D.MaxQuoteAge)
+   quote={record=record,status=priceStatus(record)}
+   byID[outcome.id]=quote
+   if quote.status=='priced' then
+    priced=priced+1
+   else
+    local list=result[quote.status] or result.missing
+    list[#list+1]=outcome
+   end
+  end
+  outcome.quote,outcome.priceStatus=quote.record,quote.status
+  if quote.status=='priced' then
+   outcome.gross=outcome.expected*quote.record.unitPrice
+   subtotal=subtotal+outcome.gross
+  end
+ end
+ result.cut,result.cutSource=cut,cutSource
+ result.vendor=result.item.vendor
+ if priced>0 then
+  result.knownGross=subtotal
+  result.knownValue=cut and subtotal*(1-cut)
+ end
+ result.complete=#result.missing==0 and #result.stale==0 and #result.unverified==0
+ if result.complete then result.gross,result.net=result.knownGross,result.knownValue end
+ local item=result.item
+ if get and (not item.bindType or item.bindType==0 or item.bindType==2 or item.bindType==3) then
+  local direct=get(item,D.MaxQuoteAge)
+  local status=priceStatus(direct)
+  result.directQuote,result.directStatus=direct,status
+  if status=='priced' then
+   result.directGross=direct.unitPrice
+   result.directNet=cut and direct.unitPrice*(1-cut)
+   if result.net and result.directNet then result.margin=result.net-result.directNet end
+  end
+ end
+ return result
+end
+
+function D.Value(item)
+ return value(lookup(item))
+end
+
+function D.Materials(item)
+ local result=lookup(item)
+ if not result or result.status~='available' then return end
+ local items,seen={},{}
+ for _,outcome in ipairs(result.outcomes) do
+  if not seen[outcome.id] then
+   seen[outcome.id]=true
+   items[#items+1]=material(outcome.id,outcome.name,outcome.link)
+  end
+ end
+ return items
+end
+
+function D.BagItems()
+ local items={}
+ if not (GetContainerNumSlots and GetContainerItemLink) then return items end
+ for bag=0,NUM_BAG_SLOTS or 4 do
+  for slot=1,GetContainerNumSlots(bag) or 0 do
+   local link=GetContainerItemLink(bag,slot)
+   if link then items[#items+1]=link end
+  end
+ end
+ return items
+end
+
+function D.CollectMaterials(items)
+ local materials,gear,seen={},{},{}
+ for _,item in ipairs(items or {}) do
+  local id=itemID(item)
+  if id and not gear[id] then
+   local found=D.Materials(item)
+   if found then
+    gear[id]=true
+    for _,mat in ipairs(found) do
+     if not seen[mat.id] then
+      if #materials==D.RefreshLimit then return materials,true end
+      seen[mat.id]=true
+      materials[#materials+1]=mat
+     end
+    end
+   end
+  end
+ end
+ return materials,false
+end
+
+-- Call from an explicit player click. The Auction House owns the queries.
+function D.QueueMaterialRefresh(items,label,callback)
+ local auction=E.AuctionHouse
+ if not (auction and auction.QueuePriceRefresh) then return false,'Auction House price refresh is unavailable.' end
+ local materials,truncated=D.CollectMaterials(items)
+ if #materials==0 then return false,'No known disenchant materials for these items.' end
+ if truncated then return false,('Choose a smaller selection to refresh up to %d materials.'):format(D.RefreshLimit) end
+ local locale=GetLocale and GetLocale()
+ if locale and locale~='enUS' and locale~='enGB' then
+  -- Have the explicit refresh resolve local auction search names from the IDs.
+  for _,item in ipairs(materials) do item.name=nil end
+ end
+ return auction.QueuePriceRefresh(materials,label or 'Disenchant materials',callback)
+end
+
+local C=E.CPA
+local I=E.Interface
+local schema=C and C.schemas and C.schemas.interface
+local setting='tooltipDisenchant'
+if schema then
+ local section
+ for _,candidate in ipairs(schema.sections) do
+  if candidate.id=='tooltipVendor' then section=candidate;break end
+ end
+ if not section then
+  section={id='tooltipVendor',title='Item tooltip prices',fields={}}
+  schema.sections[#schema.sections+1]=section
+ end
+ section.fields[#section.fields+1]={key=setting,type='toggle',default=false,
+  label='Show disenchant outcomes on Ctrl',
+  tooltip='Hold Ctrl over equipment to see possible materials and cached Auction House values.'}
+ if I and C.Set then
+  function I.ResetDisenchantTooltip() C.Set('interface',setting,false) end
+  section.fields[#section.fields+1]={type='action',method='ResetDisenchantTooltip',label='Reset disenchant tooltip'}
+ end
+end
+if not (C and C.Get and GameTooltip and GameTooltip.HookScript and CreateFrame) then return end
+
+local function active()
+ return E.ModuleEnabled('tooltips') and C.Get('interface',setting,false) and IsControlKeyDown and IsControlKeyDown()
+end
+
+local function coins(amount)
+ local copper=math.floor(math.abs(amount)+.5)
+ local text=GetCoinTextureString and GetCoinTextureString(copper,10) or (copper..'c')
+ return amount<0 and copper>0 and ('-'..text) or text
+end
+
+local priceLabels={missing='no quote',empty='no listings',stale='stale quote',unverified='unverified quote'}
+local qualityLabels={[2]=ITEM_QUALITY2_DESC or 'Uncommon',[3]=ITEM_QUALITY3_DESC or 'Rare',[4]=ITEM_QUALITY4_DESC or 'Epic'}
+
+local function render(tip,result)
+ tip:AddLine('Disenchant',1,.82,0)
+ if result.source=='wrath-estimate' then
+  local gear=result.item
+  tip:AddLine(('Reborn estimate · Wrath reference · %s %s · item level %d'):format(
+   qualityLabels[gear.quality],gear.classID==2 and 'weapon' or 'armor',gear.itemLevel),.84,.76,.56,true)
+ elseif result.source=='reborn-verified' then
+  tip:AddLine('Verified Reborn item data',.84,.76,.56)
+ elseif result.source=='wrath-stock' then
+  tip:AddLine('Wrath reference',.84,.76,.56)
+ end
+ if result.status~='available' then
+  local status=result.status=='ineligible' and 'Cannot be disenchanted'
+   or result.reason=='data-unavailable' and 'Wrath reference data unavailable'
+   or result.source=='reborn-unknown' and 'Reborn outcomes unknown' or 'Disenchant outcomes unknown'
+  tip:AddLine(status,.82,.82,.82)
+  return
+ end
+ for _,outcome in ipairs(result.outcomes) do
+  local count=outcome.min==outcome.max and tostring(outcome.min) or (outcome.min..'–'..outcome.max)
+  local label=outcome.name
+  if priceLabels[outcome.priceStatus] then label=label..' ('..priceLabels[outcome.priceStatus]..')' end
+  tip:AddDoubleLine(label,('%g%% × %s'):format(outcome.chance*100,count),.9,.9,.9,1,1,1)
+ end
+ if result.noDrop and result.noDrop>0 then
+  tip:AddDoubleLine('No materials',('%g%%'):format(result.noDrop*100),.8,.8,.8,.8,.8,.8)
+ end
+ if result.net then
+  tip:AddDoubleLine('Expected materials (AH net)',coins(result.net),.7,.9,1,1,1,1)
+ elseif result.knownValue then
+  tip:AddDoubleLine('Priced materials only (AH net)',coins(result.knownValue),.7,.9,1,1,1,1)
+ elseif result.knownGross then
+  tip:AddDoubleLine(result.complete and 'Expected materials (AH gross)' or 'Priced materials only (AH gross)',
+   coins(result.knownGross),.7,.9,1,1,1,1)
+ end
+ if result.vendor and result.vendor>0 then
+  tip:AddDoubleLine('Vendor sell price',coins(result.vendor),.8,.8,.8,1,1,1)
+ end
+ if result.directGross then
+  local label=result.directNet and 'Direct AH quote (net, if tradable)' or 'Direct AH quote (gross, if tradable)'
+  tip:AddDoubleLine(label,coins(result.directNet or result.directGross),.8,.8,.8,1,1,1)
+ end
+ if result.margin then
+  tip:AddDoubleLine('Estimated DE margin vs direct AH',coins(result.margin),.7,.9,1,1,1,1)
+ end
+end
+
+local driver=CreateFrame('Frame')
+local panel,shownTip,shownOwner,shownLink,subscribed
+local function hide()
+ if panel then panel:Hide() end
+ if subscribed then subscribed.Unsubscribe(driver);subscribed=nil end
+ shownTip,shownOwner,shownLink=nil,nil,nil
+end
+
+local function currentItem(tip)
+ if not (tip and tip:IsShown()) then return end
+ local name,link=tip:GetItem()
+ if name and link then return link end
+end
+
+local update
+local function schedule()
+ driver:SetScript('OnUpdate',update)
+end
+
+update=function()
+ driver:SetScript('OnUpdate',nil)
+ if not active() then hide();return end
+ local tip=GameTooltip
+ local link=currentItem(tip)
+ if not link then tip=ItemRefTooltip;link=currentItem(tip) end
+ if not link then hide();return end
+ local owner=tip:GetOwner()
+ if tip==shownTip and owner==shownOwner and link==shownLink then return end
+ local result=lookup(link,true)
+ if not result or not result.isGear then hide();return end
+ result=value(result) or result
+ if not panel then
+  panel=CreateFrame('GameTooltip','StormUIDisenchantTooltip',UIParent,'GameTooltipTemplate')
+  panel:SetClampedToScreen(true)
+  panel:EnableMouse(false)
+ end
+ panel:SetOwner(tip,'ANCHOR_NONE')
+ panel:ClearLines()
+ render(panel,result)
+ panel:ClearAllPoints()
+ local below=(tip:GetBottom() or 0)*tip:GetEffectiveScale()
+ panel:SetPoint('TOPLEFT',tip,'BOTTOMLEFT',0,-4)
+ panel:Show()
+ if below<(panel:GetHeight()+4)*panel:GetEffectiveScale() then
+  panel:ClearAllPoints()
+  panel:SetPoint('BOTTOMLEFT',tip,'TOPLEFT',0,4)
+ end
+ shownTip,shownOwner,shownLink=tip,owner,link
+ local prices=E.MarketPrices
+ if not subscribed and prices and prices.Subscribe and prices.Unsubscribe then
+  subscribed=prices
+  prices.Subscribe(driver,function() shownLink=nil;schedule() end)
+ end
+end
+
+local function install(tip)
+ if not tip or not tip.HookScript then return end
+ tip:HookScript('OnTooltipSetItem',function() if active() then schedule() end end)
+ tip:HookScript('OnTooltipCleared',function() if active() or shownTip==tip then schedule() end end)
+ tip:HookScript('OnHide',function()
+  if shownTip==tip then hide() end
+  if active() then schedule() end
+ end)
+end
+install(GameTooltip)
+install(ItemRefTooltip)
+driver:RegisterEvent('MODIFIER_STATE_CHANGED')
+driver:SetScript('OnEvent',function(_,_,key)
+ if key=='LCTRL' or key=='RCTRL' then
+  if active() then schedule() else hide() end
+ end
+end)
+if I and I.RegisterSurfaceApply then I.RegisterSurfaceApply('tooltips',schedule) end
+end
+
+end)()
+
+;(function()
 -- Compact, opt-in experience and reputation displays.
 do
 local E=EpochModsStormscion
@@ -16620,7 +17738,7 @@ function I.RefreshXPAnchor()
  local width=get('width')
  if (dock or width==nil) and E.FrameRectInUI then
   local l,r,top=barBounds(primaryBars)
-  if not l then local bottom; l,r,bottom,top=E.FrameRectInUI(MainMenuBar)end
+  if not l then local _; l,r,_,top=E.FrameRectInUI(MainMenuBar)end
   local centerX,centerY=UIParent:GetCenter()
   if dock and l then
    for i,name in ipairs(endCaps)do
@@ -17740,11 +18858,7 @@ local function apply()
   logStarts.name,logSuccess.name=nil,nil
  end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',apply)
-else
- local earlier=I.ApplySettings
- I.ApplySettings=function(...)earlier(...);apply()end
-end
+I.RegisterSurfaceApply('actionBars',apply)
 local login=CreateFrame('Frame');login:RegisterEvent('PLAYER_LOGIN')
 login:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_LOGIN');apply()end)
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='action_cast',title='Action button cast effects',fields={
@@ -18634,11 +19748,7 @@ local function bindSettings()
     if not I.CanStartQuickBind()then stop(false)
     elseif banner and banner:IsShown()then banner.refreshSlots=true end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',bindSettings)
-else
-    local apply=I.ApplySettings
-    I.ApplySettings=function(...)apply(...);bindSettings()end
-end
+I.RegisterSurfaceApply('actionBars',bindSettings)
 end
 
 -- Use Blizzard's binding rows and command handlers with a filtered index.
@@ -18773,11 +19883,7 @@ local function searchSettings()
         if enabled()then startSearch()else stopSearch();KeyBindingFrame_Update()end
     end
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',searchSettings)
-else
-    local apply=I.ApplySettings
-    I.ApplySettings=function(...)apply(...);searchSettings()end
-end
+I.RegisterSurfaceApply('actionBars',searchSettings)
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='keybinding_search',title='Key bindings',fields={
     {key='keybindingSearch',label='Search Blizzard Key Bindings',type='toggle',default=true,
      tooltip='Filter the native Key Bindings list by command, category or assigned key.'},
@@ -19567,11 +20673,7 @@ function I.ResetActionBarLayout()
  C.Set('interface','actionLayout.'..group.id,{})
  apply()
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',apply)
-else
- local earlier=I.ApplySettings
- I.ApplySettings=function(...)earlier(...);apply()end
-end
+I.RegisterSurfaceApply('actionBars',apply)
 if pages and MultiActionBar_Update then
  hooksecurefunc('MultiActionBar_Update',function()if enabled() and not InCombatLockdown() and not pages.UpdatingNativeBars()then refresh()end end)
 end
@@ -20832,6 +21934,475 @@ end
 end)()
 
 ;(function()
+-- Auction observations and merchant prices shared by Market, professions and tooltips.
+do
+local E=EpochModsStormscion
+local P={}
+E.MarketPrices=P
+local DAY=86400
+local MAX_AGE,MAX_ITEMS,MAX_HISTORY=30*DAY,8000,14
+local floor,max=math.floor,math.max
+local listeners={}
+local activeKey,activeMarket,activeDB,sortedRecords
+local nextPrune=0
+local notified,notificationFrame
+
+local function positive(value)
+ value=tonumber(value)
+ if value and value>0 and value<math.huge then return value end
+end
+
+local function identity(item)
+ if type(item)=='table' then
+  return identity(item.link and item.link~='' and item.link or item.itemID or item.id or item.name)
+ end
+ local id=positive(item)
+ if id and id==floor(id) then return tostring(id),id,0 end
+ if type(item)~='string' then return end
+ local payload=item:match('item:([%d:%-]+)')
+ if payload then
+  local fields={}
+  for part in (payload..':'):gmatch('(.-):') do fields[#fields+1]=part end
+  id=positive(fields[1])
+  if not id then return end
+  local suffix=tonumber(fields[7]) or 0
+  return suffix~=0 and (id..':'..suffix) or tostring(id),id,suffix
+ end
+ local name=item:match('^%s*(.-)%s*$')
+ if name~='' then return 'name:'..name:lower(),nil,nil,name end
+end
+P.Key=identity
+
+local function house()
+ local kind=GetAuctionHouseFaction and GetAuctionHouseFaction()
+ if type(kind)=='string' then
+  kind=kind:lower()
+  if kind=='neutral' or kind=='alliance' or kind=='horde' or kind=='shared' then return kind end
+ end
+ local settings=E.Settings and E.Settings('auctions')
+ if settings and settings.houseType==2 then return 'neutral' end
+ if settings and settings.houseType==3 then return 'shared' end
+ return (UnitFactionGroup('player') or ''):lower()
+end
+
+function P.MarketKey()
+ return (GetRealmName() or '')..'/'..house()
+end
+
+function P.Cut()
+ local settings=E.Settings and E.Settings('auctions')
+ local custom=settings and tonumber(settings.auctionCut)
+ if custom and custom>0 and custom<=100 then return custom/100,'Configured fee' end
+ return house()=='neutral' and .15 or .05,'Estimated AH fee'
+end
+
+local function market()
+ local db=EpochModsStormscionDB
+ if not db then return end
+ local key=P.MarketKey()
+ if activeKey==key and activeDB==db then return activeMarket end
+ db.auctionMarketV2=db.auctionMarketV2 or {}
+ db.auctionMarketV2[key]=db.auctionMarketV2[key] or {items={},vendors={}}
+ activeKey,activeMarket,activeDB=key,db.auctionMarketV2[key],db
+ sortedRecords=nil
+ nextPrune=0
+ return activeMarket
+end
+
+local function prune(book,now,force)
+ if not force and now<nextPrune then return end
+ nextPrune=now+120
+ sortedRecords=nil
+ local items,sorted=book.items,{}
+ for key,record in pairs(items) do
+  if now-max(record.time or 0,record.checkedAt or 0)>MAX_AGE then
+   items[key]=nil
+  else
+   sorted[#sorted+1]=key
+  end
+ end
+ if #sorted>MAX_ITEMS then
+  table.sort(sorted,function(a,b)
+   local aTime,bTime=items[a].time or items[a].checkedAt or 0,items[b].time or items[b].checkedAt or 0
+   return aTime==bTime and a<b or aTime>bTime
+  end)
+  for i=MAX_ITEMS+1,#sorted do items[sorted[i]]=nil end
+ end
+ book.count=math.min(MAX_ITEMS,#sorted)
+end
+
+local function entry(book,key)
+ local record=book.items[key]
+ if not record then
+  record={}
+  book.items[key]=record
+  book.count=(book.count or 0)+1
+ end
+ return record
+end
+
+local function notify()
+ if notified or not next(listeners) then return end
+ notified=true
+ notificationFrame=notificationFrame or CreateFrame('Frame')
+ notificationFrame:SetScript('OnUpdate',function(self)
+  self:SetScript('OnUpdate',nil)
+  notified=nil
+  for owner,callback in pairs(listeners) do
+   local ok,message=pcall(callback,owner)
+   if not ok and geterrorhandler then geterrorhandler()(message) end
+  end
+ end)
+end
+function P.Subscribe(owner,callback)
+ if owner and type(callback)=='function' then listeners[owner]=callback end
+end
+function P.Unsubscribe(owner)
+ if owner then listeners[owner]=nil end
+end
+
+local function addHistory(record,now)
+ local list=record.history or {}
+ record.history=list
+ local snapshot={time=now,price=record.unitPrice,sellers=record.sellers,coverage=record.coverage}
+ if list[1] and floor(list[1].time/DAY)==floor(now/DAY) then
+  list[1]=snapshot
+ else
+  table.insert(list,1,snapshot)
+ end
+ for i=#list,1,-1 do
+  if i>MAX_HISTORY or now-list[i].time>MAX_AGE then table.remove(list,i) end
+ end
+end
+
+local function cheapest(group,seller,offer)
+ local offers=group.offers
+ for i,current in ipairs(offers) do
+  if current.seller==seller then
+   if current.price<=offer.price then return end
+   table.remove(offers,i)
+   break
+  end
+ end
+ offer.seller=seller
+ local index=#offers+1
+ while index>1 and offer.price<offers[index-1].price do index=index-1 end
+ if index<=3 then
+  table.insert(offers,index,offer)
+  offers[4]=nil
+ end
+end
+
+function P.Observe(rows,context)
+ local book=market()
+ if not book or type(rows)~='table' then return end
+ context=context or {}
+ local now=time()
+ prune(book,now)
+ local complete=context.complete and context.fullItems
+ local source=context.source or 'browse'
+ local groups={}
+ local player=UnitName('player')
+ player=player and player:lower()
+ for _,row in ipairs(rows) do
+  local buyout,count=positive(row.buyout or row.price),positive(row.count or row.stack)
+  local owner=row.owner and row.owner~='' and row.owner:match('^[^-]+')
+  local seller=owner and owner:lower()
+  if buyout and count and (not seller or seller~=player) then
+   local key,id,suffix=identity(row.link or row.itemID or row.id or row.name)
+   if key then
+    local group=groups[key]
+    if not group then
+     group={id=id,suffix=suffix,name=row.name,link=row.link,offers={}}
+     groups[key]=group
+    end
+    local offer={price=buyout/count,buyout=buyout,count=count}
+    local low=group.low
+    if not low or offer.price<low.price or offer.price==low.price and buyout<low.buyout then group.low=offer end
+    if seller then cheapest(group,seller,offer) end
+   end
+  end
+ end
+ for key,group in pairs(groups) do
+  local record=entry(book,key)
+  record.id,record.suffix=group.id,group.suffix
+  record.name,record.link=group.name or record.name,group.link or record.link
+  record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=group.low.price,now,group.low.buyout,group.low.count
+  record.checkedAt,record.status=now,complete and 'complete' or 'partial'
+  local sellers=#group.offers
+  local candidate=group.offers[sellers>=3 and 2 or 1] or group.low
+  local rank
+  if sellers>=3 then rank=complete and 4 or 3
+  elseif sellers>0 then rank=complete and 2 or 1
+  else rank=0 end
+  local coverage=complete and 'complete' or 'partial'
+  local expired=now-(record.time or 0)>MAX_AGE
+  -- A new page can update its observed low without replacing a corroborated estimate.
+  if expired or (not record.rank) or rank>=record.rank then
+   record.unitPrice,record.market,record.time=candidate.price,candidate.price,now
+   record.sellers,record.source,record.coverage,record.rank=sellers,source,coverage,rank
+   record.recent=nil
+   addHistory(record,now)
+  else
+   record.recent={unitPrice=candidate.price,market=candidate.price,time=now,sellers=sellers,source=source,coverage=coverage}
+  end
+ end
+ if book.count>MAX_ITEMS then prune(book,now,true) end
+ if next(groups) then sortedRecords=nil;notify() end
+end
+
+function P.MarkChecked(item,status,context)
+ local key,id,suffix,name=identity(item)
+ local book=market()
+ if not book or not key then return end
+ local now=time()
+ prune(book,now)
+ local record=entry(book,key)
+ record.id,record.suffix=id,suffix
+ record.name=record.name or name or (type(item)=='table' and item.name) or (id and GetItemInfo(id))
+ record.status=status or 'complete'
+ record.checkedAt=now
+ if type(context)=='table' then record.checkedSource=context.source end
+ if record.status=='empty' or record.status=='no_buyout' then
+  record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=nil,nil,nil,nil
+  record.recent=nil
+ end
+ if book.count>MAX_ITEMS then prune(book,now,true) end
+ sortedRecords=nil
+ notify()
+end
+
+local function external(item,id,suffix,name)
+ local settings=E.Settings and E.Settings('auctions')
+ if not settings or settings.useAuctionator==false then return end
+ local api=Auctionator and Auctionator.API and Auctionator.API.v1
+ local call,arg
+ if api and id and suffix==0 then call,arg=api.GetAuctionPriceByItemID,id
+ elseif api and type(item)=='string' and item:find('item:',1,true) then call,arg=api.GetAuctionPriceByItemLink,item end
+ local ok,value
+ if call then ok,value=pcall(call,'Storm UI',arg) end
+ if not positive(value) and Atr_GetAuctionPrice and name and not (suffix and suffix~=0) then
+  ok,value=pcall(Atr_GetAuctionPrice,name)
+ end
+ value=ok and positive(value)
+ if value then return {unitPrice=value,market=value,source='Auctionator',coverage='external',status='unverified age'} end
+end
+
+function P.Get(item,maxAge)
+ local key,id,suffix,name=identity(item)
+ if not key then return end
+ local book=market()
+ if not book then return end
+ local now=time()
+ local cutoff=maxAge or MAX_AGE
+ local record=book.items[key]
+ local function usable(value)
+  return value and value.unitPrice and value.time and now-value.time<=cutoff
+ end
+ if usable(record) then return record end
+ if record and usable(record.recent) then
+  local recent=record.recent
+  return {id=record.id,name=record.name,link=record.link,unitPrice=recent.unitPrice,market=recent.market,
+   time=recent.time,sellers=recent.sellers,source=recent.source,coverage=recent.coverage,status=record.status,
+   lowest=record.lowest,lowestAt=record.lowestAt,history=record.history}
+ end
+ name=name or record and record.name or id and GetItemInfo(id)
+ if not id and name then
+  -- Common loose searches use names, but changing variants may share a name.
+  local match,needle=nil,name:lower()
+  for _,candidate in pairs(book.items) do
+   if candidate.id and candidate.name and candidate.name:lower()==needle and usable(candidate) then
+    if match then match=nil;break end
+    match=candidate
+   end
+  end
+  if match then return match end
+ end
+ local foreign=external(item,id,suffix,name)
+ if foreign then return foreign end
+ local kind=house()
+ if name and (not suffix or suffix==0) and kind~='neutral' and kind~='shared' then
+  local old=activeDB.auctionMarket
+  local oldKey=(GetRealmName() or '')..'/'..(UnitFactionGroup('player') or '')
+  old=old and old[oldKey] and old[oldKey][name:lower()]
+  if old and old.time and now-old.time<=cutoff and positive(old.unitPrice or old.price) then
+   return {name=name,unitPrice=old.unitPrice or old.price,market=old.unitPrice or old.price,time=old.time,
+    source='Legacy cache',coverage='legacy',sellers=old.sellerCount,history=old.previous,status='unverified identity'}
+  end
+ end
+ return record and {id=record.id,name=record.name,link=record.link,status=record.unitPrice and 'stale' or record.status,
+  checkedAt=record.checkedAt,lowestAt=record.lowestAt,history=record.history}
+end
+
+function P.Find(query,limit)
+ local book=market()
+ local matches={}
+ if not book then return matches end
+ prune(book,time())
+ if not sortedRecords then
+  sortedRecords={}
+  for key,record in pairs(book.items) do
+   if record.name then sortedRecords[#sortedRecords+1]={key=key,record=record} end
+  end
+  table.sort(sortedRecords,function(a,b)
+   local aTime,bTime=a.record.time or a.record.checkedAt or 0,b.record.time or b.record.checkedAt or 0
+   return aTime==bTime and a.key<b.key or aTime>bTime
+  end)
+ end
+ local needle=(query or ''):lower()
+ local count=limit or 100
+ for _,indexed in ipairs(sortedRecords) do
+  if needle=='' or indexed.record.name:lower():find(needle,1,true) or indexed.key==needle then
+   matches[#matches+1]=indexed.record
+   if #matches>=count then break end
+  end
+ end
+ return matches
+end
+
+function P.GetVendor(item)
+ local key,id=identity(item)
+ local book=market()
+ local record=book and key and book.vendors[tostring(id or key)]
+ if record and time()-record.time<=MAX_AGE then return record end
+end
+
+local function merchantPrices()
+ if not (GetMerchantNumItems and GetMerchantItemLink and GetMerchantItemInfo) then return end
+ if not (E.ModuleEnabled and E.ModuleEnabled('auctions')) then return end
+ local book=market()
+ if not book then return end
+ local now=time()
+ local changed
+ for i=1,GetMerchantNumItems() do
+  local link=GetMerchantItemLink(i)
+  local key,id,suffix=identity(link)
+  local name,_,cost,bundle,stock,_,extended=GetMerchantItemInfo(i)
+  if id and suffix==0 and positive(cost) and positive(bundle) and (not extended or extended==0) and (stock==-1 or stock and stock>0) then
+   local prior=book.vendors[key]
+   local unit=cost/bundle
+   if not prior or now-prior.time>MAX_AGE or (stock==-1 and not prior.unlimited) or
+    (prior.unlimited==(stock==-1) and unit<=prior.unitPrice) then
+    book.vendors[key]={id=id,name=name,link=link,source='Vendor',time=now,unitPrice=unit,bundle=bundle,buyout=cost,
+     unlimited=stock==-1,stock=stock,merchant=UnitName('npc')}
+    changed=true
+   end
+  end
+ end
+ if changed then notify() end
+end
+local vendorWatcher=CreateFrame('Frame')
+vendorWatcher:RegisterEvent('MERCHANT_SHOW')
+vendorWatcher:RegisterEvent('MERCHANT_UPDATE')
+vendorWatcher:SetScript('OnEvent',merchantPrices)
+end
+
+end)()
+
+;(function()
+-- Record completed auction mail separately from listing observations.
+do
+local E=EpochModsStormscion
+local J={}
+E.MarketJournal=J
+local DAY,MAX_RECORDS=86400,400
+local floor=math.floor
+
+local function records()
+ local db=EpochModsStormscionDB
+ if not db then return end
+ local player=UnitName('player')
+ if not player then return end
+ local key=(GetRealmName() or '')..'/'..player
+ db.auctionJournal=db.auctionJournal or {}
+ db.auctionJournal[key]=db.auctionJournal[key] or {}
+ return db.auctionJournal[key]
+end
+
+local function subjectName(subject,format)
+ if not (type(format)=='string' and type(subject)=='string') then return end
+ local start,stop=format:find('%s',1,true)
+ if not start then return end
+ local before,after=format:sub(1,start-1),format:sub(stop+1)
+ if subject:sub(1,#before)==before and (after=='' or subject:sub(-#after)==after) then
+  return subject:sub(#before+1,#subject-#after)
+ end
+end
+
+local function read(index,now)
+ local _,_,sender,subject,money,_,days,attachments,_,_,_,canReply=GetInboxHeaderInfo(index)
+ if not (sender and days and days>0) then return end
+ local kind,name,partner,bid,buyout,deposit,cut=GetInboxInvoiceInfo(index)
+ local link=attachments and attachments~=0 and GetInboxItemLink and GetInboxItemLink(index,1)
+ local count=link and select(3,GetInboxItem(index,1))
+ local expired
+ if kind=='seller' and money and money>0 then
+  kind='Sold'
+ elseif kind=='buyer' and link then
+  kind='Bought'
+ elseif not kind and link and (not canReply or canReply==0) then
+  expired=subjectName(subject,AUCTION_EXPIRED_MAIL_SUBJECT)
+  if not expired then return end
+  kind,name='Expired',expired
+ else return end
+ name=name or (link and GetItemInfo(link))
+ if not name then return end
+ local gross=math.max(tonumber(bid) or 0,0)
+ local net=kind=='Sold' and math.max(0,money-(tonumber(deposit) or 0)) or nil
+ if gross<=0 and kind=='Sold' then gross=net+(tonumber(cut) or 0) end
+ if gross<=0 and kind=='Bought' then gross=tonumber(buyout) or 0 end
+ local signature=table.concat({kind,sender,subject or '',partner or '',tostring(gross),tostring(money or 0),
+  tostring(count or 0),E.MarketPrices.Key(link or name) or name},'\031')
+ return {signature=signature,kind=kind,name=name,link=link,count=count,gross=gross,net=net,time=now,
+  expires=floor(now+days*DAY+.5)}
+end
+
+function J.ReadInbox()
+ if not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxInvoiceInfo and E.ModuleEnabled('auctions')) then return end
+ local log=records()
+ if not log then return end
+ local now=time()
+ local prior,counted={},{}
+ for i=#log,1,-1 do
+  local record=log[i]
+  if now-record.time>60*DAY then
+   table.remove(log,i)
+  elseif record.expires>=now-30 then
+   local group=prior[record.signature] or {}
+   group[#group+1]=record
+   prior[record.signature]=group
+  end
+ end
+ for i=1,GetInboxNumItems() do
+  local record=read(i,now)
+  if record then
+   local match
+   for _,candidate in ipairs(prior[record.signature] or {}) do
+    if not counted[candidate] and math.abs(candidate.expires-record.expires)<=5 then match=candidate;break end
+   end
+   if match then counted[match]=true else table.insert(log,1,record) end
+  end
+ end
+ while #log>MAX_RECORDS do table.remove(log) end
+end
+
+function J.Find(query)
+ local result={}
+ local needle=(query or ''):lower()
+ for _,record in ipairs(records() or {}) do
+  if record.name:lower():find(needle,1,true) then result[#result+1]=record end
+ end
+ return result
+end
+
+local driver=CreateFrame('Frame')
+driver:RegisterEvent('MAIL_INBOX_UPDATE')
+driver:SetScript('OnEvent',J.ReadInbox)
+end
+
+end)()
+
+;(function()
 -- Native 3.3.5 auction-house companion. Transactions stay under explicit player control.
 do
 local E=EpochModsStormscion
@@ -20842,9 +22413,11 @@ E.AuctionHouse=A
 local defaults={enabled=false,shopping={},lists={},recent={},scanScope=2,undercutCopper=1}
 local scanScopes={'Watched items','All items'}
 local PAGE_SIZE=NUM_AUCTION_ITEMS_PER_PAGE or 50
-local MAX_HISTORY,HISTORY_AGE=6000,30*86400
+local HISTORY_AGE=30*86400
+local SCAN_CHECKPOINT_AGE=86400
 local SEARCH_INTERVAL,SCAN_INTERVAL,QUERY_RETRY=.5,1,.15
-local SCAN_WAIT,SCAN_PAGE_WAIT,WATCH_SCAN_LIMIT=20,90,12
+local SLOT_WAIT,RESPONSE_WAIT,LATE_GRACE=90,12,2
+local SETTLE_TIME,ENRICH_TIME=.25,1.5
 local PRICE_SELLERS=3
 local ROWS=13
 local BUY_ROW_HEIGHT,BUY_ROWS_TOP,BUY_FOOTER=22,101,55
@@ -20876,28 +22449,68 @@ local function addUnique(list,value,limit)
  table.insert(list,1,value)
  if #list>limit then table.remove(list)end
 end
-local function read(index)
- local name,texture,count,quality,_,_,_,_,buyout,_,_,owner=GetAuctionItemInfo('list',index)
- if not name or not buyout or buyout<=0 or not count or count<=0 then return end
- local link=GetAuctionItemLink('list',index)
- -- The browse cache may send empty placeholders before the listing identity.
- return name,texture,count,buyout,owner~=''and owner or nil,link~=''and link or nil,quality
+local function itemID(item)
+ if type(item)=='number'then return item>0 and item%1==0 and item or nil end
+ if type(item)=='string'then
+  local id=tonumber(item:match('item:(%d+)')or item:match('^(%d+)$'))
+  if id and id>0 then return id end
+ end
+end
+local function itemRef(item)
+ local ref=type(item)=='table'and item or {}
+ local link=type(ref.link)=='string'and ref.link:find('item:%d+')and ref.link
+  or (type(item)=='string'and item:find('item:%d+')and item or nil)
+ local id=itemID(link)or itemID(ref.id or ref.itemID)or itemID(item)
+ local name=ref.name or (link and link:match('|h%[(.-)%]|h'))
+ if not name and not id and type(item)=='string'then name=item end
+ if type(name)=='string'then name=trim(name)else name=nil end
+ if name==''or id and name==('Item '..id)then name=nil end
+ local prices=E.MarketPrices
+ local key,suffix
+ if prices and prices.Key then
+  local resolved
+  key,resolved,suffix=prices.Key(link or id or name)
+  id=resolved or id
+ end
+ if id or name then return {id=id,link=link,name=name,key=key,suffix=suffix}end
+end
+local function resolveName(item)
+ local name=item.id and GetItemInfo and GetItemInfo(item.link or item.id)
+ if name and name~=''then item.name,item.nameHint=trim(name),nil end
+ return item.name
 end
 local function capture(index)
- local name,texture,count,buyout,owner,link,quality=read(index)
- if not name then return end
- return {index=index,name=name,texture=texture,count=count,price=buyout,owner=owner,link=link,quality=quality}
+ local name,texture,count,quality,_,_,minBid,_,buyout,_,_,owner=GetAuctionItemInfo('list',index)
+ if buyout==nil and type(minBid)=='number'then buyout=0 end
+ if not name or name==''or type(count)~='number'or count<1 or type(buyout)~='number'or buyout<0 then return end
+ local link=GetAuctionItemLink('list',index)
+ if type(link)~='string'or link==''then link=nil end
+ if type(owner)~='string'or owner==''then owner=nil end
+ return {index=index,name=name,texture=texture,count=count,quality=quality,price=buyout,buyout=buyout,
+  minBid=minBid,owner=owner,link=link,itemID=itemID(link)}
 end
 local function same(a,b)
- return a and b and a.name==b.name and a.count==b.count and a.price==b.price
+ return a and b and a.count==b.count and a.price==b.price
   and a.link and a.link==b.link and a.owner and a.owner==b.owner
 end
-function A.LastPrice(name,maxAge)
- local history=EpochModsStormscionDB.auctionMarket
- local key=(GetRealmName()or'')..'/'..(UnitFactionGroup('player')or'')
- local record=history and history[key]and history[key][lower(name)]
+local function marketKey()
+ return (GetRealmName()or'')..'/'..(UnitFactionGroup('player')or'')
+end
+function A.GetPriceRecord(item,maxAge)
+ local prices=E.MarketPrices
+ if prices and prices.Get then return prices.Get(item,maxAge)end
+ local history=EpochModsStormscionDB and EpochModsStormscionDB.auctionMarket
+ local realm=history and history[marketKey()]
+ local ref=itemRef(item)
+ local name=ref and resolveName(ref)
+ local record=realm and name and realm[lower(name)]
  if maxAge and record and (not record.time or time()-record.time>maxAge)then return end
- return record and (record.unitPrice or record.price)
+ return record
+end
+function A.LastPrice(item,maxAge)
+ local record=A.GetPriceRecord(item,maxAge)
+ if record and (record.status=='empty'or record.status=='no_buyout')then return end
+ return record and (record.unitPrice or record.market or record.lowest or record.price)
 end
 function A.Undercut(value)
  local s=settings()
@@ -20905,13 +22518,6 @@ function A.Undercut(value)
  return s.undercutCopper or 1
 end
 A.SameListing=same
-local function data()
- local db=EpochModsStormscionDB
- db.auctionMarket=db.auctionMarket or {}
- local key=(GetRealmName()or'')..'/'..(UnitFactionGroup('player')or'')
- db.auctionMarket[key]=db.auctionMarket[key] or {}
- return db.auctionMarket[key]
-end
 -- Keep just the three cheapest independent sellers, even across pages.
 local function addOffer(offers,owner,buyout,count)
  local seller,price=lower(owner),buyout/count
@@ -20928,65 +22534,54 @@ local function addOffer(offers,owner,buyout,count)
  table.insert(offers,index,{seller=seller,price=price,buyout=buyout,count=count})
  offers[PRICE_SELLERS+1]=nil
 end
-local function estimate(offers)
- -- The second offer corroborates the low end when there are three sellers.
- return offers[#offers==PRICE_SELLERS and 2 or 1]
-end
-local function commit(sample)
- local history=data();local now=time()
- for key,entry in pairs(sample)do
-  local offer=estimate(entry.offers)
-  local record={name=entry.name,time=now,price=math.max(1,math.floor(offer.price+.5)),
-   unitPrice=offer.price,sellerCount=#entry.offers}
-  local previous=history[key]
-  if previous then
-   record.previous=previous.previous
-   if previous.price~=record.price and previous.time~=now then
-    record.previous=record.previous or {}
-    table.insert(record.previous,1,{price=previous.price,time=previous.time})
-    if #record.previous>4 then table.remove(record.previous)end
-   end
+local function observe(rows,source,complete,fullItems)
+ local prices=E.MarketPrices
+ if not prices or not prices.Observe then return end
+ local offers={}
+ for _,row in ipairs(rows)do
+  if row.buyout>0 then
+   offers[#offers+1]={name=row.name,link=row.link,itemID=row.itemID,count=row.count,buyout=row.buyout,owner=row.owner}
   end
-  history[key]=record
  end
- local records={}
- for key,record in pairs(history)do
-  if not record.time or now-record.time>HISTORY_AGE then history[key]=nil
-  else records[#records+1]=key end
- end
- if #records>MAX_HISTORY then
-  table.sort(records,function(a,b)
-   local delta=history[a].time-history[b].time
-   return delta==0 and a<b or delta>0
-  end)
-  for i=MAX_HISTORY+1,#records do history[records[i]]=nil end
- end
+ if #offers>0 then prices.Observe(offers,{source=source,complete=complete,fullItems=fullItems})end
 end
-local function observe(sample,name,buyout,count,owner)
- local key=lower(name)
- local entry=sample[key]
- if not entry then entry={name=name,offers={}};sample[key]=entry end
- addOffer(entry.offers,owner,buyout,count)
+local function markChecked(item,status,complete)
+ local prices=E.MarketPrices
+ if prices and prices.MarkChecked then
+  prices.MarkChecked(item,status,{source='refresh',complete=complete,fullItems=complete})
+ end
 end
 local function ownerIsPlayer(owner)
  if not owner then return false end
- return (owner:match('^[^-]+')or owner)==UnitName('player')
+ local player=UnitName('player')
+ return player and lower(owner:match('^[^-]+')or owner)==lower(player)
+end
+local function buyable(lot,money)
+ return lot and lot.itemID and lot.link and lot.owner and not ownerIsPlayer(lot.owner)and lot.price<=money
+end
+local function nextStack(money)
+ for index,lot in ipairs(A.results or {})do
+  if buyable(lot,money)then return lot,index end
+ end
 end
 local function enabled()return E.ModuleEnabled('auctions') and not conflict()end
 local function scanScope()return settings().scanScope==1 and 1 or 2 end
 local function professionPrice(name)return A.LastPrice(name,HISTORY_AGE)end
 function A.ProfessionPriceProvider()
- if conflict()then return Atr_GetAuctionPrice end
- if enabled()then return professionPrice end
+ if E.ModuleEnabled('auctions')then
+  if E.MarketPrices or not conflict()then return professionPrice end
+  return Atr_GetAuctionPrice
+ end
 end
-local function label(text)A.status:SetText(text or '')end
+local function label(text)if A.status then A.status:SetText(text or '')end end
 local function redraw()
  if not A.panel or not A.panel:IsShown()then return end
  local visible=math.max(0,math.min(ROWS,math.floor((A.panel:GetHeight()-BUY_ROWS_TOP-BUY_FOOTER)/BUY_ROW_HEIGHT)))
  A.visibleRows=visible
  local green,white=ITEM_QUALITY_COLORS or {},{r=1,g=.91,b=.71}
  for i,row in ipairs(A.rows)do
-  local lot=i<=visible and A.results and A.results[(A.offset or 0)+i]
+  local index=(A.offset or 0)+i
+  local lot=i<=visible and index<=math.min(((A.page or 0)+1)*PAGE_SIZE,A.total or 0)and A.results[index]
   row.lot=lot
   if lot then
    row.icon:SetTexture(lot.texture)
@@ -21001,132 +22596,415 @@ local function redraw()
    row:Show()
   else row:Hide()end
  end
- local transaction=A.selected
  if A.scopeControl then A.scopeControl:SetText(scanScopes[scanScope()])end
  if A.scanButton then A.scanButton:SetText(A.pageScan and 'Stop scan' or 'Scan market')end
- local pending=A.busy or A.pageScan or A.purchaseRefresh or A.queuedSearch
- if transaction and transaction.link and transaction.owner and not ownerIsPlayer(transaction.owner) and not pending and transaction.price<=GetMoney()then A.buy:Enable()
- else A.buy:Disable()end
- if not pending and (A.page or 0)>0 then A.back:Enable()else A.back:Disable()end
- if not pending and ((A.page or 0)+1)*PAGE_SIZE<(A.total or 0) then A.next:Enable()else A.next:Disable()end
- A.pageLabel:SetText(A.term and ('Page '..((A.page or 0)+1))or '')
+ if not A.buy then return end
+ local money=GetMoney()
+ if not A.purchaseRefresh and buyable(A.selected,money)then A.buy:Enable()else A.buy:Disable()end
+ if not A.purchaseRefresh and nextStack(money)then A.buyNext:Enable()else A.buyNext:Disable()end
+ if (A.page or 0)>0 then A.back:Enable()else A.back:Disable()end
+ if ((A.page or 0)+1)*PAGE_SIZE<(A.total or 0)then A.next:Enable()else A.next:Disable()end
+ A.pageLabel:SetText(A.term and A.total and A.total>0 and
+  ('%d / %d'):format((A.page or 0)+1,math.ceil(A.total/PAGE_SIZE))or '')
 end
 
--- The browse list is shared by all native auction searches. Keep one sent
--- page in flight even when a different item is selected or Sell is closed.
-local quoteFrame=CreateFrame('Frame')
-local quote,writtenQuote
-local function idleQuote()
- if quote or writtenQuote then return end
- quoteFrame:UnregisterEvent('AUCTION_ITEM_LIST_UPDATE')
- quoteFrame:SetScript('OnUpdate',nil)
+-- The client has one untagged browse cache. Keep ownership of a sent page
+-- until it settles or drains, even when its UI job has already been cancelled.
+local driver=CreateFrame('Frame')
+local session={nextSend=0}
+local quote,refresh,tick
+local function wake()driver:SetScript('OnUpdate',tick)end
+
+local function querySpec(term,class,subclass,className,subclassName)
+ return {term=term,needle=lower(term),class=class or 0,subclass=subclass or 0,
+  className=className,subclassName=subclassName}
 end
-function A.CancelSellQuote(closed)
- quote=nil
- if closed then writtenQuote=nil end
- idleQuote()
+local function sameQuery(a,b)
+ return a and b and a.needle==b.needle and a.class==b.class and a.subclass==b.subclass
 end
-local function quoteEstimate(offers)
- local offer=estimate(offers)
- if offer then return {buyout=offer.buyout,count=offer.count,corroborated=#offers==PRICE_SELLERS}end
+local function scopeFor(query,item,page)
+ return {query=query,item=item,page=page or 0,rows={},seen={},pages=0,checked=0}
 end
-local function finishQuote(request,coverage)
- if quote~=request then return end
- quote=nil
- local bySize={}
- for stack,offers in pairs(request.bySize)do bySize[stack]=quoteEstimate(offers)end
- request.callback({units=request.units,listings=request.listings,lowest=quoteEstimate(request.offers),bySize=bySize,
-  read=request.read,complete=coverage and not request.partialCounts,
-  priced=coverage and not request.partialCounts and not request.partialPrices})
- idleQuote()
+local function nativeBrowseVisible()
+ return AuctionFrameBrowse and AuctionFrameBrowse:IsVisible()
 end
-local function readQuotePage(request)
+local function itemMatches(item,row)
+ if not item.id then return lower(row.name)==lower(item.name)end
+ if row.itemID~=item.id then return false end
+ if not item.suffix or item.suffix==0 then return true end
+ local _,_,suffix=E.MarketPrices.Key(row.link)
+ return suffix==item.suffix
+end
+local function pageLimit()
+ local limit=AUCTION_QUERY_RESULT_LIMIT or MAX_AUCTION_RESULTS or MAX_AUCTION_ITEMS
+ if type(limit)=='number'and limit>=PAGE_SIZE then return limit end
+ if type(MAX_AUCTION_PAGES)=='number'and MAX_AUCTION_PAGES>0 then return MAX_AUCTION_PAGES*PAGE_SIZE end
+end
+local function readPage()
  local count,total=GetNumAuctionItems('list')
- count=math.min(count or 0,PAGE_SIZE)
- local offset=request.page*PAGE_SIZE
- total=total or (offset+count)
- -- A preliminary zero-row update can arrive before the real page.
- if count==0 and total>offset then return false end
- count=math.min(count,math.max(0,total-offset))
- request.read=true
+ if type(count)~='number'or type(total)~='number'or count<0 or count>PAGE_SIZE or total<count then return end
+ local rows,base,identity={},{},{}
+ local ready,known=true,true
  for index=1,count do
-  local name,_,stack,_,_,_,_,_,buyout,_,_,owner=GetAuctionItemInfo('list',index)
-  if not name then request.partialCounts=true
-  elseif lower(name)==request.name then
-   local link=GetAuctionItemLink('list',index)
-   local id=link and link:match('item:(%d+)')
-   if not id or type(stack)~='number'or stack<1 then request.partialCounts=true
-   elseif id==request.id then
-    request.units=request.units+stack;request.listings=request.listings+1
-    if type(buyout)=='number'and buyout>0 then
-     if not owner or owner==''then request.partialPrices=true
-     elseif not ownerIsPlayer(owner)then
-      local offers=request.bySize[stack]
-      if not offers then offers={};request.bySize[stack]=offers end
-      addOffer(offers,owner,buyout,stack)
-      addOffer(request.offers,owner,buyout,stack)
-     end
-    end
+  local row=capture(index)
+  if not row then return end
+  rows[index]=row
+  local key=row.name..'\31'..row.count..'\31'..row.buyout
+  base[index]=key
+  identity[index]=key..'\31'..(row.link or '')..'\31'..(row.owner or '')..'\31'..(row.minBid or '')
+  local missingSeller=row.buyout>0 and not row.owner
+  if not row.itemID or missingSeller then ready=false end
+  if not row.link or missingSeller then known=false end
+ end
+ table.sort(base)
+ table.sort(identity)
+ return {count=count,total=total,rows=rows,base=table.concat(base,'\30'),
+  identity=table.concat(identity,'\30'),ready=ready,known=known}
+end
+local function samePage(a,b)
+ return a and b and a.total==b.total and a.base==b.base
+  and (a.identity==b.identity or not a.known or not b.known)
+end
+local function pageShape(data,page)
+ if page==nil then return data.count>0 end
+ local remaining=data.total-page*PAGE_SIZE
+ return remaining>=0 and data.count==math.min(remaining,PAGE_SIZE)
+  and (data.count>0 or page==0 and data.total==0)
+end
+local function matchesQuery(rows,query,item)
+ for _,row in ipairs(rows)do
+  if query.needle~=''and not lower(row.name):find(query.needle,1,true)
+   and not (item and item.id and row.itemID==item.id)then return false end
+  if query.className and row.link and GetItemInfo then
+   local _,_,_,_,_,class,subclass=GetItemInfo(row.link)
+   if class and class~=query.className or query.subclassName and subclass and subclass~=query.subclassName then
+    return false
    end
   end
  end
- if offset+count>=total or count==0 then finishQuote(request,true)
- else request.page=request.page+1 end
  return true
 end
-local function updateQuote()
- local now=GetTime()
- local pending=writtenQuote
- if pending then
-  if now>=pending.deadline then
-   writtenQuote=nil
-   if pending.request then finishQuote(pending.request,false)end
-  elseif pending.readAt and now>=pending.readAt then
-   if not pending.request or quote~=pending.request or readQuotePage(pending.request)then writtenQuote=nil
-   else pending.readAt=nil end
+local function validatePage(data,pending)
+ if not data or not pageShape(data,pending.page)then return false,'Incomplete auction page' end
+ local scope=pending.scope
+ if scope and scope.total and scope.total~=data.total then return false,'The result count changed' end
+ if pending.query and not matchesQuery(data.rows,pending.query,scope and scope.item)then
+  return false,'Unrelated auction page'
+ end
+ if scope then
+  for _,previous in ipairs(scope.seen[data.base]or {})do
+   if samePage(data,previous)then return false,'Repeated auction page' end
   end
-  if writtenQuote then return end
  end
- if not quote then idleQuote();return end
- if now>=quote.deadline then finishQuote(quote,false);return end
- if not enabled()or not A.sell or not A.sell:IsVisible()then A.CancelSellQuote();return end
- if now<(quote.nextAt or 0)or (A.lastSearch and now-A.lastSearch<SEARCH_INTERVAL)then return end
- if not CanSendAuctionQuery()then quote.nextAt=now+QUERY_RETRY;return end
- A.lastSearch=now
- writtenQuote={request=quote,deadline=quote.deadline}
- QueryAuctionItems(quote.term,'','',nil,0,0,quote.page,nil,nil)
-end
-local function wakeQuote()
- quoteFrame:RegisterEvent('AUCTION_ITEM_LIST_UPDATE')
- quoteFrame:SetScript('OnUpdate',updateQuote)
-end
-quoteFrame:SetScript('OnEvent',function()
- if writtenQuote and not writtenQuote.readAt then writtenQuote.readAt=GetTime()+.15 end
-end)
-function A.RequestSellQuote(name,link,callback)
- local id=link and link:match('item:(%d+)')
- if not id or not enabled()or not A.sell or not A.sell:IsVisible()then return false end
- quote={name=lower(name),term=trim(name),id=id,page=0,units=0,listings=0,bySize={},offers={},callback=callback,
-  deadline=GetTime()+SCAN_WAIT}
- wakeQuote()
+ -- An unchanged cache is useful only if we already know which request
+ -- populated it. An empty page has no item identity and gets the full grace.
+ if data.count>0 and samePage(data,pending.before)and not pending.sameRequest then
+  return false,'Unchanged auction cache'
+ end
  return true
 end
-local function drainBuyRequest()
- if A.busy and not writtenQuote then
-  writtenQuote={deadline=A.busy.drainUntil or GetTime()+SCAN_WAIT}
-  wakeQuote()
+local function settled(pending,now)
+ if not pending.eventAt or now<(pending.nextRead or 0)then return end
+ pending.nextRead=now+QUERY_RETRY
+ local data=readPage()
+ local valid,reason=validatePage(data,pending)
+ if not valid then pending.candidate=nil;pending.rejected=reason;return end
+ local candidate=pending.candidate
+ if not candidate or not samePage(data,candidate.data)then
+  candidate={data=data,since=now};pending.candidate=candidate
+ end
+ local enriched=now-candidate.since>=ENRICH_TIME
+ if enriched or data.count>0 and data.ready and now-math.max(pending.eventAt,candidate.since)>=SETTLE_TIME then
+  return data
  end
 end
-local function release()
- drainBuyRequest()
- if A.panel then A.panel:UnregisterEvent('AUCTION_ITEM_LIST_UPDATE');A.panel:SetScript('OnUpdate',nil)end
- A.busy,A.selected,A.results,A.offset,A.total,A.term,A.sample=nil,nil,nil,0,nil,nil,nil
- A.pageScan,A.purchaseRefresh,A.queuedSearch=nil,nil,nil
- if StaticPopup_Hide then StaticPopup_Hide('STORM_UI_MARKET_BUY')end
+
+local function captureNative(data,page)
+ if data.count==0 then return end
+ local signature=data.total..'\30'..data.identity
+ local seen=session.nativeSeen
+ if seen[signature]then return end
+ local slot=session.nativeSlot
+ seen[session.nativeOrder[slot]or '']=nil
+ session.nativeOrder[slot]=signature;seen[signature]=true
+ session.nativeSlot=slot%256+1
+ local limit=pageLimit()
+ local complete=page==0 and data.total==data.count and data.ready and (not limit or data.total<limit)
+ observe(data.rows,'native',complete,false)
 end
+local function listUpdated()
+ local now=GetTime()
+ local pending=session.foreign or session.flight
+ if not pending then
+  if session.origin=='ours'or now<(session.blockedUntil or 0)or not nativeBrowseVisible()then return end
+  pending=session.native or {page=AuctionFrameBrowse.page,deadline=now+ENRICH_TIME+SETTLE_TIME+1}
+  session.native=pending
+ end
+ pending.eventAt=now
+ wake()
+end
+local function externalQuery(term,_,_,_,class,subclass,page)
+ if not session.open or session.sending then return end
+ local now=GetTime()
+ -- A stock or third-party request can replace our page. Retry it from the
+ -- same cursor only after the outside request has released the browse cache.
+ session.live,session.native,session.flight,session.hold=nil,nil,nil,nil
+ session.origin='external'
+ session.foreign={query=querySpec(type(term)=='string'and term or '',class,subclass),
+  page=type(page)=='number'and page or nil,deadline=now+RESPONSE_WAIT+LATE_GRACE,
+  capture=nativeBrowseVisible()}
+ session.nextSend=math.max(session.nextSend,now+SEARCH_INTERVAL)
+ wake()
+end
+local function cancel(job)if job then job.cancelled=true end end
+
+local function consume(job,data)
+ local scope=job.scope
+ if job.singlePage then job.finish(job,true);return end
+ local page=scope.page
+ scope.total=scope.total or data.total
+ scope.pages=scope.pages+1
+ scope.checked=scope.checked+data.count
+ local seen=scope.seen[data.base]or {}
+ scope.seen[data.base]=seen
+ seen[#seen+1]={base=data.base,identity=data.identity,total=data.total,known=data.known}
+ local rows={}
+ for _,row in ipairs(data.rows)do
+  row.page=page
+  if not scope.item or itemMatches(scope.item,row)then
+   rows[#rows+1]=row
+   scope.rows[#scope.rows+1]=row
+   if scope.item and not scope.item.id then
+    if not row.itemID or scope.matchedID and row.itemID~=scope.matchedID then scope.unidentified=true end
+    scope.matchedID=scope.matchedID or row.itemID
+   end
+  elseif scope.item.id and not row.itemID and lower(row.name):find(lower(scope.item.name),1,true)then
+   scope.unidentified=true
+  end
+ end
+ local limit=pageLimit()
+ local capped=limit and data.total>=limit
+ local endOffset=page*PAGE_SIZE+data.count
+ local last=endOffset>=data.total or (capped or false)and endOffset>=limit
+ local complete=last and not capped and not scope.unidentified and scope.exactCoverage~=false
+ local problem=capped and 'Result cap reached' or scope.unidentified and 'Some items were unidentified' or nil
+ if job.onPage then job.onPage(job,rows,data,complete,capped)end
+ if job.scope~=scope or job.cancelled then return end
+ if last then job.finish(job,complete,problem)
+ else scope.page=page+1 end
+end
+
+local function pollOutside(now)
+ local pending=session.foreign or session.native
+ if not pending then return end
+ local data=settled(pending,now)
+ if not data and now<pending.deadline then return end
+ if session.foreign then
+  session.foreign=nil
+  session.cache=data and {query=pending.query,page=pending.page,data=data}or nil
+  session.blockedUntil=now+SETTLE_TIME
+  if data and pending.capture then captureNative(data,pending.page)end
+ else
+  session.native=nil
+  if data then captureNative(data,pending.page)end
+ end
+end
+local function pollActive(now)
+ local flight=session.flight
+ if not flight then return end
+ local data=settled(flight,now)
+ if data then
+  session.flight=nil
+  session.cache={query=flight.query,page=flight.page,data=data}
+  if not flight.job.cancelled then
+   session.live=session.cache
+   consume(flight.job,data)
+  end
+ elseif now>=flight.deadline then
+  session.flight=nil
+  session.blockedUntil=now+LATE_GRACE
+  if not flight.job.cancelled then
+   flight.job.finish(flight.job,false,flight.rejected or 'No auction response')
+  end
+ end
+end
+
+tick=function()
+ if not session.open then driver:SetScript('OnUpdate',nil);return end
+ local now=GetTime()
+ pollOutside(now)
+ pollActive(now)
+ if session.hold then
+  if now<session.hold.untilTime then return end
+  session.hold=nil
+ end
+ if session.flight or session.foreign or session.native then return end
+ local job=A.purchaseRefresh or quote or A.busy or refresh or A.pageScan
+ if not job then driver:SetScript('OnUpdate',nil);return end
+ if not enabled()or now<session.nextSend or now<(session.blockedUntil or 0)then return end
+ if job.prepare and not job.prepare(job,now)then return end
+ job.waitUntil=job.waitUntil or (now+SLOT_WAIT)
+ if now<(job.retryAt or 0)then return end
+ local canSend=CanSendAuctionQuery()
+ if not canSend or canSend==0 then
+  if now>=job.waitUntil then job.finish(job,false,'The auction house stayed busy')
+  else job.retryAt=now+QUERY_RETRY end
+  return
+ end
+ local scope=job.scope
+ local query,page=scope.query,scope.page
+ local before,cache=readPage(),session.cache
+ session.flight={job=job,scope=scope,query=query,page=page,before=before,
+  sameRequest=not job.afterPurchase and cache and cache.page==page and sameQuery(cache.query,query)
+   and samePage(cache.data,before),
+  deadline=now+RESPONSE_WAIT+LATE_GRACE}
+ session.live,session.native,session.origin=nil,nil,'ours'
+ session.nextSend=now+(job==A.pageScan and SCAN_INTERVAL or SEARCH_INTERVAL)
+ job.waitUntil,job.retryAt=nil,nil
+ if job.onSend then job.onSend(job)end
+ session.sending=true
+ QueryAuctionItems(query.term,'','',nil,query.class,query.subclass,page,nil,nil)
+ session.sending=nil
+end
+
+local function quoteEstimate(offers)
+ -- The second offer corroborates the low end when there are three sellers.
+ local corroborated=#offers==PRICE_SELLERS
+ local offer=offers[corroborated and 2 or 1]
+ if offer then return {buyout=offer.buyout,count=offer.count,corroborated=corroborated}end
+end
+function A.CancelSellQuote()
+ cancel(quote);quote=nil
+end
+local function quotePage(job,rows,_,complete)
+ local scope=job.scope
+ observe(complete and scope.rows or rows,'sell',complete,complete)
+end
+local function finishQuote(job,complete)
+ quote=nil
+ local offers,bySize={},{}
+ local units,unknown=0,false
+ for _,row in ipairs(job.scope.rows)do
+  units=units+row.count
+  if row.buyout>0 then
+   if not row.owner then unknown=true
+   elseif not ownerIsPlayer(row.owner)then
+    local stackOffers=bySize[row.count]or {}
+    bySize[row.count]=stackOffers
+    addOffer(stackOffers,row.owner,row.buyout,row.count)
+    addOffer(offers,row.owner,row.buyout,row.count)
+   end
+  end
+ end
+ for stack,stackOffers in pairs(bySize)do bySize[stack]=quoteEstimate(stackOffers)end
+ local raw=offers[1]
+ local lowestOffer=raw and {buyout=raw.buyout,count=raw.count}
+ job.callback({units=units,listings=#job.scope.rows,lowest=quoteEstimate(offers),lowestOffer=lowestOffer,bySize=bySize,
+  read=job.scope.pages>0,complete=complete,priced=complete and not unknown})
+end
+function A.RequestSellQuote(name,link,callback)
+ local item=itemRef({name=name,link=link})
+ local owned=A.extraPanels and A.extraPanels.owned
+ local visible=A.sell and A.sell:IsVisible()or owned and owned:IsVisible()
+ if not item or not item.id or not resolveName(item)or type(callback)~='function'or not session.open or not enabled()
+  or not visible then return false end
+ A.CancelSellQuote()
+ quote={scope=scopeFor(querySpec(item.name),item),onPage=quotePage,finish=finishQuote,callback=callback}
+ wake()
+ return true
+end
+
+local function finishRefresh(batch,reason)
+ refresh=nil
+ cancel(batch)
+ local scope=batch.scope
+ if scope then
+  markChecked(scope.item,'partial',false)
+  batch.results[#batch.results+1]={item=scope.item,status='partial',pages=scope.pages,
+   listings=#scope.rows,reason=reason}
+  batch.scope=nil
+ end
+ for i=batch.index,#batch.items do
+  local item=batch.items[i]
+  if not scope or item~=scope.item then
+   batch.results[#batch.results+1]={item=item,status='cancelled',reason=reason}
+  end
+ end
+ local summary={label=batch.label,results=batch.results,completed=batch.completed,total=#batch.items,
+  complete=batch.completed==#batch.items,cancelled=reason~=nil,reason=reason}
+ if batch.callback then
+  local ok,message=pcall(batch.callback,summary)
+  if not ok then
+   if geterrorhandler then geterrorhandler()(message)else error(message)end
+  end
+ end
+end
+local function cancelRefresh(reason)
+ if refresh then finishRefresh(refresh,reason)end
+end
+local function refreshPage(job,rows,_,complete)
+ observe(complete and job.scope.rows or rows,'refresh',complete,complete)
+end
+local function finishRefreshItem(job,complete,reason)
+ local scope=job.scope
+ local item=scope and scope.item or job.items[job.index]
+ local listings=scope and #scope.rows or 0
+ local status=complete and (listings==0 and 'empty' or 'complete')or 'partial'
+ if status=='complete'then
+  local buyout
+  for _,row in ipairs(scope.rows)do
+   if row.buyout>0 and not ownerIsPlayer(row.owner)then buyout=true;break end
+  end
+  if not buyout then status='no_buyout'end
+ end
+ markChecked(item,status,complete)
+ job.results[#job.results+1]={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
+ job.scope=nil;job.index=job.index+1;job.nameDeadline=nil
+ if complete then job.completed=job.completed+1 end
+ if job.index>#job.items then finishRefresh(job)end
+end
+local function prepareRefresh(job,now)
+ if job.scope then return true end
+ local item=job.items[job.index]
+ job.nameDeadline=job.nameDeadline or now+RESPONSE_WAIT
+ if now<(job.nameRetry or 0)then return false end
+ local name=resolveName(item)
+ if not name or name==''then
+  if now>=job.nameDeadline then finishRefreshItem(job,false,'Item name unavailable')
+  else job.nameRetry=now+QUERY_RETRY end
+  return false
+ end
+ job.nameRetry=nil
+ markChecked(item,'pending',false)
+ job.scope=scopeFor(querySpec(trim(name)),item)
+ return true
+end
+function A.QueuePriceRefresh(items,labelText,onFinish)
+ if not session.open or session.leaving or not enabled()then return false,'Market queries are unavailable' end
+ if refresh then return false,'A price refresh is already queued' end
+ if type(items)~='table'then return false,'Provide items to refresh' end
+ local refs,seen={},{}
+ for _,value in ipairs(items)do
+  local item=itemRef(value)
+  if item then
+   local key=item.key or (item.id and tostring(item.id)or 'name:'..lower(item.name))
+   if not seen[key]then refs[#refs+1]=item;seen[key]=true end
+  end
+ end
+ if #refs==0 then return false,'No items to refresh' end
+ refresh={items=refs,index=1,completed=0,results={},label=labelText,
+  callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
+ wake()
+ return true
+end
+function A.CancelPriceRefresh()
+ if not refresh then return false end
+ cancelRefresh('Price refresh cancelled')
+ return true
+end
+
 local function watchNames()
  local s=settings()
- if scanScope()==2 then return end
  local names,seen={},{}
  local function add(list)
   if type(list)~='table'then return end
@@ -21139,242 +23017,270 @@ local function watchNames()
  end
  add(s.shopping);add(s.recent)
  if type(s.lists)=='table'then for _,list in pairs(s.lists)do add(list)end end
+ table.sort(names)
  return names
 end
-local function watchedMatch(scan,name)
- if not scan.names then return true end
- local found=scan.matches[name]
- if found~=nil then return found end
- local key=lower(name)
- for _,term in ipairs(scan.names)do
-  if key:find(term,1,true)then scan.matches[name]=true;return true end
- end
- scan.matches[name]=false
- return false
-end
-local function sampleListings(scan,count)
- for index=1,count do
-  local name,_,count,_,_,_,_,_,buyout,_,_,owner=GetAuctionItemInfo('list',index)
-  if name and count and count>0 and buyout and buyout>0
-   and owner and owner~=''and not ownerIsPlayer(owner)and watchedMatch(scan,name)then
-   scan.buyouts=scan.buyouts+1
-   observe(scan.sample,name,buyout,count,owner)
-  end
- end
-end
-local function finishScan(scan,source)
- if next(scan.sample)then commit(scan.sample)end
- A.busy,A.pageScan=nil,nil
- A.panel:SetScript('OnUpdate',nil)
- local history=data()
- local updated=0;for key in pairs(scan.sample)do if history[key]then updated=updated+1 end end
- local scope=scan.names and 'Watched' or 'All items'
- local buyouts=scan.buyouts
- local summary=('%s · %d item price%s · %d matching buyout%s · %d listing%s checked'):format(
-  scope,updated,updated==1 and ''or's',buyouts,buyouts==1 and ''or's',scan.count,scan.count==1 and ''or's')
- label(source and (summary..' · '..source)or summary)
- redraw()
-end
-local function stopScan()
- drainBuyRequest()
- finishScan(A.pageScan,'Stopped')
-end
-local function startPageScan(names,now)
- local classes=not names and GetAuctionItemClasses and {GetAuctionItemClasses()} or {}
- A.pageScan={names=names,classes=classes,matches={},sample={},page=0,category=1,count=0,buyouts=0,
-  nextAt=now,deadline=now+SCAN_PAGE_WAIT}
- label('Waiting for the auction house to accept a scan page.')
-end
-local function readScanPage(scan,now)
- local count,total=GetNumAuctionItems('list')
- count=math.min(count or 0,PAGE_SIZE)
- local offset=scan.page*PAGE_SIZE
- if count==0 and total and total>offset then return false end
- sampleListings(scan,count);scan.count=scan.count+count
- A.busy=nil
- scan.nextAt,scan.deadline=math.max(now,A.lastSearch+SCAN_INTERVAL),now+SCAN_PAGE_WAIT
- if not scan.names and count>0 and (total and offset+PAGE_SIZE<total or not total and count==PAGE_SIZE)then
-  scan.page=scan.page+1
+local function scanRoots(watched)
+ local roots={}
+ if watched then
+  for _,name in ipairs(watchNames())do roots[#roots+1]={name=name,query=querySpec(name)}end
  else
-  scan.page=0;scan.category=scan.category+1
-  local limit=scan.names and math.min(#scan.names,WATCH_SCAN_LIMIT) or math.max(1,#scan.classes)
-  if scan.category>limit then finishScan(scan,scan.names and 'Search sample' or nil)end
+  local classes=GetAuctionItemClasses and {GetAuctionItemClasses()}or {}
+  for index,name in ipairs(classes)do roots[#roots+1]={name=name,query=querySpec('',index,0,name)}end
+  if #roots==0 then roots[1]={name='All items',query=querySpec('')}end
  end
- return true
+ return roots
 end
-local function readySearch(now)
- return not writtenQuote and (not A.lastSearch or now-A.lastSearch>=SEARCH_INTERVAL)and CanSendAuctionQuery()
+local function checkpoint(watched,roots)
+ local db=EpochModsStormscionDB
+ db.auctionScanProgress=db.auctionScanProgress or {}
+ local prices=E.MarketPrices
+ local realm=prices and prices.MarketKey and prices.MarketKey()or marketKey()
+ local key=realm..(watched and '/watched' or '/all')
+ local names={}
+ for i,root in ipairs(roots)do names[i]=root.name end
+ local signature=table.concat(names,'\31')
+ local saved=db.auctionScanProgress[key]
+ if not saved or saved.signature~=signature or saved.finished then
+  saved={signature=signature,categories={}}
+  db.auctionScanProgress[key]=saved
+ end
+ local now=time()
+ for index,category in pairs(saved.categories)do
+  if not category.completedAt or now-category.completedAt>=SCAN_CHECKPOINT_AGE then
+   saved.categories[index]=nil
+  end
+ end
+ return saved
 end
-local function startSearch(term,page,now,refreshing)
- if page==0 or refreshing or not A.sample then
-  if page==0 and not refreshing then addUnique(settings().recent,term,16)end
-  A.sample={}
- end
- A.queuedSearch,A.purchaseRefresh,A.selected=nil,nil,nil
- A.lastSearch=now
- A.busy={start=now,page=page,term=term}
- label('Waiting for auction results…')
- redraw()
- QueryAuctionItems(term,'','',nil,0,0,page,nil,nil)
+local function scanProgress(job,message)
+ local progress={listings=job.listings,pages=job.pages,buyouts=job.buyouts,completed=job.completed,
+  total=#job.roots,complete=job.completed==#job.roots,reason=message}
+ A.ScanProgress=progress
+ local summary=('%s · %d/%d searches complete · %d listings · %d buyouts'):format(
+  job.watched and 'Watched' or 'All items',progress.completed,progress.total,progress.listings,progress.buyouts)
+ label(message and (summary..' · '..message)or summary)
 end
-local function timeout()
- local now=GetTime()
- local request=A.busy
- local scan=A.pageScan
- if scan then
-  if request then
-   if request.readAt and now>=request.readAt then
-    request.readAt=nil
-    if readScanPage(scan,now)then return end
-   end
-   if now-request.start>=SCAN_PAGE_WAIT then
-    drainBuyRequest()
-    finishScan(scan,'No response to the last page')
-   end
-  elseif now>=scan.deadline then
-   finishScan(scan,'The auction house did not free a query slot')
-  elseif now>=scan.nextAt then
-   scan.nextAt=now+.25
-   if not readySearch(now)then
-    if not scan.waiting then
-     scan.waiting=true
-     label(('Waiting for the auction house · %d listings checked'):format(scan.count))
-    end
-    return
-   end
-   scan.waiting=nil
-   local term=scan.names and scan.names[scan.category] or ''
-   local class=scan.classes[scan.category] and scan.category or 0
-   local name=scan.names and term or scan.classes[class] or 'All items'
-   A.lastSearch=now;A.busy={start=now,drainUntil=now+SCAN_PAGE_WAIT+SCAN_WAIT}
-   label(('Scanning %s (page %d) \194\183 %d listings checked'):format(name,scan.page+1,scan.count))
-   QueryAuctionItems(term,'','',nil,class,0,scan.page,nil,nil)
-  end
-  return
- end
- if request and now-request.start>SCAN_WAIT then
-  A.busy=nil
-  if not A.queuedSearch then
-   A.panel:SetScript('OnUpdate',nil)
-   label('No auction response received. Try the search again.')
-  end
-  redraw()
- elseif not A.busy and A.queuedSearch then
-  local pending=A.queuedSearch
-  if not pending.deadline then pending.deadline=now+SCAN_WAIT end
-  if now>=pending.deadline then
-   A.queuedSearch=nil;A.panel:SetScript('OnUpdate',nil)
-   label('The auction house stayed busy. Search again.');redraw()
-  elseif now>=pending.nextAt then
-   pending.nextAt=now+QUERY_RETRY
-   if readySearch(now)then startSearch(pending.term,pending.page,now)end
-  end
- elseif not A.busy and A.purchaseRefresh then
-  local pending=A.purchaseRefresh
-  if now>pending.deadline then
-   A.purchaseRefresh=nil;A.panel:SetScript('OnUpdate',nil)
-   label('Buyout requested. Waiting for auction results timed out.');redraw()
-  elseif now>=pending.nextAt then
-   pending.nextAt=now+QUERY_RETRY
-   if readySearch(now)then startSearch(pending.term,pending.page,now,true)end
-  end
- end
-end
-local function receive()
- if A.pageScan then
-  if A.busy and not A.busy.readAt then A.busy.readAt=GetTime()+.5 end
-  return
- end
- if not A.busy then
-  local changed
-  for _,lot in ipairs(A.results or {})do
-   if not lot.owner or not lot.link then
-    local fresh=capture(lot.index)
-    if fresh and lot.name==fresh.name and lot.count==fresh.count and lot.price==fresh.price
-     and (not lot.link or lot.link==fresh.link)then
-     changed=changed or (not lot.owner and fresh.owner)or(not lot.link and fresh.link)
-     lot.owner,lot.link=lot.owner or fresh.owner,lot.link or fresh.link
-    end
-   end
-  end
-  if changed then redraw()end
-  return
- end
- local count,total=GetNumAuctionItems('list')
- if (count or 0)==0 and total and total>A.busy.page*PAGE_SIZE then return end
- local results,sample={},A.sample
- for index=1,math.min(count or 0,PAGE_SIZE)do
-  local lot=capture(index)
-  if lot then
-   results[#results+1]=lot
-   if lot.owner and not ownerIsPlayer(lot.owner)then observe(sample,lot.name,lot.price,lot.count,lot.owner)end
-  end
- end
- table.sort(results,function(a,b)
-  local first,second=a.price*b.count,b.price*a.count
-  if first==second then return a.price==b.price and a.index<b.index or a.price<b.price end
-  return first<second
- end)
- commit(sample)
- A.page,A.term=A.busy.page,A.busy.term
- A.results,A.total,A.selected,A.offset,A.busy=results,total or count,nil,0,nil
- if not A.queuedSearch then
-  A.panel:SetScript('OnUpdate',nil)
-  label(('Showing %d buyouts from this page.'):format(#results))
- end
+local function stopScan(reason)
+ local job=A.pageScan
+ if not job then return end
+ cancel(job);A.pageScan=nil
+ scanProgress(job,reason or 'Stopped')
  redraw()
 end
-function A.Query(term,page,full)
- term,page=trim(term),page or 0
- if not A.panel or not A.panel:IsShown()or not enabled()then return end
- if term==''and not full then label('Enter an item name to search.');return end
- if A.pageScan then
-  label('Market scan in progress.');return
+local function startRoot(job)
+ while job.index<=#job.roots do
+  local root=job.roots[job.index]
+  if not job.saved.categories[job.index]then
+   job.scope=scopeFor(root.query)
+   job.rootCount,job.rootPages,job.rootOffers=0,0,0
+   job.parts,job.part,job.expected,job.rootPartial=nil,nil,nil,nil
+   return true
+  end
+  job.index=job.index+1
  end
- local now=GetTime()
- if not full then
-  A.panel:SetScript('OnUpdate',timeout)
-  if A.busy or not readySearch(now)then
-   A.purchaseRefresh,A.selected=nil,nil
-   A.queuedSearch={term=term,page=page,nextAt=now}
-   label('Search queued for '..term..'.');redraw()
-  else startSearch(term,page,now)end
-  return true
- end
- if A.busy or A.queuedSearch or A.purchaseRefresh or writtenQuote then
-  label('Waiting for the current auction query.');return
- end
- local names=watchNames()
- if names and #names==0 then label('Add or search for an item before scanning watched items.');return end
- A.selected=nil
- startPageScan(names,now)
- A.panel:SetScript('OnUpdate',timeout);redraw()
+ job.saved.finished=job.completed==#job.roots
+ stopScan(job.saved.finished and 'Finished' or job.partialReason or 'Partial scan')
+end
+local function splitRoot(job,total)
+ local query=job.scope.query
+ if job.parts or query.class==0 or not GetAuctionItemSubClasses then return false end
+ local classes={GetAuctionItemSubClasses(query.class)}
+ if #classes==0 then return false end
+ job.listings=job.listings-job.rootCount;job.pages=job.pages-job.rootPages;job.buyouts=job.buyouts-job.rootOffers
+ job.rootCount,job.rootPages,job.rootOffers=0,0,0
+ job.parts,job.part,job.expected=classes,1,total
+ job.scope=scopeFor(querySpec('',query.class,1,query.className,classes[1]))
  return true
 end
-local function refreshAfterPurchase()
- if not A.term then return end
- local now=GetTime()
- A.purchaseRefresh={term=A.term,page=A.page,nextAt=now+SEARCH_INTERVAL,deadline=now+SCAN_WAIT}
- A.panel:SetScript('OnUpdate',timeout)
+local function scanPage(job,rows,data,complete,capped)
+ local scope=job.scope
+ if capped and splitRoot(job,data.total)then return end
+ local buyouts=0
+ for _,row in ipairs(rows)do if row.buyout>0 and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end end
+ job.rootCount=job.rootCount+data.count;job.listings=job.listings+data.count
+ job.rootOffers=job.rootOffers+buyouts;job.buyouts=job.buyouts+buyouts
+ job.rootPages=job.rootPages+1;job.pages=job.pages+1
+ observe(complete and scope.rows or rows,'scan',complete,false)
+ scanProgress(job)
 end
-local function purchase(lot)
- if not enabled()or not A.panel or not A.panel:IsShown()or A.busy or A.pageScan or A.purchaseRefresh or A.queuedSearch then return false end
- if not same(lot,capture(lot.index))
-  or ownerIsPlayer(lot.owner)or GetMoney()<lot.price then
-  label('That listing changed or is unavailable. Refreshing…')
-  A.selected=nil;refreshAfterPurchase();redraw()
+local function finishScanScope(job,complete,reason)
+ local query=job.scope.query
+ if reason=='The auction house stayed busy'then stopScan(reason);return end
+ if not complete and job.scope.pages>0 and (reason=='Repeated auction page'or reason=='Incomplete auction page')
+  and splitRoot(job,job.scope.total)then return end
+ job.rootPartial=job.rootPartial or not complete
+ if job.parts and job.part<#job.parts then
+  job.part=job.part+1
+  job.scope=scopeFor(querySpec('',query.class,job.part,query.className,job.parts[job.part]))
+  return
+ end
+ if not job.rootPartial and (not job.expected or job.rootCount>=job.expected)then
+  job.saved.categories[job.index]={listings=job.rootCount,pages=job.rootPages,buyouts=job.rootOffers,completedAt=time()}
+  job.completed=job.completed+1
+ else
+  job.partialReason=reason or job.partialReason or 'Partial category'
+ end
+ job.index=job.index+1
+ if startRoot(job)then scanProgress(job,reason)end
+end
+local function scanSending(job)
+ local scope=job.scope
+ local name=scope.query.subclassName or job.roots[job.index].name
+ scanProgress(job,('%s, page %d'):format(name,scope.page+1))
+end
+local function startScan()
+ if A.pageScan then return false end
+ local watched=scanScope()==1
+ local roots=scanRoots(watched)
+ if #roots==0 then label('Add or search for an item before scanning watched items.');return false end
+ local saved=checkpoint(watched,roots)
+ local job={watched=watched,roots=roots,saved=saved,index=1,listings=0,pages=0,buyouts=0,completed=0,
+  onPage=scanPage,onSend=scanSending,finish=finishScanScope}
+ for _,category in pairs(saved.categories)do
+  job.listings=job.listings+category.listings;job.pages=job.pages+category.pages;job.buyouts=job.buyouts+category.buyouts
+  job.completed=job.completed+1
+ end
+ A.pageScan=job
+ startRoot(job)
+ scanProgress(job,'Waiting for a query slot')
+ wake();redraw()
+ return true
+end
+
+local function buyOrder(a,b)
+ local first,second=a.price*b.count,b.price*a.count
+ if first~=second then return first<second end
+ if a.price~=b.price then return a.price<b.price end
+ if a.page~=b.page then return a.page<b.page end
+ return a.index<b.index
+end
+local function showPage(page)
+ local last=math.max(0,math.ceil((A.total or 0)/PAGE_SIZE)-1)
+ A.page=math.max(0,math.min(page,last));A.offset=A.page*PAGE_SIZE
+ redraw()
+end
+local function buyProgress(job,reason)
+ local scope=job.scope
+ local count=scope and scope.checked or 0
+ local pages=scope and scope.pages or 0
+ label(('%d buyouts · %d listings checked · %d pages · %s'):format(
+  A.total or 0,count,pages,reason or 'Searching…'))
+end
+local function finishBuy(job,complete,reason)
+ A.busy=nil
+ buyProgress(job,complete and 'Finished' or ('Partial results · '..(reason or 'Scope incomplete')))
+ redraw()
+end
+local function buyPage(job,rows,_,complete)
+ local scope=job.scope
+ job.afterPurchase=nil
+ observe(complete and scope.rows or rows,'buy',complete,complete and scope.item~=nil)
+ for _,row in ipairs(rows)do
+  if row.buyout>0 and row.count>=job.minQty and row.buyout<=job.maxCopper*row.count then
+   A.results[#A.results+1]=row
+  end
+ end
+ table.sort(A.results,buyOrder)
+ A.total=#A.results
+ buyProgress(job)
+ redraw()
+end
+local function prepareBuy(job,now)
+ if job.scope then return true end
+ if now<(job.nameRetry or 0)then return false end
+ local name=resolveName(job.item)
+ if not name then
+  job.nameDeadline=job.nameDeadline or now+RESPONSE_WAIT
+  if now>=job.nameDeadline then finishBuy(job,false,'Item name unavailable')end
+  job.nameRetry=now+QUERY_RETRY
   return false
  end
- for i,result in ipairs(A.results or{})do if result==lot then table.remove(A.results,i);break end end
- A.offset=math.max(0,math.min(A.offset or 0,#(A.results or{})-(A.visibleRows or ROWS)))
- A.selected=nil
- refreshAfterPurchase()
- PlaceAuctionBid('list',lot.index,lot.price)
- label('Buyout requested. Refreshing this page…')
- redraw()
+ local term=job.term or trim(name)
+ A.term=term
+ if A.box and A.box:GetText()==''then A.box:SetText(term)end
+ job.scope=scopeFor(querySpec(term),job.item)
+ job.scope.exactCoverage=not job.item.nameHint and lower(name):find(lower(term),1,true)~=nil
  return true
 end
-A.Purchase=purchase
+local function startBuy(term,item,minQty,maxCopper,recent)
+ cancel(A.busy);cancel(A.purchaseRefresh)
+ A.purchaseRefresh,session.hold=nil,nil
+ A.term,A.results,A.selected,A.total,A.page,A.offset=term or item.name,{},nil,0,0,0
+ local job={term=term,item=item,minQty=math.max(1,tonumber(minQty)or 1),maxCopper=tonumber(maxCopper)or math.huge,
+  onPage=buyPage,finish=finishBuy,prepare=prepareBuy}
+ if not item then job.scope=scopeFor(querySpec(term))end
+ A.busy,A.search=job,job
+ if recent and term then addUnique(settings().recent,term,16)end
+ label('Waiting for auction results…')
+ wake();redraw()
+ return true
+end
+function A.Query(term,page,full)
+ if not session.open or not A.panel or not A.panel:IsVisible()or not enabled()then return false end
+ if full then return startScan()end
+ term=trim(term)
+ if term==''then label('Enter an item name to search.');return false end
+ if page and page>0 and term==A.term then showPage(page);return true end
+ local item
+ if GetItemInfo then
+  local name,link=GetItemInfo(term)
+  if name and link and lower(name)==lower(term)then item=itemRef({name=name,link=link})end
+ end
+ return startBuy(term,item,nil,nil,true)
+end
+
+local function liveListing(lot)
+ local live,search=session.live,A.search
+ if not live or not search or not search.scope or lot.page~=live.page
+  or not sameQuery(live.query,search.scope.query)then return end
+ local fresh=readPage()
+ if not fresh or not pageShape(fresh,live.page)then return end
+ for _,row in ipairs(fresh.rows)do if same(lot,row)then return row end end
+end
+local function finishResolve(job,_,reason)
+ A.purchaseRefresh=nil
+ if liveListing(job.lot)and A.selected==job.lot then
+  session.hold={untilTime=GetTime()+30,lot=job.lot}
+  label('Listing found. Click Buy selected stack again to confirm.')
+ else
+  if A.selected==job.lot then A.selected=nil end
+  label(reason or 'The selected listing is no longer available on that page.')
+ end
+ redraw()
+end
+function A.Purchase(lot)
+ if not session.open or not enabled()or not A.panel or not A.panel:IsVisible()or A.purchaseRefresh
+  or not lot or lot~=A.selected or not lot.itemID or not lot.link or not lot.owner or ownerIsPlayer(lot.owner)then return false end
+ if GetMoney()<lot.price then label('There is not enough money for that buyout.');return false end
+ local search=A.search
+ if not search or not search.scope then return false end
+ local live=liveListing(lot)
+ if not live then
+  A.purchaseRefresh={lot=lot,scope=scopeFor(search.scope.query,nil,lot.page),finish=finishResolve,singlePage=true}
+  session.hold=nil
+  label('Returning to the selected listing’s auction page…')
+  wake();redraw()
+  return false
+ end
+ session.live,session.hold=nil,nil
+ PlaceAuctionBid('list',live.index,lot.price)
+ session.nextSend=math.max(session.nextSend,GetTime()+SEARCH_INTERVAL)
+ startBuy(search.term,search.item,search.minQty,search.maxCopper)
+ A.busy.afterPurchase=true
+ label('Buyout requested. Refreshing results…')
+ return true
+end
+
+local function release()
+ cancel(A.busy);cancel(A.purchaseRefresh)
+ A.busy,A.purchaseRefresh,A.search,A.selected,A.results,A.term,A.total=nil,nil,nil,nil,nil,nil,nil
+ A.offset,A.page=0,0
+ session.hold=nil
+ stopScan('Scan paused')
+ if StaticPopup_Hide then StaticPopup_Hide('STORM_UI_MARKET_BUY')end
+end
+
 local function choice(anchor,list,onClick)
  local choices={}
  for _,value in ipairs(list)do choices[#choices+1]={label=value,value=value}end
@@ -21387,20 +23293,43 @@ local function selectTab(index)
  if button and button.Click then button:Click()
  elseif button and AuctionFrameTab_OnClick then AuctionFrameTab_OnClick(button,index)end
 end
-local function setMode(mode)
- if A.sell and A.sell.posting and mode~='sell'then return end
- mode=A.sell and mode or 'buy'
- A.mode=mode
- if mode=='sell'then
-  A.panel:Hide();A.sell:Show()
-  A.buyMode:Enable();A.sellMode:Disable()
- else
-  if A.sell then A.sell:Hide();A.sellMode:Enable()end
-  A.panel:RegisterEvent('AUCTION_ITEM_LIST_UPDATE')
-  A.panel:Show();A.buyMode:Disable()
-  label('Search for an item or select a saved search.')
+local function hidePanels()
+ if A.panel then A.panel:Hide()end
+ if A.sell then A.sell:Hide()end
+ for _,panel in pairs(A.extraPanels or {})do panel:Hide()end
+end
+local function updateModeButton(button,mode)
+ if button then
+  if A.mode==mode then button:Disable()else button:Enable()end
+ end
+end
+local function leaveRefresh(reason)
+ session.leaving=true
+ cancelRefresh(reason)
+ session.leaving=nil
+end
+function A.SetMode(mode)
+ if not A.market or not A.market:IsShown()or A.sell and A.sell.posting and mode~='sell'then return false end
+ local panel
+ if mode=='buy'then panel=A.panel
+ elseif mode=='sell'then panel=A.sell
+ else panel=A.extraPanels and A.extraPanels[mode]end
+ if not panel then return false end
+ if A.mode~=mode or not panel:IsShown()then
+  if A.mode~=mode and A.mode then leaveRefresh('Market mode changed')end
+  A.CancelSellQuote()
+  hidePanels()
+  A.mode=mode
+  panel:Show()
+ end
+ updateModeButton(A.buyMode,'buy')
+ updateModeButton(A.sellMode,'sell')
+ for name,button in pairs(A.extraModes or {})do updateModeButton(button,name)end
+ if mode=='buy'then
+  if not A.search then label('Search for an item or select a saved search.')end
   redraw()
  end
+ return true
 end
 local function build()
  local U=E.ResourceConfigUI
@@ -21428,6 +23357,10 @@ local function build()
  end)
  market:SetScript('OnHide',function(self)
   self:UnregisterEvent('PLAYER_MONEY')
+  leaveRefresh('Market closed')
+  A.CancelSellQuote()
+  hidePanels()
+  A.mode=nil
   if self.restoreMoney then AuctionFrameMoneyFrame:Show();self.restoreMoney=nil end
  end)
  local footerClose=U.Button(surface,'Close',76,function()HideUIPanel(AuctionFrame)end)
@@ -21439,9 +23372,10 @@ local function build()
  container:EnableMouse(true);container:EnableMouseWheel(true)
  A.panel=container
  container:SetScript('OnHide',release)
- container:SetScript('OnEvent',function(_,event)if event=='AUCTION_ITEM_LIST_UPDATE'then receive()end end)
  container:SetScript('OnMouseWheel',function(_,delta)
-  A.offset=math.max(0,math.min((A.results and #A.results or 0)-(A.visibleRows or ROWS),(A.offset or 0)-delta*3))
+  local start=(A.page or 0)*PAGE_SIZE
+  local last=math.min(start+PAGE_SIZE,A.total or 0)
+  A.offset=math.max(start,math.min(last-(A.visibleRows or ROWS),(A.offset or start)-delta*3))
   redraw()
  end)
  container:Hide()
@@ -21451,6 +23385,7 @@ local function build()
   return button
  end
  local buyInset=A.Inset(container)
+ A.buyHeader=buyInset
  buyInset:SetPoint('TOPLEFT',container,'TOPLEFT',9,-8)
  buyInset:SetPoint('BOTTOMRIGHT',container,'BOTTOMRIGHT',-9,4)
  local box=U.EditBox(buyInset,245,24);box:SetPoint('TOPLEFT',13,-10);box:SetMaxLetters(63)
@@ -21460,7 +23395,7 @@ local function build()
  end})
  local function chooseName(name)box:SetText(name);search()end
  btn(buyInset,'Search',77,266,-10,search)
- btn(buyInset,'Shopping',93,352,-10,function(self)choice(self,shopping(settings()),chooseName)end)
+ btn(buyInset,'Saved',93,352,-10,function(self)choice(self,shopping(settings()),chooseName)end)
  btn(buyInset,'Recent',75,454,-10,function(self)choice(self,settings().recent,chooseName)end)
  btn(buyInset,'Save search',100,538,-10,function()
   local term=trim(box:GetText());if term==''then return end
@@ -21474,12 +23409,13 @@ local function build()
   end
  end)
  local last=btn(buyInset,'Last price',90,0,0,function()
-  local record=data()[lower(trim(box:GetText()))]
-  if record then
-   local earlier=record.previous and record.previous[1]
-   local sellers=record.sellerCount
+  local record=A.GetPriceRecord(trim(box:GetText()))
+  local unitPrice=record and (record.unitPrice or record.market or record.lowest or record.price)
+  if unitPrice then
+   local earlier=record.history and record.history[2]or record.previous and record.previous[1]
+   local sellers=record.sellers or record.sellerCount
    local sample=sellers and (sellers==PRICE_SELLERS and ' · 3+ sellers' or (' · %d seller%s'):format(sellers,sellers==1 and ''or's'))or''
-   label('Last unit estimate   '..amount(record.price)..sample..(earlier and ('    Previous   '..amount(earlier.price))or''))
+   label('Last unit estimate   '..amount(unitPrice)..sample..(earlier and ('    Previous   '..amount(earlier.price))or''))
   else label('No price recorded for this name.')end
  end)
  local scan=btn(buyInset,'Scan market',104,0,0,function()
@@ -21515,7 +23451,7 @@ local function build()
   end)
  end)
  A.scopeControl:SetPoint('TOPLEFT',buyInset,'TOPLEFT',352,-40)
- U.Tip(A.scopeControl,'All items scans every auction category, one page at a time. Watched items samples saved and recent searches.')
+ U.Tip(A.scopeControl,'All items scans the auction categories. Watched items pages through saved and recent searches.')
  U.Divider(buyInset,'TOP',-71,12,.65)
  U.Divider(buyInset,'BOTTOM',51,12,.65)
  U.Text(buyInset,'Item',18,-78,11,242)
@@ -21537,7 +23473,11 @@ local function build()
   row.unit=U.Text(row,'',320,-4,11,124)
   row.total=U.Text(row,'',458,-4,11,127)
   row.owner=U.Text(row,'',599,-4,11,133)
-  row:SetScript('OnClick',function(self)A.selected=self.lot;redraw()end)
+  row:SetScript('OnClick',function(self)
+   if A.selected~=self.lot then session.hold=nil;wake()end
+   A.selected=self.lot
+   redraw()
+  end)
   row:SetScript('OnEnter',function(self)
    if self.lot and self.lot.link then
     GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.lot.link);GameTooltip:Show()
@@ -21551,25 +23491,38 @@ local function build()
   return widget
  end
  A.status=footer(U.Text(buyInset,'',0,0,10,700),14,35)
- A.back=footer(btn(buyInset,'Previous',76,0,0,function()A.Query(A.term,A.page-1)end),13,8)
- A.next=footer(btn(buyInset,'Next',70,0,0,function()A.Query(A.term,A.page+1)end),96,8)
+ A.back=footer(btn(buyInset,'Previous',76,0,0,function()showPage(A.page-1)end),13,8)
+ A.next=footer(btn(buyInset,'Next',70,0,0,function()showPage(A.page+1)end),96,8)
  A.pageLabel=footer(U.Text(buyInset,'',0,0,11,120),180,14)
- A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()
-  local lot=A.selected
-  if not lot then return end
+ local function confirmBuy(lot)
+  if A.purchaseRefresh or not buyable(lot,GetMoney())then return end
   StaticPopup_Show('STORM_UI_MARKET_BUY',lot.name..' ×'..lot.count,amount(lot.price),lot)
- end)
+ end
+ A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()confirmBuy(A.selected)end)
  A.buy:ClearAllPoints();A.buy:SetPoint('BOTTOMRIGHT',buyInset,'BOTTOMRIGHT',-13,8)
+ A.buyNext=btn(buyInset,'Buy next stack',117,0,0,function()
+  if A.purchaseRefresh then return end
+  local lot,index=nextStack(GetMoney())
+  if not lot then return end
+  if A.selected~=lot then session.hold=nil;wake()end
+  A.selected=lot
+  local page=math.floor((index-1)/PAGE_SIZE)
+  local first=page*PAGE_SIZE
+  A.page,A.offset=page,math.max(first,index-(A.visibleRows or ROWS))
+  redraw()
+  confirmBuy(lot)
+ end)
+ A.buyNext:ClearAllPoints();A.buyNext:SetPoint('RIGHT',A.buy,'LEFT',-9,0)
  StaticPopupDialogs.STORM_UI_MARKET_BUY={text='Buy %s for %s?',button1=YES,button2=NO,
-  OnAccept=function(self,lot)if lot then purchase(lot)end end,timeout=0,hideOnEscape=1,whileDead=0}
+  OnAccept=function(_,lot)A.Purchase(lot)end,timeout=0,hideOnEscape=1,whileDead=0}
  A.box=box
  if A.BuildSell then A.sell=A.BuildSell(market,container)end
- A.buyMode=btn(market,'Buy',58,0,0,function()if A.mode~='buy'then setMode('buy')end end)
+ A.buyMode=btn(market,'Buy',58,0,0,function()A.SetMode('buy')end)
  A.buyMode:ClearAllPoints();A.buyMode:SetPoint('TOPRIGHT',market,'TOPRIGHT',-104,-38)
  if A.sell then
-  A.sellMode=btn(market,'Sell',58,0,0,function()if A.mode~='sell'then setMode('sell')end end)
+  A.sellMode=btn(market,'Sell',58,0,0,function()A.SetMode('sell')end)
   A.sellMode:ClearAllPoints();A.sellMode:SetPoint('LEFT',A.buyMode,'RIGHT',5,0)
- else A.buyMode:Hide()end
+ end
  local index=(AuctionFrame.numTabs or 3)+1
  while _G['AuctionFrameTab'..index]do index=index+1 end
  A.open=CreateFrame('Button','AuctionFrameTab'..index,AuctionFrame,'AuctionTabTemplate')
@@ -21580,8 +23533,12 @@ local function build()
  if PanelTemplates_UpdateTabs then PanelTemplates_UpdateTabs(AuctionFrame)end
  A.open:SetScript('OnClick',function()A.Show()end)
  hooksecurefunc('AuctionFrameTab_OnClick',function()
-  if A.market:IsShown()then A.market:Hide();A.panel:Hide();if A.sell then A.sell:Hide()end end
+  if A.market:IsShown()then A.market:Hide()
+  elseif refresh then leaveRefresh('Auction tab changed')end
  end)
+ if A.BuildMarketExtras then A.BuildMarketExtras(market,container)end
+ if A.InstallMarketExtras and A.InstallMarketExtras~=A.BuildMarketExtras then A.InstallMarketExtras(market,container)end
+ hidePanels()
 end
 function A.Show(query)
  if not enabled()or not AuctionFrame or not AuctionFrame:IsShown()then return false end
@@ -21593,13 +23550,25 @@ function A.Show(query)
   AuctionFrameBrowse:Hide()
   PanelTemplates_SetTab(AuctionFrame,A.open:GetID())
   A.market:Show()
-  setMode(A.sell and A.sell.posting and 'sell'or'buy')
+  A.SetMode(A.sell and A.sell.posting and 'sell'or'buy')
  end
  if query and not (A.sell and A.sell.posting)then
-  if A.mode~='buy'then setMode('buy')end
+  if A.mode~='buy'then A.SetMode('buy')end
   A.box:SetText(query);A.Query(query,0)
  end
  return true
+end
+function A.ShowExact(item,minQty,maxCopper,term)
+ local ref=itemRef(item)
+ if not ref or not A.Show()or not A.SetMode('buy')then return false end
+ if term then
+  term=trim(term)
+  if term==''or ref.id and term==('Item '..ref.id)then term=nil end
+ end
+ local name=resolveName(ref)
+ if not name and term then ref.name,ref.nameHint=term,true end
+ A.box:SetText(term or name or '')
+ return startBuy(term,ref,minQty,maxCopper)
 end
 local function buildSellTools()
  if A.priceTools or not AuctionFrameAuctions or not AuctionsItemButton or not E.ResourceConfigUI then return end
@@ -21607,16 +23576,21 @@ local function buildSellTools()
  local button=U.Button(AuctionFrameAuctions,'Prices',74,function(self)
   local staged=GetAuctionSellItemInfo()
   if not staged then return end
+  local stagedLink=GetAuctionSellItemLink and GetAuctionSellItemLink()
   local options={{value='compare',label='Compare prices'}}
-  local price=A.LastPrice(staged,HISTORY_AGE)
+  local price=A.LastPrice(stagedLink or staged,HISTORY_AGE)
   if price and BuyoutPrice and MoneyInputFrame_SetCopper then
    options[#options+1]={value='fill',label='Use last price  '..amount(price)..' each'}
   end
   E.ResourceChoiceMenu(self,options,nil,function(action)
    local name,_,count=GetAuctionSellItemInfo()
-   if name~=staged or not self:IsVisible()then return end
-   if action=='compare'then A.Show(name);return end
-   local unitPrice=A.LastPrice(name,HISTORY_AGE)
+   local link=GetAuctionSellItemLink and GetAuctionSellItemLink()
+   if name~=staged or link~=stagedLink or not self:IsVisible()then return end
+   if action=='compare'then
+    if link then A.ShowExact(link,nil,nil,name)else A.Show(name)end
+    return
+   end
+   local unitPrice=A.LastPrice(link or name,HISTORY_AGE)
    if not unitPrice or not count or count<=0 then return end
    local each=PRICE_TYPE_UNIT~=nil and AuctionFrameAuctions.priceType==PRICE_TYPE_UNIT
    local size=AuctionsStackSizeEntry and AuctionsStackSizeEntry:GetNumber()or count
@@ -21635,47 +23609,80 @@ local function updateSell()
  if not A.priceTools then return end
  if GetAuctionSellItemInfo()then A.priceTools:Show()else A.priceTools:Hide()end
 end
-local driver=CreateFrame('Frame')
 driver:RegisterEvent('PLAYER_LOGIN')
+local function openSession()
+ if not session.open then
+  session.open=true
+  session.nativeSeen,session.nativeOrder,session.nativeSlot={},{},1
+  driver:RegisterEvent('AUCTION_ITEM_LIST_UPDATE')
+  driver:RegisterEvent('NEW_AUCTION_UPDATE')
+ end
+ if not session.hooked and hooksecurefunc and QueryAuctionItems then
+  hooksecurefunc('QueryAuctionItems',externalQuery)
+  session.hooked=true
+ end
+end
+local function closeSession(reason)
+ session.open=false
+ if session.flight or session.foreign then session.blockedUntil=GetTime()+LATE_GRACE end
+ session.flight,session.foreign,session.native,session.live,session.cache,session.hold=nil,nil,nil,nil,nil,nil
+ session.nativeSeen,session.nativeOrder=nil,nil
+ driver:UnregisterEvent('AUCTION_ITEM_LIST_UPDATE')
+ driver:UnregisterEvent('NEW_AUCTION_UPDATE')
+ driver:SetScript('OnUpdate',nil)
+ leaveRefresh(reason)
+ A.CancelSellQuote()
+ if A.market then A.market:Hide()end
+ release()
+end
 function A.ApplySettings()
- driver:UnregisterAllEvents()
- if A.market and A.market:IsShown()and AuctionFrame:IsShown()then selectTab(1)end
- if A.market then A.market:Hide();A.panel:Hide();if A.sell then A.sell:Hide()end;A.open:Hide()end
- if A.priceTools then A.priceTools:Hide()end
- if not E.ModuleEnabled('auctions')then return end
+ if not E.ModuleEnabled('auctions')then
+  closeSession('Auction module disabled')
+  driver:UnregisterAllEvents()
+  if A.open then A.open:Hide()end
+  if A.priceTools then A.priceTools:Hide()end
+  return
+ end
  driver:RegisterEvent('ADDON_LOADED')
- if conflict()then return end
  driver:RegisterEvent('AUCTION_HOUSE_SHOW');driver:RegisterEvent('AUCTION_HOUSE_CLOSED')
+ if conflict()then
+  leaveRefresh('Auctionator is managing auction queries')
+  if A.market and A.market:IsShown()then selectTab(1);A.market:Hide()end
+  if A.open then A.open:Hide()end
+  if A.priceTools then A.priceTools:Hide()end
+ end
  if AuctionFrame and AuctionFrame:IsShown()then
+  openSession()
+  if conflict()then return end
   if not A.panel then build()end
   buildSellTools()
   if A.open then A.open:Show()end
   updateSell()
-  driver:RegisterEvent('NEW_AUCTION_UPDATE')
  end
 end
 driver:SetScript('OnEvent',function(_,event,name)
- if event=='PLAYER_LOGIN'or event=='AUCTION_HOUSE_SHOW'then A.ApplySettings()
+ if event=='PLAYER_LOGIN'then A.ApplySettings()
+ elseif event=='AUCTION_HOUSE_SHOW'then
+  if E.ModuleEnabled('auctions')then openSession();A.ApplySettings()end
  elseif event=='ADDON_LOADED'and(name=='Blizzard_AuctionUI'or name=='Auctionator')then
   if not A.hooked and AuctionFrame and AuctionFrame.HookScript then
-   AuctionFrame:HookScript('OnShow',function()if enabled()then A.ApplySettings()end end);A.hooked=true
+   AuctionFrame:HookScript('OnShow',A.ApplySettings);A.hooked=true
   end
   A.ApplySettings()
- elseif event=='NEW_AUCTION_UPDATE'then updateSell()
+ elseif event=='AUCTION_ITEM_LIST_UPDATE'then listUpdated()
+ elseif event=='NEW_AUCTION_UPDATE'and enabled()then updateSell()
  elseif event=='AUCTION_HOUSE_CLOSED'then
-  driver:UnregisterEvent('NEW_AUCTION_UPDATE')
-  if A.market then A.market:Hide();A.panel:Hide();if A.sell then A.sell:Hide()end end
-  A.CancelSellQuote(true)
+  closeSession('Auction house closed')
  end
 end)
 if E.Profiles then E.Profiles.RegisterDefaults('auctions',defaults)end
 C.RegisterModule('auctions',A,{title='Auction House',sections={
  {id='auction_workflow',title='Market tools',fields={
   {type='readout',label='Market',readout=function()
-   return conflict()and'Disable standalone Auctionator and reload to use Storm UI Market.'or'Open the Market tab at the auction house.'
+    return conflict()and'Auctionator manages queries. Native Browse prices are still recorded.'or'Open the Market tab at the auction house.'
   end},
   {type='select',key='scanScope',label='Market scan scope',default=2,options=scanScopes,
-   tooltip='All items scans every auction category one page at a time and waits for the auction house between requests. Watched items samples up to 12 saved or recent searches.'},
+    tooltip='All items scans the auction categories one page at a time. Watched items scans saved and recent searches. Interrupted scans resume from the first unfinished search.'},
  }},
 }})
 end
@@ -21684,7 +23691,7 @@ end)()
 
 ;(function()
 local E=EpochModsStormscion
-local A=E.AuctionHouse
+local A,P=E.AuctionHouse,E.MarketPrices
 if not A then return end
 
 local floor,min,max=math.floor,math.min,math.max
@@ -21752,6 +23759,8 @@ function A.BuildSell(parent,buyPanel)
  local priceHint=U.Text(form,'',14,-303,10,340)
  local deposit=U.Text(form,'',0,0,11,220)
  deposit:ClearAllPoints();deposit:SetPoint('BOTTOMLEFT',form,'BOTTOMLEFT',14,17)
+ local proceeds=U.Text(form,'',14,-321,10,450)
+ proceeds:SetTextColor(.83,.82,.76)
  local status=U.Text(offerInset,'',0,0,10,351)
  status:ClearAllPoints();status:SetPoint('BOTTOMLEFT',offerInset,'BOTTOMLEFT',14,4)
 
@@ -21786,7 +23795,12 @@ function A.BuildSell(parent,buyPanel)
  local durations={}
  local duration=2
  local rows,catalog,filtered={},{},{}
- local stage,lastPrice,market,looking,posting,scanning,busy
+ local stage,lastPrice,cachedQuote,market,looking,posting,scanning,busy
+ local function preferences()
+  local settings=E.Settings('auctions')
+  settings.postingPreferences=settings.postingPreferences or {}
+  return settings.postingPreferences
+ end
  local manualPrice
  local offset=0
  local watcher=CreateFrame('Frame')
@@ -21873,12 +23887,15 @@ function A.BuildSell(parent,buyPanel)
   local key=GetAuctionSellItemLink and itemKey(GetAuctionSellItemLink())
   return name,texture,count,quality,max(count or 0,total or 0),key
  end
- local post
+ local post,selectLot
  local function competition(quantity)
   local overall=market and market.lowest
   local sameSize=market and market.bySize[quantity]
   if sameSize and (sameSize.corroborated or not overall or not overall.corroborated)then return sameSize,true end
   return overall,false
+ end
+ local function useCached(listing)
+  return lastPrice and (not listing or not listing.corroborated and cachedQuote and (cachedQuote.sellers or 0)>=3)
  end
  local function validate()
   if not stage or posting or (looking and not manualPrice)or not panel:IsVisible()or (GetCursorInfo and GetCursorInfo())then return end
@@ -21919,8 +23936,11 @@ function A.BuildSell(parent,buyPanel)
   local hint=''
   if not manualPrice then
    if looking then hint='Waiting for the market price. Edit a price to post manually.'
+   elseif useCached(listing) then
+    local source=cachedQuote and cachedQuote.source or 'Market history'
+    local coverage=cachedQuote and cachedQuote.coverage
+    hint='Suggested from '..source..(coverage and (' · '..coverage) or '')..'.'
    elseif listing then hint=''
-   elseif lastPrice then hint='Suggested from last observed price.'
    elseif not lastPrice and stage.vendor>0 then hint='Suggested from vendor value + 25%.'
    elseif not lastPrice then hint='Enter a bid and optional buyout.'end
   end
@@ -21930,6 +23950,10 @@ function A.BuildSell(parent,buyPanel)
   elseif n==1 and buyoutTotal>0 then offer:SetText('Buyout  '..coin(buyoutTotal)..' per item')
   else offer:SetText('')end
   local order=validate()
+  local cut,feeLabel=.05,'Estimated AH fee'
+  if P then cut,feeLabel=P.Cut() end
+  proceeds:SetText(n>0 and buyoutTotal>0 and
+   ('After %.0f%% fee  %s per stack  ·  %s'):format(cut*100,coin(floor(buyoutTotal*(1-cut))),feeLabel) or '')
   if order and order.belowVendor then
    priceHint:SetTextColor(1,.48,.28)
    priceHint:SetText('Starting bid is below vendor value  '..coin(order.vendor))
@@ -21943,7 +23967,7 @@ function A.BuildSell(parent,buyPanel)
   if not stage or manualPrice then details();return end
   local n=max(1,editNumber(size))
   local listing=competition(n)
-  local marketUnit=listing and listing.buyout/listing.count or lastPrice
+  local marketUnit=useCached(listing) and lastPrice or listing and listing.buyout/listing.count
   local price,start=suggestedPrice(marketUnit,stage.vendor,n,A.Undercut())
   MoneyInputFrame_SetCopper(buyout,price or 0);MoneyInputFrame_SetCopper(bid,start or 0)
   details()
@@ -21955,22 +23979,42 @@ function A.BuildSell(parent,buyPanel)
   looking=A.RequestSellQuote(selected.name,selected.link,function(result)
    if selected~=stage or posting then return end
    market,looking=result,nil
-   if result.priced then lastPrice=nil end
+   if result.priced and not result.lowest then lastPrice=nil;cachedQuote=nil end
    applyPrice()
   end)
   details()
  end
  marketRefresh:SetScript('OnClick',refreshQuote)
  local function clearStage()
-  stage,lastPrice,market,looking,manualPrice=nil,nil,nil,nil,nil
+  stage,lastPrice,cachedQuote,market,looking,manualPrice=nil,nil,nil,nil,nil,nil
   A.CancelSellQuote()
  end
  local function stageItem(lot,name,texture,quality,total)
   stage={name=name,texture=texture,quality=quality,key=lot.key,link=lot.link,maxStack=lot.maxStack,vendor=lot.vendor}
-  lastPrice=A.LastPrice(name)
-  local n=max(1,min(lot.maxStack,total))
+  cachedQuote=P and P.Get(lot.link,86400)
+  lastPrice=cachedQuote and cachedQuote.status~='empty' and cachedQuote.status~='no_buyout' and cachedQuote.unitPrice or nil
+  local key=P and P.Key(lot.link) or lot.key
+  local saved=preferences()[key]
+  duration=saved and saved.duration or 2
+  if duration<1 or duration>#durations then duration=2 end
+  for index,control in ipairs(durations)do if index==duration then control:Disable()else control:Enable()end end
+  local n=max(1,min(saved and saved.size or lot.maxStack,lot.maxStack,total))
   size:SetText(tostring(n));stacks:SetText(tostring(max(1,floor(total/n))))
   applyPrice();refreshQuote()
+ end
+ function panel.StageItem(link,quantity)
+  if not panel:IsVisible() or posting then return end
+  local key=P and P.Key(link) or itemKey(link)
+  for _,lot in ipairs(catalog) do
+   if (P and P.Key(lot.link) or lot.key)==key then
+    selectLot(lot)
+    if stage and quantity and quantity>0 and quantity<=stage.maxStack and quantity<=lot.count then
+     size:SetText(tostring(quantity));stacks:SetText('1')
+    end
+    return stage~=nil
+   end
+  end
+  status:SetText('There is no matching item in your bags. Retrieve returned auctions from your mailbox.')
  end
  local function syncSellSlot()
   local name,texture,count,quality,total,key=sellSlot()
@@ -21990,7 +24034,7 @@ function A.BuildSell(parent,buyPanel)
   end
   details()
  end
- local function selectLot(lot)
+ selectLot=function(lot)
   if not lot or posting or GetCursorInfo()then return end
   if itemKey(GetContainerItemLink(lot.bag,lot.slot))~=lot.key then
    status:SetText('Your bags changed. Select the item again.');rebuild();filter();return
@@ -22056,7 +24100,19 @@ function A.BuildSell(parent,buyPanel)
  end
  durations[duration]:Disable()
  local confirmation='STORM_UI_MARKET_SELL'
+ local function remember(order)
+  local book=preferences()
+  local key=P and P.Key(order.stage.link) or order.stage.key
+  book[key]={size=order.size,duration=order.duration,time=time()}
+  local keys={}
+  for id in pairs(book) do keys[#keys+1]=id end
+  if #keys>256 then
+   table.sort(keys,function(a,b) return (book[a].time or 0)>(book[b].time or 0) end)
+   for i=257,#keys do book[keys[i]]=nil end
+  end
+ end
  local function finish(message)
+  if posting and posting.completed>0 then remember(posting.order) end
   posting,panel.posting=nil,nil
   clearStage()
   watcher:SetScript('OnUpdate',nil)
@@ -22075,7 +24131,7 @@ function A.BuildSell(parent,buyPanel)
   end
   panel.posting=true
   A.CancelSellQuote();looking=nil
-  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0}
+  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0,order=order}
   watcher:SetScript('OnUpdate',function()
    if posting and GetTime()>posting.deadline then finish('Posting status unknown. Check the Auctions tab before trying again.')end
   end)
@@ -22121,7 +24177,9 @@ function A.BuildSell(parent,buyPanel)
    elseif event=='AUCTION_MULTISELL_FAILURE'then
     finish(('Posting stopped after %d of %d stacks. Check the Auctions tab.'):format(posting.completed,posting.stacks))
    elseif event=='AUCTION_MULTISELL_START'then posting.deadline=GetTime()+30
-   elseif event=='AUCTION_OWNED_LIST_UPDATE'and posting.stacks==1 and not GetAuctionSellItemInfo()then finish('Posted 1 stack.')end
+   elseif event=='AUCTION_OWNED_LIST_UPDATE'and posting.stacks==1 and not GetAuctionSellItemInfo()then
+    posting.completed=1;finish('Posted 1 stack.')
+   end
   elseif panel:IsVisible()and not busy then
    if event=='NEW_AUCTION_UPDATE'then
     syncSellSlot();showRows()
@@ -22146,6 +24204,548 @@ function A.BuildSell(parent,buyPanel)
   end
  end)
  return panel
+end
+
+end)()
+
+;(function()
+do
+local E=EpochModsStormscion
+local A,P,J=E.AuctionHouse,E.MarketPrices,E.MarketJournal
+local C=E.CPA
+if not A or not P or not C then return end
+local U
+local floor,max=math.floor,math.max
+local RECENT=2*3600
+local function money(value)
+ if not value or value<=0 then return '—' end
+ return GetCoinTextureString and GetCoinTextureString(floor(value+.5),12) or tostring(floor(value+.5))
+end
+
+local function tooltip(row)
+ if row.entry and row.entry.link then
+  GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
+  GameTooltip:SetHyperlink(row.entry.link)
+  GameTooltip:Show()
+ end
+end
+
+local function tablePanel(parent,anchor,columns,selectRow,top,base)
+ local panel=CreateFrame('Frame',nil,parent)
+ if anchor then panel:SetAllPoints(anchor) else panel:SetAllPoints(parent) end
+ panel:EnableMouse(true)
+ panel:Hide()
+ local card=A.Inset(panel)
+ card:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8)
+ card:SetPoint('BOTTOMRIGHT',panel,'BOTTOMRIGHT',-9,4)
+ local rows,offset={},0
+ local number=base or 12
+ local header=top or 46
+ for _,column in ipairs(columns) do
+  U.Text(card,column[1],column[2],-header,11,column[3]):SetTextColor(.96,.81,.51)
+ end
+ U.Divider(card,'TOP',-header-16,12,.6)
+ local status=U.Text(card,'',0,0,10,670)
+ status:ClearAllPoints()
+ status:SetPoint('BOTTOMLEFT',card,'BOTTOMLEFT',14,41)
+ panel.card,panel.status=card,status
+ for i=1,number do
+  local row=CreateFrame('Button',nil,card)
+  local y=-header-21-(i-1)*22
+  row:SetPoint('TOPLEFT',card,'TOPLEFT',12,y)
+  row:SetPoint('TOPRIGHT',card,'TOPRIGHT',-12,y)
+  row:SetHeight(22)
+  row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]],'ADD')
+  row.mark=row:CreateTexture(nil,'BACKGROUND')
+  row.mark:SetAllPoints()
+  row.mark:SetTexture([[Interface\Buttons\WHITE8X8]])
+  row.mark:SetVertexColor(.78,.56,.24,.24)
+  row.icon=row:CreateTexture(nil,'ARTWORK')
+  row.icon:SetSize(17,17)
+  row.icon:SetPoint('LEFT',4,0)
+  row.cells={}
+  for n,column in ipairs(columns) do
+   local x=column[2]-12+(n==1 and 24 or 0)
+   row.cells[n]=U.Text(row,'',x,-4,11,column[3]-(n==1 and 24 or 0))
+  end
+  row:SetScript('OnEnter',tooltip)
+  row:SetScript('OnLeave',GameTooltip_Hide)
+  row:SetScript('OnClick',function(self) if self.entry and selectRow then selectRow(self.entry) end end)
+  row:Hide()
+  rows[i]=row
+ end
+ local data,render,selected={},nil,nil
+ function panel.Draw(entries,formatter,selection,reset)
+  data,render,selected=entries,formatter,selection
+  local slots=max(0,math.min(number,floor((card:GetHeight()-header-75)/22)))
+  offset=math.min(offset,max(0,#data-slots))
+  if reset then offset=0 end
+  for i,row in ipairs(rows) do
+   local entry=i<=slots and data[offset+i]
+   row.entry=entry or nil
+   if entry then
+    local values={render(entry)}
+    for j,cell in ipairs(row.cells) do cell:SetText(values[j] or '') end
+    local icon=entry.texture or (GetItemIcon and GetItemIcon(entry.link or entry.id or 0))
+    row.icon:SetTexture(icon)
+    if selection==entry then row.mark:Show() else row.mark:Hide() end
+    row:Show()
+   else row:Hide() end
+  end
+ end
+ local function scroll(_,delta)
+  offset=max(0,offset-3*delta)
+  if render then panel.Draw(data,render,selected) end
+ end
+ card:EnableMouseWheel(true)
+ card:SetScript('OnMouseWheel',scroll)
+ for _,row in ipairs(rows) do row:EnableMouseWheel(true);row:SetScript('OnMouseWheel',scroll) end
+ return panel
+end
+
+local function button(panel,label,width,x,y,action)
+ local control=U.Button(panel.card,label,width,action)
+ control:ClearAllPoints()
+ control:SetPoint('BOTTOMLEFT',panel.card,'BOTTOMLEFT',x,y)
+ return control
+end
+
+local function topText(panel,text,x,w)
+ return U.Text(panel.card,text,x,-12,11,w)
+end
+
+local function edit(panel,placeholder,width,x,y,onChange,numeric)
+ local box=U.EditBox(panel.card,width,23)
+ box:SetPoint('TOPLEFT',x,y)
+ box:SetMaxLetters(numeric and 10 or 64)
+ box:SetTextInsets(7,6,0,0)
+ if numeric then box:SetNumeric(true) end
+ E.UISearch.Attach(box,{placeholder=placeholder,placeholderX=7,onChange=onChange})
+ return box
+end
+
+local function prepare(items)
+ local result,seen={},{}
+ for _,item in ipairs(items or {}) do
+  local key,id=P.Key(item)
+  local name,link
+  if type(item)=='table' then name,link=item.name,item.link end
+  if type(item)=='string' and id then link=item end
+  if id then
+   local cached,cachedLink=GetItemInfo(link or id)
+   name=name or cached
+   link=link or cachedLink
+  elseif type(item)=='string' then name=item end
+  if key and not seen[key] then
+   seen[key]=true
+   local quantity=type(item)=='table' and tonumber(item.quantity or item.count) or nil
+   local bagCount=id and GetItemCount and GetItemCount(id) or 0
+   result[#result+1]={id=id,link=link,name=name or (id and ('Item '..id)) or key,
+    quantity=quantity,targetStock=quantity and (bagCount+quantity) or nil,classified=id~=nil or name~=nil}
+  end
+ end
+ return result
+end
+
+local function shoppingPanel(parent,anchor)
+ local panel,selected,minQty,maxPrice,browseButton,refresh,fetching
+ local items,label={},'Shopping'
+ local function format(entry)
+  local stock=GetItemCount and entry.id and GetItemCount(entry.id) or 0
+  local quote=P.Get(entry,RECENT)
+  local need=entry.targetStock and (max(0,entry.targetStock-stock)..' needed') or '—'
+  local price=quote and money(quote.unitPrice) or '—'
+  local status=quote and (quote.status=='empty' and 'None at last check' or quote.status=='no_buyout' and 'No buyouts'
+   or quote.coverage or quote.status) or 'Unpriced'
+  return entry.name,need,stock>0 and tostring(stock) or '—',price,status
+ end
+ local function draw(reset)
+  panel.Draw(items,format,selected,reset)
+ end
+ local function selectEntry(entry)
+  selected=entry
+  if entry.classified then browseButton:Enable() else browseButton:Disable() end
+  draw()
+ end
+ panel=tablePanel(parent,anchor,{{'Item',18,249},{'Shopping qty',276,106},{'In bags',387,78},
+  {'Unit estimate',474,111},{'Coverage',598,119}},selectEntry,74,11)
+ local heading=topText(panel,'Shopping',18,410)
+ local function listNames(self)
+  local cfg=E.Settings('auctions')
+  local names={}
+  for name in pairs(cfg.lists or {}) do names[#names+1]=name end
+  table.sort(names)
+  local options={{value=false,label='Favorites'}}
+  for _,name in ipairs(names) do options[#options+1]={value=name,label=name} end
+  E.ResourceChoiceMenu(self,options,A.listName or false,function(name)
+   A.listName=name or nil
+   A.shoppingRequest=nil
+   panel.Restore()
+  end)
+ end
+ local lists=U.Dropdown(panel.card,'Saved lists',133,listNames)
+ lists:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-14,-8)
+ minQty=edit(panel,'Min stack qty',120,18,-37,nil,true)
+ maxPrice=edit(panel,'Max copper / item',142,146,-37,nil,true)
+ U.Tip(minQty,'Only show listings with at least this many items per stack.')
+ U.Tip(maxPrice,'Filter by maximum copper per item. Leave blank for any price.')
+ local function browse()
+  if not selected or not selected.classified or not A.ShowExact then return end
+  local minimum=tonumber(minQty:GetText())
+  local ceiling=tonumber(maxPrice:GetText())
+  A.ShowExact(selected,minimum,ceiling,selected.name)
+ end
+ browseButton=button(panel,'Find stacks',105,14,9,browse)
+ refresh=button(panel,'Refresh prices',116,129,9,function()
+  if fetching then
+   if A.CancelPriceRefresh then A.CancelPriceRefresh() end
+   return
+  end
+  if #items==0 then return end
+  local accepted,reason
+  if A.QueuePriceRefresh then accepted,reason=A.QueuePriceRefresh(items,label,function(result)
+   fetching=nil
+   refresh:SetText('Refresh prices')
+   local message=type(result)=='table' and (result.reason or ('Checked %d of %d items.'):format(result.completed,result.total))
+   panel.status:SetText(message or 'Price refresh finished. Each row shows its coverage.')
+   draw()
+  end) end
+  fetching=accepted
+  if fetching then refresh:SetText('Stop refresh') end
+  panel.status:SetText(accepted and 'Refreshing exact items…' or reason or 'Open the auction house to refresh prices.')
+ end)
+ panel:SetScript('OnEvent',function(self)
+  self:SetScript('OnUpdate',function()
+   self:SetScript('OnUpdate',nil)
+   draw()
+  end)
+ end)
+ panel:SetScript('OnShow',function(self)
+  self:RegisterEvent('BAG_UPDATE')
+  P.Subscribe(panel,function() draw() end)
+  draw()
+ end)
+ panel:SetScript('OnHide',function(self)
+  self:UnregisterAllEvents()
+  self:SetScript('OnUpdate',nil)
+  P.Unsubscribe(panel)
+ end)
+ function panel.Set(source,title)
+  if fetching and A.CancelPriceRefresh then A.CancelPriceRefresh() end
+  label,items=title or 'Shopping',prepare(source)
+  heading:SetText(label)
+  selected=items[1]
+  if selected and selected.classified then browseButton:Enable() else browseButton:Disable() end
+  if #items>0 then refresh:Enable() else refresh:Disable() end
+  panel.status:SetText(#items>0 and 'Auctions sell by whole stack. Check the quantity before buying.' or 'This list is empty.')
+  draw(true)
+ end
+ function panel.Restore()
+  local request=A.shoppingRequest
+  if request then
+   if panel.request~=request then panel.Set(request.items,request.label) end
+   panel.request=request
+   return
+  end
+  local name=A.listName or false
+  if panel.request or panel.listName~=name then
+   local cfg=E.Settings('auctions')
+   panel.Set(name and cfg.lists[name] or cfg.shopping,name or 'Favorites')
+   panel.listName=name
+  end
+  panel.request=nil
+ end
+ return panel
+end
+
+local function ownedLot(i)
+ local name,texture,count,quality,_,_,minBid,_,buyout,bid,bidder,_,status=GetAuctionItemInfo('owner',i)
+ if not name or not count or count<=0 or status==1 then return end
+ return {index=i,name=name,texture=texture,count=count,quality=quality,minBid=minBid,price=buyout or 0,
+  bid=bid,bidder=bidder,link=GetAuctionItemLink('owner',i),duration=GetAuctionItemTimeLeft and GetAuctionItemTimeLeft('owner',i)}
+end
+
+local function ownedPanel(parent,anchor)
+ local panel,selection,redraw,cancel,compare,repost,offsetAll,total,pageLabel
+ local page=0
+ local selectedQuotes={}
+ local request,cancelling
+ local function selectEntry(lot)
+  selection=lot
+  redraw()
+ end
+ panel=tablePanel(parent,anchor,{{'Item',18,247},{'Qty',276,36},{'Buyout',324,108},
+  {'Competitor / item',440,135},{'Status',586,130}},selectEntry,45)
+ topText(panel,'Active listings',18,170)
+ pageLabel=topText(panel,'',212,283)
+ local prev=U.Button(panel.card,'Previous',73,function()
+  if page>0 and GetOwnerAuctionItems then page=page-1;GetOwnerAuctionItems(page) end
+ end)
+ prev:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-90,-7)
+ local nextPage=U.Button(panel.card,'Next',65,function()
+  if GetOwnerAuctionItems and total and (page+1)*(NUM_AUCTION_ITEMS_PER_PAGE or 50)<total then
+   page=page+1;GetOwnerAuctionItems(page)
+  end
+ end)
+ nextPage:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-14,-7)
+ local function state(lot)
+  local key=P.Key(lot.link)
+  local quote=key and selectedQuotes[key]
+  if quote and GetTime()-quote.time>1200 then quote=nil end
+  local undercut=quote and quote.price and lot.price>0 and quote.price<lot.price/lot.count
+  return lot.name,tostring(lot.count),money(lot.price),money(quote and quote.price),
+   quote and (undercut and 'Undercut' or quote.price and 'Competitive' or 'No buyouts') or 'Unchecked'
+ end
+ local function buttons()
+  if selection and selection.link and not request and not cancelling then cancel:Enable();compare:Enable();repost:Enable()
+  else cancel:Disable();compare:Disable();repost:Disable() end
+ end
+ redraw=function()
+  panel.Draw(offsetAll or {},state,selection)
+  buttons()
+ end
+ local function refresh()
+  local count
+  count,total=GetNumAuctionItems('owner')
+  offsetAll={}
+  selection=nil
+  cancelling=nil
+  panel:SetScript('OnUpdate',nil)
+  for i=1,count or 0 do
+   local lot=ownedLot(i)
+   if lot then offsetAll[#offsetAll+1]=lot end
+  end
+  pageLabel:SetText(('%d listings  ·  Page %d'):format(total or count or 0,page+1))
+  if page>0 then prev:Enable() else prev:Disable() end
+  if (page+1)*(NUM_AUCTION_ITEMS_PER_PAGE or 50)<(total or 0) then nextPage:Enable() else nextPage:Disable() end
+  redraw()
+ end
+ local confirm='STORM_UI_MARKET_CANCEL'
+ StaticPopupDialogs[confirm]={text='Cancel %s?',button1=YES,button2=NO,timeout=0,hideOnEscape=1,
+  OnAccept=function(_,lot)
+   if not (lot and panel:IsVisible() and selection==lot and not cancelling) then return end
+   local live=ownedLot(lot.index)
+   if not live or live.link~=lot.link or live.count~=lot.count or live.price~=lot.price or
+    live.minBid~=lot.minBid or live.bid~=lot.bid or live.bidder~=lot.bidder then
+    panel.status:SetText('The listing changed. Select it again.')
+    refresh()
+    return
+   end
+   cancelling=GetTime()+8
+   buttons()
+   panel:SetScript('OnUpdate',function()
+    if GetTime()<cancelling then return end
+    refresh()
+    panel.status:SetText('Cancellation status unknown. Check the current listing before retrying.')
+   end)
+   panel.status:SetText('Cancellation requested. Check your mail once the listing clears.')
+   CancelAuction(lot.index)
+  end}
+ cancel=button(panel,'Cancel auction',108,14,9,function()
+  if selection and selection.link then
+   StaticPopup_Show(confirm,selection.name..' ×'..selection.count,nil,selection)
+  end
+ end)
+ compare=button(panel,'Check competition',143,130,9,function()
+  local lot=selection
+  if not lot or not lot.link or not A.RequestSellQuote then return end
+  request=A.RequestSellQuote(lot.name,lot.link,function(result)
+   request=nil
+   if not panel:IsVisible() then return end
+   local key=P.Key(lot.link)
+   local quote=result.lowestOffer or result.lowest
+   if not result.complete or not result.priced then
+    panel.status:SetText('Comparison incomplete. Try again when the house is idle.')
+   elseif key then
+    selectedQuotes[key]={price=quote and quote.buyout/quote.count,time=GetTime()}
+    panel.status:SetText('Comparison refreshed. Status excludes your own auctions.')
+   end
+   redraw()
+  end)
+  panel.status:SetText(request and 'Checking competitor stacks…' or 'The auction house is busy.')
+  buttons()
+ end)
+ repost=button(panel,'Stage another stack',149,281,9,function()
+  local lot=selection
+  if not (lot and lot.link and A.sell and A.sell.StageItem) then return end
+  A.SetMode('sell')
+  A.sell.StageItem(lot.link,lot.count)
+ end)
+ U.Tip(repost,'Stage a stack of this item already in your bags. Retrieve canceled or expired auctions from your mailbox first.')
+ panel:SetScript('OnEvent',refresh)
+ panel:SetScript('OnShow',function(self)
+  page=0
+  self:RegisterEvent('AUCTION_OWNED_LIST_UPDATE')
+  if GetOwnerAuctionItems then GetOwnerAuctionItems(page) end
+  refresh()
+ end)
+ panel:SetScript('OnHide',function(self)
+  self:UnregisterAllEvents()
+  self:SetScript('OnUpdate',nil)
+  cancelling=nil
+  StaticPopup_Hide(confirm)
+  if request and A.CancelSellQuote then A.CancelSellQuote();request=nil end
+ end)
+ return panel
+end
+
+local function pricesPanel(parent,anchor,inMarket)
+ local draw,panel,query,selected,historyButton,refreshButton,deButton,which
+ which='Market estimates'
+ local function selectEntry(entry) selected=entry;draw() end
+ panel=tablePanel(parent,anchor,{{'Item',18,253},{'Price',282,129},{'Source',425,145},{'Seen',587,125}},selectEntry,45)
+ query=edit(panel,'Filter items',225,18,-7,function() selected=nil;if draw then draw(true) end end)
+ local modes=U.Dropdown(panel.card,which,154,function(self)
+  E.ResourceChoiceMenu(self,{{label='Market estimates',value='Market estimates'},
+   {label='My auction activity',value='My auction activity'}},which,function(value)
+   which=value
+   self:SetText(value)
+   selected=nil
+   draw(true)
+  end)
+ end)
+ modes:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-14,-7)
+ local function format(row)
+  local seen=date('%b %d',row.time or row.checkedAt or time())
+  if row.kind then
+   local name=row.name..(row.count and (' ×'..row.count) or '')
+   return name,money(row.kind=='Sold' and row.net or row.gross),row.kind,seen
+  end
+  local source=row.status=='empty' and 'No current listings' or row.status=='no_buyout' and 'No buyouts'
+   or row.source or row.status
+  return row.name,money(row.unitPrice),source,seen
+ end
+ draw=function(reset)
+  local phrase=query:GetText()
+  local data=which=='Market estimates' and P.Find(phrase) or J and J.Find(phrase) or {}
+  panel.Draw(data,format,selected,reset)
+  if selected and selected.history and #selected.history>0 then historyButton:Enable() else historyButton:Disable() end
+  if refreshButton then
+   if selected and not selected.kind then refreshButton:Enable() else refreshButton:Disable() end
+  end
+  if deButton then deButton:SetText(selected and selected.link and 'Refresh item DE prices' or 'Refresh bag DE prices') end
+  local message=which=='Market estimates' and 'Listing estimates per item · Select a row to see its daily history.'
+   or 'Completed auction mail · Sold amounts show proceeds after fees.'
+  if #data==0 then message='Nothing recorded for this filter.' end
+  panel.status:SetText(message)
+ end
+ historyButton=button(panel,'Daily history',104,14,9,function(self)
+  if not selected or not selected.history then return end
+  local options={}
+  for i,record in ipairs(selected.history) do
+   options[i]={value=i,label=('%s   %s   %s'):format(date('%b %d',record.time),money(record.price),record.coverage or '')}
+  end
+  if #options>0 then E.ResourceChoiceMenu(self,options,nil,function() end) end
+ end)
+ local function updated(result)
+  draw()
+  local message=type(result)=='table' and (result.reason or ('Checked %d of %d items.'):format(result.completed,result.total))
+  panel.status:SetText(message or 'Price refresh finished.')
+ end
+ if inMarket then
+  refreshButton=button(panel,'Refresh item',102,127,9,function()
+   if not selected or selected.kind then return end
+   local ok,reason=A.QueuePriceRefresh({selected},selected.name,updated)
+   panel.status:SetText(ok and 'Refreshing item…' or reason or 'Price refresh unavailable.')
+  end)
+  deButton=button(panel,'Refresh bag DE prices',172,238,9,function()
+   local D=E.Disenchant
+   if not D then panel.status:SetText('Disenchant data unavailable.');return end
+   local items=selected and selected.link and {selected.link} or D.BagItems()
+   local ok,reason=D.QueueMaterialRefresh(items,nil,updated)
+   panel.status:SetText(ok and 'Refreshing disenchant materials…' or reason or 'Price refresh unavailable.')
+  end)
+  U.Tip(deButton,'Refresh only the materials from the selected item. With no selection, check the equipment in your bags.')
+ end
+ panel:SetScript('OnShow',function(self)
+  self:RegisterEvent('MAIL_INBOX_UPDATE')
+  P.Subscribe(panel,function() draw() end)
+  draw(true)
+ end)
+ panel:SetScript('OnEvent',function() if which=='My auction activity' then draw() end end)
+ panel:SetScript('OnHide',function(self) self:UnregisterAllEvents();P.Unsubscribe(panel);selected=nil end)
+ return panel
+end
+
+local function offline()
+ U=U or E.ResourceConfigUI
+ if not U then return end
+ local frame=A.priceWindow
+ if frame then
+  if frame:IsShown() then frame:Hide() else frame:Show() end
+  return
+ end
+ frame=CreateFrame('Frame','StormUIPriceHistory',UIParent)
+ A.priceWindow=frame
+ frame:SetSize(753,422)
+ frame:SetPoint('CENTER')
+ frame:SetFrameStrata('DIALOG')
+ frame:SetClampedToScreen(true)
+ frame:SetMovable(true)
+ frame:EnableMouse(true)
+ frame:RegisterForDrag('LeftButton')
+ frame:SetScript('OnDragStart',frame.StartMoving)
+ frame:SetScript('OnDragStop',frame.StopMovingOrSizing)
+ if C.SetBagPanelAppearance then C.SetBagPanelAppearance(frame) end
+ local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton')
+ close:SetPoint('TOPRIGHT',-5,-4)
+ U.Text(frame,'Auction price history',19,-13,13,285)
+ local anchor=CreateFrame('Frame',nil,frame)
+ anchor:SetPoint('TOPLEFT',3,-27)
+ anchor:SetPoint('BOTTOMRIGHT',-3,5)
+ pricesPanel(frame,anchor):Show()
+ if UISpecialFrames then table.insert(UISpecialFrames,'StormUIPriceHistory') end
+ frame:Show()
+end
+
+function A.BuildMarketExtras(parent,anchor)
+ U=E.ResourceConfigUI
+ if not U or A.extraPanels then return end
+ A.extraPanels={shopping=shoppingPanel(parent,anchor),owned=ownedPanel(parent,anchor),prices=pricesPanel(parent,anchor,true)}
+ A.extraModes={}
+ local previous
+ for _,tab in ipairs({{'shopping','Shopping',93},{'owned','My auctions',105},{'prices','Prices',76}}) do
+  local mode,title,width=tab[1],tab[2],tab[3]
+  local control=U.Button(parent,title,width,function()
+   if mode=='shopping' then A.extraPanels.shopping.Restore() end
+   A.SetMode(mode)
+  end)
+  if previous then control:SetPoint('LEFT',previous,'RIGHT',5,0)
+  else control:SetPoint('TOPLEFT',parent,'TOPLEFT',23,-38) end
+  previous=control
+  A.extraModes[mode]=control
+ end
+end
+
+function A.OpenShoppingItems(items,label)
+ if not E.ModuleEnabled('auctions') then return false,'Enable Auction House in Storm UI to use recipe shopping.' end
+ A.shoppingRequest={items=items,label=label}
+ if A.Show and A.Show() and A.extraPanels and A.SetMode then
+  if A.SetMode('shopping') then
+   A.extraPanels.shopping.Restore()
+   return true
+  end
+ end
+ return true,'Saved for Market → Shopping on your next auction visit.'
+end
+
+SLASH_STORMUIMARKET1='/stormmarket'
+SlashCmdList.STORMUIMARKET=function()
+ if E.ModuleEnabled('auctions') then offline() end
+end
+
+local schema=C.schemas and C.schemas.auctions
+if schema then
+ schema.sections[#schema.sections+1]={id='market_sources',title='Prices and fees',fields={
+  {type='toggle',key='useAuctionator',label='Use Auctionator prices when available',default=true,
+   tooltip='Uses the other addon’s stored quote when Storm UI has no current estimate.'},
+  {type='select',key='houseType',label='Auction house fallback',default=1,
+   options={'Faction house','Neutral house','Shared house'},tooltip='Used when the client cannot identify the auction house. Each house keeps a separate price history.'},
+  {type='range',key='auctionCut',label='Auction fee override (%)',min=0,max=100,step=1,default=0,
+   tooltip='Enter 0 to estimate the fee from the auction house type.'},
+  {type='action',label='Open price history',method=offline},
+ }}
+end
 end
 
 end)()
@@ -22502,7 +25102,6 @@ local DEFAULT_DISTANCE=94
 local QUICK_MOVEMENT_SQ=64
 local FADE_IN,FADE_OUT=.27,.37
 local ANNULUS=[[Interface\AddOns\EpochModsStormscion\Media\RadialRings\Annulus]]
-local SOLID=[[Interface\Buttons\WHITE8X8]]
 local function ringDistance(data)
  local value=tonumber(data.distance)
  if not value or value~=value then return DEFAULT_DISTANCE end

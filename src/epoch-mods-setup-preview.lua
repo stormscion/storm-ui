@@ -1319,7 +1319,6 @@ function S.EndLayout(keepArrangement)
   S.openedBackpack=nil
  end
 end
-local function apply(module)E.CPA.ApplyNow(module)end
 function S.AttachPreview(kind)
  local function colored(target,label,scale,save,applyChanges,low,high,cosmetic,independent)
   return add(target,label,scale,save,applyChanges,low,high,cosmetic,kind,independent)

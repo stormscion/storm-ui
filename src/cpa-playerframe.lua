@@ -60,7 +60,9 @@ local function settings()
  end
  return db
 end
-local function enabled(key)return E.ModuleEnabled('playerframe')and settings()[key]~=false end
+-- The tick, event and apply paths already check the module before painting.
+local function option(key)return settings()[key]~=false end
+local function enabled(key)return E.ModuleEnabled('playerframe')and option(key)end
 local function health(unit)
  local key=frameKeys[unit];if not key then return end
  local frame=unit=='targettarget'and TargetFrame and TargetFrame.totFrame or _G[key]
@@ -182,7 +184,7 @@ local function attachValues(unit)
 end
 local function updateValues(unit)
  local entry=M.entries[unit];if not entry or not entry.healthHolder then return end
- local show=enabled(unit=='player'and 'priestPlayerValues'or 'priestTargetValues')
+ local show=option(unit=='player'and 'priestPlayerValues'or 'priestTargetValues')
  silence(unit,show)
  if not show or not visible(entry.frame)or not UnitExists(unit)then showValues(entry,false);return end
  showValues(entry,true)
@@ -289,7 +291,7 @@ end
 local function updatePortrait(rescan)
  local f=M.portrait;if not f then return end
  local _,class=UnitClass('player')
- if not enabled('priestPortrait')or class~='PRIEST'or not visible(PlayerFrame)then
+ if not option('priestPortrait')or class~='PRIEST'or not visible(PlayerFrame)then
   if f:IsShown()or f.auraTexture or f.fadeTarget then f:Hide();restorePortrait(f)end
   M.portraitAura=nil;M.portraitNeedsScan=true
   return
@@ -328,7 +330,7 @@ local function updatePortrait(rescan)
  if f.textX~=db.priestPortraitX or f.textY~=db.priestPortraitY then
   f.textX=db.priestPortraitX;f.textY=db.priestPortraitY;f.text:ClearAllPoints();f.text:SetPoint('CENTER',f,'CENTER',f.textX,f.textY)
  end
- local text=enabled('priestPortraitTimer')and aura.expires>0 and tostring(math.ceil(math.max(0,aura.expires-GetTime())))or''
+ local text=option('priestPortraitTimer')and aura.expires>0 and tostring(math.ceil(math.max(0,aura.expires-GetTime())))or''
  if f.textValue~=text then f.textValue=text;f.text:SetText(text)end
  shown(f,true)
 end
@@ -352,7 +354,7 @@ local function effectsMap(unit,backend)
 end
 local auraSchool={}
 local function refreshShieldAura(unit)
- if not enabled(absorbKeys[unit])or not visible(health(unit))or not UnitExists(unit)then auraSchool[unit]=nil;return end
+ if not option(absorbKeys[unit])or not visible(health(unit))or not UnitExists(unit)then auraSchool[unit]=nil;return end
  local selected
  for i=1,80 do
   local name,_,_,_,_,_,_,_,_,_,id=UnitBuff(unit,i);if not name then break end
@@ -457,7 +459,7 @@ function M.RefreshPlayerShieldTint()
 end
 local function updateAbsorb(unit)
  local entry=M.entries[unit]
- local bar=enabled(absorbKeys[unit])and health(unit)
+ local bar=option(absorbKeys[unit])and health(unit)
  if not visible(bar)or not UnitExists(unit)or UnitIsDeadOrGhost(unit)then
   auraSchool[unit]=nil
   if entry and entry.absorb then shown(entry.absorb,false)end
@@ -637,7 +639,7 @@ driver:SetScript('OnEvent',function(_,event,unit)
  if event=='UNIT_AURA'then
   if unit=='player'then updatePortrait(true)end
   if absorbKeys[unit]then refreshShieldAura(unit);updateAbsorb(unit)end
-  local alias=enabled(absorbKeys.targettarget)and unit and unit~='targettarget'and UnitIsUnit and UnitIsUnit(unit,'targettarget')
+  local alias=option(absorbKeys.targettarget)and unit and unit~='targettarget'and UnitIsUnit and UnitIsUnit(unit,'targettarget')
   if alias==true or alias==1 then refreshShieldAura('targettarget');updateAbsorb('targettarget')end
   return
  elseif event=='UNIT_TARGET'then

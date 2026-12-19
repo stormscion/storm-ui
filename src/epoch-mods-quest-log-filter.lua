@@ -15,7 +15,7 @@ local function supported()
   and type(HybridScrollFrame_GetOffset)=='function'and type(QuestLogTitleButton_Resize)=='function'
 end
 local function setShown(region,value)if value then region:Show()else region:Hide()end end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function clear(t)for k in pairs(t)do t[k]=nil end end
 local RECENT_DURATION=600
 local recent={}
@@ -115,7 +115,6 @@ local function revealAccepted(retry)
  Q.selectingAccepted=nil
 end
 local function matches(title,zone)
- title=string.lower(title or'');zone=string.lower(zone or'')
  for _,token in ipairs(Q.tokens)do
   if not string.find(title,token,1,true)and not string.find(zone,token,1,true)then return false end
  end
@@ -131,9 +130,9 @@ function Q.BuildMatches()
  for index=1,count do
   local title,_,_,_,isHeader=GetQuestLogTitle(index)
   if yes(isHeader)then
-   zone,header=title or'',index
-   if matches(zone)then Q.matches[#Q.matches+1]=index;added=index end
-  elseif title and matches(title,zone)then
+   zone,header=string.lower(title or''),index
+   if matches(zone,'')then Q.matches[#Q.matches+1]=index;added=index end
+  elseif title and matches(string.lower(title),zone)then
    if header and added~=header then Q.matches[#Q.matches+1]=header;added=header end
    Q.matches[#Q.matches+1]=index
    if single==nil then single=index else single=false end

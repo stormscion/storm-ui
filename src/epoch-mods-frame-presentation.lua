@@ -3,7 +3,7 @@ do
 local E=EpochModsStormscion
 local P,I,C=E.PlayerFrame,E.Interface,E.CPA
 if not P or not I or not C then return end
-local function yes(value)return value==true or value==1 end
+local yes=E.CPA.IsClientFlag
 local function vehicle()
  return PlayerFrame and PlayerFrame.state=='vehicle' or UnitHasVehicleUI and yes(UnitHasVehicleUI('player'))
 end

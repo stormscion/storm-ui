@@ -96,11 +96,14 @@ with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
                  'epoch-mods-reagent-catalogue.lua','epoch-mods-reagent-restock.lua','epoch-mods-automation-config.lua',
                  'epoch-mods-consumable-catalogue.lua','epoch-mods-consumable-macros.lua',
                  'epoch-mods-character-stats-loader.lua','epoch-mods-long-macros.lua','epoch-mods-mouseover.lua','epoch-mods-spell-ranks.lua',
-                 'epoch-mods-tooltip-ids.lua','epoch-mods-tooltip-vendor.lua','epoch-mods-experience.lua','epoch-mods-mail.lua','epoch-mods-action-casts.lua','epoch-mods-action-utility.lua','epoch-mods-action-pages.lua','epoch-mods-action-bindings.lua','epoch-mods-action-layout.lua',
+                 'epoch-mods-tooltip-ids.lua','epoch-mods-tooltip-vendor.lua','epoch-mods-disenchant.lua',
+                 'epoch-mods-experience.lua','epoch-mods-mail.lua','epoch-mods-action-casts.lua','epoch-mods-action-utility.lua','epoch-mods-action-pages.lua','epoch-mods-action-bindings.lua','epoch-mods-action-layout.lua',
                  'epoch-mods-dungeon-loot-loader.lua',
                  'epoch-mods-interface-sections.lua','epoch-mods-gear-rack.lua',
                  'epoch-mods-gear-rack-character.lua','epoch-mods-repeat-enchant.lua',
-                 'epoch-mods-auction-house.lua','epoch-mods-auction-sell.lua','epoch-mods-radial-school-data.lua','epoch-mods-radial-rings.lua',
+                 'epoch-mods-market-prices.lua','epoch-mods-market-journal.lua',
+                 'epoch-mods-auction-house.lua','epoch-mods-auction-sell.lua','epoch-mods-market-tools.lua',
+                 'epoch-mods-radial-school-data.lua','epoch-mods-radial-rings.lua',
                  'epoch-mods-questing-loader.lua']:
         if name=='epoch-mods-radial-school-data.lua' and not local_input(name):
             continue
@@ -219,11 +222,14 @@ shutil.copytree(root/'quest-pin-art/Tracking',optional/'Media/Tracking',dirs_exi
 )
 if local_input('quest-data-packs'):
     for folder in sorted((root/'quest-data-packs').glob('StormUIQuestDataStandard*')):
-        if folder.is_dir():
+        if (folder/(folder.name+'.toc')).is_file():
             shutil.copytree(folder,out.parent/folder.name,dirs_exist_ok=True)
 if args.local_data:
+    disenchant_data = root/'disenchant-data-local'/'StormUIDisenchantDataWrath'
+    if (disenchant_data/'StormUIDisenchantDataWrath.toc').is_file():
+        shutil.copytree(disenchant_data, out.parent/disenchant_data.name, dirs_exist_ok=True)
     for folder in sorted((root/'quest-data-local').glob('StormUIQuestDataEpoch*')):
-        if folder.is_dir():
+        if (folder/(folder.name+'.toc')).is_file():
             shutil.copytree(folder,out.parent/folder.name,dirs_exist_ok=True)
 if local_input('epoch-mods-dungeon-loot-index.lua'):
     loot_map=out.parent/'StormUIDungeonLootMap'

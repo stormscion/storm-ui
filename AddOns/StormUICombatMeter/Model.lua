@@ -285,8 +285,8 @@ function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFla
   if event=='SWING_DAMAGE'then
    spell=0;amount,extra=...
   else
-   local school
-   spell,name,school,amount,extra=...
+   local _
+   spell,name,_,amount,extra=...
   end
   if type(amount)~='number'or amount<=0 then return end
  end

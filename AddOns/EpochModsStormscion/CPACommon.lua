@@ -12,6 +12,8 @@ local barTextures={[2]=frameMedia..'Smooth.tga',[3]=[[Interface\Buttons\WHITE8X8
 function C.ResolveBarTexture(selection,customOnly)
  return barTextures[selection]or not customOnly and [[Interface\TargetingFrame\UI-StatusBar]]or nil
 end
+-- Wrath APIs can return either a boolean or a numeric flag. Zero is truthy in Lua.
+function C.IsClientFlag(value)return value==true or value==1 end
 function C.Copy(t)
  if type(t)~='table'then return t end
  local r={};for k,v in pairs(t)do r[k]=C.Copy(v)end;return r
@@ -840,6 +842,9 @@ local L={}
 E.GroupFramesLoader=L
 L.RolePresetNames={'Generalist','Healer','Damage Dealer','Tank','Auto'}
 L.NameVisibilityLabels={'On','Off','Out of combat only'}
+L.RaidLayoutModes={'Follow role preset','Horizontal bars','Healing tiles'}
+L.RaidTileMinSize=36
+L.RaidTileMaxSize=76
 local defaults={enabled=false,solo=false,role=1,followGroupRole=false,tanksFirst=false,power=2,threatBar=false,personalThreatWarning=true,showHeals=true,showShields=true,fadeOutOfRange=true,
  showHots=true,showDefensives=true,showDispels=true,colorDebuffIcons=true,showMissing=false,showPreparation=true,
  showRoles=true,showLeader=true,showLootMaster=true,showThreat=true,
@@ -847,7 +852,10 @@ local defaults={enabled=false,solo=false,role=1,followGroupRole=false,tanksFirst
  party={native=false,showSelf=false,hidePortrait=false,barTexture=1,tooltipsAtFrame=true,width=133,height=33,powerHeight=3,gap=5,scale=100,
   x=26,y=-210,horizontal=false,pets=true},
  raid={native=false,showSelf=false,hidePortrait=false,barTexture=1,width=86,height=28,gap=3,scale=100,
-  x=26,y=-245,horizontal=false,groupsVertical=false,groupGap=6,tanks=false,keepTanks=false},
+  x=26,y=-245,horizontal=false,groupsVertical=false,groupGap=6,tanks=false,keepTanks=false,layoutMode=1,
+  tile={width=50,height=50,gap=3,groupGap=3,horizontal=true,groupsVertical=true,showSelf=true,
+   nameAnchor=3,healthAnchor=1,hotAnchor=3,defensiveAnchor=1,debuffAnchor=2,prepAnchor=3,
+   badgeAnchor=1,markAnchor=4,powerEdge=3,hotEdge=2,threatEdge=4}},
  tanks={x=26,y=-181,horizontal=true},
 }
 for _,layout in ipairs({defaults.party,defaults.raid})do
@@ -857,6 +865,24 @@ end
 C.defaults.groupFrames=defaults
 function L.NameVisibility(layout,settings)
  return layout.nameVisibility or (layout.showNames==false and 2)or (settings.hideNameInCombat and 3)or 1
+end
+function L.RaidUsesTiles(layout,role)
+ local mode=layout and layout.layoutMode
+ return mode==3 or (mode~=2 and role==2)
+end
+function L.RaidLayout(raid,role)
+ if not L.RaidUsesTiles(raid,role)then return raid end
+ local saved=raid.tile or defaults.raid.tile
+ local effective={vertical=true,tile=saved}
+ for _,key in ipairs({'width','height','gap','groupGap','horizontal','groupsVertical','showSelf'})do
+  local value=saved[key]
+  if value==nil then value=defaults.raid.tile[key] end
+  effective[key]=value
+ end
+ local minSize,maxSize=L.RaidTileMinSize,L.RaidTileMaxSize
+ effective.width=math.max(minSize,math.min(maxSize,tonumber(effective.width)or defaults.raid.tile.width))
+ effective.height=math.max(minSize,math.min(maxSize,tonumber(effective.height)or defaults.raid.tile.height))
+ return setmetatable(effective,{__index=raid})
 end
 function L.Settings()
  local settings=E.Settings('groupFrames')
@@ -886,6 +912,12 @@ local function runtime(forPreview)
  if not loaded then loaded=LoadAddOn(addon) end
  if not E.GroupFrames then failed=true;return nil,'Group Frames could not load.'end
  return E.GroupFrames
+end
+function L.RenderPreview(view,scene,profile,context)
+ local frames=runtime(true)
+ if not frames or not frames.RenderConfigEmbedded then return false end
+ frames.RenderConfigEmbedded(view,scene,profile,context)
+ return true
 end
 function L.ApplySettings()
  local cfg=L.Settings()
@@ -961,6 +993,29 @@ local function textFields(layout)
   {key=layout..'.healthColor',label='Health text color',type='color',rgbOnly=true,default={1,1,1},visibleWhen=health},
  }
 end
+local function raidTileFields()
+ local fields={{key='raid.layoutMode',label='Raid layout',type='select',menu=true,options=L.RaidLayoutModes,default=1,
+  tooltip='Follow role preset uses healing tiles for Healer and horizontal bars for the other roles. Arrange group frames to size and move either layout.'}}
+ local text={'Top','Center','Bottom'}
+ local corner={'Top left','Top right','Bottom left','Bottom right'}
+ local edge={'Off','Top','Left','Right','Bottom'}
+ local function place(key,label,choices)
+  fields[#fields+1]={key='raid.tile.'..key,label=label,type='select',menu=true,options=choices,
+   default=defaults.raid.tile[key],visibleWhen={key='raid.layoutMode',notEquals=2}}
+ end
+ place('nameAnchor','Player name',text)
+ place('healthAnchor','Health and status text',text)
+ place('hotAnchor','Healing-over-time icon',corner)
+ place('debuffAnchor','Debuff icon',corner)
+ place('defensiveAnchor','Defensive icon',corner)
+ place('prepAnchor','Preparation icon',corner)
+ place('badgeAnchor','Role and leadership icons',corner)
+ place('markAnchor','Raid target marker',corner)
+ place('powerEdge','Power bar edge',edge)
+ place('hotEdge','Healing-over-time bar edge',edge)
+ place('threatEdge','Threat bar edge',edge)
+ return fields
+end
 C.RegisterModule('groupFrames',L,{title='Group Frames',focusSections=true,
  note='Party and Raid share spell tracking. Arrange each layout independently.',
  actions={{type='action',label='Arrange group frames',method='Arrange',width=144,toolbar=true,tooltip=L.Status}},
@@ -985,6 +1040,7 @@ C.RegisterModule('groupFrames',L,{title='Group Frames',focusSections=true,
   }),
   section('group_party_text','Party text',textFields('party')),
   section('group_raid_text','Raid text',textFields('raid')),
+  section('group_raid_tiles','Raid healing tiles',raidTileFields()),
   section('group_tracking','Tracking',{
    {type='action',label='Edit tracked spells',method='Tracking'},
    toggle('showHots','Show my healing-over-time effects'),

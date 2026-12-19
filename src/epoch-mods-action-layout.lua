@@ -778,11 +778,7 @@ function I.ResetActionBarLayout()
  C.Set('interface','actionLayout.'..group.id,{})
  apply()
 end
-if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',apply)
-else
- local earlier=I.ApplySettings
- I.ApplySettings=function(...)earlier(...);apply()end
-end
+I.RegisterSurfaceApply('actionBars',apply)
 if pages and MultiActionBar_Update then
  hooksecurefunc('MultiActionBar_Update',function()if enabled() and not InCombatLockdown() and not pages.UpdatingNativeBars()then refresh()end end)
 end

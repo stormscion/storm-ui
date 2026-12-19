@@ -11,19 +11,19 @@ local function oneEdit(a,b)
  local na,nb=#a,#b;if math.abs(na-nb)>1 then return false end
  local i,j,used=1,1,false
  while i<=na and j<=nb do
-  if a:sub(i,i)==b:sub(j,j)then i=i+1;j=j+1
+  if a:byte(i)==b:byte(j)then i=i+1;j=j+1
   else
    if used then return false end;used=true
-   if na==nb and a:sub(i,i)==b:sub(j+1,j+1)and a:sub(i+1,i+1)==b:sub(j,j)then i=i+2;j=j+2
+   if na==nb and a:byte(i)==b:byte(j+1)and a:byte(i+1)==b:byte(j)then i=i+2;j=j+2
    elseif na>nb then i=i+1 elseif nb>na then j=j+1 else i=i+1;j=j+1 end
   end
  end
  return not used or(i>na and j>nb)
 end
 local function subsequence(query,word)
- if #query<3 or #word-#query>math.floor(#query*.65)then return false end
+ if #word<#query or #word-#query>math.floor(#query*.65)then return false end
  local at=1
- for i=1,#word do if word:sub(i,i)==query:sub(at,at)then at=at+1;if at>#query then return true end end end
+ for i=1,#word do if word:byte(i)==query:byte(at)then at=at+1;if at>#query then return true end end end
  return false
 end
 local aliases={hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
@@ -32,21 +32,31 @@ local function tokens(query)
  for word in query:gmatch('%S+')do words[#words+1]=word end
  return words
 end
-local function match(words,entry)
+-- Settings repeat the same module names and help text. Cache both hits and
+-- misses for this render only, so previous queries never accumulate.
+local function fuzzy(token,text,cache)
+ if #token<3 then return false end
+ local results=cache and cache[token]
+ if cache and not results then results={};cache[token]=results end
+ for word in text:gmatch('%S+')do
+  local found=results and results[word]
+  if found==nil then
+   found=subsequence(token,word)or(#token>=4 and oneEdit(token,word))
+   if results then results[word]=found end
+  end
+  if found then return true end
+ end
+ return false
+end
+local function match(words,entry,cache)
  local text=entry.search
  for _,token in ipairs(words)do
-  if aliases[token]and not text:find(token,1,true)then
-   if not match(aliases[token],entry)then return false end
-  else
   local found=text:find(token,1,true)
-  if not found then
+  if not found and aliases[token]then
+   if not match(aliases[token],entry,cache)then return false end
+  elseif not found then
    entry.compact=entry.compact or text:gsub(' ','')
-   found=entry.compact:find(token,1,true)
-  end
-  if not found then for word in text:gmatch('%S+')do
-   if subsequence(token,word)or(#token>=4 and oneEdit(token,word))then found=true;break end
-  end end
-  if not found then return false end
+   if not entry.compact:find(token,1,true)and not fuzzy(token,text,cache)then return false end
   end
  end
  return true
@@ -191,18 +201,18 @@ local function activate(group,entry)
  end
  highlight(f,f.pages[f.selectedTab],entry.key,entry.owner)
 end
-local function score(entry,words,query)
+local function score(entry,words,query,cache)
  local label=entry.normalLabel or normalize(entry.label)
  entry.normalLabel=label
  if entry.destination and (label==query or entry.category==query
      or (' '..entry.aliases..' '):find(' '..query..' ',1,true)
      or entry.master and (query=='module'or query=='modules'))then return 6 end
  if label==query then return 5 end
- if label:find(query,1,true)==1 then return 4 end
+ local position=label:find(query,1,true)
+ if position==1 then return 4 end
  if entry.aliases and entry.aliases:find(query,1,true)then return 3 end
- if label:find(query,1,true)then return 2 end
- if match(words,{search=label})then return 2 end
- if match(words,entry)then return 1 end
+ if position or match(words,{search=label},cache)then return 2 end
+ if match(words,entry,cache)then return 1 end
 end
 local function resultRow(panel)
  local row=CreateFrame('Button',nil,panel)
@@ -240,7 +250,7 @@ local function render(f)
   f.searchResults=panel
  end
  local words=tokens(S.query)
- local matches,bestBySetting={},{}
+ local matches,bestBySetting,cache={},{},{}
  local modulesOnly=S.query=='module'or S.query=='modules'
  local contextOnly=false
  for _,group in ipairs(S.index)do
@@ -251,7 +261,7 @@ local function render(f)
   for _,entry in ipairs(group.entries)do
    local include=not modulesOnly and not contextOnly
      or entry.destination and (modulesOnly and entry.master or contextOnly and group.context==S.query)
-   local weight=include and score(entry,words,S.query)
+   local weight=include and score(entry,words,S.query,cache)
    if weight and (not entry.sectionVisible or entry.sectionVisible())
      and E.ConfigFieldVisible(entry.owner or group.module,entry.field)then
     local result={group=group,entry=entry,score=weight,status=status,order=#matches+1}

@@ -878,8 +878,6 @@ E.Resources=HUD;E.modulesResources=HUD
 local MEDIA = [[Interface\AddOns\EpochModsStormscion\Media\ResourceHUD\]]
 local FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-SemiBold.ttf]]
 local BASE_COUNT,COUNT = 20,20
-local ABBREVIATIONS={breakpointData={{breakpoint=1000,abbreviation='k',
-    significandDivisor=100,fractionDivisor=10,abbreviationIsGlobal=false}}}
 local meters, db = {}, nil
 local events
 local resourceEvents={'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_ENTERING_WORLD',
@@ -890,8 +888,7 @@ local resourceEvents={'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_ENT
 local eventsEnabled
 local InitTimers, LayoutTimers, RefreshTimers, StopTimers, StartFiveSecond
 local RefreshCast, LayoutCast
-local castFlash,castFlashSerial=nil,0
-local castResetDuration
+local castFlash
 local castPending=false
 local castScheduleSerial=0
 local ScheduleCastCompletion
@@ -1272,7 +1269,6 @@ RefreshCast=function(forceStop)
     local editing=preview or unlocked
     local duration,hasDuration
     local flashing=enabled and castFlash~=nil and not editing
-    local resetting=flashing and castResetDuration~=nil
     if enabled and not editing then
         if type(UnitCastingDuration)=='function' then
             local ok,result=pcall(UnitCastingDuration,'player')
@@ -1287,36 +1283,11 @@ RefreshCast=function(forceStop)
         local target=db.castLocation==1 and 'health' or 'mana'
         local shown=enabled and kind==target and (db[kind].enabled or m.castIndependent) and (editing or hasDuration or flashing)
         local color=flashing and castFlash or (not editing and hasDuration and HUD.EffectiveCastColor()) or HUD.CastBaseColor(editing)
-        if resetting then
-            -- Fade the white completion trail spatially: it starts strongest
-            -- at the top of the bar and reaches zero after the first third
-            -- of its top-to-bottom travel. Ribbon textures are laid out from
-            -- bottom (1) to top (LINE_STEPS), regardless of curve direction.
-            for i,texture in ipairs(m.cast.textures) do
-                local position=(i-0.5)/LINE_STEPS
-                local alpha=math.max(0,math.min(1,(position-(2/3))/(1/3)))
-                texture:SetVertexColor(1,1,1,alpha)
-            end
-        else
-            for _,texture in ipairs(m.cast.textures) do texture:SetVertexColor(unpack(color)) end
-        end
-        for i,texture in ipairs(m.cast.sparkStroke.textures) do
-            if resetting then
-                local position=(i-0.5)/LINE_STEPS
-                local alpha=math.max(0,math.min(1,(position-(2/3))/(1/3)))
-                texture:SetVertexColor(1,1,1,alpha)
-            else
-                texture:SetVertexColor(0.95,1,0.95,1)
-            end
-        end
+        for _,texture in ipairs(m.cast.textures) do texture:SetVertexColor(unpack(color)) end
+        for _,texture in ipairs(m.cast.sparkStroke.textures) do texture:SetVertexColor(0.95,1,0.95,1) end
         m.cast.endCap:SetColorTexture(unpack(flashing and castFlash or {0.8,1,0.85,1}))
         if shown then
-            if resetting then
-                -- A public 200ms remaining-time duration rewinds the native
-                -- fill from top to bottom, including its curve-following spark.
-                local ok=pcall(m.cast.gate.SetTimerDuration,m.cast.gate,castResetDuration,0,1)
-                shown=ok
-            elseif editing or flashing then
+            if editing or flashing then
                 m.cast.gate:SetMinMaxValues(0,1);m.cast.gate:SetValue(flashing and 1 or 0.6)
             else
                 -- Immediate interpolation, elapsed-time direction: no arithmetic
@@ -1328,61 +1299,12 @@ RefreshCast=function(forceStop)
         m.cast.active=shown and hasDuration and not flashing and not editing and true or false
         if not shown then m.cast.gate:SetValue(0) end
         m.cast.gate:SetShown(shown and true or false)
-        m.cast.sparkClip:SetShown(shown and (resetting or (db.castSpark and not flashing)) and true or false)
+        m.cast.sparkClip:SetShown(shown and db.castSpark and not flashing and true or false)
         m.cast.track.gate:SetShown(shown and db.castBackgroundOpacity>0 and true or false)
-        -- The fixed top spark belongs to the completion reset; keep it hidden
-        -- during ordinary casting and show it with the rewinding trail.
-        m.cast.endMarker:SetShown(shown and db.castEndMarker and (m.cast.active or resetting) and true or false)
+        m.cast.endMarker:SetShown(shown and db.castEndMarker and m.cast.active and true or false)
     end
 end
-local function ClearCastFlash()
-    castFlashSerial=castFlashSerial+1;castFlash=nil;castResetDuration=nil
-end
-local function FlashCastResult(interrupted)
-    if not db or not db.enabled or not db.castEnabled or not db.castResultFlash then return end
-    local active=castPending
-    for _,m in pairs(meters) do if m.cast.active then active=true end end
-    if not active then return end
-    castFlashSerial=castFlashSerial+1
-    local serial=castFlashSerial
-    castFlash=interrupted and {1,0.12,0.12,1} or {1,1,1,1}
-    castResetDuration=nil
-    if not interrupted then
-        castResetDuration=C_DurationUtil.CreateDuration()
-        castResetDuration:SetTimeFromStart(GetTime(),0.1)
-    end
-    RefreshCast()
-    C_Timer.After(interrupted and 0.35 or 0.1,function()
-        if serial~=castFlashSerial then return end
-        castFlash=nil;castResetDuration=nil;RefreshCast()
-    end)
-end
-ScheduleCastCompletion=function()
-    castScheduleSerial=castScheduleSerial+1
-    local serial=castScheduleSerial
-    if not castPending then return end
-    local duration
-    for _,name in ipairs({'UnitCastingDuration','UnitChannelDuration'}) do
-        local getter=name=='UnitCastingDuration'and UnitCastingDuration or UnitChannelDuration
-        if type(getter)=='function' then
-            local ok,result=pcall(getter,'player')
-            if ok and result~=nil and (not issecretvalue or not issecretvalue(result)) then
-                duration=result;break
-            end
-        end
-    end
-    if not duration then return end
-    local okSecret,hasSecrets=pcall(function() return duration:HasSecretValues() end)
-    if not okSecret or hasSecrets~=false then return end
-    local okEnd,endTime=pcall(function() return duration:GetEndTime() end)
-    if not okEnd or (issecretvalue and issecretvalue(endTime)) or type(endTime)~='number' then return end
-    local delay=endTime-GetTime()-0.1
-    if delay<0 then return end
-    C_Timer.After(delay,function()
-        if serial~=castScheduleSerial or not castPending then return end
-        if not castResetDuration then FlashCastResult(false) end
-    end)
-end
+local ClearCastFlash, FlashCastResult
 StartFiveSecond=function(spellName,rank,spellID)
     if not db or not db.enabled or (not laneMode and (not db.timerLines or not db.mana.enabled))
         or (not db.mana.fiveSecondLine and not laneMode) or (spellName~=false and not CostsMana(spellName,rank,spellID)) then return end
@@ -2144,9 +2066,8 @@ RefreshCast=function(forceStop)
   castReadout(m,GetTime())
  end
 end
-local originalClear=ClearCastFlash
 ClearCastFlash=function()
- originalClear();FX.result=nil
+ castFlash=nil;FX.result=nil
  for _,p in pairs(FX.pools)do p.host:Hide()end
 end
 FlashCastResult=function(interrupted,started)
@@ -2156,7 +2077,7 @@ FlashCastResult=function(interrupted,started)
  if not active then return end -- no red flare for unrelated instant spell failures
  FX.result={started=started or GetTime(),duration=interrupted and .48 or .6,interrupted=not not interrupted,fraction=f}
  if HUD.TimerLanes and HUD.TimerLanes.HoldCastLayout then HUD.TimerLanes.HoldCastLayout(FX.result)end
- castFlash=interrupted and {1,.12,.06,1}or {1,.84,.35,1};castResetDuration=nil
+ castFlash=interrupted and {1,.12,.06,1}or {1,.84,.35,1}
  -- Freeze the interrupted edge; discard its old numeric duration updater.
  for _,m in pairs(meters)do activeGates[m.cast.gate]=nil end
  RefreshCast()
@@ -3466,7 +3387,7 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
  if event=='UNIT_SPELLCAST_SUCCEEDED'then
   lastSuccess=GetTime();StartFiveSecond(spellName,rank,spellID)
   if not(nativeUnitChannelInfo and nativeUnitChannelInfo('player'))then
-   if not castResetDuration then FlashCastResult(false)end
+   FlashCastResult(false)
    castPending=false;castScheduleSerial=castScheduleSerial+1
   end
   RefreshCast()
