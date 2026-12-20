@@ -193,6 +193,7 @@ function P.Observe(rows,context)
   record.name,record.link=group.name or record.name,group.link or record.link
   record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=group.low.price,now,group.low.buyout,group.low.count
   record.checkedAt,record.status=now,complete and 'complete' or 'partial'
+  if complete then record.lastCompleteAt=now end
   local sellers=#group.offers
   local candidate=group.offers[sellers>=3 and 2 or 1] or group.low
   local rank
@@ -226,6 +227,9 @@ function P.MarkChecked(item,status,context)
  record.name=record.name or name or (type(item)=='table' and item.name) or (id and GetItemInfo(id))
  record.status=status or 'complete'
  record.checkedAt=now
+ if record.status=='complete' or record.status=='empty' or record.status=='no_buyout' then
+  record.lastCompleteAt=now
+ end
  if type(context)=='table' then record.checkedSource=context.source end
  if record.status=='empty' or record.status=='no_buyout' then
   record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=nil,nil,nil,nil
@@ -234,6 +238,18 @@ function P.MarkChecked(item,status,context)
  if book.count>MAX_ITEMS then prune(book,now,true) end
  sortedRecords=nil
  notify()
+end
+
+-- A pending or interrupted query must not extend the last successful check.
+function P.LastCompleteCheck(key)
+ local book=market()
+ local record=book and book.items[key]
+ if not record then return end
+ if record.lastCompleteAt then return record.lastCompleteAt end
+ -- Existing price books predate the dedicated completion timestamp.
+ if record.status=='complete' or record.status=='empty' or record.status=='no_buyout' then
+  return record.checkedAt
+ end
 end
 
 local function external(item,id,suffix,name)

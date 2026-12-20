@@ -291,7 +291,7 @@ do
  end
  local function bind(key)
   assert(T.bindings[key])
-  _G[T.bindings[key]]:Fire('OnClick')
+  _G[T.bindings[key]]:Fire('PreClick')
  end
  local loadout={[0]=2107,[1]=2109,[16]=T.link(2101,2),[17]=2103,[18]=2105}
  assert(R.SaveSet('Raid',loadout)and R.BindSet('Raid','ALT-R'))
@@ -527,4 +527,133 @@ do
  assert(offhand[2303].index==7 and not offhand[2301]and not offhand[2305]and not offhand[2307],
   'native choices keep the first eligible carried location and exclude locked, bank, non-player, and unusable items')
 end
-print('Storm UI Gear Rack migration, combat swaps and queue, exact swaps, rules, secure slot bindings, layout, cleanup, and eligibility passed')
+do
+ local T=dofile('test-storm-gear-rack-fixture.lua')
+ local settings={enabled=true}
+ T.E.Settings=function()return settings end
+ T.E.CPA.RegisterModule=function()end
+ local hooks={}
+ ContainerFrame_Update=function()end
+ ContainerFrame_OnShow=function()end
+ function hooksecurefunc(owner,key,fn)
+  if type(owner)=='string'then hooks[owner]=key;return end
+  local before=owner[key]
+  owner[key]=function(...)local ok=before(...);fn(...);return ok end
+ end
+ local bag=CreateFrame('Frame','ContainerFrame1',UIParent)
+ bag:SetID(0);bag.size=1
+ local button=CreateFrame('Button','ContainerFrame1Item1',bag)
+ button:SetID(1)
+ local tooltip=CreateFrame('GameTooltip','GameTooltip',UIParent)
+ function tooltip:GetOwner()return button end
+ function tooltip:SetBagItem()
+  self.lines={}
+  self:Fire('OnTooltipCleared')
+ end
+ function tooltip:AddLine(text)self.lines[#self.lines+1]=text end
+ dofile('epoch-mods-gear-rack.lua')
+ T.loadGearRack('Runtime',stage)
+ local host,R=T.E.GearRack,T.E.GearRackRuntime
+ local oldPortrait=SetPortraitToTexture
+ function SetPortraitToTexture(icon,art)icon:SetTexture(art);icon.round=true end
+ local gear={
+  [3000]={50,'INVTYPE_FINGER'},[3001]={42,'INVTYPE_FINGER'},[3002]={50,'INVTYPE_FINGER'},
+  [3003]={60,'INVTYPE_FINGER'},[3004]={39,'INVTYPE_FINGER'},[3100]={48,'INVTYPE_WEAPONMAINHAND'},
+  [3101]={23,'INVTYPE_WEAPON'},[3102]={25,'INVTYPE_WEAPONOFFHAND'},[3103]={10,'INVTYPE_2HWEAPON'},
+  [3200]={50,'INVTYPE_HAND'},[3201]={32,'INVTYPE_HAND'},[3202]={40,'INVTYPE_HAND',price=0},
+  [3203]={40,'INVTYPE_HAND',quality=7},[3204]={31,'INVTYPE_HAND'},[3205]={20,'INVTYPE_HAND'},
+  [3300]={40,'INVTYPE_HEAD'},[3301]={12,'INVTYPE_HEAD'},[3302]={15,'INVTYPE_HAND',baseOnly=true},
+  [6256]={1,'INVTYPE_2HWEAPON',subclass='Angelruten'},[7005]={4,'INVTYPE_WEAPON'},
+  [12225]={15,'INVTYPE_2HWEAPON',subclass='Angelruten'},[40893]={4,'INVTYPE_WEAPON'},
+ }
+ local uncached={[3205]=true,[3300]=true}
+ function GetItemInfo(link)
+  local id=R.BaseID(link)
+  local info=gear[id]
+  if not info or uncached[id]or (info.baseOnly and type(link)~='number')then return end
+  return 'Gear','item:'..id,info.quality or 3,info[1],nil,nil,info.subclass,nil,info[2],nil,info.price or 100
+ end
+ T.bags[0][1]=T.link(3004)
+ host.ApplySettings()
+ local markerDriver
+ for _,frame in ipairs(T.frames)do if frame.events.GET_ITEM_INFO_RECEIVED then markerDriver=frame end end
+ assert(markerDriver and markerDriver.events.BAG_UPDATE)
+ local function badgeShown()
+  for _,f in ipairs(T.frames)do
+   if f.parent and f.parent.parent==button and type(f.texture)=='string'and f.texture:find('Coin_01',1,true)then
+    assert(f.round and f.parent.point[1]=='TOPRIGHT'and f.parent.point[4]==-2)
+    return f.parent:IsShown()
+   end
+  end
+  return false
+ end
+ local function marked(id)
+  T.bags[0][1]=id and T.link(id,2)
+  hooks.ContainerFrame_Update(bag)
+  return badgeShown()
+ end
+ local function reason(text)
+  tooltip:SetBagItem(0,1)
+  assert(#tooltip.lines==1 and tooltip.lines[1]:find(text,1,true),tooltip.lines[1])
+ end
+ assert(not marked(3004))
+ R.SaveSet('Raid',{[11]=3000})
+ assert(marked(3004)and marked(3002)and marked(3003),'all levels outside sets should be marked')
+ reason('Outside your saved sets')
+ R.SaveSet('Hidden',{[11]=3004})
+ R.Data().sets.Hidden.hidden=true
+ assert(marked(3004),'a different enchant is a distinct item in One Bag')
+ T.bags[0][1]=T.link(3004)
+ hooks.ContainerFrame_Update(bag)
+ assert(not badgeShown(),'hidden sets protect exact items')
+ reason('Gear set: Hidden')
+ R.DeleteSet('Hidden')
+ assert(badgeShown(),'delete refreshes the existing slot without reopening bags')
+ assert(marked(3004)and not marked(nil),'clear the marker on slot reuse')
+ GetContainerItemQuestInfo=function()return true end
+ assert(not marked(3004))
+ GetContainerItemQuestInfo=nil
+ R.SaveSet('Weapons',{[16]=3100})
+ assert(marked(3101)and not marked(7005)and marked(3100))
+ assert(not marked(40893));reason('Protected profession tool')
+ assert(not marked(12225));reason('Protected profession tool')
+ uncached[6256]=true
+ R.SaveSet('Weapons',{[16]=3100})
+ assert(not badgeShown(),'an uncached localized fishing subclass cannot expose a pole to the badge')
+ reason('Waiting for item information')
+ uncached[6256]=nil
+ markerDriver:Fire('OnEvent','GET_ITEM_INFO_RECEIVED',6256,true)
+ reason('Protected profession tool')
+ assert(marked(3103))
+ R.SaveSet('Uncached helmet',{[1]=3300})
+ assert(marked(3301),'unrelated uncached items do not suppress badges')
+ T.inventory[10]=T.link(3200)
+ markerDriver:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED',10)
+ assert(marked(3201)and marked(3200),'equipped gear is not a saved set')
+ assert(not marked(3202));reason('no vendor value')
+ assert(not marked(3203));reason('High-rarity gear')
+ assert(marked(3302),'bag links can fall back to base-item metadata')
+ R.SaveSet('Gloves',{[10]=T.link(3302,2)})
+ assert(not badgeShown(),'save immediately removes the badge')
+ R.DeleteSet('Gloves')
+ assert(badgeShown(),'deleting the set restores it')
+ assert(not marked(3205))
+ uncached[3205]=nil
+ markerDriver:Fire('OnEvent','GET_ITEM_INFO_RECEIVED',3205,true)
+ assert(badgeShown(),'loading the candidate repaints the existing button')
+ T.bags[0][1]=T.link(3202)
+ markerDriver:Fire('OnEvent','BAG_UPDATE',0)
+ assert(not badgeShown(),'bag changes clear badges without a native update hook')
+ T.bags[0][1]=T.link(3201)
+ hooks.ContainerFrame_OnShow(bag)
+ assert(badgeShown(),'opening the bag paints the current slot')
+ T.inventory[10]=T.link(3204)
+ markerDriver:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED',10)
+ assert(badgeShown(),'changing worn items leaves saved sets unchanged')
+ assert(not T.moves,'badges never move or sell items')
+ SetPortraitToTexture=oldPortrait
+ settings.bagDowngrades=false;host.ApplySettings()
+ assert(not marked(3004))
+ assert(not markerDriver.events.BAG_UPDATE and not markerDriver.events.GET_ITEM_INFO_RECEIVED)
+end
+print('Storm UI Gear Rack migration, swaps, bindings, layout, eligibility, and bag badges passed')

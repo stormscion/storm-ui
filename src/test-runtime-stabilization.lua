@@ -13,6 +13,7 @@ function Frame:Show()self.shown=true end
 function Frame:Hide()self.shown=false end
 function Frame:IsShown()return self.shown end
 function Frame:SetText(value)self.text=value end
+function Frame:GetStringWidth()return #self.text*5 end
 function Frame:SetAlpha(value)self.alpha=value end
 function Frame:GetAlpha()return self.alpha or 1 end
 function Frame:SetID(id)self.id=id end

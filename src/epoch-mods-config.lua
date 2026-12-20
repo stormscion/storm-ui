@@ -574,6 +574,7 @@ local sidebarGroups={
         {28,'combatMeter','Combat Meter','Compare damage and healing across pulls and sessions.','damage meter dps hps healing encounters instances sessions'},
     }},
     {'Maps & Quests',{
+        {29,'nearby','Nearby','Spot hostile players, rares and specific quest targets nearby.','spy stealth watch list enemies rare alerts'},
         {22,'questing','Questing','Find quest starters, objectives, and turn-ins on the map.'},
         {26,'minimapControls','Minimap','Arrange minimap buttons and customize map markers.'},
         {24,'dungeonLoot','Dungeon Loot','Browse and search boss drops from the dungeon map.'},
@@ -2050,7 +2051,7 @@ local sectionPriority={
         'Five-second rule','power_tickers','Blizzard cast bar','Action button range and mana'},
     auras={'Buffs','Both aura rows','Debuffs','Debuff backdrop','Debuff type colors','Debuff type priority',
         'Blizzard aura frames'},
-    auraTrackers={'tracker_spells_1','tracker_spells_2','tracker_triggers','tracker_colors','tracker_missing','tracker_procs','tracker_priorityDebuffs','tracker_cooldowns','tracker_effects'},
+    auraTrackers={'tracker_spells_1','tracker_spells_2','tracker_combatTimers','tracker_triggers','tracker_colors','tracker_missing','tracker_procs','tracker_priorityDebuffs','tracker_cooldowns','tracker_effects'},
     alerts={'Loss of Control','control_categories','Incoming control announcements','Announce selected effects',
         'Outgoing interrupts','Low resource and potion cooldown','Announcement routing','Troubleshooting'},
     automation={'autoSort','fastloot','sell','repair','consumableMacros','restocking','quests','gossip'},

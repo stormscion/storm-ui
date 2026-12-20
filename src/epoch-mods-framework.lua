@@ -99,7 +99,7 @@ end
 function E.SaveDefaults()
     if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before saving account defaults.');return false end
     local db=database();local profile={}
-    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'})do
+    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'})do
         local enabled=E.ModuleEnabled(module)
         local settings=E.Settings(module);local snapshot=copy(settings)
         local schema=E.CPA and E.CPA.schemas and E.CPA.schemas[module]
@@ -124,7 +124,7 @@ function E.ModuleEnabled(module)
     local settings=E.Settings(module)
     if interfaceModules[module] and settings.enabled==nil then E.MigrateInterfaceModule(module,settings,E.Settings('interface'))end
     local enabled=settings.enabled
-    if module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
+    if module=='nearby'or module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
     return enabled~=false
 end
 function E.FeatureEnabled(module,feature)

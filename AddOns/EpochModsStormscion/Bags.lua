@@ -158,8 +158,9 @@ local function refreshClasses()
         if subclass then consumableSubgroups[subclass]=group;consumableReferences[id]=nil end
     end
 end
+B.RefreshItemClasses=refreshClasses
 function B.Classify(id, class, isQuest, s, equipLoc, quality)
-    local override = s.overrides[tostring(id)]
+    local override = s.overrides and s.overrides[tostring(id)]
     if labels[override] then return override end
     -- Epoch trinkets can have custom classes/quest flags; their slot is definitive.
     if equipLoc=='INVTYPE_TRINKET' then return 'equipment' end
@@ -247,7 +248,7 @@ local function itemLess(a,b,s,aPosition,bPosition)
     return aPosition~=nil and aPosition<bPosition
 end
 function B.ItemLess(a,b,s)
-    return itemLess(a,b,s)
+    return itemLess(a,b,s,a.position,b.position)
 end
 
 local function groupAcrossBags(slots,s,placementOnly,checkpoint)
@@ -1289,6 +1290,7 @@ local function visible(frame)
 end
 local function requested(key,state)
  if key=='bank' then return bankOpen and state.request end
+ if B.Unified and B.Unified.Categorized()then return false end
  if state.vendorRequest or merchantOpen and state.merchantRequest then return true end
  return visible(state.request) and state.request:GetID()==state.bagID
 end
@@ -1351,7 +1353,7 @@ local function resume()
  wake()
 end
 function A.VendorSaleFinished()
- if not A.enabled then return end
+ if not A.enabled or B.Unified and B.Unified.Categorized()then return end
  local state=A.states.bags
  state.vendorRequest=true;state.dirty=true;state.changed=GetTime()
  if merchantOpen then state.merchantRequest=true end
@@ -1418,6 +1420,7 @@ tick=function(_,dt)
  end
 end
 local function bagToggled(bagID)
+ if B.Unified and B.Unified.Categorized()then return end
  -- Backpack and the All Bags binding both call ToggleBag. Native vendor
  -- and mail windows also call it through OpenBackpack while their panel is up.
  if not A.enabled or type(bagID)~='number' or bagID<0 or bagID>4 or interacting() then return end
@@ -1976,6 +1979,10 @@ local saleAt,saleUntil,saleTick
 local closeAt,closeVisit
 local visitStarted,merchantGUID,merchantHooks
 local merchantWasBusy
+local function saleEnabled()
+ return Q.Active('vendorSell')or (B.DestroyItems and B.DestroyItems.HasVendorMarks
+  and E.ModuleEnabled('bags')and M.CanOwn()and B.DestroyItems.HasVendorMarks())
+end
 function Q.IsSelling()return sale~=nil end
 function Q.IsMerchantBusy()return repairAt~=nil or saleAt~=nil or Q.IsSelling()end
 -- Restock keeps its queue while a merchant close is being checked.
@@ -1996,7 +2003,7 @@ local function tick()
  if repairAt and now>=repairAt then repairTick(now)end
  if saleAt and not repairAt and now>=saleAt then saleTick(now)end
  if sale then
-  if not Q.Active('vendorSell')or not canUseMerchant()then Q.StopSelling()
+  if not saleEnabled()or not canUseMerchant()then Q.StopSelling()
   elseif not repairAt and now>=sale.next then updateSale(now)end
  end
  if searchAt and now>=searchAt then searchAt=nil;searchStorage()end
@@ -2027,10 +2034,15 @@ local function finishSale()
   if B.AutoSort then B.AutoSort.VendorSaleFinished()end
  end
 end
-local function isSellable(visit,bag,slot,link,count,locked)
+local function isSellable(visit,bag,slot,link,count,locked,priority)
  if not link then return end
  local id=tonumber(link:match('item:(%d+)'))
  if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
+ if priority then
+  if visit.rules.marks[id]~=true or not B.IsMarkedDestroyJunk(id)then return end
+  if locked then return nil,'pending'end
+  return B.DestroyItems.VendorPrice(visit.rules,bag,slot,link,count)
+ end
  local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
  if type(price)~='number'or price<=0 then return end
  local automatic=quality==0 and not visit.exceptions[id]
@@ -2060,26 +2072,35 @@ updateSale=function(now)
  end
  if #pending>0 then return end
  local sent,lockedItems=0,false
- for bag=0,NUM_BAG_SLOTS or 4 do
-  for slot=1,GetContainerNumSlots(bag)do
-   local key=bag*1000+slot
-   if not visit.attempted[key]then
-    local _,count,locked=GetContainerItemInfo(bag,slot)
-    local link=count and count>=1 and GetContainerItemLink(bag,slot)
-    locked=yes(locked)
-    local price=isSellable(visit,bag,slot,link,count,locked)
-    if price and locked then lockedItems=true
-    elseif price then
-     visit.attempted[key]=true
-     pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
-     UseContainerItem(bag,slot)
-     if sale~=visit or closeAt or not canUseMerchant()then return end
-     sent=sent+1
-     if sent>=12 then return end
+ -- Share one batch budget across both passes. Ordinary visits skip the first.
+ local function scan(priority)
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for slot=1,GetContainerNumSlots(bag)do
+    local key=bag*1000+slot
+    if not visit.attempted[key]then
+     local _,count,locked=GetContainerItemInfo(bag,slot)
+     local link=count and count>=1 and GetContainerItemLink(bag,slot)
+     locked=yes(locked)
+     local price,reason=isSellable(visit,bag,slot,link,count,locked,priority)
+     if price and locked or reason=='pending'then lockedItems=true
+     elseif price then
+      visit.attempted[key]=true
+      pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
+      UseContainerItem(bag,slot)
+      if sale~=visit or closeAt or not canUseMerchant()then return end
+      sent=sent+1
+      if sent>=12 then return end
+     end
     end
    end
   end
+  return true
  end
+ if visit.rules then
+  if not scan(true)then return end
+  if not lockedItems then visit.rules=nil end
+ end
+ if visit.general and not scan(false)then return end
  if sent==0 and (not lockedItems or now>=visit.untilTime)then finishSale()end
 end
 local function startSelling(now)
@@ -2087,7 +2108,12 @@ local function startSelling(now)
  local exceptions={}
  for id in tostring(config.exclude or ''):gmatch('%d+')do exceptions[tonumber(id)]=true end
  sale={config=config,exceptions=exceptions,attempted={},pending={},total=0,next=now,untilTime=now+5}
- sale.supplies=Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
+ sale.general=Q.Active('vendorSell')
+ sale.rules=B.DestroyItems and B.DestroyItems.VendorRules and B.DestroyItems.VendorRules()
+ if sale.rules then
+  for id in tostring(config.smartKeep or ''):gmatch('%d+')do sale.rules.keep[tonumber(id)]=true end
+ end
+ sale.supplies=sale.general and Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
  seller:RegisterEvent('ITEM_LOCK_CHANGED')
  seller:RegisterEvent('BAG_UPDATE')
  wake()
@@ -2292,7 +2318,7 @@ local function showVisit()
  merchantGUID=guid or merchantGUID
  if merchantShown()then closeAt=nil end
  if not visitStarted then
-  local selling=Q.Active('vendorSell')
+  local selling=saleEnabled()
   local automation=E.Automation
   if not (repairSettings or selling or automation and automation.RestockEnabled())then return end
   visitStarted=true
@@ -2345,7 +2371,7 @@ local function applyMerchant()
 end
 saleTick=function(now)
  saleUntil=saleUntil or now+merchantWait
- local selling=Q.Active('vendorSell')
+ local selling=saleEnabled()
  if not selling or now>=saleUntil then
   Q.StopSelling();return
  end
@@ -2597,7 +2623,7 @@ local function fastApply(enabled)
 end
 function Q.ApplySettings()
  M.Initialize('bags')
- if not Q.Active('vendorSell')then Q.StopSelling()end
+ if not saleEnabled()or sale and sale.general and not Q.Active('vendorSell')then Q.StopSelling()end
  applyMerchant()
  fastApply(not not Q.Active('fastLoot'))
  if Q.Active('search')then
@@ -3018,13 +3044,15 @@ M.Register('chat','history',function(s)return{extended=imported(s,'MaxChatHstory
 M.Register('chat','layout',function(s)return{buttons=imported(s,'NoChatButtons'),unclamp=imported(s,'UnclampChat'),resize=imported(s,'UseEasyChatResizing')}end)
 M.Register('chat','input',function(s)return{arrows=imported(s,'UseArrowKeysInChat'),fonts=imported(s,'MoreFontSizes'),invite=imported(s,'AltClickInv')}end)
 local features={classes={'colors','classNames'},raid={'colors','raid'},scrollback={'history','extended'},restore={'history','restore'},buttons={'layout','buttons'},unclamp={'layout','unclamp'},resize={'layout','resize'},arrows={'input','arrows'},fonts={'input','fonts'},invite={'input','invite'}}
-local function active(key)local p=features[key];return E.ModuleEnabled('chat')and M.CanOwn()and M.Group('chat',p[1])[p[2]]end
+local function ownsChat()return E.ModuleEnabled('chat')and M.CanOwn()end
+local function active(key)local p=features[key];return ownsChat()and M.Group('chat',p[1])[p[2]]end
+local yes=C.IsClientFlag
 local driver=CreateFrame('Frame');H.driver=driver
 local gmPanel,gmArt,gmClamp
 local function updateGMChat()
  local frame,tab=GMChatFrame,GMChatTab
  if not frame or not tab then return end
- if not (E.ModuleEnabled('chat')and M.CanOwn())then
+ if not ownsChat()then
   if gmArt then
    gmPanel:Hide()
    for _,texture in ipairs(gmArt)do texture:Show()end
@@ -3065,6 +3093,320 @@ local function updateGMChat()
  end
  gmPanel:Show()
 end
+
+local function findChatEscape(line, start, marker)
+ local pipe=line:find('|',start,true)
+ while pipe do
+  local code=line:sub(pipe+1,pipe+1)
+  if code==marker then return pipe end
+  -- Skip both halves of a literal pipe when looking for the closing tag.
+  pipe=line:find('|',pipe+(code=='|' and 2 or 1),true)
+ end
+end
+
+local function copyChatLine(line)
+ local parts={}
+ local start,linkEnd=1,nil
+ while start<=#line do
+  local pipe=line:find('|',start,true)
+  if not pipe then parts[#parts+1]=line:sub(start);break end
+  parts[#parts+1]=line:sub(start,pipe-1)
+  local code=line:sub(pipe+1,pipe+1)
+  local nextByte
+  if code=='c' and line:sub(pipe+2,pipe+9):match('^%x%x%x%x%x%x%x%x$') then
+   nextByte=pipe+10
+  elseif pipe==linkEnd then
+   linkEnd=nil
+   nextByte=pipe+2
+  elseif code=='r' then
+   nextByte=pipe+2
+  elseif code=='T' or code=='A' then
+   local finish=findChatEscape(line,pipe+2,code=='T' and 't' or 'a')
+   if finish then nextByte=finish+2 end
+  elseif code=='H' and not linkEnd then
+   local label=findChatEscape(line,pipe+2,'h')
+   linkEnd=label and findChatEscape(line,label+2,'h')
+   if linkEnd then nextByte=label+2 end
+  end
+  if not nextByte then
+   -- SetText accepts UI escapes. Keep literal pipes escaped in the edit box.
+   parts[#parts+1]='||'
+   nextByte=pipe+(code=='|' and 2 or 1)
+  end
+  start=nextByte
+ end
+ return table.concat(parts)
+end
+
+local chatCaptures=setmetatable({},{__mode='k'})
+local function nativeChatCount(chat)
+ if type(chat.GetNumMessages)~='function' then return 0 end
+ local ok,count=pcall(chat.GetNumMessages,chat)
+ if ok and type(count)=='number' and count>=0 and count%1==0 then return count end
+ return 0
+end
+
+local function trimChatCapture(capture)
+ local first=math.max(capture.first,capture.last-capture.limit+1)
+ for index=capture.first,first-1 do capture.lines[index]=nil end
+ capture.first=first
+end
+
+local function trackChatMessages(chat)
+ if type(chat.AddMessage)~='function' then return end
+ local capture=chatCaptures[chat]
+ if not capture then
+  capture={}
+  chatCaptures[chat]=capture
+  -- Observe the final per-window text, including history replay and direct AddMessage calls.
+  hooksecurefunc(chat,'AddMessage',function(_,line,_,_,_,kind,prepend,accessID)
+   if not capture.lines or not ownsChat() or type(line)~='string' then return end
+   if yes(prepend) then
+    if capture.last-capture.first+1>=capture.limit then return end
+    capture.first=capture.first-1
+    capture.lines[capture.first]={line,kind,accessID}
+   else
+    capture.last=capture.last+1
+    capture.lines[capture.last]={line,kind,accessID}
+    trimChatCapture(capture)
+   end
+  end)
+  if chat.Clear then
+   hooksecurefunc(chat,'Clear',function()
+    if capture.lines then capture.lines,capture.first,capture.last={},1,0 end
+   end)
+  end
+  if chat.SetMaxLines then
+   hooksecurefunc(chat,'SetMaxLines',function(frame,limit)
+    if not capture.lines then return end
+    capture.limit=frame.GetMaxLines and frame:GetMaxLines() or limit
+    trimChatCapture(capture)
+   end)
+  end
+  if chat.RemoveMessagesByAccessID then
+   hooksecurefunc(chat,'RemoveMessagesByAccessID',function(_,accessID)
+    if not capture.lines or accessID==nil then return end
+    local nextIndex=capture.first
+    for index=capture.first,capture.last do
+     local row=capture.lines[index]
+     capture.lines[index]=nil
+     if not row or row[3]~=accessID then
+      capture.lines[nextIndex]=row
+      nextIndex=nextIndex+1
+     end
+    end
+    capture.last=nextIndex-1
+   end)
+  end
+ end
+ if not capture.lines then
+  -- Leave room for any pre-existing native messages without re-reading them at setup.
+  capture.limit=chat.GetMaxLines and chat:GetMaxLines() or 4096
+  capture.lines,capture.last={},nativeChatCount(chat)
+  capture.first=math.max(1,capture.last-capture.limit+1)
+ end
+end
+
+local function readChatMessages(chat,limit)
+ local capture=chatCaptures[chat]
+ local captured=capture and capture.lines
+ local read=type(chat.GetMessageInfo)=='function' and chat.GetMessageInfo
+ if read then
+  local count=nativeChatCount(chat)
+  local rows,hasNative={},false
+  for index=limit and math.max(1,count-limit+1) or 1,count do
+   -- Match captured rows to the native buffer's newest end. Earlier rows may predate the hook.
+   local row=captured and captured[capture.last-count+index]
+   local ok,line,_,kind=pcall(read,chat,index)
+   if ok and type(line)=='string' and (line~='' or not row) then
+    row,hasNative={line,kind},true
+   end
+   if row then rows[#rows+1]=row end
+  end
+  if hasNative then return rows end
+ end
+
+ local rows={}
+ if captured then
+  local first=limit and math.max(capture.first,capture.last-limit+1) or capture.first
+  for index=first,capture.last do
+   local row=captured[index]
+   if row then rows[#rows+1]=row end
+  end
+ end
+ return rows
+end
+
+local copyPanel,copyButton
+local copyTabs={}
+local function canCopyChat()
+ -- Taking focus from IM chat mode would clear the player's draft.
+ return ownsChat() and not MOVING_CHATFRAME and not ChatEdit_GetActiveWindow()
+end
+
+local function createCopyPanel()
+ local panel=CreateFrame('Frame',nil,UIParent)
+ panel:Hide()
+ panel:SetFrameStrata('MEDIUM')
+ panel:EnableMouse(true)
+ panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12})
+ panel:SetBackdropColor(.035,.04,.055,1)
+ panel:SetBackdropBorderColor(.5,.55,.62,1)
+
+ local scroll=CreateFrame('ScrollFrame','StormUIChatCopyScroll',panel,'UIPanelScrollFrameTemplate')
+ scroll:SetPoint('TOPLEFT',panel,'TOPLEFT',7,-6)
+ scroll:SetPoint('BOTTOMRIGHT',panel,'BOTTOMRIGHT',-27,6)
+ scroll:EnableMouseWheel(true)
+ local edit=CreateFrame('EditBox',nil,scroll)
+ edit:SetMultiLine(true)
+ edit:SetAutoFocus(false)
+ edit:EnableMouse(true)
+ edit:SetAltArrowKeyMode(false)
+ edit:SetFontObject(ChatFontNormal)
+ edit:SetTextColor(.95,.95,.95,1)
+ edit:SetMaxBytes(0)
+ edit:SetMaxLetters(0)
+ -- Give the scroll child a size before loading text. Multiline height grows with the text.
+ edit:SetSize(1,1)
+ edit:SetPoint('TOPLEFT',scroll,'TOPLEFT')
+ scroll:SetScrollChild(edit)
+ scroll:SetScript('OnSizeChanged',function(self,width)
+  if width>0 then
+   edit:SetWidth(width)
+   self:UpdateScrollChildRect()
+  end
+ end)
+ panel.scroll,panel.edit=scroll,edit
+
+ edit:SetScript('OnEscapePressed',function()panel:Hide()end)
+ edit:SetScript('OnEditFocusLost',function()
+  if not yes(panel:IsMouseOver()) then panel:Hide() end
+ end)
+ edit:SetScript('OnTextChanged',function(self,userInput)
+  if yes(userInput) then self:SetText(panel.snapshot) end
+ end)
+ edit:SetScript('OnCursorChanged',ScrollingEdit_OnCursorChanged)
+ panel:SetScript('OnUpdate',function(self,elapsed)
+  local mouseDown=yes(IsMouseButtonDown())
+  -- Observe outside clicks without intercepting them or dismissing during a selection drag.
+  if not canCopyChat() or not yes(self.tab:IsVisible()) or not yes(self.anchor:IsVisible())
+     or (mouseDown and not self.mouseDown and not yes(self:IsMouseOver())) then
+   self:Hide()
+   return
+  end
+  self.mouseDown=mouseDown
+  ScrollingEdit_OnUpdate(edit,elapsed,scroll)
+ end)
+ panel:SetScript('OnHide',function(self)
+  -- Hiding UIParent can fire OnHide while the panel itself is still marked shown.
+  if yes(self:IsShown()) then self:Hide() end
+  edit:ClearFocus()
+  edit:SetText('')
+  self.tab,self.anchor,self.snapshot=nil,nil,nil
+  self:ClearAllPoints()
+ end)
+ C.RegisterEscapeWindow(panel)
+ return panel
+end
+
+local function openChatCopy(chat,tab)
+ if not canCopyChat() or not yes(tab:IsVisible()) then return end
+ local anchor=chat
+ if yes(chat.isDocked) and not yes(chat:IsVisible()) then
+  anchor=FCFDock_GetSelectedWindow(GENERAL_CHAT_DOCK)
+ end
+ if not anchor or not yes(anchor:IsVisible()) then return end
+
+ local lines={}
+ for _,row in ipairs(readChatMessages(chat)) do
+  lines[#lines+1]=copyChatLine(row[1])
+ end
+
+ copyPanel=copyPanel or createCopyPanel()
+ local panel=copyPanel
+ panel.snapshot=table.concat(lines,'\n')
+ panel.tab,panel.anchor,panel.mouseDown=tab,anchor,yes(IsMouseButtonDown())
+ panel:ClearAllPoints()
+ panel:SetAllPoints(anchor)
+ local edit,scroll=panel.edit,panel.scroll
+ local font,size,flags=chat:GetFont()
+ if font and size and size>0 then
+  edit:SetFont(font,size,flags)
+ else
+  edit:SetFontObject(ChatFontNormal)
+ end
+ panel:Show()
+ edit:SetWidth(math.max(1,scroll:GetWidth()))
+ edit:SetText(panel.snapshot)
+ edit:SetFocus()
+ edit:SetCursorPosition(#panel.snapshot)
+ scroll:UpdateScrollChildRect()
+ scroll:SetVerticalScroll(scroll:GetVerticalScrollRange())
+end
+
+local function createCopyButton()
+ -- Parent to UIParent so the dock's scroll frame cannot clip the icon above a tab.
+ local button=CreateFrame('Button',nil,UIParent)
+ button:Hide()
+ button:SetSize(16,16)
+ button:SetFrameStrata('MEDIUM')
+ button:SetClampedToScreen(true)
+ button:RegisterForClicks('LeftButtonUp')
+ button:SetNormalTexture([[Interface\Buttons\UI-GuildButton-PublicNote-Up]])
+ button:GetNormalTexture():SetAlpha(.68)
+ button:SetHighlightTexture([[Interface\Buttons\UI-Common-MouseHilight]],'ADD')
+ button:SetScript('OnEnter',function(self)
+  GameTooltip:SetOwner(self,'ANCHOR_TOP')
+  GameTooltip:SetText('Copy chat')
+  GameTooltip:Show()
+ end)
+ local function hideTooltip(self)
+  if yes(GameTooltip:IsOwned(self)) then GameTooltip:Hide() end
+ end
+ button:SetScript('OnLeave',hideTooltip)
+ button:SetScript('OnHide',function(self)
+  if yes(self:IsShown()) then self:Hide() end
+  hideTooltip(self)
+ end)
+ button:SetScript('OnClick',function(self)
+  self:Hide()
+  openChatCopy(self.chat,self.tab)
+ end)
+ button:SetScript('OnUpdate',function(self)
+  local focus=GetMouseFocus()
+  if not canCopyChat() or not yes(self.tab:IsVisible())
+     or (focus~=self.tab and focus~=self) then self:Hide() end
+ end)
+ return button
+end
+
+local function attachCopyButton(chat,tab)
+ if not chat or not tab then return end
+ trackChatMessages(chat)
+ if copyTabs[tab] then return end
+ copyTabs[tab]=true
+ tab:HookScript('OnEnter',function(self)
+  if not canCopyChat() then return end
+  copyButton=copyButton or createCopyButton()
+  copyButton.chat,copyButton.tab=chat,self
+  copyButton:ClearAllPoints()
+  copyButton:SetPoint('BOTTOMRIGHT',self,'TOPRIGHT',-2,-7)
+  copyButton:Show()
+ end)
+end
+
+local function applyChatCopy()
+ if ownsChat() then
+  attachCopyButton(ChatFrame1,ChatFrame1Tab)
+  for _,name in ipairs(CHAT_FRAMES or {}) do attachCopyButton(_G[name],_G[name..'Tab']) end
+  attachCopyButton(GMChatFrame,GMChatTab)
+ else
+  for _,capture in pairs(chatCaptures) do capture.lines=nil end
+  if copyButton then copyButton:Hide() end
+  if copyPanel then copyPanel:Hide() end
+ end
+end
+
 local jobs={}
 local function cancel(key)jobs[key]=nil;if not next(jobs)then driver:SetScript('OnUpdate',nil)end end
 local function after(key,delay,fn)
@@ -3132,7 +3474,6 @@ local function restoreProps()
 end
 local buttonWheel=setmetatable({},{__mode='k'})
 local unread=setmetatable({},{__mode='k'})
-local yes=E.CPA.IsClientFlag
 local function makeButtons()
  local SetScript,HookScript=binders('buttons')
  local scrollMethods={{'ScrollDown','PageDown','ScrollToBottom'},{'ScrollUp','PageUp','ScrollToTop'}}
@@ -3345,10 +3686,8 @@ function H.SaveHistory()
  c.windows={}
  for index,frame in chatWindowsWithHistory()do
   local lines={}
-  local count=frame:GetNumMessages()
-  for line=math.max(1,count-127),count do
-   local text,_,kind=frame:GetMessageInfo(line)
-   if type(text)=='string'and not notice(text)then lines[#lines+1]=CanonicalChatLine(text,kind)end
+  for _,row in ipairs(readChatMessages(frame,128))do
+   if not notice(row[1])then lines[#lines+1]=CanonicalChatLine(row[1],row[2])end
   end
   if #lines>0 then c.windows[index]=lines end
  end
@@ -3363,6 +3702,7 @@ local function restoreHistory()
  for index,frame in chatWindowsWithHistory()do
   local lines=c.windows[index]
   if type(lines)=='table'and #lines>0 then
+   trackChatMessages(frame)
    frame:Clear()
    local count=0
    for line=math.max(1,#lines-127),#lines do
@@ -3380,6 +3720,7 @@ local applying=false
 function H.ApplySettings()
  if applying then return end;applying=true;M.Initialize('chat')
  updateGMChat()
+ applyChatCopy()
  restoreButtons()
  if active('buttons')then
   for _,name in ipairs({'ChatFrameMenuButton','FriendsMicroButton'})do local b=_G[name];if b then capture(b,'parent');b:SetParent(hidden)end end
@@ -3396,7 +3737,10 @@ function H.ApplySettings()
  applying=false
 end
 local nativeHook=hooksecurefunc
-for _,name in ipairs({'FCF_OpenTemporaryWindow','FCF_OpenNewWindow'})do if type(_G[name])=='function'then nativeHook(name,function()if E.ModuleEnabled('chat')and M.CanOwn()then H.ApplySettings()end end)end end
+if type(FloatingChatFrame_OnLoad)=='function' then
+ nativeHook('FloatingChatFrame_OnLoad',function(chat)if ownsChat()then trackChatMessages(chat)end end)
+end
+for _,name in ipairs({'FCF_OpenTemporaryWindow','FCF_OpenNewWindow'})do if type(_G[name])=='function'then nativeHook(name,function()if ownsChat()then H.ApplySettings()end end)end end
 if type(ChatConfig_CreateCheckboxes)=='function'then nativeHook('ChatConfig_CreateCheckboxes',function()if active('classes')then applyClasses()end end)end
 local function toggle(key,label,tooltip)return{key=key,label=label,type='toggle',tooltip=tooltip}end
 local function reset(key)local method='Reset'..key;H[method]=function()return M.Reset('chat',key)end;return{type='action',label='Reset defaults',method=method,tooltip='Restore the default switches and settings for this section.'}end
@@ -3411,7 +3755,7 @@ driver:RegisterEvent('PLAYER_LOGIN');driver:RegisterEvent('PLAYER_LOGOUT');drive
 driver:SetScript('OnEvent',function(self,event,name)
  if event=='PLAYER_LOGOUT'then H.SaveHistory()
  elseif event=='ADDON_LOADED'then
-  if name=='Blizzard_GMChatUI'then updateGMChat();self:UnregisterEvent(event)end
+  if name=='Blizzard_GMChatUI'then updateGMChat();applyChatCopy();self:UnregisterEvent(event)end
  else
   if GMChatFrame then self:UnregisterEvent('ADDON_LOADED')end
   H.ApplySettings()
@@ -3819,11 +4163,18 @@ local function classColor(unit)
  local color=RAID_CLASS_COLORS and RAID_CLASS_COLORS[select(2,UnitClass(unit))]
  return color and colorCode(color.r,color.g,color.b)or '|cffffffff'
 end
-local function unitColor(unit,isPlayer)
+local function enemyColor(level)
+ local color=level and level>0 and GetQuestDifficultyColor and GetQuestDifficultyColor(level)
+ if color then return color.r,color.g,color.b end
+ return 1,.2,.2
+end
+local function tappedByOthers(unit)
+ return yes(UnitIsTapped(unit))and not (UnitIsTappedByPlayer and yes(UnitIsTappedByPlayer(unit)))
+end
+local function unitColor(unit,isPlayer,reaction,difficulty)
  if isPlayer then return classColor(unit)end
- if yes(UnitIsTapped(unit))and not (UnitIsTappedByPlayer and yes(UnitIsTappedByPlayer(unit)))then return '|cff999999'end
- local reaction=UnitReaction(unit,'player')
- if reaction and reaction<4 then return '|cffff3333'end
+ if tappedByOthers(unit)then return '|cff999999'end
+ if difficulty then return difficulty end
  if reaction==4 then return '|cffffff00'end
  if reaction and reaction>4 then return '|cff33ff66'end
  return '|cffffffff'
@@ -3840,6 +4191,78 @@ local function levelText(level)
  local format=TOOLTIP_UNIT_LEVEL or 'Level %s'
  return format:find('%%d')and format:format(level)or format:format(tostring(level))
 end
+local function stripMobLevel(tooltip,unit,level)
+ local creature=UnitCreatureType(unit)
+ local corpse=CORPSE or 'Corpse'
+ local rows={}
+ if level>0 then
+  rows[(UNIT_LEVEL_TEMPLATE or 'Level %d'):format(level)]=''
+  rows[(UNIT_PLUS_LEVEL_TEMPLATE or 'Level %d Elite'):format(level)]=''
+  rows[(UNIT_LEVEL_DEAD_TEMPLATE or 'Level %d Corpse'):format(level)]=corpse
+  if creature and creature~=''then
+   rows[(UNIT_TYPE_LEVEL_TEMPLATE or 'Level %d %s'):format(level,creature)]=creature
+   rows[(UNIT_TYPE_PLUS_LEVEL_TEMPLATE or 'Level %d Elite %s'):format(level,creature)]=creature
+   rows[(TOOLTIP_UNIT_LEVEL_TYPE or 'Level %s (%s)'):format(tostring(level),creature)]=creature
+  end
+ else
+  rows[UNIT_LETHAL_LEVEL_TEMPLATE or 'Level ??']=''
+  rows[UNIT_LETHAL_LEVEL_DEAD_TEMPLATE or 'Level ?? Corpse']=corpse
+  if creature and creature~=''then
+   rows[(UNIT_TYPE_LETHAL_LEVEL_TEMPLATE or 'Level ?? %s'):format(creature)]=creature
+  end
+ end
+ for index=2,tooltip:NumLines()do
+  local line=fontLine(tooltip,index)
+  local replacement=line and rows[plain(line:GetText())]
+  if replacement then line:SetText(replacement);return end
+ end
+end
+local mobStars={}
+local function clearMobStars()
+ for _,star in ipairs(mobStars)do star:Hide()end
+end
+local function showMobStar(tooltip,title,index,silver,x,size)
+ local star=mobStars[index]
+ if not star then
+  star=tooltip:CreateTexture(nil,'OVERLAY')
+  -- Same atlas crop as the nameplate classification star.
+  star:SetTexture([[Interface\Glues\CharacterSelect\Glues-AddOn-Icons]])
+  star:SetTexCoord(.75,1,0,1)
+  mobStars[index]=star
+ end
+ star:SetSize(size,size)
+ star:SetPoint('LEFT',title,'LEFT',x,0)
+ star:SetDesaturated(silver)
+ if silver then star:SetVertexColor(1,1,1,1)else star:SetVertexColor(1,.92,.65,1)end
+ star:Show()
+end
+local function mobPrefix(tooltip,title,level,kind)
+ local elite=kind=='elite'or kind=='rareelite'
+ local rare=kind=='rare'or kind=='rareelite'
+ local label=level>0 and tostring(level)or '??'
+ local stars=level>0 and (elite or rare)and E.Nameplates and E.ModuleEnabled('nameplates')
+  and E.Settings('nameplates').npCompactClassification~=false
+ if stars then
+  -- Measure in the title font so the silver/gold textures sit inside the brackets.
+  local count=elite and rare and 2 or 1
+  title:SetText('['..label)
+  local x=title:GetStringWidth()
+  title:SetText('X\194\160X')
+  local padded=title:GetStringWidth()
+  title:SetText('XX')
+  local space=math.max(1,padded-title:GetStringWidth())
+  local length=math.ceil(11*count/space)
+  local step=length*space/count
+  for i=1,count do
+   showMobStar(tooltip,title,i,not elite or i==2,x+(i-.5)*step-5,10)
+  end
+  label=label..('\194\160'):rep(length)
+ else
+  if elite then label=label..'+'end
+  if rare then label=label..' '..(ITEM_QUALITY3_DESC or 'Rare')end
+ end
+ return '['..label..'] '
+end
 local targetLine,lastTargetText
 local function formatUnit(tooltip)
  local _,unit=tooltip:GetUnit()
@@ -3848,11 +4271,22 @@ local function formatUnit(tooltip)
  if not name then return end
  local details=M.Group('interface','tooltipDetails')
  local player=yes(UnitIsPlayer(unit))
+ local reaction=not player and UnitReaction(unit,'player')
+ local hostile=reaction and reaction<4
+ local level=hostile and UnitLevel(unit)
+ local difficulty=hostile and colorCode(enemyColor(level))
  local first=fontLine(tooltip,1)
  if first then
   local title=player and (UnitPVPName(unit)or name)or name
   if realm and realm~=''then title=title..' - '..realm end
-  first:SetText(unitColor(unit,player)..title..'|r')
+  local color=unitColor(unit,player,reaction,difficulty)
+  if level and (level>0 or level==-1)then
+   local kind=UnitClassification(unit)
+   local prefix=mobPrefix(tooltip,first,level,kind)
+   title=difficulty..prefix..(color~=difficulty and '|r'..color or '')..title
+   stripMobLevel(tooltip,unit,level)
+  else title=color..title end
+  first:SetText(title..'|r')
  end
  if player then
   local guild,rank=GetGuildInfo(unit)
@@ -3965,7 +4399,16 @@ local function installHooks()
  if hooked or not GameTooltip then return end;hooked=true
  if GameTooltip_SetDefaultAnchor then hooksecurefunc('GameTooltip_SetDefaultAnchor',applyDefaultAnchor)end
  GameTooltip:HookScript('OnTooltipSetUnit',function(self)
-  if active()then formatUnit(self)end
+  clearMobStars()
+  if not ownsTooltips()then return end
+  if appearance().enabled then formatUnit(self);return end
+  -- Preserve the native title and layout when custom styling is off.
+  local _,unit=self:GetUnit()
+  local reaction=unit and UnitReaction(unit,'player')
+  if reaction and reaction<4 and not yes(UnitIsPlayer(unit))and not tappedByOthers(unit)then
+   local title=fontLine(self,1)
+   if title then title:SetTextColor(enemyColor(UnitLevel(unit)))end
+  end
  end)
  -- An addon that appends a line can call Show after the unit hook. Keep the
  -- world-unit combat rule consistent in either addon load order.
@@ -3973,7 +4416,11 @@ local function installHooks()
   if active()then hideWorldUnit(self)end
   if self:IsShown()then startFollow()end
  end)
- GameTooltip:HookScript('OnHide',function()if follower then follower:Hide();follower.x=nil end end)
+ GameTooltip:HookScript('OnTooltipCleared',clearMobStars)
+ GameTooltip:HookScript('OnHide',function()
+  clearMobStars()
+  if follower then follower:Hide();follower.x=nil end
+ end)
  if GameTooltipStatusBar then GameTooltipStatusBar:HookScript('OnShow',hideHealth)end
 end
 local driver=CreateFrame('Frame');T.driver=driver
@@ -3982,7 +4429,7 @@ function T.ApplySettings()
  local anchor=placement()
  local wasFollowing=follow
  follow=ownsTooltips()and anchor.follow and anchor or nil
- if enabled or follow or (ownsTooltips()and anchor.mode~=1)then installHooks()end
+ if ownsTooltips()then installHooks()end
  if wasFollowing and not follow then
   if follower then follower:Hide()end
   if GameTooltip and GameTooltip:IsShown()then GameTooltip:Hide()end
@@ -5271,10 +5718,50 @@ local function repaint(frame)
  local entry=frame and movers[frame]
  if entry then E.PaintMover(frame,entry.label,entry.module,entry.hidden)end
 end
+-- The translucent handle and the visible preview can be independent frames.
+-- One Bag also borrows item buttons from several native container parents.
+local raised={}
+local pendingRestore
+local function restoreFocus()
+ for frame,strata in pairs(raised)do
+  if InCombatLockdown()and frame.IsProtected and frame:IsProtected()then
+   if not pendingRestore then
+    pendingRestore=CreateFrame('Frame')
+    pendingRestore:SetScript('OnEvent',function(self)
+     self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+     restoreFocus()
+    end)
+   end
+   pendingRestore:RegisterEvent('PLAYER_REGEN_ENABLED')
+  else
+   if frame:GetFrameStrata()=='FULLSCREEN'then frame:SetFrameStrata(strata)end
+   raised[frame]=nil
+  end
+ end
+end
+local function raise(frame)
+ if not frame or frame==UIParent or frame==WorldFrame or not frame.GetFrameStrata or raised[frame]then return end
+ if InCombatLockdown()and frame.IsProtected and frame:IsProtected()then return end
+ raised[frame]=frame:GetFrameStrata()
+ frame:SetFrameStrata('FULLSCREEN')
+end
+local function focusPreview(frame)
+ if not frame or not movers[frame]then return end
+ local unified=E.Bags and E.Bags.Unified
+ raise(frame.target)
+ if unified and unified.frame and frame.target==unified.frame then
+  for _,container in pairs(unified.bags)do raise(container)end
+ end
+ raise(frame)
+ raise(frame.grip or frame.gridGrip)
+end
 function E.SelectLayoutMover(frame)
  E.CPA.SelectArrangementOwner(frame)
  local previous=active
+ if previous~=frame then restoreFocus()end
  active=frame
+ focusPreview(frame)
+ E.QueueLayoutMoverOrder()
  repaint(previous)
  if frame~=previous then repaint(frame)end
 end
@@ -5288,6 +5775,7 @@ local function sortMovers()
   end
  end
  table.sort(order,function(a,b)
+  if a==active or b==active then return a~=active end
   local x,y=movers[a],movers[b]
   if x.area==y.area then return x.order<y.order end
   return x.area>y.area
@@ -5322,12 +5810,13 @@ function E.TrackLayoutMover(frame,label,module)
   frame:HookScript('OnHide',function(self)
    entry.hover=nil
    E.CPA.CloseArrangementPanel(self)
-   if active==self then active=nil end
+   if active==self then restoreFocus();active=nil end
    repaint(self)
    E.QueueLayoutMoverOrder()
   end)
  end
  entry.label,entry.module=label,module
+ if active==frame then focusPreview(frame)end
  repaint(frame);E.QueueLayoutMoverOrder()
 end
 end
@@ -6163,6 +6652,10 @@ function B.IsMarkedDestroyJunk(id)
  local marks=settings().markedJunk
  return type(marks)=='table'and marks[id]==true
 end
+function D.HasVendorMarks()
+ local marks=settings().markedJunk
+ return GetContainerItemQuestInfo and type(marks)=='table'and next(marks)~=nil
+end
 local function categoryEnabled(config,category)
  local value=config[category.key]
  if value==nil then return category.default end
@@ -6241,6 +6734,31 @@ local function eligible(bag,slot,rule,marking)
  if not value then return nil,rarity end
  if marked and flagged(readable)then return end
  return {bag=bag,slot=slot,key=key,id=id,count=count,link=link,value=value,quality=rarity,texture=texture,marked=marked}
+end
+-- Build one rules snapshot per bag layout. The actual delete still rechecks
+-- every slot, including its link, stack size, value and quest flags.
+function D.AutomaticRules()
+ local config=settings()
+ local limit=silver(config.cap or DEFAULT_CAP)
+ if limit and GetContainerItemQuestInfo then return rules(config,limit)end
+end
+function D.AutomaticCategory(rule,bag,slot,id,quality)
+ if not rule then return end
+ if rule.marks and rule.marks[id]then return 'review'end
+ if quality~=0 and not (quality==1 and rule.verifiedWhite)then return end
+ if eligible(bag,slot,rule)then return 'junk'end
+end
+-- Selling preserves the stack's value, so only destruction needs the price cap.
+-- Revalidate the live slot with the same protections used when marking it.
+function D.VendorRules()
+ if D.HasVendorMarks()then return rules(settings(),MAX_SILVER,true)end
+end
+function D.VendorPrice(rule,bag,slot,link,count)
+ local stack,reason=eligible(bag,slot,rule,true)
+ if stack and rule.marks[stack.id]==true and stack.link==link and stack.count==count then
+  return stack.value/count
+ end
+ return nil,reason
 end
 local function sameStack(a,b)
  return a and b and a.bag==b.bag and a.slot==b.slot and a.key==b.key
@@ -6450,7 +6968,7 @@ local function markClick(button,click)
    return
   end
   marks=marks or{};config.markedJunk=marks;s.destroy=config;marks[id]=true
-  E.Print(link..' marked for destruction. Review in Destroy junk.')
+  E.Print(link..' marked for destruction. Auto-sells first at merchants.')
  end
  if dialog and dialog:IsShown()then refresh()end
  if GameTooltip and GameTooltip:GetOwner()==button and ContainerFrameItemButton_OnEnter then
@@ -6466,7 +6984,7 @@ if hooksecurefunc and ContainerFrameItemButton_OnEnter then
   local bag,slot=carriedSlot(button)
   local link=bag and GetContainerItemLink(bag,slot)
   if link and B.IsMarkedDestroyJunk(tonumber(link:match('item:(%d+)')))then
-   GameTooltip:AddLine('Marked for destruction. Ctrl-right-click to remove.',1,.82,.28,true)
+   GameTooltip:AddLine('Marked for destruction. Auto-sells first at merchants. Ctrl-right-click to remove.',1,.82,.28,true)
    GameTooltip:Show()
   end
  end)
@@ -6627,14 +7145,13 @@ end
 function D.Run()
  if not available()or GetCursorInfo()then E.Print('Finish the current bag action before destroying items.');return end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
- local config=settings()
- local limit=silver(config.cap or DEFAULT_CAP)
- if not limit then E.Print('Set a valid stack value limit in Bags settings.');return end
- local rule=rules(config,limit)
- local stacks=collect(rule)
+ local rule=D.AutomaticRules()
+ if not rule then E.Print('Set a valid stack value limit in Bags settings.');return end
+ local stacks,_,pending,over=collect(rule)
  if #stacks==0 then
-  E.Print(rule.marks and 'No automatic junk matches. Left-click Destroy junk to review marked items.'
-   or 'No eligible stacks at this limit.')
+  if pending then E.Print('Waiting for item information. Try again in a moment.')
+  elseif over>0 then E.Print(('No matching stacks under the %ds limit. Left-click Destroy junk to review prices.'):format(rule.cap/100))
+  else E.Print('No automatic junk matches. Left-click Destroy junk to review marks and filters.')end
   return
  end
  D.Close()
@@ -6650,7 +7167,7 @@ function D.SetButtonActions(button,owner)
  button:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
   GameTooltip:SetText('Destroy junk')
-  GameTooltip:AddLine('Left-click to review. Ctrl-right-click a bag item to mark its stacks for this list.',1,1,1,true)
+  GameTooltip:AddLine('Left-click to review. Ctrl-right-click a bag item to mark its stacks for destruction and automatic sale at merchants.',1,1,1,true)
   GameTooltip:AddLine('Right-click to destroy matching automatic junk within the saved stack value limit.',1,1,1,true)
   GameTooltip:Show()
  end)
@@ -6707,7 +7224,7 @@ local fields={
  {key='destroy.skipConfirm',type='toggle',label='Skip confirmation for eligible items',default=false,
   tooltip='Applies when dropping an eligible bag stack into the world. Hold Shift to keep the confirmation.'},
  {key='destroy.cap',type='text',label='Stack value limit (silver)',default=tostring(DEFAULT_CAP),maxLetters=5,validate=validateCap,
-  tooltip='Maximum vendor value for the whole stack. Ctrl-right-click items in your bags to mark them for the Destroy junk review. Quest items, usable items, Hearthstones, and sale exceptions are protected.'},
+  tooltip='Limits destruction only. Ctrl-right-click marks an item for review and automatic sale at merchants, even with general auto-sell off. Quest items, usable items, Hearthstones, and sale exceptions are protected.'},
 }
 for _,category in ipairs(categories)do
  fields[#fields+1]={key='destroy.'..category.key,type='toggle',label=category.label,default=category.default,tooltip=category.tooltip}
@@ -6748,7 +7265,11 @@ local specialtyColor={.36,.74,.68}
 local specialtyBackdrop={edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=6}
 local art={'Portrait','BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot','Name','CloseButton','PortraitButton'}
 local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE'}
-if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100}})end
+if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100,categories=false,splitSets=false,splitMaterials=false}})end
+function U.Categorized()
+ local s=E.Settings('bags').unified
+ return s and s.enabled and s.categories
+end
 local function carried(id)return type(id)=='number'and id>=0 and id<=LAST end
 local function cursorFree()return not GetCursorInfo or not GetCursorInfo()end
 local function hasSplit()
@@ -6897,6 +7418,9 @@ end
 local function request()
  if enabled and not U.syncing and not U.closing then driver:SetScript('OnUpdate',refresh)end
 end
+function U.RefreshCategories()
+ if U.open and U.Categorized()then request()end
+end
 local function nativeFrame(id)
  local index=IsBagOpen(id)
  return type(index)=='number'and _G['ContainerFrame'..index]or nil
@@ -7029,6 +7553,34 @@ local function stopMoving(self)
  end
  if self:IsShown()then request()end
 end
+local function toggleCategory(key)
+ local settings=E.Settings('bags').unified
+ settings[key]=not settings[key]
+ if key=='categories'and settings.categories then
+  if B.AutoSort then B.AutoSort.ManualInput(false)end
+  local running,bank=B.IsOrganizing()
+  if running and not bank then B.InterruptAutomaticSort()end
+ end
+ request()
+end
+local categoryMenu
+local function openCategoryMenu(button)
+ if not categoryMenu then
+  categoryMenu=CreateFrame('Frame','StormBagCategoriesMenu',UIParent,'UIDropDownMenuTemplate')
+  UIDropDownMenu_Initialize(categoryMenu,function(_,level)
+   local function add(key,label)
+    local info=UIDropDownMenu_CreateInfo()
+    info.text=label;info.isNotRadio=true;info.checked=E.Settings('bags').unified[key]
+    info.func=function()toggleCategory(key)end
+    UIDropDownMenu_AddButton(info,level)
+   end
+   add('categories','Show categories')
+   add('splitSets','Separate gear sets')
+   add('splitMaterials','Separate material types')
+  end,'MENU')
+ end
+ ToggleDropDownMenu(1,nil,categoryMenu,button,0,0)
+end
 local function build()
  local f=CreateFrame('Frame','StormUIUnifiedBags',UIParent)
  -- Keep the bag surface above the action-bar editing handles and utility tray.
@@ -7059,7 +7611,16 @@ local function build()
  title:SetJustifyH('LEFT')
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-5)
  close:SetScript('OnClick',U.Close)
- local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',close,'LEFT',-2,0)
+ local categories=E.CreateToolbarButton(f,'categories');categories:SetPoint('RIGHT',close,'LEFT',-2,0)
+ categories:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ categories:SetScript('OnClick',function(self,button)
+  if button=='RightButton'then openCategoryMenu(self)else toggleCategory('categories')end
+ end)
+ categories:SetScript('OnEnter',function(self)
+  tip(self,U.Categorized()and 'Switch to grid' or 'Show categories','Group items without moving them. Right-click for gear set and material options.')
+ end)
+ f.categories=categories;f.headings={}
+ local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',categories,'LEFT',-2,0)
  sort:RegisterForClicks('LeftButtonUp','RightButtonUp')
  sort:SetScript('OnClick',function(_,button)if button=='RightButton'then B.OpenSettings()else B.Organize(false)end end)
  sort:SetScript('OnEnter',function(self)tip(self,'Organize bags','Left-click to sort the entire carried inventory. Right-click for Bags settings.')end)
@@ -7069,7 +7630,7 @@ local function build()
   B.DestroyItems.SetButtonActions(destroy,f)
   f.destroy=destroy
  end
- title:SetPoint('BOTTOMRIGHT',f.destroy or sort,'LEFT',-5,-15)
+ f.title=title
  f.sort=sort;f.bagIcons={}
  for id=0,LAST do
   local bag=id
@@ -7122,6 +7683,9 @@ end
 function U.UpdateSearchResults(matches)
  if not panel or not U.open then return end
  if matches==0 then panel.emptySearch:Show()else panel.emptySearch:Hide()end
+ for i=1,panel.headingCount or 0 do
+  if matches==0 then panel.headings[i]:Hide()else panel.headings[i]:Show()end
+ end
  local filtered=B.QoL and B.QoL.IsSearchFiltered
  for _,mark in ipairs(specialtyMarks)do
   if mark:IsShown()then mark:SetAlpha(filtered and filtered(mark.slot)and 0 or 1)end
@@ -7176,20 +7740,143 @@ local function connectHeader(backpack)
   if onTextChanged then onTextChanged(search)end
  else U.UpdateSearchResults()end
 end
+-- Sections reorder the coordinates of native slots only. In particular, a
+-- stack shared by two saved outfits must still have exactly one click target.
+local sections={quest={'1','Quests'},sets={'2','Sets'},equipment={'3','Equipment'},
+ consumables={'4','Consumables'},profession={'5','Professions'},misc={'6','Other'},
+ review={'6r','Review'},vendor={'6v','Vendor'},junk={'7','Junk'},empty={'8','Free slots'}}
+-- Choose breaks between consecutive sections, keeping their reading order.
+-- At most six sections fit across an 18-column bag. Compare only those
+-- possibilities, once per heading, independent of the number of items.
+function U.PackSections(groups,columns)
+ local cost,ends,rows={[#groups+1]=0},{},{}
+ for first=#groups,1,-1 do
+  local height=1
+  for last=first,math.min(#groups,first+math.floor(columns/3)-1)do
+   local used
+   repeat
+    used=0
+    for i=first,last do used=used+math.max(3,math.ceil(#groups[i]/height))end
+    if used>columns then height=height+1 end
+   until used<=columns
+   local score=19+height*PITCH+cost[last+1]
+   if not cost[first]or score<=cost[first]then
+    cost[first],ends[first],rows[first]=score,last,height
+   end
+  end
+ end
+ local first,y=1,0
+ while first<=#groups do
+  local last,height=ends[first],rows[first]
+  local left=columns
+  for i=first,last do
+   local g=groups[i]
+   g.span=math.max(3,math.ceil(#g/height));left=left-g.span
+  end
+  -- Give spare columns to the densest block first.
+  while left>0 do
+   local best
+   for i=first,last do
+    local g=groups[i]
+    if #g>g.span and (not best or #g*best.span>#best*g.span)then best=g end
+   end
+   if not best then break end
+   best.span=best.span+1;left=left-1
+  end
+  local x=0
+  for i=first,last do
+   local group=groups[i]
+   group.x,group.y,group.width=x,y,group.span*PITCH-4
+   for n,item in ipairs(group)do
+    item.x=x+(n-1)%group.span*PITCH
+    item.y=y+19+math.floor((n-1)/group.span)*PITCH
+   end
+   x=x+group.span*PITCH
+  end
+  y=y+19+height*PITCH;first=last+1
+ end
+ return y
+end
+function U.CategoryLayout(settings,columns,order)
+ local profile=E.Settings('bags')
+ local destroy=B.DestroyItems
+ local automatic=destroy and destroy.AutomaticRules()
+ B.RefreshItemClasses()
+ local sets,itemID
+ if E.GearRack and E.GearRack.BagSetIndex then sets,itemID=E.GearRack.BagSetIndex()end
+ local groups,byKey,slots={},{},{}
+ local function add(item,category,detail)
+  local section=sections[category]
+  local key=section[1]..(detail or '')
+  local group=byKey[key]
+  if not group then
+   group={key=key,label=detail or section[2]}
+   groups[#groups+1]=group;byKey[key]=group
+  end
+  group[#group+1]=item
+ end
+ U.waiting=nil
+ for _,bag in ipairs(order)do
+  for slot=1,U.sizes[bag]or 0 do
+   local link=GetContainerItemLink(bag,slot)
+   local icon,count=GetContainerItemInfo(bag,slot)
+   local item={position=#slots+1,link=link or '',count=count or 1,id=0,category='misc'}
+   slots[item.position]=item
+   if link then
+    local name,_,q,level,req,class,sub,_,loc,_,value=GetItemInfo(link)
+    local quest,questID
+    if GetContainerItemQuestInfo then quest,questID=GetContainerItemQuestInfo(bag,slot)end
+    item.id=tonumber(link:match('item:(%d+)'))or 0
+    item.name,item.quality,item.itemLevel,item.requiredLevel=name,q,level,req
+    item.subclass,item.equipLoc,item.sellPrice=sub,loc,value
+    item.family=GetItemFamily and GetItemFamily(link)
+    item.category=B.Classify(item.id,class,quest==true or quest==1 or (tonumber(questID)or 0)>0,profile,loc,q)
+    item._subgroup=B.Subgroup(item)
+    item._sortName=(name or ''):lower()
+    local set=sets and sets[itemID(link)]
+    local action=automatic and destroy.AutomaticCategory(automatic,bag,slot,item.id,q)
+    if set then add(item,'sets',settings.splitSets and set)
+    elseif action and item.category~='quest'then add(item,action)
+    elseif item.category=='profession'and settings.splitMaterials and sub and sub~=''then add(item,'profession',sub)
+    elseif item.category=='misc'and q==0 and value and value>0 then add(item,'vendor')
+    else add(item,item.category)end
+    if not name then U.waiting=true end
+   elseif icon then add(item,'misc');U.waiting=true
+   else add(item,'empty')end
+  end
+ end
+ table.sort(groups,function(a,b)return a.key<b.key end)
+ local function less(a,b)return B.ItemLess(a,b,profile)end
+ for _,group in ipairs(groups)do
+  if group.key~='8'then table.sort(group,less)end
+ end
+ return slots,groups,U.PackSections(groups,columns)
+end
 local function layout(total,settings)
  if not panel then
   panel=build();U.frame=panel
   U.ApplyBackgroundOpacity(B.BackgroundOpacity())
  end
- local nearest=math.ceil(math.sqrt(total))
+ local nearest=math.ceil(math.sqrt(total*(settings.categories and 1.7 or 1)))
  local preferred=math.floor(tonumber(settings.columns)or 3)
  local columns=preferred<=3 and nearest or preferred
  columns=math.max(4,math.min(18,columns))
  local width=math.max(285,columns*PITCH+22)
- local rows=math.ceil(total/columns)
+ local order=B.UnifiedBagOrder(settings)
+ local gridHeight=math.ceil(total/columns)*PITCH
+ local positions,groups
+ if settings.categories then
+  positions,groups,gridHeight=U.CategoryLayout(settings,columns,order)
+  panel.sort:Hide()
+ else panel.sort:Show();U.waiting=nil end
+ local nextButton=settings.categories and panel.categories or panel.sort
+ if panel.destroy then
+  panel.destroy:ClearAllPoints();panel.destroy:SetPoint('RIGHT',nextButton,'LEFT',-2,0)
+ end
+ panel.title:SetPoint('BOTTOMRIGHT',panel.destroy or nextButton,'LEFT',-5,-15)
  local watch=watchedTokens(U.bags[0])
  local footer=(watch and watch:IsShown())and 55 or 34
- local height=GRID_TOP+rows*PITCH+footer
+ local height=GRID_TOP+gridHeight+footer
  local gridX=(width-columns*PITCH)*.5
  local position=type(settings.position)=='table'and settings.position
  local x,y=position and tonumber(position.x),position and tonumber(position.y)
@@ -7201,10 +7888,22 @@ local function layout(total,settings)
  panel:SetScale(scale);panel:ClearAllPoints()
  panel:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',(x or -offsetX)/scale,(y or offsetY)/scale);panel:SetSize(width,height)
  panel.tray:ClearAllPoints();panel.tray:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX-5,-GRID_TOP+6)
- panel.tray:SetSize(columns*PITCH+7,rows*PITCH+8)
+ panel.tray:SetSize(columns*PITCH+7,gridHeight+8)
+ panel.headingCount=groups and #groups or 0
+ for i,heading in ipairs(panel.headings)do heading:Hide()end
+ for i,group in ipairs(groups or {})do
+  local heading=panel.headings[i]
+  if not heading then
+   heading=panel.tray:CreateFontString(nil,'OVERLAY');C.Font(heading,12,'OUTLINE')
+   heading:SetJustifyH('LEFT');heading:SetTextColor(1,.82,.32)
+   panel.headings[i]=heading
+  end
+  heading:ClearAllPoints();heading:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX+group.x,-GRID_TOP-group.y)
+  heading:SetSize(group.width,16);heading:SetText(group.label);heading:Show()
+ end
  U.columns=columns
  local slotPosition,specialtyCount=0,0
- for index,id in ipairs(B.UnifiedBagOrder(settings))do
+ for index,id in ipairs(order)do
   local frame=U.bags[id]
   local bagIcon=panel.bagIcons[id]
   local family=updateBag(id)
@@ -7232,8 +7931,9 @@ local function layout(total,settings)
     local button=_G[name..'Item'..(frame.size+1-slot)]
     local state=record.slots[button]
     if not state then state=positionState(button);record.slots[button]=state end
-    local x=gridX+(slotPosition%columns)*PITCH
-    local y=-GRID_TOP-math.floor(slotPosition/columns)*PITCH
+    local pos=positions and positions[slotPosition+1]
+    local x=gridX+(pos and pos.x or (slotPosition%columns)*PITCH)
+    local y=-GRID_TOP-(pos and pos.y or math.floor(slotPosition/columns)*PITCH)
     placeWidget(button,'TOPLEFT',panel,'TOPLEFT',x,y)
     styleSlotFace(button,state,family)
     if family>0 then specialtyCount=specialtyCount+1;markSpecialty(button,specialtyCount,family)end
@@ -7279,6 +7979,8 @@ refresh=function()
  U.syncing=false
  if total==0 then stop();return end
  local settings=E.Settings('bags').unified
+ if U.open and settings.categories and (hasSplit()or not cursorFree())then U.deferred=true;return end
+ U.deferred=nil
  for _,frame in pairs(U.bags)do
   local button=_G[frame:GetName()..'Item1']
   if not button then stop();return end
@@ -7313,12 +8015,16 @@ function U.Apply()
  if previous~=(enabled==true)and E.Interface and E.Interface.OnUnifiedBagModeChanged then E.Interface.OnUnifiedBagModeChanged()end
 end
 driver:RegisterEvent('PLAYER_LOGIN')
+driver:RegisterEvent('GET_ITEM_INFO_RECEIVED')
 driver:SetScript('OnEvent',function(_,event,id)
  if event=='PLAYER_LOGIN'then U.Apply();return end
  if not enabled then return end
  if nativeBagDrag and cursorFree()then clearBagDrag()end
- if event=='BAG_UPDATE'then
+ if event=='GET_ITEM_INFO_RECEIVED'then
+  if U.waiting then U.RefreshCategories()end
+ elseif event=='BAG_UPDATE'then
   if U.open and carried(id)then
+   U.RefreshCategories()
    if GetContainerNumSlots(id)~=U.sizes[id]then request()
    else
     if id>0 and not U.closed[id] then updateBagIcon(panel.bagIcons[id],id)end
@@ -7335,6 +8041,7 @@ driver:SetScript('OnEvent',function(_,event,id)
   end
  elseif event=='CURSOR_UPDATE'then
   if U.open and cursorFree()then
+   if U.deferred then request()end
    for bag=0,LAST do if GetContainerNumSlots(bag)~=U.sizes[bag]then request();break end end
   end
  else
@@ -7347,8 +8054,12 @@ local schema=C.schemas.bags
 table.insert(schema.sections,1,{id='unified',title='Bag layout',fields={
  {key='unified.enabled',label='Use one carried-bag window',type='toggle',default=false,
   tooltip='Display and sort carried bags as one inventory. Drag the bag icons to change the grid and sort order. Saved affinities apply in separate bags. Specialty bags retain their item restrictions.'},
- {key='unified.columns',label='Columns',type='range',min=3,max=18,step=1,default=3,valueLabels={[3]='Auto'},
-  visibleWhen={key='unified.enabled',equals=true},tooltip='Auto picks a nearly square grid. Other values set the number of columns, with a minimum of four.'},
+ {key='unified.categories',label='Show categories',type='toggle',default=false,visibleWhen={key='unified.enabled',equals=true},
+  tooltip='Group carried items visually and pause automatic bag sorting. Right-click the grid button in One Bag to split sets or materials.'},
+ {key='unified.columns',label='Bag width (slots)',type='range',min=3,max=18,step=1,default=3,valueLabels={[3]='Auto'},
+  visibleWhen={key='unified.enabled',equals=true},tooltip='Sets the total width in slots. Categories share rows and adjust their widths to fit. Auto sizes the window for your inventory.'},
+ {module='itemrack',key='bagDowngrades',type='toggle',default=true,label='Gold badges for gear outside saved sets',
+  tooltip='With Gear Rack enabled and at least one saved set, mark sellable equipment outside your sets in both bag views. This never sells or marks items as junk.'},
  {key='backgroundOpacity',label='Background opacity',type='range',min=0,max=100,step=1,default=100,stableDrag=true,
   tooltip='Changes bag and bank artwork and borders while keeping item icons and text readable.'},
 }})
@@ -7394,12 +8105,12 @@ local function position(feed)
  local root=feed.root;local scale=feed.scale/100
  root:SetScale(scale);root:ClearAllPoints();root:SetPoint('TOPLEFT',UIParent,'CENTER',feed.x/scale,feed.y/scale)
 end
-local function createRow(feed,index)
+function M.CreateFeedRow(feed,index,kind)
  if not feed.root then
   feed.root=CreateFrame('Frame',nil,UIParent);feed.root:SetSize(feed.width,feed.step*feed.capacity)
   feed.root:SetFrameStrata('LOW');feed.root:EnableMouse(false);position(feed)
  end
- local row=CreateFrame('Frame',nil,feed.root);row:SetSize(feed.width,feed.step)
+ local row=CreateFrame(kind or 'Frame',nil,feed.root);row:SetSize(feed.width,feed.step)
  row:SetPoint('TOPLEFT',feed.root,'TOPLEFT',0,-(index-1)*feed.step)
  row.back=texture(row,'BACKGROUND');row.back:SetPoint('TOPLEFT',row,'TOPLEFT',0,-1);row.back:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',0,1)
  row.icon=texture(row,'ARTWORK');row.icon:SetPoint('LEFT',row,'LEFT',iconLeft,0);row.icon:SetSize(feed.iconSize,feed.iconSize)
@@ -7469,6 +8180,19 @@ function M.SetFeedHidden(feed,hidden)
  cfg.hiddenFeeds[feed.key]=hidden or nil
  if hidden then for _,row in ipairs(feed.rows)do row:Hide()end end
 end
+function M.PaintFeedBorder(row,iconSize,width,itemQuality,quest,accent)
+  local geometry=row.itemBorderGeometry
+  if not geometry then
+   -- The bag painter's foreground rim shares the icon's row and inherited alpha.
+   geometry={anchor=row,drawWidth=iconSize,drawHeight=iconSize,
+    offsetX=iconLeft+(iconSize-width)/2,offsetY=0}
+   row.itemBorderGeometry=geometry
+  end
+  E.PaintItemBorder(row.icon,row,itemQuality,quest,geometry);E.SetItemBorderAlpha(row.icon,1)
+  if accent and row.icon.epochLootBorder then
+   for _,edge in ipairs(row.icon.epochLootBorder)do edge:SetVertexColor(unpack(accent))end
+  end
+end
 function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace,itemQuality)
  local hidden=M.FeedHidden(feed)
  if hidden and not sample then return end
@@ -7479,7 +8203,7 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
   if not oldTime or row.started<oldTime then oldest,oldTime=i,row.started end
  end
  index=index or oldest
- local row=feed.rows[index]or createRow(feed,index)
+ local row=feed.rows[index]or M.CreateFeedRow(feed,index)
  row.started,row.sample=GetTime(),sample
  row.duration=sample and 8 or feed.scroll and(crit and 1.6 or 1.35)or 3.5
  row.fade=feed.scroll and .38 or .55
@@ -7511,14 +8235,7 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
  row.amount:SetText(amount or '')
  if icon then row.icon:SetTexture(icon);row.icon:Show()else row.icon:Hide()end
  if icon and (quest or itemQuality~=nil) and E.PaintItemBorder then
-  local geometry=row.itemBorderGeometry
-  if not geometry then
-   -- The bag painter's foreground rim shares the icon's row and inherited alpha.
-   geometry={anchor=row,drawWidth=feed.iconSize,drawHeight=feed.iconSize,
-    offsetX=iconLeft+(feed.iconSize-feed.width)/2,offsetY=0}
-   row.itemBorderGeometry=geometry
-  end
-  E.PaintItemBorder(row.icon,row,itemQuality,quest,geometry);E.SetItemBorderAlpha(row.icon,1)
+  M.PaintFeedBorder(row,feed.iconSize,feed.width,itemQuality,quest)
  elseif E.HideItemBorder then E.HideItemBorder(row.icon)end
  updateRow(feed,row,index,row.started)
  if hidden then row:Hide()else row:Show()end
@@ -8187,14 +8904,32 @@ local E=EpochModsStormscion
 local B={};E.ProgressBanners=B
 local driver=CreateFrame('Frame')
 local frame,queue=nil,{}
+local gold={.91,.72,.38}
+local accents={player={1,.32,.27},stealth={1,.51,.18},rare={.77,.57,1},quest={.36,1,.58},watch={.33,.85,1}}
 local fadeIn,hold,fadeOut=.20,4.35,.45
+local questPreview
+local questSample={kind='quest',heading='Quest complete',title='A New Beginning'}
+local questSizeLimits={scale={50,175},width={120,640},height={44,120}}
 
+B.NearbyColors=accents
+B.QuestSizeLimits=questSizeLimits
+local function questLayout()
+ local layout=E.Settings('questing').completionBannerLayout
+ return type(layout)=='table'and layout or nil
+end
+local function questSize(layout,key,default)
+ local value=layout and tonumber(layout[key])
+ if not value or value~=value then return default end
+ local limits=questSizeLimits[key]
+ return math.max(limits[1],math.min(limits[2],value))
+end
 local function gradient(parent,anchor,height,r,g,b,alpha)
  for _,side in ipairs({'LEFT','RIGHT'})do
   local region=parent:CreateTexture(nil,anchor and'ARTWORK'or'BACKGROUND')
   local inner=side=='LEFT'and'RIGHT'or'LEFT'
   region:SetTexture([[Interface\Buttons\WHITE8X8]])
   if anchor then
+   parent.edges[#parent.edges+1]={region,side=='LEFT'}
    region:SetHeight(height)
    region:SetPoint(side,parent,anchor..side,0,0);region:SetPoint(inner,parent,anchor,0,0)
   else
@@ -8205,42 +8940,44 @@ local function gradient(parent,anchor,height,r,g,b,alpha)
   else region:SetVertexColor(r,g,b,alpha*.55)end
  end
 end
-local playNext
-local function animate(self)
- local elapsed=GetTime()-self.started
- local fadeStart=fadeIn+hold
- if elapsed<fadeIn then self:SetAlpha(elapsed/fadeIn)
- elseif elapsed>=fadeStart+fadeOut then playNext()
- elseif elapsed>=fadeStart then self:SetAlpha(1-(elapsed-fadeStart)/fadeOut)
- elseif self:GetAlpha()~=1 then self:SetAlpha(1)end
-end
-playNext=function()
- local entry=table.remove(queue,1)
- if not entry then frame.kind=nil;frame:SetScript('OnUpdate',nil);frame:Hide();return end
- local width=math.min(286,UIParent:GetWidth()-16)
- frame.kind=entry.kind
- frame.heading:SetText(entry.heading)
- frame:SetWidth(width);frame.title:SetWidth(width-22);frame.title:SetText(entry.title)
- local height=frame.title.GetStringHeight and frame.title:GetStringHeight()or 15
- frame:SetHeight(math.max(44,math.min(60,26+height)))
- frame:ClearAllPoints()
- local y=-math.min(218,UIParent:GetHeight()*.38)
+local function defaultY()
  if E.FrameRectInUI then
   local _,_,_,top=E.FrameRectInUI(WatchFrame or QuestWatchFrame)
   if top then
    local uiTop=UIParent.GetTop and UIParent:GetTop()or UIParent:GetHeight()
-   y=top-uiTop
+   return top-uiTop
   end
  end
- frame:SetPoint('TOP',UIParent,'TOP',0,y)
- frame.started=GetTime();frame:SetAlpha(0);frame:Show();frame:SetScript('OnUpdate',animate)
+ return -math.min(218,UIParent:GetHeight()*.38)
+end
+local function paintBanner(frame,entry,layout)
+ local accent=entry.kind=='nearby'and accents[entry.category]or gold
+ local r,g,b=unpack(accent)
+ frame.heading:SetTextColor(r,g,b)
+ if accent==gold then frame.title:SetTextColor(1,.85,.56)
+ else frame.title:SetTextColor(.55+.45*r,.55+.45*g,.55+.45*b)end
+ for _,edge in ipairs(frame.edges)do
+  local line,left=unpack(edge)
+  if line.SetGradientAlpha then line:SetGradientAlpha('HORIZONTAL',r,g,b,left and 0 or .78,r,g,b,left and .78 or 0)
+  else line:SetVertexColor(r,g,b,.43)end
+ end
+ local scale=questSize(layout,'scale',100)/100
+ local width=math.max(23,math.min(questSize(layout,'width',286),(UIParent:GetWidth()-16)/scale))
+ frame.heading:SetText(entry.heading)
+ frame:SetScale(scale);frame:SetWidth(width)
+ frame.title:SetWidth(width-22);frame.title:SetText(entry.title)
+ local titleHeight=frame.title.GetStringHeight and frame.title:GetStringHeight()or 15
+ local height=math.max(44,math.min(60,26+titleHeight))
+ frame:SetHeight(math.max(height,questSize(layout,'height',height)))
+ local x=layout and tonumber(layout.x)or 0
+ local y=layout and tonumber(layout.y)or defaultY()
+ frame:ClearAllPoints();frame:SetPoint('TOP',UIParent,'TOP',x/scale,y/scale)
 end
 
-function B.Warm()
- if frame then return end
- if InCombatLockdown()then driver:RegisterEvent('PLAYER_REGEN_ENABLED');return end
- frame=CreateFrame('Frame','StormUIProgressBanner',UIParent)
+local function createBanner(name)
+ local frame=CreateFrame('Frame',name,UIParent)
  frame:SetFrameStrata('MEDIUM');frame:SetClampedToScreen(true);frame:EnableMouse(false)
+ frame.edges={}
  gradient(frame,nil,nil,.04,.033,.027,.70)
  gradient(frame,'TOP',1.5,.86,.66,.33,.78)
  gradient(frame,'BOTTOM',1.5,.86,.66,.33,.78)
@@ -8253,12 +8990,48 @@ function B.Warm()
  if frame.title.SetMaxLines then frame.title:SetMaxLines(2)end
  if E.CPA.Font then E.CPA.Font(label,11,'OUTLINE');E.CPA.Font(frame.title,14,'OUTLINE')end
  frame:Hide()
+ return frame
+end
+
+local playNext
+local function animate(self)
+ local elapsed=GetTime()-self.started
+ local fadeStart=fadeIn+hold
+ if elapsed<fadeIn then self:SetAlpha(elapsed/fadeIn)
+ elseif elapsed>=fadeStart+fadeOut then playNext()
+ elseif elapsed>=fadeStart then self:SetAlpha(1-(elapsed-fadeStart)/fadeOut)
+ elseif self:GetAlpha()~=1 then self:SetAlpha(1)end
+end
+playNext=function()
+ local entry=table.remove(queue,1)
+ if not entry then frame.kind=nil;frame:SetScript('OnUpdate',nil);frame:Hide();return end
+ frame.kind=entry.kind
+ paintBanner(frame,entry,entry.kind=='quest'and questLayout()or nil)
+ frame.started=GetTime();frame:SetAlpha(0);frame:Show();frame:SetScript('OnUpdate',animate)
+end
+
+function B.Warm()
+ if frame then return end
+ if InCombatLockdown()then driver:RegisterEvent('PLAYER_REGEN_ENABLED');return end
+ frame=createBanner('StormUIProgressBanner')
  if #queue>0 then playNext()end
 end
 
-function B.Show(kind,heading,title)
+function B.PreviewQuest(show)
+ if not show then if questPreview then questPreview:Hide()end;return end
+ if InCombatLockdown()then return end
+ if not questPreview then
+  questPreview=createBanner()
+  questPreview:SetFrameStrata('DIALOG')
+ end
+ paintBanner(questPreview,questSample,questLayout())
+ questPreview:Show()
+ return questPreview
+end
+
+function B.Show(kind,heading,title,category)
  if #queue>=25 then return end
- queue[#queue+1]={kind=kind,heading=heading,title=title}
+ queue[#queue+1]={kind=kind,heading=heading,title=title,category=category}
  B.Warm()
  if frame and not frame:IsShown()then playNext()end
 end
@@ -8390,6 +9163,500 @@ driver:SetScript('OnEvent',function(_,event,first,second)
   else flightDue=now+.4;driver:SetScript('OnUpdate',update)end
  end
 end)
+end
+
+end)()
+
+;(function()
+do
+local E=EpochModsStormscion
+local C=E.CPA
+local N={}
+E.Nearby=N
+local driver=CreateFrame('Frame')
+local cfg,watch,ignore,stealth
+local recent,rows={},{}
+local objectives,ids,names=nil,{},{}
+local dirty,nextScan,nextNotice=true,0,0
+local preview=false
+local pvp,combatActive,menu
+local function playerFlagged()return UnitIsPVP('player')or (UnitIsPVPFreeForAll and UnitIsPVPFreeForAll('player'))end
+local function syncCombat()
+ local wanted=N.active and (pvp and (cfg.players~=false or cfg.stealth~=false)or next(watch)or next(names))and true or false
+ if wanted==combatActive then return end
+ combatActive=wanted
+ if wanted then driver:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED')
+ else driver:UnregisterEvent('COMBAT_LOG_EVENT_UNFILTERED')end
+end
+local labels={player='Hostile player',stealth='Stealth detected',rare='Rare creature',quest='Quest target',watch='Watch list'}
+local icons={player='Ability_DualWield',stealth='Ability_Stealth',rare='Ability_Hunter_EagleEye',quest='INV_Misc_Book_09',watch='Ability_Hunter_SniperShot'}
+local sample={{name='Nightwind',kind='stealth',class='ROGUE'},{name='Broken Tooth',kind='rare',level=37},{name='Mor’Ladim',kind='quest',level=35}}
+local function parse(text)
+ local out={}
+ for name in (text or ''):gmatch('[^,;]+')do
+  name=name:match('^%s*(.-)%s*$')
+  if name~=''then out[name:lower()]=true end
+ end
+ for key in pairs(cfg.nearbyPaused or {})do out[key]=nil end
+ return out
+end
+local function toggle(key,name)
+ local result,found={},false
+ for part in (cfg[key]or ''):gmatch('[^,;]+')do
+  part=part:match('^%s*(.-)%s*$')
+  if part:lower()==name:lower()then found=true else result[#result+1]=part end
+ end
+ if not found then result[#result+1]=name end
+ if cfg.nearbyPaused then cfg.nearbyPaused[name:lower()]=nil end
+ cfg[key]=table.concat(result,', ')
+ watch,ignore=parse(cfg.watch),parse(cfg.ignore)
+ syncCombat()
+ if menu and menu:IsShown()then menu.refresh()end
+end
+
+-- The quest model replaces its index on rebuild. Never load a data pack for detection.
+local function refreshGoals()
+ local units=E.QuestModel and E.QuestModel.units
+ if units==objectives and not dirty then return end
+ objectives,dirty=units,nil
+ wipe(ids);wipe(names)
+ if cfg.quests==false then syncCombat();return end
+ local watched
+ if GetNumQuestWatches and GetQuestIndexForWatch then
+  watched={}
+  for i=1,GetNumQuestWatches()do
+   local index=GetQuestIndexForWatch(i)
+   local id=index and select(9,GetQuestLogTitle(index))
+   if id then watched[id]=true end
+  end
+  if not next(watched)then syncCombat();return end
+ end
+ if units and next(units)then
+  for id,list in pairs(units)do
+   for _,d in ipairs(list)do
+    local r,line=d.ref,d.line
+    if (watched and watched[d.quest.id]or not watched and d.quest.watched)and d.style=='objective'and r.role=='A'and not d.quest.failed and not d.quest.done
+     and not d.dialogue and not d.observation and not (line and line.done)and (line and line.count or r.count)==1 then
+     local name
+     if r.kind=='U'then name=r.name
+     elseif r.kind=='I'and tonumber(r.units)==id and E.QuestData then
+      for _,source in ipairs(E.QuestData.Sources(r)or {})do
+       if source.kind=='U'and source.id==id then name=source.name;break end
+      end
+     end
+     if name and name~=''then ids[id]=true;names[name]=true end
+    end
+   end
+  end
+ elseif GetNumQuestLogEntries then
+  for i=1,GetNumQuestLogEntries()do
+   local _,_,_,_,header,_,done=GetQuestLogTitle(i)
+   if not header and (not done or done==0)and IsQuestWatched and IsQuestWatched(i)then
+    for j=1,GetNumQuestLeaderBoards(i)or 0 do
+     local text,kind,finished=GetQuestLogLeaderBoard(j,i)
+     local name=kind=='monster'and not finished and text and text:match('^(.+):%s*0%s*/%s*1%s*$')
+     if name then names[name:gsub(' slain$',''):gsub(' killed$','')]=true end
+    end
+   end
+  end
+ end
+ syncCombat()
+end
+local function tooltip(row)
+ local v=row.entry
+ if not v then return end
+ GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
+ GameTooltip:SetText(v.name)
+ GameTooltip:AddLine(labels[v.kind],1,.82,.35)
+ if v.time then
+  GameTooltip:AddLine(('Last seen %ds ago'):format(math.floor(GetTime()-v.time)),1,1,1)
+  GameTooltip:AddLine('Right-click to ignore. Shift-right-click to '..(watch[v.key]and 'stop watching.'or 'watch.'),.7,.85,1)
+ end
+ GameTooltip:Show()
+end
+local paint
+local width,step,iconSize=244,30,21
+local function animate(row,dt)
+ local entry=row.entry
+ local now=GetTime()
+ local elapsed=now-entry.alert
+ local stale=now-entry.time
+ local intro=math.min(1,elapsed/.20)
+ local alpha=math.min(intro,math.max(0,(30-stale)/5))
+ local pulse=elapsed<.85 and math.sin(elapsed*math.pi/.85)^2 or 0
+ row:SetAlpha(alpha)
+ row.flash:SetAlpha(.34*pulse)
+ local offset=math.floor(12*(1-intro)^2+.5)
+ if offset~=row.offset then
+  row:SetPoint('TOPLEFT',N.frame,'TOPLEFT',offset,row.y);row.offset=offset
+ end
+ if elapsed>=.85 and (stale<25 or stale>=30)then row:SetScript('OnUpdate',nil)end
+end
+local function createList()
+ local frame=CreateFrame('Frame',nil,UIParent)
+ N.frame=frame
+ frame:SetSize(width,step*6);frame:SetClampedToScreen(true);frame:EnableMouse(false)
+ local feed={root=frame,width=width,step=step,iconSize=iconSize,fontSize=13,rows=rows}
+ for i=1,6 do
+  local row=E.TextDisplays.CreateFeedRow(feed,i,'Button')
+  row.y=-(i-1)*step
+  row.name:ClearAllPoints();row.name:SetPoint('LEFT',row,'LEFT',iconSize+10,0);row.name:SetWidth(width-iconSize-55)
+  row.amount:SetWidth(38)
+  row.flash=row:CreateTexture(nil,'BORDER');row.flash:SetAllPoints(row.back)
+  row.flash:SetTexture([[Interface\Buttons\WHITE8X8]]);row.flash:SetAlpha(0)
+  row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
+  row:RegisterForClicks('RightButtonUp')
+  row:SetScript('OnEnter',tooltip)
+  row:SetScript('OnLeave',function()GameTooltip:Hide()end)
+  row:SetScript('OnClick',function(self)
+   if preview or not self.entry then return end
+   local entry=self.entry
+   if IsShiftKeyDown()then toggle('watch',entry.name)
+   else toggle('ignore',entry.name);recent[entry.key]=nil end
+   GameTooltip:Hide();paint()
+  end)
+ end
+end
+local visible={}
+paint=function()
+ wipe(visible)
+ if preview then
+  for i,v in ipairs(sample)do visible[i]=v end
+ elseif N.active and cfg.showList then
+  for _,v in pairs(recent)do visible[#visible+1]=v end
+  table.sort(visible,function(a,b)return a.time>b.time or a.time==b.time and a.name<b.name end)
+ end
+ if #visible==0 then if N.frame then N.frame:Hide()end;return end
+ if not N.frame then createList()end
+ local f=N.frame
+ -- Arrange restores the original frame anchors when it removes the handles.
+ -- Check the actual placement even if the saved coordinates haven't changed.
+ if f.stormLayoutDragging~=true then
+  local scale=(cfg.scale or 100)/100
+  local x,y=(cfg.x or 320)/scale,(cfg.y or 120)/scale
+  local point,parent,relative,px,py=f:GetPoint(1)
+  if f:GetScale()~=scale then f:SetScale(scale)end
+  if point~='TOPLEFT'or parent~=UIParent or relative~='CENTER'or math.abs(px-x)>.01 or math.abs(py-y)>.01 then
+   f:ClearAllPoints();f:SetPoint('TOPLEFT',UIParent,'CENTER',x,y)
+  end
+ end
+ local now=GetTime()
+ for i,row in ipairs(rows)do
+  local v=visible[i]
+  if v~=row.entry and GameTooltip:IsOwned(row)then GameTooltip:Hide()end
+  if v then
+   if row.entry~=v or row.kind~=v.kind or row.level~=v.level or row.class~=v.class then
+    row.entry,row.kind,row.level,row.class=v,v.kind,v.level,v.class
+    local accent=E.ProgressBanners.NearbyColors[v.kind]
+    row.back:SetVertexColor(.035,.045,.06,.24)
+    row.flash:SetVertexColor(unpack(accent))
+    row.icon:SetTexture('Interface\\Icons\\'..icons[v.kind])
+    E.TextDisplays.PaintFeedBorder(row,iconSize,width,1,false,accent)
+    row.name:SetText(v.name)
+    local c=v.class and RAID_CLASS_COLORS[v.class]or v.level and v.level>0 and GetQuestDifficultyColor(v.level)
+    if c then row.name:SetTextColor(c.r,c.g,c.b)else row.name:SetTextColor(unpack(accent))end
+    row:EnableMouse(not preview);row:Show()
+   end
+   local age=v.time and math.max(0,now-v.time)or 0
+   row.amount:SetText(age<1 and 'now'or math.floor(age)..'s')
+   if preview then
+    row:SetScript('OnUpdate',nil);row:SetAlpha(1);row.flash:SetAlpha(0)
+    row:SetPoint('TOPLEFT',f,'TOPLEFT',0,row.y);row.offset=0
+   else
+    if now-v.alert<.85 or age>=25 then row:SetScript('OnUpdate',animate)end
+    animate(row)
+   end
+  else row:SetScript('OnUpdate',nil);row.entry=nil;row:Hide()end
+ end
+ f:Show()
+end
+function N.Preview(on)
+ cfg=E.Settings('nearby');preview=on~=false;paint()
+end
+function N.StopPreview()preview=false;paint()end
+local elapsed=0
+local function tick(self,dt)
+ elapsed=elapsed+dt
+ if elapsed<1 then return end
+ elapsed=0
+ local now=GetTime()
+ refreshGoals()
+ for key,v in pairs(recent)do
+  if now-v.time>=30 or v.kind=='quest'and not (v.id and ids[v.id]or names[v.name])then recent[key]=nil end
+ end
+ if not next(recent)then self:SetScript('OnUpdate',nil)end
+ if not preview then paint()end
+ if menu and menu:IsShown()then menu.refresh()end
+end
+local function sight(name,guid,kind,level,class,player)
+ if not name or name==''or name==UNKNOWNOBJECT then return end
+ if not kind then
+  if cfg.quests~=false then refreshGoals()end
+  if not next(watch)and not names[name]then return end
+ end
+ local key=name:lower()
+ if ignore[key]then return end
+ local id
+ if not kind then
+  if watch[key]then kind='watch'
+  elseif cfg.quests~=false and names[name]then
+   id=guid and E.QuestModel and E.QuestModel.NPCId(guid)
+   if id and ids[id]or not id and names[name]then kind='quest'end
+  end
+ end
+ if not kind then return end
+ local now=GetTime()
+ local v=recent[key]
+ if v then
+  v.time=now;v.level=level or v.level
+  if kind~='stealth'or v.kind=='stealth'and now-v.alert<10 then return end
+ else
+  local count,oldest=0
+  for _,other in pairs(recent)do
+   count=count+1
+   if not oldest or other.time<oldest.time then oldest=other end
+  end
+  if count>=64 then recent[oldest.key]=nil end
+  v={name=name,key=key,id=id};recent[key]=v
+  if count==0 then driver:SetScript('OnUpdate',tick)end
+ end
+ v.kind,v.level,v.time,v.alert=kind,level,now,now
+ if not class and guid and (kind=='player'or kind=='stealth')and GetPlayerInfoByGUID then
+  class=select(2,GetPlayerInfoByGUID(guid))
+ end
+ v.class=class or v.class;v.player=player
+ if now>=nextNotice or kind=='stealth'then
+  nextNotice=now+2
+  if cfg.toast~=false then E.ProgressBanners.Clear('nearby');E.ProgressBanners.Show('nearby',labels[kind],name,kind)end
+  if (cfg.sound or 1)>1 then E.AlertEffects.PlaySound(cfg.sound-1)end
+ end
+ if not preview then paint()end
+end
+function N.CheckPlates()
+ local now=GetTime()
+ if now<nextScan then return false end
+ nextScan=now+.6
+ refreshGoals()
+ return next(names)or cfg.rares~=false or next(watch)
+end
+function N.Plate(name,guid,symbol)
+ if guid and guid:find('^0x0')then return end
+ sight(name,guid,cfg.rares~=false and symbol=='rares'and 'rare'or nil)
+end
+local function unitSeen(unit)
+ if not UnitExists(unit)or UnitIsDeadOrGhost(unit)or UnitIsUnit(unit,'player')then return end
+ local kind,class
+ if UnitIsPlayer(unit)then
+  if not pvp or not UnitCanAttack('player',unit)then return end
+  if cfg.players~=false then kind='player'elseif not watch[(UnitName(unit)or ''):lower()]then return end
+  class=select(2,UnitClass(unit))
+ elseif cfg.rares~=false then
+  local rank=UnitClassification(unit)
+  if rank=='rare'or rank=='rareelite'then kind='rare'end
+ end
+ sight(UnitName(unit),UnitGUID(unit),kind,UnitLevel(unit),class,class~=nil)
+end
+local band=bit.band
+local function combatant(guid,name,flags,hidden)
+ if not flags or not name then return end
+ if band(flags,0x440)==0x440 then
+  if not pvp or band(flags,0x7)~=0 then return end
+  if cfg.players==false and not hidden and not watch[name:lower()]then return end
+  sight(name,guid,hidden and cfg.stealth~=false and 'stealth'or cfg.players~=false and 'player'or nil,nil,nil,true)
+ elseif band(flags,0x800)~=0 and (next(watch)or names[name])then
+  sight(name,guid)
+ end
+end
+local function combat(_,event,src,sname,sflags,dst,dname,dflags,spell)
+ if event=='UNIT_DIED'or event=='UNIT_DESTROYED'or event=='PARTY_KILL'then
+  local key=dname and dname:lower()
+  if key and recent[key]then recent[key]=nil;if not preview then paint()end end
+  return
+ end
+ local hidden=(event=='SPELL_CAST_SUCCESS'or event=='SPELL_AURA_APPLIED')and stealth[spell]
+ combatant(src,sname,sflags,hidden)
+ if dst~=src then combatant(dst,dname,dflags,false)end
+end
+local events={PLAYER_TARGET_CHANGED='target',PLAYER_FOCUS_CHANGED='focus',UPDATE_MOUSEOVER_UNIT='mouseover'}
+function N.ApplySettings(preserve)
+ driver:UnregisterAllEvents();driver:SetScript('OnUpdate',nil);combatActive=false
+ driver:RegisterEvent('PLAYER_ENTERING_WORLD')
+ cfg=E.Settings('nearby')
+ N.active=E.ModuleEnabled('nearby')and not IsInInstance()
+ if not preserve or not N.active then wipe(recent)end
+ wipe(names);wipe(ids);dirty=true;nextScan=0;nextNotice=0
+ E.ProgressBanners.Clear('nearby')
+ watch,ignore=parse(cfg.watch),parse(cfg.ignore)
+ if N.active then
+  pvp=playerFlagged()
+  driver:RegisterEvent('UNIT_FLAGS');driver:RegisterEvent('UNIT_FACTION');driver:RegisterEvent('ZONE_CHANGED_NEW_AREA')
+  stealth={[1784]=true,[1785]=true,[1786]=true,[1787]=true,[1856]=true,[1857]=true,[26889]=true,[5215]=true,[6783]=true,[9913]=true,[58984]=true}
+  for event in pairs(events)do driver:RegisterEvent(event)end
+  if cfg.quests~=false then driver:RegisterEvent('QUEST_LOG_UPDATE')end
+  refreshGoals();syncCombat()
+  for key,v in pairs(recent)do
+   if ignore[key]or v.kind=='watch'and not watch[key]or v.kind=='quest'and not names[v.name]
+    or v.kind=='rare'and cfg.rares==false or v.kind=='player'and cfg.players==false
+    or v.kind=='stealth'and cfg.stealth==false then recent[key]=nil end
+  end
+  if next(recent)then driver:SetScript('OnUpdate',tick)end
+ else preview=false end
+ if menu and menu:IsShown()then menu.refresh()end
+ paint()
+end
+local function questsChanged()
+ if not N.active or cfg.quests==false then return end
+ dirty=true
+ driver:SetScript('OnUpdate',tick)
+end
+if hooksecurefunc then
+ if AddQuestWatch then hooksecurefunc('AddQuestWatch',questsChanged)end
+ if RemoveQuestWatch then hooksecurefunc('RemoveQuestWatch',questsChanged)end
+end
+driver:RegisterEvent('PLAYER_LOGIN')
+driver:SetScript('OnEvent',function(_,event,...)
+ if event=='COMBAT_LOG_EVENT_UNFILTERED'then combat(...)
+ elseif events[event]then unitSeen(events[event])
+ elseif event=='QUEST_LOG_UPDATE'then questsChanged()
+ elseif event=='UNIT_FLAGS'or event=='UNIT_FACTION'or event=='ZONE_CHANGED_NEW_AREA'then
+  if event~='ZONE_CHANGED_NEW_AREA'and (...)~='player'then return end
+  local flagged=playerFlagged()
+  if flagged~=pvp then pvp=flagged;syncCombat()
+   if menu and menu:IsShown()then menu.refresh()end
+   if not pvp then
+    for key,v in pairs(recent)do if v.kind=='player'or v.kind=='stealth'or v.player then recent[key]=nil end end
+    E.ProgressBanners.Clear('nearby');paint()
+   end
+  end
+ else N.ApplySettings()end
+end)
+-- Create controls only on the first use of the minimap shortcut.
+local function makeMenu()
+ local W=E.ConfigWidgets
+ local f=CreateFrame('Frame',nil,UIParent)
+ f:Hide();f:SetSize(336,415);f:SetPoint('CENTER');f:SetFrameStrata('DIALOG')
+ C.SetArrangementPanelAppearance(f);C.ConfigureArrangementPanel(f)
+ W.text(f,'Nearby targets',14,-11,15,280):SetTextColor(1,.82,.35)
+ local status=W.text(f,'',14,-35,11,308)
+ local toggles,buttons,lines={},{},{}
+ local tab,offset='watch',0
+ local function apply()
+  N.ApplySettings(true)
+ end
+ for i,opt in ipairs({{'enabled','Enable Nearby'},{'showList','Recent sightings'},{'players','PvP players'},{'stealth','Stealth alerts'},{'rares','Rare creatures'},{'quests','Tracked quests'}})do
+  local key=opt[1]
+  local b=W.checkButton(f)
+  b:SetPoint('TOPLEFT',10+156*((i-1)%2),-56-25*math.floor((i-1)/2))
+  W.text(b,opt[2],23,-3,11,130)
+  b:SetHitRectInsets(0,-125,0,0)
+  b:SetScript('OnClick',function(self)cfg[key]=not not self:GetChecked();apply()end)
+  toggles[key]=b
+ end
+ for i,opt in ipairs({{'watch','Watching'},{'ignore','Ignored'},{'auto','Quest targets'}})do
+  local key=opt[1]
+  local b=W.button(f,opt[2],102,function()tab=key;offset=0;f.refresh()end)
+  b:SetPoint('TOPLEFT',12+(i-1)*105,-138);buttons[key]=b
+ end
+ local input=W.editBox(f,174,24);input:SetPoint('TOPLEFT',12,-171);input:SetMaxLetters(64)
+ local function add(name)
+  name=name and name:match('^%s*(.-)%s*$')
+  if not name or name==''or name:find('[,;|]')or tab=='auto'then return end
+  local key=name:lower()
+  if cfg.nearbyPaused then cfg.nearbyPaused[key]=nil end
+  local other=tab=='watch'and 'ignore'or 'watch'
+  if parse(cfg[other])[key]then toggle(other,name)end
+  if not parse(cfg[tab])[key]then toggle(tab,name)end
+  input:SetText('');input:ClearFocus();offset=0;apply()
+ end
+ input:SetScript('OnEnterPressed',function(self)add(self:GetText())end)
+ input:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
+ local addName=W.button(f,'Add',52,function()add(input:GetText())end);addName:SetPoint('TOPLEFT',189,-171)
+ local target=W.button(f,'Target',80,function()add(UnitName('target'))end);target:SetPoint('TOPLEFT',244,-171)
+ W.tip(target,'Add your current target to this list.')
+ W.tip(input,'Enter an exact name and press Enter.')
+ local hint=W.text(f,'Single targets from tracked quests',14,-177,11,304)
+ local empty=W.text(f,'',15,-214,11,300)
+ local counter=W.text(f,'',14,-383,11,130)
+ local count=0
+ local function scroll(delta)offset=math.max(0,math.min(count-6,offset+delta));f.refresh()end
+ f:EnableMouseWheel(true);f:SetScript('OnMouseWheel',function(_,d)scroll(-d)end)
+ local prev=W.button(f,'<',34,function()scroll(-6)end);prev:SetPoint('TOPLEFT',151,-377)
+ local more=W.button(f,'>',34,function()scroll(6)end);more:SetPoint('TOPLEFT',189,-377)
+ local settings=W.button(f,'Settings',96,function()
+  f:Hide();E.OpenConfig();E.SelectConfigPage('nearby')
+ end);settings:SetPoint('TOPLEFT',228,-377)
+ for i=1,6 do
+  local row=CreateFrame('Frame',nil,f);lines[i]=row
+  row:SetPoint('TOPLEFT',12,-201-(i-1)*28);row:SetSize(312,27)
+  row.label=W.text(row,'',3,-6,11,177);row.label:SetHeight(16)
+  row.active=W.button(row,'On',48,function()
+   local key=row.name:lower()
+   cfg.nearbyPaused=cfg.nearbyPaused or {}
+   cfg.nearbyPaused[key]=not cfg.nearbyPaused[key]or nil;apply()
+  end)
+  row.active:SetPoint('TOPRIGHT',-81,0)
+  row.remove=W.button(row,'Remove',78,function()
+   if tab=='auto'then toggle('ignore',row.name)
+   else toggle(tab,row.name)end
+   if cfg.nearbyPaused then cfg.nearbyPaused[row.name:lower()]=nil end
+   apply()
+  end)
+  row.remove:SetPoint('TOPRIGHT')
+ end
+ local function show(control,value)if value then control:Show()else control:Hide()end end
+ function f.refresh()
+  local auto=tab=='auto'
+  status:SetText(not cfg.enabled and 'Detection is off.'or not N.active and 'Paused in instances.'or pvp and 'PvP flagged · Open world'or 'Unflagged · Player alerts paused')
+  for key,b in pairs(toggles)do
+   local value=cfg[key]
+   if value==nil then value=key~='enabled'and key~='showList'end
+   b:SetChecked(value)
+  end
+  for key,b in pairs(buttons)do if key==tab then b:Disable()else b:Enable()end end
+  show(input,not auto);show(target,not auto);show(addName,not auto);show(hint,auto)
+  local list={}
+  if auto then for name in pairs(names)do list[#list+1]=name end
+  else for name in (cfg[tab]or ''):gmatch('[^,;]+')do list[#list+1]=name:match('^%s*(.-)%s*$')end end
+  table.sort(list);count=#list;offset=math.max(0,math.min(offset,count-6))
+  empty:SetText(count==0 and (auto and 'No active single targets.'or 'Add a name or your current target above.')or '')
+  for i,row in ipairs(lines)do
+   local name=list[offset+i];row.name=name;show(row,name)
+   if name then
+    local key=name:lower()
+    row.label:SetText(name);show(row.active,not auto)
+    row.active:SetText(cfg.nearbyPaused and cfg.nearbyPaused[key]and 'Off'or 'On')
+    row.remove:SetText(auto and (ignore[key]and 'Unignore'or 'Ignore')or 'Remove')
+   end
+  end
+  counter:SetText(count==0 and '0 names'or (offset+1)..'–'..math.min(count,offset+6)..' of '..count)
+  if offset==0 then prev:Disable()else prev:Enable()end
+  if offset+6>=count then more:Disable()else more:Enable()end
+ end
+ f:HookScript('OnHide',function()input:ClearFocus()end)
+ return f
+end
+function N.ToggleMenu()
+ if menu and menu:IsShown()then menu:Hide();return end
+ cfg=E.Settings('nearby')
+ menu=menu or makeMenu()
+ menu.refresh();C.ShowArrangementPanel(menu)
+end
+C.RegisterModule('nearby',N,{title='Nearby',description='Spot nearby threats and quest targets in the open world.',
+ actions={{method='Unlock',label='Arrange frames'}},sections={
+ {id='nearby_watch',title='Detection',fields={
+  {key='players',label='Hostile players while PvP flagged',type='toggle',default=true},
+  {key='stealth',label='Stealth and Vanish alerts',type='toggle',default=true,tooltip='Alert when a hostile player uses a stealth ability in combat log range.'},
+  {key='rares',label='Rare creatures',type='toggle',default=true,tooltip='Check targets and mouseovers. Rare map tracking also identifies known rare nameplates.'},
+  {key='quests',label='Single targets in tracked quests',type='toggle',default=true,tooltip='Watch tracked, unfinished single kills and unique item sources. Item sources require Questing.'},
+  {type='action',method='ToggleMenu',label='Manage targets',tooltip='Add or pause names and review ignored or automatically tracked targets.'},
+ }},
+ {id='nearby_display',title='Alerts and list',fields={
+  {key='toast',label='Show alert banners',type='toggle',default=true},
+  {key='sound',label='Alert sound',type='select',menu=true,options=E.AlertEffects.SoundOptions,default=1},
+  {key='showList',label='Show recent sightings',type='toggle',default=false,tooltip='Show up to six names for 30 seconds after the last sighting.'},
+  {key='scale',label='List scale (%)',type='number',min=50,max=150,step=1,default=100},
+ }},
+}})
 end
 
 end)()
@@ -10032,7 +11299,7 @@ do
 local E=EpochModsStormscion
 local D={records={},active={},hooks={},loggedIn=false,generation=0};E.Cooldowns=D
 local defaults={enabled=true,text=true,textSize=18,fit=true,decimals=true,format=1,swipe=true,swipeOpacity=70,
- flash=true,warning=30,colorByExpiry=true,soonColor={1,.22,.18},shortColor={1,.82,.18},longColor={1,1,1}}
+ actionReadyFlash=true,flash=true,warning=30,colorByExpiry=true,soonColor={1,.22,.18},shortColor={1,.82,.18},longColor={1,1,1}}
 D.surfaces={
  {id='actions',title='Action bars',text=true},
  {id='equipment',title='Equipment and Gear Rack',text=true},
@@ -10367,8 +11634,9 @@ end)()
 -- Explicit allowlist: no global Cooldown hook or inventory/WA frame traversal.
 do
 local E=EpochModsStormscion;local D=E.Cooldowns
-local liveEvents={'ADDON_LOADED','PLAYER_REGEN_ENABLED','PLAYER_ENTERING_WORLD','ACTIONBAR_UPDATE_COOLDOWN',
+local liveEvents={'ADDON_LOADED','PLAYER_REGEN_ENABLED','PLAYER_ENTERING_WORLD','PLAYER_LEAVING_WORLD','ACTIONBAR_UPDATE_COOLDOWN',
  'SPELL_UPDATE_COOLDOWN','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR','UPDATE_SHAPESHIFT_FORM',
+ 'ACTIONBAR_PAGE_CHANGED','UPDATE_MACROS','UPDATE_SHAPESHIFT_FORMS','PET_BAR_UPDATE','UNIT_PET',
  'PET_BAR_UPDATE_COOLDOWN','BAG_UPDATE_COOLDOWN','PLAYER_EQUIPMENT_CHANGED'}
 local listening=false
 local function listen(active)
@@ -10378,10 +11646,118 @@ local function listen(active)
   if active then D.driver:RegisterEvent(event)else D.driver:UnregisterEvent(event)end
  end
 end
+local readyEnabled,readySuspended,readyTimer,readyAt
+local readyPending={}
+local gcdSampleAt,gcdStart,gcdDuration
+local function queueRefresh()
+ D.refreshPending=true;D.Wake()
+end
+local function clearReadyDeadline(r)
+ readyPending[r]=nil
+ if readyAt and not next(readyPending)then readyAt=nil;readyTimer.Clear()end
+end
+local function hideReadyFlash(r)
+ if r.readyFlash:IsShown()then r.readyFade:Stop();r.readyFlash:Hide()end
+end
+local function resetReadyEffects()
+ for r in pairs(readyPending)do readyPending[r]=nil end
+ if readyAt then readyAt=nil;readyTimer.Clear()end
+ gcdSampleAt=nil
+ for _,r in pairs(D.records)do if r.readyFlash then hideReadyFlash(r)end end
+end
+local function bindReadyFlash(r)
+ if not readyEnabled or r.readyFlash or r.scope~='actions'or r.kind=='native' then return end
+ if InCombatLockdown()then D.pending=true;return end
+ local overlay=CreateFrame('Frame',nil,r.button)
+ overlay:SetAllPoints(r.cd);overlay:SetFrameLevel(r.cd:GetFrameLevel()+1);overlay:EnableMouse(false)
+ local flash=overlay:CreateTexture(nil,'OVERLAY')
+ flash:SetAllPoints(overlay)
+ flash:SetTexture('Interface\\Buttons\\ButtonHilight-Square')
+ flash:SetBlendMode('ADD');flash:SetVertexColor(1,.86,.62);flash:SetAlpha(.32);flash:Hide()
+ local fade=flash:CreateAnimationGroup()
+ local alpha=fade:CreateAnimation('Alpha')
+ alpha:SetChange(-.32);alpha:SetDuration(.32);alpha:SetSmoothing('OUT')
+ fade:SetScript('OnFinished',function()flash:Hide()end)
+ r.readyFlash,r.readyFade=flash,fade
+ r.button:HookScript('OnHide',function()clearReadyDeadline(r);hideReadyFlash(r)end)
+ r.button:HookScript('OnShow',function()if readyEnabled then queueRefresh()end end)
+end
+local function scheduleReadyCheck(expires)
+ if readyAt and readyAt<=expires then return end
+ readyTimer=readyTimer or E.ClientCompat.NewTimer(D.driver)
+ readyAt=expires
+ readyTimer.Schedule(math.max(.01,expires-GetTime()),D.CheckReadyActions)
+end
+local function readyIdentity(r,action)
+ if r.kind=='action'and action and GetActionInfo then
+  local kind,id,subtype=GetActionInfo(action)
+  if not kind or not id or id==0 then return end
+  if kind=='macro'then
+   local spell,rank,spellID,item,link
+   if GetMacroSpell then spell,rank,spellID=GetMacroSpell(id)end
+   if not spell and GetMacroItem then item,link=GetMacroItem(id)end
+   local target=spellID or spell or link or item or (GetActionTexture and GetActionTexture(action))
+   return kind,id,GetMacroBody and GetMacroBody(id),target,rank
+  end
+  return kind,id,subtype
+ elseif r.kind=='pet'and GetPetActionInfo then
+  local name,rank,texture,isToken=GetPetActionInfo(r.index)
+  local pet=UnitGUID('pet')
+  if pet and name and not isToken then return name,pet,rank,texture end
+ elseif r.kind=='stance'and GetShapeshiftFormInfo then
+  local icon,name,_,_,spell=GetShapeshiftFormInfo(r.index)
+  if icon then return icon,name,spell end
+ end
+end
+local function isGlobalCooldown(start,duration,now)
+ -- The short-duration guard also covers clients that leave the GCD spell query empty.
+ if duration<=1.5 then return true end
+ if gcdSampleAt~=now then
+  gcdSampleAt=now;gcdStart,gcdDuration=nil,nil
+  if GetSpellCooldown then gcdStart,gcdDuration=GetSpellCooldown(61304)end
+ end
+ return gcdStart and gcdDuration and gcdDuration>0 and math.abs(start-gcdStart)<.01 and math.abs(duration-gcdDuration)<.01
+end
+local function observeReady(r,action,start,duration,enable)
+ if not readyEnabled or readySuspended or not r.readyFlash then return end
+ local tracked=readyPending[r]
+ if not tracked and (not duration or duration<=1.5)and not r.readyFlash:IsShown()then return end
+ local kind,id,detail,target,rank=readyIdentity(r,action)
+ if not kind or not r.button:IsVisible()or enable==0 or enable==false or not start or not duration then
+  clearReadyDeadline(r);hideReadyFlash(r);return
+ end
+ if r.readySlot~=action or r.readyKind~=kind or r.readyID~=id or r.readyDetail~=detail
+  or r.readyTarget~=target or r.readyRank~=rank then
+  clearReadyDeadline(r);hideReadyFlash(r);tracked=nil
+  r.readySlot,r.readyKind,r.readyID,r.readyDetail,r.readyTarget,r.readyRank=action,kind,id,detail,target,rank
+ end
+ local now=GetTime()
+ local expires=start+duration
+ if start>0 and duration>0 and expires>now then
+  hideReadyFlash(r)
+  if isGlobalCooldown(start,duration,now)then clearReadyDeadline(r)
+  else readyPending[r]=expires;scheduleReadyCheck(expires)end
+ elseif tracked then
+  clearReadyDeadline(r)
+  -- A reset before the deadline, a stale timer, or a replacement interval cannot certify completion.
+  if now>=tracked and now<=tracked+.35 and (duration==0 or start>0 and duration>1.5 and math.abs(expires-tracked)<.01)then
+   r.readyFlash:Show();r.readyFade:Play()
+  end
+ end
+end
+function D.CheckReadyActions()
+ readyAt=nil
+ local now=GetTime()
+ for r,expires in pairs(readyPending)do
+  if now>=expires then D.Query(r)else scheduleReadyCheck(expires)end
+ end
+end
 local function cooldown(button,name)return button and(button.cooldown or button.Cooldown or name and _G[name..'Cooldown'])end
 local function bind(button,name,scope,kind,index,old)
  local cd=cooldown(button,name);if not cd then return end
- local r=D.RegisterPreview(button,cd,scope,old);if r then r.kind=kind;r.index=index end;return r
+ local r=D.RegisterPreview(button,cd,scope,old)
+ if r then r.kind=kind;r.index=index;bindReadyFlash(r)end
+ return r
 end
 local function menuItem(r)
  local rack=ItemRack;local item=rack and rack.Menu and rack.Menu[r.index]
@@ -10389,9 +11765,9 @@ local function menuItem(r)
 end
 function D.Query(r)
  if r.preview or r.scope=='nameplates'then return end
- local start,duration,enable
+ local start,duration,enable,action
  if r.kind=='action'then
-  local action=r.button.action
+  action=r.button.action
   if not action and ActionButton_GetPagedID then local ok,value=pcall(ActionButton_GetPagedID,r.button);if ok then action=value end end
   if action and GetActionCooldown then start,duration,enable=GetActionCooldown(action)end
  elseif r.kind=='pet'and GetPetActionCooldown then start,duration,enable=GetPetActionCooldown(r.index)
@@ -10408,6 +11784,7 @@ function D.Query(r)
    local _,_,_,_,_,_,_,_,s,d,e=EquipmentManager_GetItemInfoByLocation(location);start,duration,enable=s,d,e
   end
  end
+ observeReady(r,action,start,duration,enable)
  if start~=nil then D.Capture(r,start,duration,enable)elseif D.Enabled()then D.Style(r);D.Paint(r,GetTime())end
 end
 local function hook(table,key,fn)
@@ -10476,6 +11853,9 @@ function D.ApplySettings()
  if not D.loggedIn then return end
  local before=D.liveEnabled
  local active=D.Enabled()
+ local wasReady=readyEnabled
+ readyEnabled=active and D.cfg.actionReadyFlash~=false
+ if wasReady and not readyEnabled then readySuspended=nil;resetReadyEffects()end
  D.liveEnabled=active
  listen(active)
  if not active then
@@ -10485,7 +11865,7 @@ function D.ApplySettings()
    for _,r in pairs(D.records)do D.Restore(r);r.start,r.duration,r.expires,r.pausedRemaining=0,0,0,nil end
    D.driver:SetScript('OnUpdate',nil)
   end
- elseif not before then D.Discover();D.Refresh()
+ elseif not before or readyEnabled and not wasReady then D.Discover();D.Refresh()
  else
   local now=GetTime()
   for _,r in pairs(D.records)do
@@ -10535,6 +11915,7 @@ end
 function D.Fail(err)
  D.failed=tostring(err);D.previewUntil=nil
  D.liveEnabled,D.pending,D.refreshPending=false,nil,nil
+ readyEnabled,readySuspended=false,nil;resetReadyEffects()
  listen(false)
  if D.preview then D.preview:Hide()end
  for _,r in pairs(D.records)do D.Restore(r)end
@@ -10543,16 +11924,19 @@ end
 -- Native setters paint immediately. Traffic from related native events needs
 -- only one fallback pass before the next timer update.
 D.driver:RegisterEvent('PLAYER_LOGIN')
-D.driver:SetScript('OnEvent',function(self,event)
+D.driver:SetScript('OnEvent',function(self,event,unit)
  if event=='PLAYER_LOGIN'then self:UnregisterEvent(event);D.loggedIn=true;D.ApplySettings();return end
  if not D.loggedIn or not D.Enabled()then return end
+ if event=='UNIT_PET'and unit~='player'then return end
  if event=='PLAYER_REGEN_ENABLED'and not D.pending then return end
+ if event=='PLAYER_LEAVING_WORLD'then readySuspended=true;resetReadyEffects();return end
+ if event=='PLAYER_ENTERING_WORLD'then readySuspended=nil;resetReadyEffects()end
  if event=='ADDON_LOADED'or event=='PLAYER_ENTERING_WORLD'or event=='PLAYER_REGEN_ENABLED'then
   D.pending,D.refreshPending=nil,nil
   D.Discover();D.Refresh()
- else D.refreshPending=true;D.Wake()end
+ else queueRefresh()end
 end)
-for _,name in ipairs({'ApplySettings','Tick','Discover','DiscoverItemRack','Refresh','Capture','Preview','HandleNameplate'})do
+for _,name in ipairs({'ApplySettings','Tick','Discover','DiscoverItemRack','Refresh','Capture','Preview','HandleNameplate','CheckReadyActions'})do
  local fn=D[name];D[name]=function(...)local ok,a,b=pcall(fn,...);if not ok then return D.Fail(a)end;return a,b end
 end
 end
@@ -10622,6 +12006,11 @@ for _,surface in ipairs(D.surfaces)do
  if surface.flash then
   local pulse=choice(key..'flash','Expiry pulse',inherit);pulse.override=sharedPulse
   fields[#fields+1]=pulse
+ end
+ if surface.id=='actions'then
+  local ready=f('actionReadyFlash','Flash when an action cooldown ends')
+  ready.aliases={'cooldown complete','cooldown ready'}
+  fields[#fields+1]=ready
  end
  if surface.id=='playerBuffs'or surface.id=='playerDebuffs'then
   local buff=surface.id=='playerBuffs'
@@ -11533,7 +12922,7 @@ local keys={[129]=3273,[164]=2018,[165]=2108,[171]=2259,[185]=2550,[186]=2656,
 local categories={[0]='Enchantments',[1]='Consumables',[3]='Weapons',[4]='Gems',[5]='Armor',[8]='Trade goods',[16]='Other'}
 local trainerSeen={}
 local unpack=unpack
-local ROW=18
+
 local scheduleRefresh,updateExpandedRows
 
 local function enabled(state)
@@ -11613,12 +13002,19 @@ local function clearTip(button)
  if not GameTooltip.GetOwner or GameTooltip:GetOwner()==button then GameTooltip:Hide()end
 end
 
-local function makeList(parent,priceColumns)
+local function makeList(parent,priceColumns,catalogue)
+ local recipeList=priceColumns or catalogue
+ local ROW=recipeList and 16 or 18
  local list=CreateFrame('Frame',nil,parent)
  list.priceColumns=priceColumns
  list:EnableMouse(true);list:EnableMouseWheel(true);list.rows={};list.entries={};list.offset=0
  local background=list:CreateTexture(nil,'BACKGROUND')
- background:SetAllPoints(list);background:SetTexture(.047,.039,.029,1)
+ background:SetAllPoints(list)
+ if recipeList then
+  local lining=list:CreateTexture(nil,'BACKGROUND',nil,-1)
+  lining:SetAllPoints(list);lining:SetTexture(.045,.035,.025,1)
+  background:SetTexture([[Interface\DialogFrame\UI-DialogBox-Background-Dark]])
+ else background:SetTexture(.047,.039,.029,1)end
  local empty=list:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
  empty:SetPoint('TOPLEFT',6,-8);empty:SetPoint('TOPRIGHT',-6,-8)
  empty:SetJustifyH('CENTER');empty:SetText('No matches')
@@ -11653,7 +13049,10 @@ local function makeList(parent,priceColumns)
     row:SetHeight(ROW);row:SetPoint('TOPLEFT',5,-(i-1)*ROW-2)
     row:SetPoint('TOPRIGHT',priceColumns and -4 or -23,-(i-1)*ROW-2)
     row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]],'ADD')
-    row.left=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
+    row.left=row:CreateFontString(nil,'ARTWORK',recipeList and 'GameFontHighlight'or 'GameFontHighlightSmall')
+    if priceColumns then
+     row.toggle=row:CreateTexture(nil,'ARTWORK');row.toggle:SetSize(14,14);row.toggle:SetPoint('LEFT',0,0)
+    end
     row.left:SetPoint('LEFT',4,0);row.left:SetJustifyH('LEFT');row.left:SetWordWrap(false)
     row.right=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
     row.right:SetPoint('RIGHT',-3,0);row.right:SetJustifyH('RIGHT')
@@ -11676,11 +13075,17 @@ local function makeList(parent,priceColumns)
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
     if row.cost then
      row.cost:SetText(entry.costLabel or'')
-     row.left:ClearAllPoints();row.left:SetPoint('LEFT',4,0)
-     row.left:SetPoint('RIGHT',entry.result and row.cost or row.right,'LEFT',-5,0)
+     if entry.header then
+      row.toggle:SetTexture(entry.expanded and [[Interface\Buttons\UI-MinusButton-Up]] or [[Interface\Buttons\UI-PlusButton-Up]])
+      row.toggle:Show()
+     else row.toggle:Hide()end
+     row.left:ClearAllPoints();row.left:SetPoint('LEFT',entry.header and 16 or 24,0)
+     if entry.costLabel and entry.costLabel~=''then row.left:SetPoint('RIGHT',row.cost,'LEFT',-4,0)
+     elseif entry.detail and entry.detail~=''then row.left:SetPoint('RIGHT',row.right,'LEFT',-4,0)
+     else row.left:SetPoint('RIGHT',row,'RIGHT',-3,0)end
     end
     if entry.selected then row:LockHighlight()else row:UnlockHighlight()end
-    row.left:SetTextColor(unpack(entry.color));row:Show()
+    if entry.selected then row.left:SetTextColor(1,1,1)else row.left:SetTextColor(unpack(entry.color))end;row:Show()
    else row:Hide()end
    if changed and hoveredRecipe==row then
     if entry and entry.tip then entry.tip(row,entry)else clearTip(row)end
@@ -11698,6 +13103,7 @@ local function makeList(parent,priceColumns)
   maximum=math.max(0,#entries-visible)
   scroll:SetMinMaxValues(0,maximum)
   self.offset=math.min(self.offset,maximum)
+  scroll:SetValue(self.offset)
   if maximum>0 then scroll:Show();up:Show();down:Show()
   else scroll:Hide();up:Hide();down:Hide()end
   list:Render()
@@ -11937,13 +13343,13 @@ local function compactCoins(copper)
  return copper<0 and value>0 and '-'..label or label
 end
 local function costText(result)
- if result.cost then return 'Est. cost '..coins(result.cost)end
- if result.knownCost>0 then return 'Known cost '..coins(result.knownCost)..(' · %d missing'):format(result.missing)end
- return ('Cost unknown · %d missing'):format(result.missing)
+ if result.cost and not (result.sale and result.sale.untradeable)then return 'Est. cost '..coins(result.cost)end
 end
 local function profitText(result)
- if result.profit then return (result.net and 'Est. profit 'or 'Before-cut margin ')..coins(result.profit)end
- return 'Profit unknown · '..(result.saleReason or 'material prices missing')
+ if result.profit then
+  local color=result.profit<0 and '|cffff8686'or '|cff89e88b'
+  return color..(result.net and 'Est. profit 'or 'Est. profit before AH cut ')..coins(result.profit)..'|r'
+ end
 end
 local function quoteText(quote)
  if not quote.unit then return quote.reason end
@@ -11962,8 +13368,9 @@ local function quoteText(quote)
  return source..' · '..coins(quote.unit)..' each'
 end
 local function addPriceTooltip(result)
- GameTooltip:AddLine(costText(result),1,.82,.35,true)
- GameTooltip:AddLine(profitText(result),1,1,1,true)
+ local cost,profit=costText(result),profitText(result)
+ if cost then GameTooltip:AddLine(cost,1,.82,.35,true)end
+ if profit then GameTooltip:AddLine(profit,1,1,1,true)end
  if result.yield then
   GameTooltip:AddLine(('Yield %g per craft · %s'):format(result.yield,quoteText(result.sale)),.88,.88,.88,true)
   GameTooltip:AddLine(result.cutText,.88,.88,.88,true)
@@ -11977,31 +13384,19 @@ local function bagCount(item)
  if identity and GetItemCount then return GetItemCount(identity,false)end
  return item.have
 end
-local function actionItems(recipe,result,crafts,context)
- local targets,byKey,known,unknown={}, {},0,0
- local function add(item,quantity)
-  local key=itemKey(item)
-  if not (key and quantity and quantity>0)then return end
-  local prior=byKey[key]
-  if prior then prior.quantity=math.max(prior.quantity,math.ceil(quantity));return end
-  local target={id=item.id,link=item.link,name=itemName(item),quantity=math.ceil(quantity)}
-  targets[#targets+1]=target;byKey[key]=target
-  return true
- end
+local function shoppingItems(result,crafts,context)
+ local targets,known,unknown={},0,0
  for _,material in ipairs(result.materials)do
-  local item,quote=material.item,material.quote
-  local quantity=item.quantity
-  if crafts then
-   local have=bagCount(item)
-   quantity=have and quantity and quantity*crafts-have
-   if quantity and quantity>0 then quote=materialQuote(context,item,quantity)end
+  local item=material.item
+  local have=bagCount(item)
+  local quantity=have and item.quantity and item.quantity*crafts-have
+  if quantity and quantity>0 and itemKey(item)then
+   local quote=materialQuote(context,item,quantity)
+   if not quote.untradeable and quote.source~='Vendor'then
+    targets[#targets+1]={id=item.id,link=item.link,name=itemName(item),quantity=math.ceil(quantity)}
+    if quote.unit then known=known+quantity*quote.unit else unknown=unknown+1 end
+   end
   end
-  if not quote.untradeable and (not crafts or quote.source~='Vendor')and add(item,quantity)and crafts then
-   if quote.unit then known=known+quantity*quote.unit else unknown=unknown+1 end
-  end
- end
- if not crafts and recipe.product and not (result.sale and result.sale.untradeable)then
-  add(recipe.product,recipe.last or recipe.first or 1)
  end
  return targets,known,unknown
 end
@@ -12026,22 +13421,37 @@ local function selectEntry(state,entry)
   if link then HandleModifiedItemClick(link)end
  else _G[state.select](index)end
 end
-local saleLabels={
- ['No AH listings']='No listings',['No AH buyout']='No buyout',['Untradeable']='Bound',
- ['Service · sale unknown']='Service',['Stale AH data']='Stale',
-}
+-- One batch per list, including cached items so the next AH visit can refresh them.
+local function trackRecipe(items,seen,recipe,result)
+ local function add(item,quote)
+  if not item or not quote or quote.untradeable or quote.source=='Vendor'then return end
+  local key=itemKey(item)
+  if key and not seen[key]then seen[key]=true;items[#items+1]=item end
+ end
+ for _,material in ipairs(result.materials)do add(material.item,material.quote)end
+ add(recipe.product,result.sale)
+end
+local function trackPrices(items)
+ local market=E.AuctionHouse
+ if #items>0 and market and market.TrackRecipePrices then market.TrackRecipePrices(items)end
+end
 local function updatePriceColumns(state,entries)
  local context=priceContext()
  local selected=_G[state.frame].selectedSkill
+ local items,seen={},{}
  for _,entry in ipairs(entries)do
   if entry.recipe then
    local result=estimate(entry.recipe,context)
    entry.result,entry.tip=result,learnedPriceTip
-   entry.costLabel=result.cost and compactCoins(result.cost)or result.knownCost>0 and 'Partial'or '?'
-   entry.detail=result.profit and ((result.net and ''or '*')..compactCoins(result.profit))or saleLabels[result.saleReason]or '?'
+   if not entry.tracked then
+    trackRecipe(items,seen,entry.recipe,result);entry.tracked=true
+   end
+   entry.costLabel=result.cost and not (result.sale and result.sale.untradeable)and compactCoins(result.cost)or ''
+   entry.detail=result.profit and ((result.profit<0 and '|cffff8686'or '|cff89e88b')..(result.net and ''or '*')..compactCoins(result.profit)..'|r')or ''
    entry.selected=selected==entry.index
   end
  end
+ trackPrices(items)
  if state.sort then
   local field,descending=state.sort,state.descending
   table.sort(entries,function(a,b)
@@ -12076,7 +13486,7 @@ local function updateSearch(state)
     header=name or''
     if pricing and not state.sort and query==''then
      local open=expanded==1 or expanded==true
-     entries[#entries+1]={label=(open and '−  'or '+  ')..header,color=gold,index=index,
+     entries[#entries+1]={label=header,color=gold,index=index,
       header=true,expanded=open,click=function(entry)selectEntry(state,entry)end}
     end
    elseif name then
@@ -12213,6 +13623,49 @@ local function watchComparison(button,paint,value)
  local rack=E.ItemRackIntegration
  if rack and rack.WatchItemTooltip then rack.WatchItemTooltip(button,paint,value)end
 end
+local function recipeProfit(row)
+ if not pricingEnabled()or row[4]<=0 then return end
+ local recipe=trainerRecipe(row)
+ local result=estimate(recipe,priceContext())
+ local items={}
+ trackRecipe(items,{},recipe,result);trackPrices(items)
+ return profitText(result)
+end
+
+-- Index the catalogue once, on demand. Recipe scrolls use the plan ID,
+-- not the ID of the item they teach the player to make.
+local plans
+local function planTip(tip)
+ if tip.stormRecipeProfit or not pricingEnabled()then return end
+ local _,link=tip:GetItem()
+ local item=link and tonumber(link:match('item:(%d+)'))
+ if not item then return end
+ if not plans then
+  if not E.ProfessionRecipes then
+   local class=select(6,GetItemInfo(link))
+   if not class or (class~='Recipe'and class~=ITEM_CLASS_RECIPE and class~=select(6,GetItemInfo(7288)))then return end
+   if InCombatLockdown()then return end
+  end
+  local source=data()
+  if not source then return end
+  plans={}
+  for _,recipes in pairs(source)do
+   for _,row in ipairs(recipes)do if row[7]>0 then plans[row[7]]=row end end
+  end
+ end
+ local row=plans[item]
+ if not row then return end
+ local profit=recipeProfit(row)
+ if profit then tip.stormRecipeProfit=true;tip:AddLine(profit,1,1,1,true)end
+end
+local function hookPlanTip(tip)
+ if not tip or not tip.HookScript then return end
+ tip:HookScript('OnTooltipSetItem',planTip)
+ tip:HookScript('OnTooltipCleared',function(self)self.stormRecipeProfit=nil end)
+end
+hookPlanTip(GameTooltip)
+hookPlanTip(ItemRefTooltip)
+
 local function recipeTip(button,entry)
  local row=entry.recipe
  hoveredRecipe=button
@@ -12230,6 +13683,8 @@ local function recipeTip(button,entry)
  local required=entry.min>0 and ('Requires %s (%d)'):format(skill,entry.min)or ('Required %s skill unknown'):format(skill)
  GameTooltip:AddLine(required,1,1,1)
  GameTooltip:AddLine(acquire(row),1,.82,.35,true)
+ local profit=recipeProfit(row)
+ if profit then GameTooltip:AddLine(profit,1,1,1,true)end
  if #row>=11 then
   GameTooltip:AddLine(' ')
   GameTooltip:AddLine(REAGENTS or'Reagents',1,.82,.35)
@@ -12343,7 +13798,7 @@ local function openCatalogue(state)
   frame.search:SetPoint('TOPLEFT',14,-36);frame.search:SetWidth(185)
   local skill=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   skill:SetPoint('TOPRIGHT',-25,-40);skill:SetText('Skill')
-  frame.list=makeList(frame);frame.list:SetSize(279,357);frame.list:SetPoint('TOPLEFT',12,-62);frame.list:Show()
+  frame.list=makeList(frame,false,true);frame.list:SetSize(279,357);frame.list:SetPoint('TOPLEFT',12,-62);frame.list:Show()
   frame:Hide()
   frame:HookScript('OnHide',function(self)self.open=nil;self.search:ClearFocus()end)
   E.CPA.RegisterEscapeWindow(frame)
@@ -12373,9 +13828,11 @@ local function drawEstimate(frame,y,width,result)
   return 0
  end
  local top=y
- y=y+detailLine(frame,'marketCost',y,width,costText(result))
- local color=result.profit and (result.profit<0 and '|cffff9999'or '|cff9ad88e')or '|cffffd48c'
- y=y+detailLine(frame,'marketProfit',y,width,color..profitText(result)..'|r')
+ local cost,profit=costText(result),profitText(result)
+ if cost then y=y+detailLine(frame,'marketCost',y,width,cost)
+ elseif frame.marketCost then frame.marketCost:Hide()end
+ if profit then y=y+detailLine(frame,'marketProfit',y,width,profit)
+ elseif frame.marketProfit then frame.marketProfit:Hide()end
  if result.yield then
   y=y+detailLine(frame,'marketYield',y,width,('Yield %g · %s'):format(result.yield,result.cutText))
  elseif frame.marketYield then frame.marketYield:Hide()end
@@ -12602,63 +14059,18 @@ local function requestedCrafts()
  local value=box and box:IsVisible()and box:GetNumber()
  return value and math.max(1,math.floor(value))or 1
 end
-local function runRecipeAction(shopping,disenchant)
+local function buyMissing()
  if not pricingEnabled()or not TradeSkillFrame:IsVisible()then return end
  local index=TradeSkillFrame.selectedSkill
- local name,kind
- if index and index>0 then name,kind=GetTradeSkillInfo(index)end
+ if not index or index<1 then return end
+ local name,kind=GetTradeSkillInfo(index)
  if not name or kind=='header'then return end
- local recipe=craftRecipe(index,name)
+ local recipe,context=craftRecipe(index,name),priceContext()
+ local targets=shoppingItems(estimate(recipe,context),requestedCrafts(),context)
  local market=E.AuctionHouse
- local action=market and market[shopping and 'OpenShoppingItems'or 'QueuePriceRefresh']
- local targets,label
- if disenchant then
-  action=E.Disenchant and E.Disenchant.QueueMaterialRefresh
-  targets=recipe.product and {recipe.product}or {}
-  label='Disenchant · '..recipe.name
- else
-  local context=priceContext()
-  targets=actionItems(recipe,estimate(recipe,context),shopping and requestedCrafts()or nil,context)
-  label=recipe.name
- end
- local function report(message)
-  craft.actionMessage=message
-  scheduleRefresh(craft)
- end
- if not action then report('Market action unavailable');return end
- if #targets==0 then report(shopping and 'No missing materials for the AH list.'or 'No auctionable recipe items identified.');return end
- if shopping then
-  local ok,reason=action(targets,label)
-  report(reason or ok==false and 'Shopping list unavailable' or nil)
- elseif market and market.OpenShoppingItems and not (AuctionFrame and AuctionFrame:IsShown())then
-  if disenchant then
-   local limited
-   targets,limited=E.Disenchant.CollectMaterials(targets)
-   if limited or #targets==0 then report('Disenchant materials are unavailable for this recipe.');return end
-  end
-  local ok,reason=market.OpenShoppingItems(targets,'Refresh prices · '..label)
-  report(ok and 'Queued for Market → Shopping → Refresh prices.' or reason)
- elseif not craft.refreshJob then
-  local job={}
-  craft.refreshJob=job
-  report('Refreshing prices for '..label..'…')
-  local ok,reason=action(targets,label,function(success,message)
-   if craft.refreshJob~=job then return end
-   craft.refreshJob=nil
-   if type(success)=='table'then
-    local summary=success
-    if summary.cancelled then report(summary.reason or 'Price refresh cancelled')
-    elseif summary.complete then report('Price refresh finished for '..label..'.')
-    else report(('Price refresh incomplete · %d/%d items checked'):format(summary.completed or 0,summary.total or #targets))end
-    return
-   end
-   report(type(message)=='string'and message or success==false and 'Price refresh interrupted' or
-    ('Price refresh finished for '..label..'.'))
-  end)
-  if not ok and craft.refreshJob==job then
-   craft.refreshJob=nil
-   report(reason or 'Price refresh unavailable')
-  end
+ if #targets>0 and market and market.OpenShoppingItems then
+  local ok,reason=market.OpenShoppingItems(targets,name)
+  if not ok and reason and UIErrorsFrame then UIErrorsFrame:AddMessage(reason,1,.3,.2)end
  end
 end
 local function reagentPriceTip(button)
@@ -12671,69 +14083,55 @@ local function reagentPriceTip(button)
  if material.subtotal then GameTooltip:AddLine('Est. ingredient cost '..coins(material.subtotal),1,1,1,true)end
  GameTooltip:Show()
 end
-local function drawCraftPricing(frame,y,width,recipe,result,context,link)
+local function drawCraftPricing(frame,y,width,result,context,link)
  local panel=frame.pricing
  if not result then if panel then panel:Hide()end;return 0 end
  if not panel then
   panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
   panel.materials={}
-  panel.refresh=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
-  panel.refresh:SetText('Refresh prices')
-  panel.refresh:SetScript('OnClick',function(button)
-   runRecipeAction(false,button.canRefreshDisenchant and IsShiftKeyDown and IsShiftKeyDown())
-  end)
-  panel.refresh:SetScript('OnEnter',function(button)
-   GameTooltip:SetOwner(button,'ANCHOR_TOP');GameTooltip:ClearLines()
-   GameTooltip:AddLine('Refresh auction prices for this recipe’s items.',1,.82,.35,true)
-   if button.canRefreshDisenchant then
-    GameTooltip:AddLine('Shift-click to refresh prices for possible disenchant materials.',1,1,1,true)
-   end
+  panel.shop=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
+  panel.shop:SetText('Buy missing mats');panel.shop:SetScript('OnClick',buyMissing)
+  panel.shop:SetScript('OnEnter',function(self)
+   GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:ClearLines()
+   GameTooltip:AddLine('Open missing materials in Market for the selected quantity. Review stacks before buying.',1,.82,.35,true)
    GameTooltip:Show()
   end)
-  panel.refresh:SetScript('OnLeave',clearTip)
-  panel.refresh:SetScript('OnHide',clearTip)
-  panel.shop=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
-  panel.shop:SetText('Buy missing mats');panel.shop:SetScript('OnClick',function()runRecipeAction(true)end)
+  panel.shop:SetScript('OnLeave',clearTip);panel.shop:SetScript('OnHide',clearTip)
  end
- panel.refresh.canRefreshDisenchant=recipe.product and E.Disenchant and E.Disenchant.QueueMaterialRefresh~=nil
  panel:ClearAllPoints();panel:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-y);panel:SetWidth(width+2*detailsPadding)
  local offset=drawEstimate(panel,0,width,result)
  offset=offset+drawDisenchant(panel,offset,width,link)
  for i,material in ipairs(result.materials)do
-  local row=panel.materials[i]
-  if not row then
-   row=CreateFrame('Button',nil,panel);panel.materials[i]=row
-   row:SetScript('OnEnter',reagentPriceTip);row:SetScript('OnLeave',clearTip);row:SetScript('OnHide',clearTip)
-  end
-  row.material=material
-  row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset);row:SetWidth(width)
-  local item,quote=material.item,material.quote
-  local have,need=bagCount(item),item.quantity
-  local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
-  local price=quote.unit and (quote.source..' '..coins(quote.unit)..' each')or quote.reason
-  local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
-  row:SetHeight(height);row:Show();offset=offset+height
+  if material.quote.unit then
+   local row=panel.materials[i]
+   if not row then
+    row=CreateFrame('Button',nil,panel);panel.materials[i]=row
+    row:SetScript('OnEnter',reagentPriceTip);row:SetScript('OnLeave',clearTip);row:SetScript('OnHide',clearTip)
+   end
+   row.material=material
+   row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset);row:SetWidth(width)
+   local item,quote=material.item,material.quote
+   local have,need=bagCount(item),item.quantity
+   local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
+   local price=quote.source..' '..coins(quote.unit)..' each'
+   local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
+   row:SetHeight(height);row:Show();offset=offset+height
+  elseif panel.materials[i]then panel.materials[i]:Hide()end
  end
- for i=#result.materials+1,#panel.materials do panel.materials[i]:Hide()end
+ for i,row in pairs(panel.materials)do if i>#result.materials then row:Hide()end end
  local crafts=requestedCrafts()
- local shopping,known,unknown=actionItems(recipe,result,crafts,context)
+ local shopping,known,unknown=shoppingItems(result,crafts,context)
+ if panel.shopping then panel.shopping:Hide()end
  if #shopping>0 then
-  local label=unknown==#shopping and 'AH shopping estimate unknown'
-   or (unknown>0 and 'Known AH shopping estimate 'or 'AH shopping estimate ')..coins(known)
-  if unknown>0 and unknown<#shopping then label=label..(' · %d missing prices'):format(unknown)end
-  local batch=crafts==1 and '1 craft'or crafts..' crafts'
-  offset=offset+detailLine(panel,'shopping',offset,width,batch..' · '..label..' · whole stacks may cost more')
- elseif panel.shopping then panel.shopping:Hide()end
- local actionWidth=math.min(124,(width-4)/2)
- panel.refresh:ClearAllPoints();panel.refresh:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset)
- panel.refresh:SetSize(actionWidth,20)
- panel.shop:ClearAllPoints();panel.shop:SetPoint('LEFT',panel.refresh,'RIGHT',4,0)
- panel.shop:SetSize(actionWidth,20)
- if craft.refreshJob then panel.refresh:Disable()else panel.refresh:Enable()end
- if #shopping>0 then panel.shop:Enable()else panel.shop:Disable()end
- offset=offset+24
- if craft.actionMessage then offset=offset+detailLine(panel,'message',offset,width,craft.actionMessage)
- elseif panel.message then panel.message:Hide()end
+  panel.shop:ClearAllPoints();panel.shop:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-detailsPadding,-offset-2)
+  panel.shop:SetSize(122,20);panel.shop:Show()
+  local height=20
+  if unknown==0 and width>=208 then
+   height=math.max(height,detailLine(panel,'shopping',offset+4,width-130,
+    (crafts>1 and crafts..' crafts · 'or '')..'Est. buy '..coins(known)))
+  end
+  offset=offset+height+6
+ else panel.shop:Hide()end
  panel:SetHeight(offset);panel:Show()
  return offset
 end
@@ -12769,7 +14167,7 @@ local function displayCraftProduct()
   result=estimate(recipe,context)
   craft.detailPending=context.pending
  end
- local marketHeight=drawCraftPricing(frame,detailsPadding,width-2*detailsPadding,recipe,result,context,not waiting and link)
+ local marketHeight=drawCraftPricing(frame,detailsPadding,width-2*detailsPadding,result,context,not waiting and link)
  if frame.marketHeight~=marketHeight then
   frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-detailsPadding-marketHeight)
   frame.marketHeight=marketHeight
@@ -12804,30 +14202,33 @@ end
 
 local function newPriceHeader(state,root)
  local frame=CreateFrame('Frame',nil,root)
- local background=frame:CreateTexture(nil,'BACKGROUND')
- background:SetAllPoints(frame);background:SetTexture(.047,.039,.029,1)
- local function button(label,width,field,help)
+ local function button(field,icon,help,x)
   local control=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
-  control:SetSize(width,18);control:SetText(label)
-  control:SetNormalFontObject(GameFontNormalSmall)
+  control:SetSize(23,18);control:SetPoint('RIGHT',frame,'RIGHT',x,0)
+  local texture=control:CreateTexture(nil,'ARTWORK')
+  texture:SetSize(13,13);texture:SetPoint('CENTER');texture:SetTexture([[Interface\Icons\]]..icon)
+  texture:SetTexCoord(.08,.92,.08,.92)
+  control.sortHelp=help
   control:SetScript('OnClick',function()sortRecipes(state,field);frame:Update()end)
   control:SetScript('OnEnter',function(self)
    GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:ClearLines()
-   GameTooltip:AddLine(help,1,.82,.35,true);GameTooltip:Show()
+   GameTooltip:AddLine(help,1,.82,.35,true)
+   if field then
+    local down=state.sort==field and state.descending
+    GameTooltip:AddLine(state.sort==field and (down and 'Highest first · Click for lowest first' or 'Lowest first · Click for highest first') or 'Click again to reverse the order.',1,1,1,true)
+   end
+   GameTooltip:Show()
   end)
-  control:SetScript('OnLeave',clearTip)
+  control:SetScript('OnLeave',clearTip);control:SetScript('OnHide',clearTip)
   return control
  end
- local name=button('Recipe',65,nil,'Restore profession category order')
- name:SetPoint('LEFT',4,0)
- local profit=button('Est. profit',64,'profit','Sort estimated profit. ? = unknown. * = before an unverified AH cut.')
- profit:SetPoint('RIGHT',-5,0)
- local cost=button('Est. cost',64,'cost','Sort estimated material cost. Partial = some materials priced. ? = cost unknown.')
- cost:SetPoint('RIGHT',profit,'LEFT',-2,0)
+ local name=button(nil,'INV_Scroll_03','Restore recipe categories',-52)
+ local cost=button('cost','INV_Ingot_02','Sort by estimated material cost',-26)
+ local profit=button('profit','INV_Misc_Coin_01','Sort by estimated profit (* before AH cut)',0)
  function frame:Update()
-  local mark=state.descending and ' v'or ' ^'
-  cost:SetText('Est. cost'..(state.sort=='cost'and mark or ''))
-  profit:SetText('Est. profit'..(state.sort=='profit'and mark or ''))
+  for _,control in ipairs({name,cost,profit})do control:UnlockHighlight()end
+  local selected=state.sort=='profit'and profit or state.sort=='cost'and cost or name
+  selected:LockHighlight()
  end
  return frame
 end
@@ -12858,15 +14259,16 @@ local function layout(state)
  state.box:ClearAllPoints()
  if craft then
   state.box:SetPoint('TOPRIGHT',TradeSkillFrameEditBox,'TOPRIGHT',0,1)
+  state.box:SetFrameLevel(root:GetFrameLevel()+10)
  elseif wide then state.box:SetPoint('RIGHT',ClassTrainerFrameFilterDropDown,'LEFT',-41,-2)
  else state.box:SetPoint('TOPRIGHT',root,'TOPRIGHT',-127,-54)end
  local header=state.priceHeader
- local priceHeight=header and pricingEnabled()and 19 or 0
+ local priceHeight=header and pricingEnabled()and not wide and 21 or 0
  if header then
-  header:ClearAllPoints();header:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1)
-  header:SetSize(list:GetWidth(),18);header:SetFrameLevel(root:GetFrameLevel()+8)
+  header:ClearAllPoints();header:SetPoint('TOPRIGHT',list,'TOPRIGHT',-3,wide and 20 or -1)
+  header:SetSize(76,18);header:SetFrameLevel(root:GetFrameLevel()+8)
   header:Update()
-  if priceHeight>0 then header:Show()else header:Hide()end
+  if pricingEnabled()then header:Show()else header:Hide()end
  end
  state.list:ClearAllPoints();state.list:SetPoint('TOPLEFT',list,'TOPLEFT',1,-1-priceHeight)
  state.list:SetSize(list:GetWidth(),math.max(1,list:GetHeight()-2-priceHeight))
@@ -12933,6 +14335,11 @@ local function prepare(state)
   state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
    manageNativeScrollbar(state.list,state)
+   if TradeSkillFrameEditBox then
+    TradeSkillFrameEditBox:HookScript('OnShow',function(box)if enabled(state)then box:Hide()end end)
+    local fill=state.box:CreateTexture(nil,'BACKGROUND',nil,-8)
+    fill:SetAllPoints(state.box);fill:SetTexture(.04,.04,.04,1)
+   end
    state.priceHeader=newPriceHeader(state,root)
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
    state.open=open;open:SetSize(144,20);open:SetText('Unlearned recipes')
@@ -12959,7 +14366,7 @@ local function prepare(state)
   root:HookScript('OnHide',function()
    watchMarket(state,false)
    dirty[state]=nil
-   state.sort=nil;state.learnedEntries=nil
+   state.sort=nil;state.learnedEntries=nil;state.list:ResetScroll()
    state.box:SetText('');state.box:ClearFocus()
    updateExpandedRows(state)
    state.list:Hide()
@@ -13543,6 +14950,234 @@ local atlas=[[Interface\TargetingFrame\UI-Classes-Circles]]
 local cells={WARRIOR=0,MAGE=1,ROGUE=2,DRUID=3,HUNTER=4,SHAMAN=5,PRIEST=6,WARLOCK=7,PALADIN=8,DEATHKNIGHT=9}
 local portraits={}
 local Class={};P.ClassPortraits=Class
+local models,modelEvents={},nil
+local function animated(mode,unit)
+ return mode==4 or mode==2 and unit=='player'or mode==3 and unit=='target'
+end
+-- Only live player portraits own a transition driver. All textures are
+-- pooled and the driver sleeps between short, event-triggered effects.
+local healthTint,manaTint={1,.12,.06},{.1,.54,1}
+local stealthTint,revealTint={.68,.36,1},{.61,.91,1}
+local stances={{1,.72,.23},{.27,.71,1},{1,.22,.09}}
+local forms={[1]={1,.45,.17},[3]={1,.84,.19},[0]={.33,1,.56}}
+local state={}
+local function finishEffect(f)
+ f:SetScript('OnUpdate',nil);f:Hide();f.priority=0
+end
+local function drawEffect(f,elapsed)
+ f.elapsed=f.elapsed+elapsed
+ local p=f.elapsed/f.duration
+ if p>=1 then finishEffect(f);return end
+ local intensity=math.sin(math.pi*p)
+ local radius=f.diameter*.415
+ if f.warning then
+  intensity=math.sin(math.pi*2*p)^2
+  radius=radius*(.9+.1*intensity)
+ else
+  local progress=1-(1-p)^3
+  radius=radius*(f.inward and 1-.58*progress or .56+.44*progress)
+  for i,star in ipairs(f.stars)do
+   local angle=math.pi*(progress*(f.inward and -1 or 1)+i)
+   star:SetPoint('CENTER',f,'CENTER',math.cos(angle)*radius*.86,math.sin(angle)*radius*.86)
+  end
+ end
+ f.ring:SetSize(radius*2.28,radius*2.28)
+ f:SetAlpha(intensity)
+end
+local function flash(tint,priority,inward)
+ local record=models.player
+ if not record or not record.texture or not record.model:IsVisible()then return end
+ local f=record.fx
+ if not f then
+  f=CreateFrame('Frame',nil,record.model);record.fx=f
+  f:SetAllPoints(record.model);f:EnableMouse(false);f.priority=0
+  local function art(file)
+   local texture=f:CreateTexture(nil,'OVERLAY')
+   texture:SetTexture(C.media..file);texture:SetBlendMode('ADD');return texture
+  end
+  f.ring=art('PortraitHalo.tga');f.ring:SetPoint('CENTER')
+  f.stars={art('PortraitSpark.tga'),art('PortraitSpark.tga')}
+  f:SetScript('OnHide',function(self)self:SetScript('OnUpdate',nil);self.priority=0 end)
+ end
+ if f.priority>priority then return end
+ f.priority=priority;f.warning=priority>=4;f.inward=inward
+ f.diameter=math.min(record.texture:GetWidth(),record.texture:GetHeight())
+ -- Sparks draw above the edge fade. Reserve their half-diagonal inside the rim.
+ local size=f.diameter*.18
+ for _,star in ipairs(f.stars)do star:SetSize(size,size)end
+ f.elapsed=0;f.duration=f.warning and .76 or inward and .34 or .42
+ f.ring:SetVertexColor(unpack(tint))
+ for _,star in ipairs(f.stars)do
+  if f.warning then star:Hide()else star:SetVertexColor(unpack(tint));star:Show()end
+ end
+ f:Show();drawEffect(f,0);f:SetScript('OnUpdate',drawEffect)
+end
+local function lowResource(health,prime)
+ local key=health and 'hp'or 'mana'
+ local power=not health and UnitPowerType('player')
+ if power and power~=0 then state[key]=nil;return end
+ local value=health and UnitHealth('player')or UnitPower('player',0)
+ local maximum=health and UnitHealthMax('player')or UnitPowerMax('player',0)
+ if maximum<=0 or UnitIsDeadOrGhost('player')then state[key]=nil;return end
+ local ratio=value/maximum
+ local cutoff=health and .20 or .15
+ if ratio>=cutoff+.05 then state[key]=false
+ elseif ratio<cutoff then
+  local timer=key..'At'
+  if not prime and state[key]==false and GetTime()>=(state[timer]or 0)then
+   state[timer]=GetTime()+8
+   flash(health and healthTint or manaTint,health and 5 or 4)
+  end
+  state[key]=true
+ elseif state[key]==nil then state[key]=false end
+end
+local function seedState()
+ state.form=GetShapeshiftForm and GetShapeshiftForm()or 0
+ state.hidden=IsStealthed and yes(IsStealthed())or false
+ state.class=UnitClass and select(2,UnitClass('player'))
+ local color=RAID_CLASS_COLORS and RAID_CLASS_COLORS[state.class]
+ state.tint=color and {color.r,color.g,color.b}or revealTint
+ if UnitHealth and UnitPower then lowResource(true,true);lowResource(false,true)end
+end
+local function transition(event,unit)
+ if event=='UNIT_HEALTH'or event=='UNIT_MANA'then
+  if unit=='player'then lowResource(event=='UNIT_HEALTH')end
+ elseif event=='PLAYER_REGEN_DISABLED'then flash(state.tint,1)
+ elseif event=='UPDATE_STEALTH'then
+  local hidden=yes(IsStealthed())
+  if hidden~=state.hidden then state.hidden=hidden;flash(hidden and stealthTint or revealTint,3,hidden)end
+ elseif event=='UPDATE_SHAPESHIFT_FORM'then
+  local form=GetShapeshiftForm()or 0
+  if state.form==form then return end
+  state.form=form
+  Class.Update('player',true)
+  lowResource(false,true)
+  local tint=state.class=='WARRIOR'and stances[form]or state.class=='DRUID'and forms[UnitPowerType('player')]
+  flash(tint or state.tint,2,form==0)
+ else return false end
+ return true
+end
+local function hideModel(record)
+ if not record or not record.texture then return end
+ if record.fx then finishEffect(record.fx)end
+ record.model:Hide()
+ record.model:ClearModel()
+ record.texture:SetVertexColor(unpack(record.color))
+ record.texture,record.guid,record.color=nil,nil,nil
+end
+-- Wrath draws PlayerModel viewports independently of ScrollFrame content.
+-- Project the portrait from the scroll child into the window's coordinate
+-- system, keeping the viewport outside the scroll child altogether.
+local function previewWindow(frame)
+ local window=E.configWindow
+ if not window or not window.content then return end
+ while frame and frame.GetParent do
+  if frame==window.content then return window end
+  frame=frame:GetParent()
+ end
+end
+local function positionPreview(record,sample)
+ local window,texture,model=record.window,record.texture,record.model
+ if not texture then return end
+ local scroll,content=window.scroll,window.content
+ local x,y=texture:GetCenter()
+ local left,top=content:GetLeft(),content:GetTop()
+ if not x or not y or not left or not top or not sample:IsVisible()then
+  model:Hide();return
+ end
+ local scale=sample:GetEffectiveScale()/scroll:GetEffectiveScale()
+ local pageScale=content:GetEffectiveScale()/scroll:GetEffectiveScale()
+ x=x*scale-left*pageScale-scroll:GetHorizontalScroll()
+ y=y*scale-top*pageScale+scroll:GetVerticalScroll()
+ local side=record.side*scale
+ local half=side/2
+ if x<half or x+half>scroll:GetWidth()or y> -half or half-y>scroll:GetHeight()then
+  if model:IsShown()then model:Hide();texture:SetVertexColor(unpack(record.color))end
+  return
+ end
+ if record.x~=x or record.y~=y or record.size~=side then
+  model:ClearAllPoints()
+  model:SetPoint('CENTER',scroll,'TOPLEFT',x,y)
+  model:SetSize(side,side)
+  record.x,record.y,record.size=x,y,side
+ end
+ if not model:IsShown()then model:Show();texture:SetVertexColor(0,0,0)end
+end
+-- Revisit full-circle coverage if model clipping becomes available. Keep the native
+-- camera and transparent surroundings even on targets without an elite dragon.
+local squareDiagonal=math.sqrt(2)
+local function showModel(key,parent,texture,unit,force)
+ local record=models[key]
+ local guid=UnitGUID(unit)
+ if not guid or not yes(UnitIsVisible(unit))or not parent or not texture or texture:GetAlpha()==0 then
+  hideModel(record);return false
+ end
+ if not record then
+  local window=key==parent and previewWindow(parent)
+  local model=CreateFrame('PlayerModel',nil,window or parent)
+  model:EnableMouse(false)
+  model:SetFrameLevel(parent:GetFrameLevel()+(key==parent and 1 or 0))
+  -- A transparent overlay cannot erase model pixels on this client. Blend
+  -- the viewport perimeter into the round stock portrait's black backing.
+  local edge=CreateFrame('Frame',nil,model)
+  edge:SetAllPoints(model);edge:EnableMouse(false)
+  local shade=edge:CreateTexture(nil,'OVERLAY')
+  shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
+  record={model=model,window=window};models[key]=record
+  if key==parent then
+   if window then
+    parent:HookScript('OnUpdate',function(self)
+     if record.texture then positionPreview(record,self)end
+    end)
+   end
+   parent:HookScript('OnHide',function()
+    record.guid=nil
+    if window then model:Hide()end
+   end)
+   parent:HookScript('OnShow',function()
+    if record.texture then Class.Preview(parent,E.Settings('playerframe'),parent.portraitIcon)end
+   end)
+  end
+ end
+ if record.texture~=texture then
+  hideModel(record)
+  record.texture,record.color=texture,{texture:GetVertexColor()}
+  local model=record.model
+  if not record.window then
+   model:ClearAllPoints()
+   model:SetPoint('CENTER',texture,'CENTER',0,0)
+  end
+ end
+ -- The edge overlay darkens pixels, it cannot clip the rectangular model.
+ -- Inscribe the entire viewport with a pixel of clearance for rounding.
+ local diameter=math.min(texture:GetWidth(),texture:GetHeight())
+ local side=math.max(1,math.floor((diameter-2)/squareDiagonal))
+ if record.side~=side then
+  if not record.window then record.model:SetSize(side,side)end
+  record.side=side
+ end
+ if force or record.guid~=guid then
+  local model=record.model
+  if record.window then positionPreview(record,parent)end
+  model:ClearModel()
+  model:Show()
+  local loaded=model:SetUnit(unit)
+  if loaded==false or loaded==0 then hideModel(record);return false end
+  if model.SetPortraitZoom then model:SetPortraitZoom(1)
+  elseif model.SetCamera then model:SetCamera(0)end
+  -- Keep the stock circular alpha mask as the dark background.
+  texture:SetVertexColor(0,0,0)
+  record.guid=guid
+ end
+ if record.window then positionPreview(record,parent)end
+ return true
+end
+function Class.Preview(frame,settings,icon)
+ if animated(settings.animatedPortraits,frame.unit)and not icon then
+  return showModel(frame,frame,frame.portrait,UnitExists(frame.unit)and frame.unit or 'player')
+ end
+ hideModel(models[frame])
+end
 local classHooked
 local function portraitFrame(unit)
  if unit=='player'then return PlayerFrame,PlayerPortrait or PlayerFrame and PlayerFrame.portrait end
@@ -13556,6 +15191,7 @@ local function releasePortrait(unit,restoreTexture)
  if restoreTexture and texture:GetTexture()==atlas then SetPortraitTexture(texture,unit)end
 end
 function Class.BeforeAura()
+ hideModel(models.player)
  releasePortrait('player',not SetPortraitToTexture)
 end
 function Class.Paint(texture,unit)
@@ -13565,11 +15201,15 @@ function Class.Paint(texture,unit)
  texture:SetTexture(atlas);texture:SetTexCoord(x,x+.25,y,y+.25)
  return true
 end
-function Class.Update(unit)
+function Class.Update(unit,force)
  local toggled=unit=='player'and Class.player or unit=='target'and Class.target
  local aura=unit=='player'and P.portrait
- if aura and aura.auraTexture then return end
- local _,texture=portraitFrame(unit)
+ if aura and aura.auraTexture then hideModel(models.player);return end
+ local frame,texture=portraitFrame(unit)
+ if animated(Class.mode,unit)and not (unit=='player'and vehicle())then
+  releasePortrait(unit,true)
+  if showModel(unit,frame,texture,unit,force)then return end
+ else hideModel(models[unit])end
  local class=toggled and not(unit=='player'and vehicle())and yes(UnitIsPlayer(unit))and select(2,UnitClass(unit))
  local cell=cells[class]
  if not texture or cell==nil then releasePortrait(unit,true);return end
@@ -13589,7 +15229,38 @@ function Class.Apply()
  local settings=E.Settings('playerframe')
  Class.player=enabled and settings.playerClassPortrait==true
  Class.target=enabled and settings.targetClassPortrait==true
- if (Class.player or Class.target)and not classHooked and UnitFramePortrait_Update then
+ Class.mode=enabled and settings.animatedPortraits or 1
+ Class.effects=animated(Class.mode,'player')and settings.portraitEffects~=false
+ if not Class.effects and models.player and models.player.fx then finishEffect(models.player.fx)end
+ local active=animated(Class.mode,'player')or animated(Class.mode,'target')
+ if active and not modelEvents then
+  modelEvents=CreateFrame('Frame')
+  modelEvents:SetScript('OnEvent',function(_,event,unit)
+   if event=='PLAYER_ENTERING_WORLD'then
+    if Class.effects then seedState()end
+    Class.Update('player',true);Class.Update('target',true)
+   elseif event=='PLAYER_TARGET_CHANGED'then Class.Update('target',true)
+   elseif Class.effects and transition(event,unit)then return
+   elseif event=='UPDATE_SHAPESHIFT_FORM'then Class.Update('player',true)
+   elseif (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
+  end)
+ end
+ if modelEvents then
+  modelEvents:UnregisterAllEvents()
+  if active then
+   modelEvents:RegisterEvent('PLAYER_ENTERING_WORLD')
+   modelEvents:RegisterEvent('UNIT_MODEL_CHANGED')
+   modelEvents:RegisterEvent('UNIT_PORTRAIT_UPDATE')
+   if animated(Class.mode,'player')then modelEvents:RegisterEvent('UPDATE_SHAPESHIFT_FORM')end
+   if Class.effects then
+    seedState()
+    modelEvents:RegisterEvent('UPDATE_STEALTH');modelEvents:RegisterEvent('PLAYER_REGEN_DISABLED')
+    modelEvents:RegisterEvent('UNIT_HEALTH');modelEvents:RegisterEvent('UNIT_MANA')
+   end
+   if animated(Class.mode,'target')then modelEvents:RegisterEvent('PLAYER_TARGET_CHANGED')end
+  end
+ end
+ if (active or Class.player or Class.target)and not classHooked and UnitFramePortrait_Update then
   hooksecurefunc('UnitFramePortrait_Update',function(frame)
    if frame==PlayerFrame then
     local aura=P.portrait
@@ -13600,6 +15271,356 @@ function Class.Apply()
   classHooked=true
  end
  Class.Update('player');Class.Update('target')
+end
+
+local Range={};P.TargetRange=Range
+do
+local target,book='target',BOOKTYPE_SPELL or'spell'
+local interval,unknown=.2,'?'
+local defaultColor={.82,.93,1,1}
+local circleArt=[[Interface\Minimap\UI-Minimap-Background]]
+local interactIndexes={3,2,4}
+-- Approximate 3.3.5 interaction thresholds vary with the player's race.
+local interactRanges={8,9,28}
+local raceRanges={Tauren={6,7,25},Scourge={7,8,27}}
+local spellEvents={SPELLS_CHANGED=true,LEARNED_SPELL_IN_TAB=true,PLAYER_TALENT_UPDATE=true,
+ ACTIVE_TALENT_GROUP_CHANGED=true,GLYPH_ADDED=true,GLYPH_REMOVED=true,GLYPH_UPDATED=true,
+ UPDATE_SHAPESHIFT_FORM=true,PLAYER_EQUIPMENT_CHANGED=true}
+local targetEvents={'PLAYER_ENTERING_WORLD','PLAYER_TARGET_CHANGED','UNIT_FACTION','UNIT_FLAGS'}
+local driver,spellChecks,thresholds
+
+-- Resolve localized spell names once per spellbook change, including learned
+-- melee abilities whose database range is zero. The latter only inform color.
+local choices={
+ WARRIOR={100,20252,78,1715,355},ROGUE={1833,6770,1776,1752,53},
+ DRUID={16979,49376,1082,6807,5176,8921},HUNTER={75,3044,2973},
+ PALADIN={20271,35395,879},SHAMAN={403,8042,17364},MAGE={116,133},
+ PRIEST={585,589,8092},WARLOCK={686,172},DEATHKNIGHT={49576,45477,49998},
+}
+local heals={DRUID={774,5185},PRIEST={2061,2050},PALADIN={19750,635},SHAMAN={8004,331}}
+local function learnChecks(checks,learned)
+ local class=UnitClass and select(2,UnitClass('player'))
+ checks.class=class
+ for _,list in ipairs({choices[class]or {},heals[class]or {}})do
+  for _,id in ipairs(list)do
+   local name=GetSpellInfo(id)
+   if name then checks[id]=learned[name]end
+  end
+ end
+end
+local function preferred(checks,reaction)
+ local class=checks.class
+ if reaction=='friendly'then
+  local spells=heals[class]
+  if spells then return checks[spells[1]]or checks[spells[2]]end
+ elseif class=='WARRIOR'then
+  local stance=GetShapeshiftForm and GetShapeshiftForm()
+  if stance==3 then return checks[20252]or checks[1715]end
+  if stance==2 then return checks[355]or checks[1715]end
+  return checks[100]or checks[1715]or checks[78]
+ elseif class=='DRUID'then
+  local power=UnitPowerType('player')
+  if power==1 then return checks[16979]or checks[6807]end
+  if power==3 then return checks[49376]or checks[1082]end
+  return checks[5176]or checks[8921]
+ elseif class=='ROGUE'then
+  if IsStealthed and yes(IsStealthed())then return checks[1833]or checks[1776]or checks[6770]or checks[1752]end
+  return checks[1776]or checks[1752]or checks[53]
+ elseif class=='SHAMAN'and checks[17364]then return checks[17364]
+ elseif class=='DEATHKNIGHT'and checks[49576]then return checks[49576]
+ else
+  local list=choices[class]
+  if list then return checks[list[1]]or checks[list[2]]or checks[list[3]]end
+ end
+end
+local colors={hit={.32,1,.35},miss={1,.29,.23},close={1,.72,.18},dim={.65,.65,.65}}
+local function collectSpells()
+ local checks={friendly={},hostile={}}
+ if not (GetNumSpellTabs and GetSpellTabInfo and GetSpellLink and GetSpellInfo and IsSpellInRange)then return checks end
+ local learned={}
+ for tab=1,GetNumSpellTabs()do
+  local _,_,offset,count=GetSpellTabInfo(tab)
+  for slot=offset+1,offset+count do
+   if not IsPassiveSpell or not yes(IsPassiveSpell(slot,book))then
+    local link=GetSpellLink(slot,book)
+    local id=link and tonumber(link:match('spell:(%d+)'))
+    if id then
+     -- The 3.3.5 return list includes cost, funnel and power type.
+     local name,_,_,_,_,_,_,minimum,maximum=GetSpellInfo(id)
+     if name and type(minimum)=='number'and type(maximum)=='number'and minimum>=0 and maximum>=minimum then
+      learned[name]={slot=slot,minimum=minimum,maximum=maximum}
+     end
+    end
+   end
+  end
+ end
+ learnChecks(checks,learned)
+ for _,spell in pairs(learned)do
+  if spell.maximum>spell.minimum then
+  local helpful=IsHelpfulSpell and yes(IsHelpfulSpell(spell.slot,book))
+  local harmful=IsHarmfulSpell and yes(IsHarmfulSpell(spell.slot,book))
+  if helpful or not harmful then table.insert(checks.friendly,spell)end
+  if harmful or not helpful then table.insert(checks.hostile,spell)end
+  end
+ end
+ local function compare(a,b)
+  if a.maximum~=b.maximum then return a.maximum<b.maximum end
+  if a.minimum~=b.minimum then return a.minimum>b.minimum end
+  return a.slot>b.slot
+ end
+ table.sort(checks.friendly,compare);table.sort(checks.hostile,compare)
+ return checks
+end
+
+local function estimate()
+ if UnitIsVisible and not yes(UnitIsVisible(target)) or UnitIsDeadOrGhost and yes(UnitIsDeadOrGhost(target))
+  or UnitIsUnit and yes(UnitIsUnit('player',target)) then return end
+ local reaction
+ if UnitCanAttack and yes(UnitCanAttack('player',target))then reaction='hostile'
+ elseif UnitCanAssist and yes(UnitCanAssist('player',target))then reaction='friendly'end
+ local lower,upper,probe,resultForProbe,checked
+ if reaction then
+  spellChecks=spellChecks or collectSpells()
+  probe=preferred(spellChecks,reaction)
+  for _,spell in ipairs(spellChecks[reaction])do
+   if not lower or spell.maximum>lower then
+    local result=IsSpellInRange(spell.slot,book,target)
+    if spell==probe then resultForProbe,checked=result,true end
+    if yes(result)then
+     if spell.minimum>0 and (not lower or spell.minimum>lower)then lower=spell.minimum end
+     upper=spell.maximum;break
+    -- A failed check can extend the lower bound only outside its dead zone.
+    elseif (result==0 or result==false)and (spell.minimum==0 or lower and lower>=spell.minimum)then
+     lower=spell.maximum
+    end
+   end
+  end
+ end
+ -- Refine only thresholds inside the spell bounds. An interaction uses a
+ -- different distance check and can disagree with a spell near the edge.
+ if CheckInteractDistance then
+  for i,distance in ipairs(thresholds)do
+   if (not lower or distance>lower)and (not upper or distance<upper)then
+    if yes(CheckInteractDistance(target,interactIndexes[i]))then upper=distance;break end
+    lower=distance
+   end
+  end
+ end
+ local color
+ if probe then
+  if not checked then resultForProbe=IsSpellInRange(probe.slot,book,target)end
+  if yes(resultForProbe)then
+   color='hit'
+   if probe.maximum>0 and (not upper or probe.maximum<upper)then upper=probe.maximum end
+   if probe.minimum>0 and (not lower or lower<probe.minimum)then lower=probe.minimum end
+   if lower and upper and lower>=upper then lower=nil end
+  elseif resultForProbe==0 or resultForProbe==false then
+   color=probe.minimum>0 and upper and upper<=probe.minimum and 'close'or 'miss'
+  end
+ end
+ if reaction=='friendly'and E.GroupFrames and E.GroupFrames.TargetFadeRange then
+  local limit,inside=E.GroupFrames.TargetFadeRange()
+  if limit and inside==false then
+   color='dim'
+   if limit==40 and (not upper or upper>40)then lower=math.max(lower or 0,40)end
+  elseif limit and inside then
+   if limit==40 and (not lower or lower<40)then upper=math.min(upper or 40,40)end
+   color=color or 'hit'
+  end
+ end
+ return lower,upper,color
+end
+
+local function formatRange(lower,upper,compact)
+ if compact then
+  if upper then return tostring(math.ceil(upper)),-1 end
+  if lower then return tostring(math.floor(lower)),1 end
+  return unknown
+ end
+ if lower and upper then return ('%d–%d'):format(math.floor(lower),math.ceil(upper))end
+ if upper then return ('≤%d'):format(math.ceil(upper))end
+ if lower then return ('>%d'):format(math.floor(lower))end
+ return unknown
+end
+
+local function fitNumerals(badge)
+ local label,diameter=badge.label,badge.diameter
+ local compact=diameter<28
+ local size=math.floor(diameter*(compact and .51 or .45))
+ C.Font(label,size,'OUTLINE')
+ local width=label:GetStringWidth()
+ local height=label.GetStringHeight and label:GetStringHeight()or size
+ local diagonal=math.sqrt(width*width+height*height)
+ local available=diameter-(diameter<28 and 2 or 6)
+ if diagonal>available then
+  C.Font(label,math.max(1,math.floor(size*available/diagonal)),'OUTLINE')
+ end
+end
+
+-- Draw the bound independently of the font so it never shifts the digits.
+local function updateBound(badge,direction)
+ if badge.direction==direction then return end
+ badge.direction=direction
+ for i,line in ipairs(badge.arrow)do
+  if direction then
+   line:ClearAllPoints()
+   line:SetPoint('CENTER',badge,'CENTER',0,direction*(math.floor(badge.diameter*.4)-i+1))
+   line:Show()
+  else line:Hide()end
+ end
+end
+
+local function layoutBadge(host,settings,live,portrait)
+ local badge=host.rangeBadge
+ if not badge then
+  badge=CreateFrame('Frame',nil,host);host.rangeBadge=badge
+  badge:EnableMouse(false);badge:Hide()
+  if live then badge:SetClampedToScreen(true)end
+  local disk=badge:CreateTexture(nil,'BACKGROUND');badge.disk=disk
+  disk:SetAllPoints(badge);disk:SetTexture(circleArt);disk:SetVertexColor(.08,.12,.16,.94)
+  local rim=badge:CreateTexture(nil,'ARTWORK');badge.rim=rim
+  rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]]);rim:SetTexCoord(0,40/64,0,40/64)
+  rim:SetPoint('CENTER',badge,'CENTER',0,0)
+  local label=badge:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall');badge.label=label
+  label:SetPoint('CENTER',badge,'CENTER',0,1);label:SetWordWrap(false)
+  badge.arrow={}
+  for i=1,3 do
+   local line=badge:CreateTexture(nil,'OVERLAY')
+   line:SetTexture(1,.87,.5,1);line:SetSize(2*i-1,1);line:Hide()
+   badge.arrow[i]=line
+  end
+  label:SetJustifyH('CENTER');label:SetJustifyV('MIDDLE')
+ end
+ local diameter=math.max(20,math.min(44,tonumber(settings.targetRangeSize)or 25))
+ local fontPath=E.GetUIFontPath and E.GetUIFontPath()
+ if badge.diameter~=diameter or badge.fontPath~=fontPath then
+  badge.diameter,badge.fontPath=diameter,fontPath
+  badge:SetSize(diameter,diameter)
+  badge.rim:SetSize(diameter*1.28,diameter*1.28)
+  if badge.direction then
+   local dir=badge.direction;badge.direction=nil;updateBound(badge,dir)
+  end
+  if badge.value then fitNumerals(badge)end
+ end
+ local x,y=settings.targetRangeX or 0,settings.targetRangeY or 0
+ if badge.x~=x or badge.y~=y or badge.portrait~=portrait or badge.stormReanchor then
+  badge:ClearAllPoints()
+  if portrait then badge:SetPoint('CENTER',portrait,'TOPRIGHT',x-29,y+4)
+  else badge:SetPoint('CENTER',host,'TOPRIGHT',x-71,y-8)end
+  badge.x,badge.y,badge.portrait,badge.stormReanchor=x,y,portrait,nil
+ end
+ local r,g,b,a=C.Color(settings.targetRangeColor,defaultColor)
+ badge.base={r,g,b,a}
+ if badge.r~=r or badge.g~=g or badge.b~=b or badge.a~=a then
+  badge.label:SetTextColor(r,g,b,a);badge.r,badge.g,badge.b,badge.a=r,g,b,a
+ end
+end
+
+local function paintBadge(host,value,state,direction)
+ local badge=host.rangeBadge
+ if not badge then return end
+ local c=colors[state]or badge.base
+ if badge.r~=c[1]or badge.g~=c[2]or badge.b~=c[3]then
+  badge.r,badge.g,badge.b=c[1],c[2],c[3]
+  badge.label:SetTextColor(badge.r,badge.g,badge.b,badge.a)
+ end
+ updateBound(badge,direction)
+ if badge.value==value then return end
+ badge.value=value
+ if value then
+  badge.label:SetText(value);badge:Show();fitNumerals(badge)
+ else badge:Hide()end
+end
+
+local function refreshBadge(frame)
+ local lower,upper,state=estimate()
+ frame.rangeState=state
+ if frame.lower~=lower or frame.upper~=upper or not frame.reading then
+  frame.lower,frame.upper=lower,upper
+  frame.reading,frame.direction=formatRange(lower,upper,frame.rangeBadge.diameter<28)
+ end
+ paintBadge(frame,(frame.reading~=unknown or frame.showUnknown)and frame.reading or nil,state,frame.direction)
+end
+
+local function stopPolling(frame)
+ frame:SetScript('OnUpdate',nil)
+ frame.reading=nil
+ paintBadge(frame,nil)
+end
+local function tick(frame,dt)
+ frame.elapsed=frame.elapsed+dt
+ if frame.elapsed<interval then return end
+ frame.elapsed=0
+ if not yes(UnitExists(target))then stopPolling(frame);return end
+ refreshBadge(frame)
+end
+local function startPolling(frame)
+ if not yes(frame:IsVisible())or not yes(UnitExists(target))then stopPolling(frame);return end
+ frame.elapsed=0
+ frame:SetScript('OnUpdate',tick)
+ refreshBadge(frame)
+end
+
+function Range.Apply()
+ local settings=E.Settings('playerframe')
+ if Range.editing or not (TargetFrame and E.ModuleEnabled('playerframe')and settings.targetRange==true)then
+  if driver and driver:IsShown()then
+   driver:UnregisterAllEvents();driver:Hide();spellChecks=nil
+  end
+  return
+ end
+ if not driver then
+  driver=CreateFrame('Frame',nil,TargetFrame);driver:Hide();driver:SetAllPoints(TargetFrame)
+  -- Expanded health draws its own rim above the native health bar.
+  driver:SetFrameLevel(TargetFrame:GetFrameLevel()+80)
+  driver:SetScript('OnShow',startPolling);driver:SetScript('OnHide',stopPolling)
+  driver:SetScript('OnEvent',function(frame,event,unit)
+   if spellEvents[event]then spellChecks=nil;return end
+   if event=='PLAYER_ENTERING_WORLD'then spellChecks=nil
+   elseif (event=='UNIT_FACTION'or event=='UNIT_FLAGS')and unit~=target and unit~='player'then return end
+   startPolling(frame)
+  end)
+ end
+ local top=math.max(TargetFrame:GetFrameLevel()+80,
+  TargetFrameTextureFrame and TargetFrameTextureFrame:GetFrameLevel()+2 or 0,
+  TargetFrameHealthBar and TargetFrameHealthBar:GetFrameLevel()+24 or 0)
+ if driver:GetFrameLevel()~=top then driver:SetFrameLevel(top)end
+ layoutBadge(driver,settings,true,TargetFramePortrait or TargetFrame.portrait)
+ driver.rangeBadge:SetFrameLevel(top+1)
+ driver.showUnknown=settings.targetRangeHideUnknown==false
+ if not driver:IsShown()then
+  local race=UnitRace and select(2,UnitRace('player'))
+  thresholds=raceRanges[race]or interactRanges
+  for event in pairs(spellEvents)do driver:RegisterEvent(event)end
+  for _,event in ipairs(targetEvents)do driver:RegisterEvent(event)end
+  driver:Show()
+ else
+  driver.reading,driver.direction=formatRange(driver.lower,driver.upper,driver.rangeBadge.diameter<28)
+  paintBadge(driver,(driver.reading~=unknown or driver.showUnknown)and driver.reading or nil,driver.rangeState,driver.direction)
+ end
+end
+
+function Range.Move(cfg,dx,dy,factor,scale)
+ local function clamp(n,lo,hi)return math.max(lo,math.min(hi,math.floor(n+.5)))end
+ cfg.targetRangeX=clamp((cfg.targetRangeX or 0)+dx/scale,-100,100)
+ cfg.targetRangeY=clamp((cfg.targetRangeY or 0)+dy/scale,-50,50)
+ cfg.targetRangeSize=clamp((cfg.targetRangeSize or 25)*factor,20,44)
+end
+function Range.SetEditing(value)
+ if Range.editing==value then return end
+ Range.editing=value
+ if driver then
+  Range.Apply()
+ end
+end
+function Range.Preview(host,settings,portrait)
+ if settings.targetRange==true then
+  layoutBadge(host,settings,false,portrait)
+  local value,direction=formatRange(28,40,host.rangeBadge.diameter<28)
+  paintBadge(host,value,'hit',direction)
+  return host.rangeBadge
+ else paintBadge(host,nil)end
+end
 end
 
 local actionGroups={}
@@ -13797,7 +15818,7 @@ end
 local applyPlayer=P.ApplySettings
 P.ApplySettings=function(...)
  local first,second=applyPlayer(...)
- Class.Apply();fades.Apply()
+ Class.Apply();Range.Apply();fades.Apply()
  return first,second
 end
 local applyInterface=I.ApplySettings
@@ -13907,7 +15928,7 @@ local function make()
   if E.SetModulePreview then E.SetModulePreview('playerframe',false)else P.Preview(false)end
  end end)
  f:RegisterEvent('PLAYER_REGEN_DISABLED')
- V.samples={player=makeSample(f,'player',8,-64),target=makeSample(f,'target',286,-64),targettarget=makeSample(f,'targettarget',340,-204,true)}
+ V.samples={player=makeSample(f,'player',8,-64),target=makeSample(f,'target',244,-64),targettarget=makeSample(f,'targettarget',340,-204,true)}
  local extras=makeActions(f);V.actions=extras;place(extras,f,32,-215,88,38)
  extras.label=text(extras,9);extras.label:SetPoint('TOP',extras,'BOTTOM',0,0);extras.label:SetText('Action corners')
  local link=CreateFrame('Button',nil,f,'UIPanelButtonTemplate');V.healingLink=link;place(link,f,147,-228,176,24);link:SetText('Healing / Absorbs')
@@ -13946,10 +15967,12 @@ local function paintSample(f,settings,now,section,casting,ticker)
  if not mini then f.art:SetTexCoord(player and 1 or .09375,player and .09375 or 1,0,.78125);f.glow:SetTexCoord(f.art:GetTexCoord())else f.art:SetTexCoord(0,1,0,1)end
  place(f.nameBg,f,x,-22,w,18);color(f.nameBg,tint,.35);shown(f.nameBg,not expanded and not mini)
  place(f.portrait,f,mini and 5 or player and 42 or 126,mini and-6 or-12,mini and 36 or 64,mini and 36 or 64)
- local showBuff=not colors and player and settings.priestPortrait~=false and select(2,UnitClass('player'))=='PRIEST'
+ local animatePlayer=settings.animatedPortraits==2 or settings.animatedPortraits==4
+ local showBuff=not animatePlayer and not colors and player and settings.priestPortrait~=false and select(2,UnitClass('player'))=='PRIEST'
  local icon=showBuff and select(3,GetSpellInfo(17))or nil
  local guid=UnitGUID and UnitGUID(unit)
- local class=not icon and not mini and settings[player and'playerClassPortrait'or'targetClassPortrait']==true
+ local animated=not mini and P.ClassPortraits and P.ClassPortraits.Preview and P.ClassPortraits.Preview(f,settings,icon)
+ local class=not animated and not icon and not mini and settings[player and'playerClassPortrait'or'targetClassPortrait']==true
  if f.portraitIcon~=icon or f.portraitUnit~=unit or f.portraitGuid~=guid or f.portraitClass~=class then
   f.portrait:SetTexCoord(0,1,0,1)
   if class and P.ClassPortraits and P.ClassPortraits.Paint and P.ClassPortraits.Paint(f.portrait,unit)then
@@ -14007,6 +16030,7 @@ local function paintSample(f,settings,now,section,casting,ticker)
  if not colors and player and settings.playerCombatGlow~=false then f.glow:SetAlpha(.55+.2*math.cos(now*math.pi*2/1.2))end
  local fade=section=='Visibility outside combat'and settings[player and'playerFadeOutOfCombat'or'targetFadeOutOfCombat']
  f:SetAlpha(fade and (settings.unitFadeOpacity or 35)/100 or 1)
+ if unit=='target'and P.TargetRange and (not section or section=='Target range')then P.TargetRange.Preview(f.labels,settings,f.portrait)end
  if ticker=='energy'then f.caption:SetText(settings.energyTicker and'Energy regeneration'or'Energy in combat')
  elseif ticker=='mana'then f.caption:SetText(casting and'After spending mana'or'Regenerating mana')
  else f.caption:SetText(player and'Player'or mini and'Target of target'or'Target')end
@@ -14064,13 +16088,25 @@ function V.RenderEmbedded(view,section)
  end
  local title=section.title
  local settings=E.Settings('playerframe');local scene=panel.scene
+ -- Unit samples already scale to fit. Keep their coordinates in the settings
+ -- page's space, with no nested scrolling surface between it and the portrait.
+ local host=(title=='Action button range and mana'or section.id=='horizontal_timers')and panel.content or panel
+ if scene:GetParent()~=host then
+  scene:ClearAllPoints();scene:SetParent(host);scene:SetPoint('CENTER',host,'CENTER',0,-2)
+ end
  panel.content:SetSize(view:GetWidth(),view:GetHeight());panel:Show()
- for _,unit in ipairs({'player','target','casting','actions','cast'})do if panel[unit]then panel[unit]:Hide()end end
+ for _,unit in ipairs({'player','target','casting','actions','cast','range'})do if panel[unit]then panel[unit]:Hide()end end
  if panel.xp then panel.xp:Hide()end
  if panel.xpFill then panel.xpFill:Hide()end
  if title=='Action button range and mana'then
   if not panel.actions then panel.actions=makeActions(scene);panel.actions:SetPoint('CENTER',scene,'CENTER',4,-4)end
   scene:SetSize(110,64);scene:SetScale(view.featureZoom and math.min((view:GetWidth()-16)/110,(view:GetHeight()-8)/64)or 1);paintActions(panel.actions,settings,true)
+ elseif section.id=='target_range'then
+  if not panel.range then
+   panel.range=makeSample(scene,'target',16,-68);panel.range.caption:Hide()
+  end
+  scene:SetSize(350,176);scene:SetScale(math.min(1,(view:GetWidth()-14)/350,(view:GetHeight()-6)/176))
+  panel.range:Show();paintSample(panel.range,settings,0,title,false)
  elseif section.id=='experience'then
   local I=E.Interface
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
@@ -14091,9 +16127,10 @@ function V.RenderEmbedded(view,section)
    if C.PaintLevelFill then
     if not panel.xpFill then
      local fill=CreateFrame('Frame',nil,player.labels);panel.xpFill=fill
-     fill:SetSize(22,13);fill:SetFrameLevel(player.labels:GetFrameLevel())
-     fill:SetPoint('CENTER',player.level,'CENTER')
+     fill:SetSize(22,22);fill:SetFrameLevel(player.labels:GetFrameLevel())
+     fill:SetPoint('CENTER',player,'TOPLEFT',53,-66)
     end
+    I.CenterXPDigits(player.level,panel.xpFill)
     C.PaintLevelFill(panel.xpFill,progress,r*.76,g*.76,b*.76)
     panel.xpFill:Show()
    end
@@ -14129,9 +16166,9 @@ function V.RenderEmbedded(view,section)
   C.Font(panel.player.level,10,'OUTLINE')
   panel.player.caption:Show()
   local second=timers and(section.id=='power_tickers'and settings.energyTicker and'energy'or'mana')or nil
+  panel.player:Show();panel[key]:Show()
   paintSample(panel.player,settings,0,title,false,timers and'mana'or nil)
   paintSample(panel[key],settings,0,title,second=='mana',second)
-  panel.player:Show();panel[key]:Show()
  end
 end
 function V.Refresh()
@@ -14174,7 +16211,7 @@ S.presets={
  {id='balanced',name='Balanced',summary='Class-aware tracking',icon='Spell_Nature_FarSight',
   tooltip='Keeps Blizzard’s bars and aura rows and adds class trackers, cooldown numbers, and control alerts.'},
  {id='enhanced',name='Enhanced',summary='Full visual suite',icon='Spell_Holy_SurgeOfLight',
-  tooltip='Adds custom bars, expanded frames, a Resources HUD, unified bags, and group and map tools.'},
+  tooltip='Adds custom bars, expanded frames with animated portraits, a Resources HUD, unified bags, and group and map tools.'},
 }
 S.items={
  {id='general',name='General conveniences',page='gameplay',tab=8,note='Gameplay, chat and interface utilities.'},
@@ -14195,6 +16232,7 @@ S.items={
  {id='cooldowns',tab=13,preview='cooldowns',note='Cooldown text for actions, gear and plates.'},
  {id='displays',tab=14,preview='displays',note='Loot, currencies and skill gains.'},
  {id='combatText',tab=16,preview='combatText',note='Scrolling damage, healing, notifications and Ready alerts.'},
+ {id='nearby',tab=29,preview='nearby',note='Warn about hostile players, rares and individual quest targets.'},
  {id='combatMeter',tab=28,note='Party and raid damage and healing with pull and session totals.'},
  {id='rings',tab=21,note='Use ring shortcuts for spells, items, and equipment sets.'},
  {id='actionbars',page='actionBars',tab=25,preview='actionbars',note='Move and resize the native action and utility bars.'},
@@ -14206,7 +16244,7 @@ S.items={
 S.presetGroups={
  {id='frames',label='Frames and layout',modules={'playerframe','groupFrames','nameplates','resources','conditionalColors'}},
  {id='tracking',label='Combat tracking',modules={'auras','alerts','cooldowns','combatText','combatMeter','rings'}},
- {id='world',label='Maps and exploration',modules={'questing','minimapControls','dungeonLoot'}},
+ {id='world',label='Maps and exploration',modules={'nearby','questing','minimapControls','dungeonLoot'}},
  {id='inventory',label='Inventory and progress',modules={'bags','displays'}},
  {id='interface',label='Interface and chat',modules={'interface','actionBars','tooltips','chat','gameplay'}},
 }
@@ -14256,7 +16294,7 @@ function S.Enabled(id)
  if id=='questing'then return d.questing and d.questing.enabled==true or false end
  if id=='groupFrames'then return d.groupFrames and d.groupFrames.enabled==true or false end
  if id=='displays'then return d.displays and d.displays.loot and d.displays.loot.enabled==true or false end
- if id=='combatText'or id=='combatMeter'or id=='dungeonLoot'or id=='rings'then return d[id] and d[id].enabled==true or false end
+ if id=='nearby'or id=='combatText'or id=='combatMeter'or id=='dungeonLoot'or id=='rings'then return d[id] and d[id].enabled==true or false end
  if id=='automation'then return d.bags and d.bags.autoSort==true or false end
  if id=='characterStats'then return d.interface and d.interface.characterSheet and d.interface.characterSheet.extendedStats==true or false end
  local actionBars=d.actionBars
@@ -14312,7 +16350,7 @@ function S.StartArrangement(feature,showGroupFrames)
  local ok,message=S.Begin();if not ok then return false,message end
  if not fromConfig then S.ClosePreviews()end
  S.globalLayout=fromConfig or nil
- if showGroupFrames then S.arrangeGroupFrames=true end
+ if showGroupFrames then S.arrangementScope='groupFrames'end
  ok,message=S.Arrange(feature)
  if not ok and fromConfig then S.Cancel(false);E.OpenConfig()end
  return ok,message
@@ -14386,7 +16424,7 @@ function S.Preview(id)
  if not S.active then return false,'Open setup first.'end
  if not S.Enabled(id)then return false,'Select this module before previewing it.'end
  local ok,message=S.Available(id);if not ok then return false,message end
- if id=='displays'or id=='bags'or id=='actionbars'or id=='experience'then
+ if id=='nearby'or id=='displays'or id=='bags'or id=='actionbars'or id=='experience'then
   if S.PreviewPositioned then return S.PreviewPositioned(id)end
   return false,'Preview is unavailable.'
  end
@@ -18111,6 +20149,13 @@ local function expandedPlayerName()
   return name
  end
 end
+function I.CenterXPDigits(text,circle)
+ -- Compensate for the outlined digits' side bearing and baseline without
+ -- shifting the progress fill or the native level text.
+ text:ClearAllPoints()
+ text:SetJustifyH('CENTER');text:SetJustifyV('MIDDLE')
+ text:SetPoint('CENTER',circle,'CENTER',.75,-.25)
+end
 local function placeReadout(inCircle,name,nameOffset)
  local pos=get('readoutPosition',{})
  local timers=E.PlayerTimers
@@ -18118,9 +20163,15 @@ local function placeReadout(inCircle,name,nameOffset)
  readout:SetFrameLevel(level or PlayerFrame:GetFrameLevel()+(inCircle and 600 or 6))
  if inCircle then C.FontLevelCircle(readout.text)else C.Font(readout.text,9,'OUTLINE')end
  readout:ClearAllPoints()
- readout.text:SetJustifyH(name and'LEFT'or'CENTER')
+ readout.text:SetWordWrap(false)
  if inCircle then
-  readout:SetSize(22,13);readout:SetPoint('CENTER',levelAnchor(),'CENTER',0,0)
+  I.CenterXPDigits(readout.text,readout)
+ else
+  readout.text:ClearAllPoints();readout.text:SetAllPoints(readout)
+  readout.text:SetJustifyV('MIDDLE');readout.text:SetJustifyH(name and'LEFT'or'CENTER')
+ end
+ if inCircle then
+  readout:SetSize(22,22);readout:SetPoint('CENTER',levelAnchor(),'CENTER',0,0)
   readout.text:SetTextColor(1,.82,0,1)
  elseif name then
   readout:SetSize(47,13);readout:SetPoint('LEFT',name,'CENTER',nameOffset,0)
@@ -20987,7 +23038,7 @@ local examples={[[Interface\Icons\INV_Jewelry_Talisman_08]],[[Interface\Icons\IN
 local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
 local actionRim=[[Interface\Buttons\UI-Quickslot2]]
-local defaults={enabled=false,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
+local defaults={enabled=false,bagDowngrades=true,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
  readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105}
 local tooltipDriver
 local itemTooltip={}
@@ -21049,12 +23100,136 @@ end
 local function canListSet(r,name,set,includeHidden)
  return equipmentSet(name,set)and (includeHidden or not r.Data().options.AllowHidden or not set.hidden)
 end
+-- A visual comparison only. Never feed these hints to selling or destruction.
+local bagHints,bagHooks,bagIndex={},false,nil
+local tools={[2901]=true,[5956]=true,[6219]=true,[6256]=true,[7005]=true,[40772]=true,[40892]=true,[40893]=true}
+local function indexGear(r)
+ local saved={}
+ for name,set in pairs(r.Data().sets)do
+  if equipmentSet(name,set)then
+   for _,item in pairs(set.equip)do
+    if item~=0 and (not saved[item]or name<saved[item])then saved[item]=name end
+   end
+  end
+ end
+ return saved
+end
+local function bagGearStatus(r,bag,slot)
+ if not r or not M.config or M.config.bagDowngrades==false then return end
+ local link=GetContainerItemLink(bag,slot)
+ if not link then return end
+ if not bagIndex then bagIndex={saved=indexGear(r),waiting={}}end
+ if not next(bagIndex.saved)or bagIndex.saved[r.ItemID(link)]then return end
+ local base=r.BaseID(link)
+ if base==0 then return end
+ if tools[base]then return 'tool'end
+ local _,_,quality,_,_,_,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(link)
+ if not loc or not quality or not price then
+  _,_,quality,_,_,_,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(base)
+ end
+ if not loc or not quality or not price then bagIndex.waiting[base]=true;return end
+ if loc==''or loc=='INVTYPE_BAG'or loc=='INVTYPE_QUIVER'or loc=='INVTYPE_AMMO'then return end
+ if loc=='INVTYPE_2HWEAPON'and subclass then
+  if subclassID==20 and classID==2 or subclass=='Fishing Poles'then return 'tool'end
+  if not subclassID then
+   local fishing=select(7,GetItemInfo(6256))
+   if not fishing then bagIndex.waiting[6256]=true;return 'pending'end
+   if subclass==fishing then return 'tool'end
+  end
+ end
+ if price<=0 then return 'noPrice'end
+ if quality>=5 then return 'quality'end
+ if GetContainerItemQuestInfo then
+  local quest,questID=GetContainerItemQuestInfo(bag,slot)
+  if quest==1 or quest==true or (tonumber(questID)or 0)>0 then return 'quest'end
+ end
+ return 'outside'
+end
+local function paintBag(frame)
+ if not frame or not frame:IsShown()or not frame:GetName()then return end
+ local bag=frame:GetID()
+ local r=bag and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)and activeProvider()
+ for i=1,frame.size or 0 do
+  local button=_G[frame:GetName()..'Item'..i]
+  if button then
+   local hint=bagHints[button]
+   if r and button:IsShown()and bagGearStatus(r,bag,button:GetID())=='outside'then
+    if not hint then
+     hint=CreateFrame('Frame',nil,button)
+     hint:EnableMouse(false);hint:SetSize(13,13)
+     hint:SetPoint('TOPRIGHT',button,'TOPRIGHT',-2,-2)
+     local coin=hint:CreateTexture(nil,'ARTWORK');coin:SetAllPoints(hint)
+     local art=[[Interface\Icons\INV_Misc_Coin_01]]
+     if SetPortraitToTexture then SetPortraitToTexture(coin,art)
+     else coin:SetTexture([[Interface\MoneyFrame\UI-GoldIcon]])end
+     local rim=hint:CreateTexture(nil,'OVERLAY')
+     rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]])
+     rim:SetTexCoord(0,40/64,0,40/64);rim:SetSize(18,18)
+     rim:SetPoint('CENTER',hint,'CENTER',0,0)
+     bagHints[button]=hint
+    end
+    hint:SetFrameLevel(button:GetFrameLevel()+1)
+    hint:Show()
+   elseif hint then hint:Hide()end
+  end
+ end
+end
+function M.BagSetIndex()
+ local r=activeProvider()
+ if not r then return end
+ return indexGear(r),r.ItemID
+end
+local function paintOpenBags(changedBag)
+ for i=1,NUM_CONTAINER_FRAMES or 13 do
+  local frame=_G['ContainerFrame'..i]
+  if frame and (changedBag==nil or frame:GetID()==changedBag)then paintBag(frame)end
+ end
+end
+local function refreshBagHints()
+ bagIndex=nil
+ if M.config and M.config.enabled and M.config.bagDowngrades~=false then paintOpenBags()
+ else for _,hint in pairs(bagHints)do hint:Hide()end end
+end
+local function refreshBagSets()
+ refreshBagHints()
+ local unified=E.Bags and E.Bags.Unified
+ if unified and unified.RefreshCategories then unified.RefreshCategories()end
+end
+local function hasPendingBagItems()
+ return bagIndex and next(bagIndex.waiting)
+end
+local function setupBagHints(r)
+ if r and not bagHooks and hooksecurefunc then
+  bagHooks=true
+  if ContainerFrame_Update then hooksecurefunc('ContainerFrame_Update',paintBag)end
+  if ContainerFrame_OnShow then
+   hooksecurefunc('ContainerFrame_OnShow',function(frame)
+    if hasPendingBagItems()then refreshBagHints()else paintBag(frame)end
+   end)
+  end
+  hooksecurefunc(r,'SaveSet',refreshBagSets)
+  hooksecurefunc(r,'DeleteSet',refreshBagSets)
+ end
+ for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE'})do
+  if r and M.config.bagDowngrades~=false then driver:RegisterEvent(event)
+  else driver:UnregisterEvent(event)end
+ end
+ refreshBagSets()
+end
 local bagTooltipHooked,bagSetLine
+local bagGearDetails={
+ tool='Protected profession tool',
+ noPrice='This item has no vendor value.',
+ quality='High-rarity gear is protected.',
+ quest='Protected quest item',
+ pending='Waiting for item information.',
+}
 local function appendBagSetLine(tooltip,bag,slot)
  if bagSetLine or type(bag)~='number'or bag<0 or bag>(NUM_BAG_SLOTS or 4)then return end
  local owner=tooltip:GetOwner()
  local name=owner and owner.GetName and owner:GetName()
  if not name or not name:match('^ContainerFrame%d+Item%d+$')then return end
+ if owner:GetID()~=slot or owner:GetParent():GetID()~=bag then return end
  local r=activeProvider()
  local sets=r and r.Data().sets
  if not sets then return end
@@ -21072,10 +23247,20 @@ local function appendBagSetLine(tooltip,bag,slot)
    end
   end
  end
- if not matching then return end
- table.sort(matching)
+ local text,marked
+ if matching then
+  table.sort(matching)
+  text=(#matching==1 and 'Gear set: 'or 'Gear sets: ')..table.concat(matching,', ')
+ else
+  local status=bagGearStatus(r,bag,slot)
+  marked=status=='outside'
+  if marked then text='Outside your saved sets · Review before selling'
+  else text=bagGearDetails[status] end
+ end
+ if not text then return end
  bagSetLine=true
- tooltip:AddLine((#matching==1 and 'Gear set: 'or 'Gear sets: ')..table.concat(matching,', '),.86,.77,.53,true)
+ if marked then tooltip:AddLine(text,1,.82,.35,true)
+ else tooltip:AddLine(text,.86,.77,.53,true)end
  tooltip:Show()
 end
 local function hookBagSetTooltip()
@@ -21104,10 +23289,15 @@ function M.GetEquippedSet(includeHidden)
 end
 function M.RefreshMinimapSet()
  if not E.SetGearRackMinimapIcon then return end
- local name=M.GetEquippedSet()
- local icon=name and provider().Data().sets[name].icon
+ local r=provider()
+ local queued=M.queuedSet or (r and r.transaction and r.transaction.request)
+ local sets=r and r.Data().sets
+ local name
+ if queued then name=queued.previousSet else name=M.GetEquippedSet()end
+ local icon=name and sets[name]and sets[name].icon
+ local pending=queued and sets[queued.name]
  M.minimapSet=name
- E.SetGearRackMinimapIcon(name,icon)
+ E.SetGearRackMinimapIcon(name,icon,pending and queued.name,pending and pending.icon)
 end
 function M.AppendMinimapSets(options)
  local r=activeProvider()
@@ -21355,6 +23545,7 @@ function M.ApplySettings()
  if M.queuedSet and (M.queuedSet.profile~=profile or M.queuedSet.profileName~=profileName)then M.CancelMinimapSet()end
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
+  if not s.enabled or s.bagDowngrades==false then refreshBagHints()end
   if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
   M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');return true
  end
@@ -21365,6 +23556,7 @@ function M.ApplySettings()
   if r then hookBagSetTooltip()end
  end
  M.runtimeMessage=message
+ setupBagHints(r)
  local wanted=r and s.trinkets
  if wanted then
   if not M.live then M.live=create(false)end
@@ -21450,11 +23642,19 @@ function M.ResetPositions()
 end
 driver:RegisterEvent('PLAYER_LOGIN')
 driver:SetScript('OnEvent',function(self,event,unit)
- if event=='PLAYER_LOGIN'then self:UnregisterEvent(event);M.ApplySettings()
+ if event=='GET_ITEM_INFO_RECEIVED'then
+  if bagIndex and bagIndex.waiting[tonumber(unit)]then refreshBagHints()end
+ elseif event=='BAG_UPDATE'then
+  if type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
+   -- Retry missing item data on clients that skip the item-info event.
+   if hasPendingBagItems()then refreshBagHints()else paintOpenBags(unit)end
+  end
+ elseif event=='PLAYER_LOGIN'then self:UnregisterEvent(event);M.ApplySettings()
  elseif event=='PLAYER_REGEN_ENABLED'then M.ApplySettings()
  elseif event=='PLAYER_EQUIPMENT_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
   local r=activeProvider()
   if not(r and r.transaction)then M.RefreshMinimapSet()end
+  if M.config and M.config.bagDowngrades~=false then refreshBagHints()end
   M.Refresh(true)
  elseif event~='UNIT_INVENTORY_CHANGED'or unit=='player'then
   M.Refresh(event=='UNIT_INVENTORY_CHANGED')
@@ -22129,6 +24329,7 @@ function P.Observe(rows,context)
   record.name,record.link=group.name or record.name,group.link or record.link
   record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=group.low.price,now,group.low.buyout,group.low.count
   record.checkedAt,record.status=now,complete and 'complete' or 'partial'
+  if complete then record.lastCompleteAt=now end
   local sellers=#group.offers
   local candidate=group.offers[sellers>=3 and 2 or 1] or group.low
   local rank
@@ -22162,6 +24363,9 @@ function P.MarkChecked(item,status,context)
  record.name=record.name or name or (type(item)=='table' and item.name) or (id and GetItemInfo(id))
  record.status=status or 'complete'
  record.checkedAt=now
+ if record.status=='complete' or record.status=='empty' or record.status=='no_buyout' then
+  record.lastCompleteAt=now
+ end
  if type(context)=='table' then record.checkedSource=context.source end
  if record.status=='empty' or record.status=='no_buyout' then
   record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=nil,nil,nil,nil
@@ -22170,6 +24374,18 @@ function P.MarkChecked(item,status,context)
  if book.count>MAX_ITEMS then prune(book,now,true) end
  sortedRecords=nil
  notify()
+end
+
+-- A pending or interrupted query must not extend the last successful check.
+function P.LastCompleteCheck(key)
+ local book=market()
+ local record=book and book.items[key]
+ if not record then return end
+ if record.lastCompleteAt then return record.lastCompleteAt end
+ -- Existing price books predate the dedicated completion timestamp.
+ if record.status=='complete' or record.status=='empty' or record.status=='no_buyout' then
+  return record.checkedAt
+ end
 end
 
 local function external(item,id,suffix,name)
@@ -22410,7 +24626,8 @@ local C=E.CPA
 if not C or not C.RegisterModule then return end
 local A={rows={}}
 E.AuctionHouse=A
-local defaults={enabled=false,shopping={},lists={},recent={},scanScope=2,undercutCopper=1}
+local defaults={enabled=false,shopping={},lists={},recent={},scanScope=2,undercutCopper=1,
+ recipePriceWatch={},autoRefreshRecipePrices=true}
 local scanScopes={'Watched items','All items'}
 local PAGE_SIZE=NUM_AUCTION_ITEMS_PER_PAGE or 50
 local HISTORY_AGE=30*86400
@@ -22473,6 +24690,9 @@ local function itemRef(item)
   id=resolved or id
  end
  if id or name then return {id=id,link=link,name=name,key=key,suffix=suffix}end
+end
+local function itemKey(item)
+ return item.key or (item.id and tostring(item.id)or 'name:'..lower(item.name))
 end
 local function resolveName(item)
  local name=item.id and GetItemInfo and GetItemInfo(item.link or item.id)
@@ -22612,7 +24832,7 @@ end
 -- until it settles or drains, even when its UI job has already been cancelled.
 local driver=CreateFrame('Frame')
 local session={nextSend=0}
-local quote,refresh,tick
+local quote,refresh,recipeRefresh,tick
 local function wake()driver:SetScript('OnUpdate',tick)end
 
 local function querySpec(term,class,subclass,className,subclassName)
@@ -22746,13 +24966,15 @@ end
 local function externalQuery(term,_,_,_,class,subclass,page)
  if not session.open or session.sending then return end
  local now=GetTime()
+ local browsing=nativeBrowseVisible()
+ if browsing then session.manualBrowse=true end
  -- A stock or third-party request can replace our page. Retry it from the
  -- same cursor only after the outside request has released the browse cache.
  session.live,session.native,session.flight,session.hold=nil,nil,nil,nil
  session.origin='external'
  session.foreign={query=querySpec(type(term)=='string'and term or '',class,subclass),
   page=type(page)=='number'and page or nil,deadline=now+RESPONSE_WAIT+LATE_GRACE,
-  capture=nativeBrowseVisible()}
+  capture=browsing}
  session.nextSend=math.max(session.nextSend,now+SEARCH_INTERVAL)
  wake()
 end
@@ -22839,8 +25061,11 @@ tick=function()
   session.hold=nil
  end
  if session.flight or session.foreign or session.native then return end
- local job=A.purchaseRefresh or quote or A.busy or refresh or A.pageScan
+ local job=A.purchaseRefresh or quote or A.busy or refresh or A.pageScan or recipeRefresh
  if not job then driver:SetScript('OnUpdate',nil);return end
+ -- Leave native search results and the live Market buy page under player control.
+ if job==recipeRefresh and (now<job.startAt or A.search or A.sell and A.sell.posting
+  or session.manualBrowse and nativeBrowseVisible())then return end
  if not enabled()or now<session.nextSend or now<(session.blockedUntil or 0)then return end
  if job.prepare and not job.prepare(job,now)then return end
  job.waitUntil=job.waitUntil or (now+SLOT_WAIT)
@@ -22915,7 +25140,9 @@ function A.RequestSellQuote(name,link,callback)
 end
 
 local function finishRefresh(batch,reason)
- refresh=nil
+ if batch==recipeRefresh then recipeRefresh=nil
+ elseif batch==refresh then refresh=nil
+ else return end
  cancel(batch)
  local scope=batch.scope
  if scope then
@@ -22945,6 +25172,9 @@ end
 local function refreshPage(job,rows,_,complete)
  observe(complete and job.scope.rows or rows,'refresh',complete,complete)
 end
+local function rememberRecipeAttempt(job)
+ if job.watchSettings then job.watchSettings.recipePriceCursor=itemKey(job.items[job.index])end
+end
 local function finishRefreshItem(job,complete,reason)
  local scope=job.scope
  local item=scope and scope.item or job.items[job.index]
@@ -22958,6 +25188,7 @@ local function finishRefreshItem(job,complete,reason)
   if not buyout then status='no_buyout'end
  end
  markChecked(item,status,complete)
+ rememberRecipeAttempt(job)
  job.results[#job.results+1]={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
  job.scope=nil;job.index=job.index+1;job.nameDeadline=nil
  if complete then job.completed=job.completed+1 end
@@ -22979,6 +25210,10 @@ local function prepareRefresh(job,now)
  job.scope=scopeFor(querySpec(trim(name)),item)
  return true
 end
+local function newRefresh(items,labelText,onFinish)
+ return {items=items,index=1,completed=0,results={},label=labelText,
+  callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
+end
 function A.QueuePriceRefresh(items,labelText,onFinish)
  if not session.open or session.leaving or not enabled()then return false,'Market queries are unavailable' end
  if refresh then return false,'A price refresh is already queued' end
@@ -22987,13 +25222,12 @@ function A.QueuePriceRefresh(items,labelText,onFinish)
  for _,value in ipairs(items)do
   local item=itemRef(value)
   if item then
-   local key=item.key or (item.id and tostring(item.id)or 'name:'..lower(item.name))
+   local key=itemKey(item)
    if not seen[key]then refs[#refs+1]=item;seen[key]=true end
   end
  end
  if #refs==0 then return false,'No items to refresh' end
- refresh={items=refs,index=1,completed=0,results={},label=labelText,
-  callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
+ refresh=newRefresh(refs,labelText,onFinish)
  wake()
  return true
 end
@@ -23001,6 +25235,77 @@ function A.CancelPriceRefresh()
  if not refresh then return false end
  cancelRefresh('Price refresh cancelled')
  return true
+end
+
+function A.TrackRecipePrices(items)
+ if type(items)~='table'then return false,'Provide recipe items to track' end
+ local s=settings()
+ local watch=s.recipePriceWatch or {}
+ local found=false
+ for _,value in ipairs(items)do
+  local item=type(value)=='table'and itemRef(value)
+  if item then
+   local key=itemKey(item)
+   local saved=watch[key]or {}
+   saved.id=item.id or saved.id
+   saved.name=item.name or saved.name
+   saved.link=item.link or saved.link
+   watch[key]=saved
+   found=true
+  end
+ end
+ if not found then return false,'No recipe items to track' end
+ s.recipePriceWatch=watch
+ return true
+end
+local function recipeItems(s,automatic)
+ local watch=s.recipePriceWatch or {}
+ local keys,items={},{}
+ local lastCheck=automatic and E.MarketPrices and E.MarketPrices.LastCompleteCheck
+ local now=time()
+ for key in pairs(watch)do
+  local checked=lastCheck and lastCheck(key)
+  if not checked or checked>now or now-checked>=86400 then keys[#keys+1]=key end
+ end
+ table.sort(keys)
+ -- Reopen after the last attempt, even if its response never arrived.
+ local first=1
+ if s.recipePriceCursor then
+  for i,key in ipairs(keys)do
+   if key>s.recipePriceCursor then first=i;break end
+  end
+ end
+ for offset=0,#keys-1 do
+  local index=(first+offset-1)%#keys+1
+  local item=itemRef(watch[keys[index]])
+  if item then items[#items+1]=item end
+ end
+ return items
+end
+function A.RecipePriceAutoRefresh(value)
+ local s=settings()
+ if value~=nil then
+  s.autoRefreshRecipePrices=value
+  if not value and recipeRefresh then finishRefresh(recipeRefresh,'Automatic recipe refresh disabled')end
+ end
+ return s.autoRefreshRecipePrices~=false
+end
+function A.RefreshRecipePrices(onFinish)
+ local s=settings()
+ local ok,reason=A.QueuePriceRefresh(recipeItems(s),'Tracked recipe prices',onFinish)
+ if ok then refresh.watchSettings,refresh.onSend=s,rememberRecipeAttempt end
+ return ok,reason
+end
+local function startRecipeRefresh()
+ if session.recipeAutoStarted or not enabled()or not A.RecipePriceAutoRefresh()then return end
+ local s=settings()
+ local items=recipeItems(s,true)
+ session.recipeAutoStarted=true
+ if #items==0 then return end
+ recipeRefresh=newRefresh(items,'Tracked recipe prices')
+ recipeRefresh.watchSettings,recipeRefresh.onSend=s,rememberRecipeAttempt
+ recipeRefresh.startAt=GetTime()+SEARCH_INTERVAL
+ wake()
 end
 
 local function watchNames()
@@ -23621,9 +25926,11 @@ local function openSession()
   hooksecurefunc('QueryAuctionItems',externalQuery)
   session.hooked=true
  end
+ startRecipeRefresh()
 end
 local function closeSession(reason)
  session.open=false
+ session.manualBrowse,session.recipeAutoStarted=nil,nil
  if session.flight or session.foreign then session.blockedUntil=GetTime()+LATE_GRACE end
  session.flight,session.foreign,session.native,session.live,session.cache,session.hold=nil,nil,nil,nil,nil,nil
  session.nativeSeen,session.nativeOrder=nil,nil
@@ -23631,6 +25938,7 @@ local function closeSession(reason)
  driver:UnregisterEvent('NEW_AUCTION_UPDATE')
  driver:SetScript('OnUpdate',nil)
  leaveRefresh(reason)
+ if recipeRefresh then finishRefresh(recipeRefresh,reason)end
  A.CancelSellQuote()
  if A.market then A.market:Hide()end
  release()
@@ -23647,6 +25955,7 @@ function A.ApplySettings()
  driver:RegisterEvent('AUCTION_HOUSE_SHOW');driver:RegisterEvent('AUCTION_HOUSE_CLOSED')
  if conflict()then
   leaveRefresh('Auctionator is managing auction queries')
+  if recipeRefresh then finishRefresh(recipeRefresh,'Auctionator is managing auction queries')end
   if A.market and A.market:IsShown()then selectTab(1);A.market:Hide()end
   if A.open then A.open:Hide()end
   if A.priceTools then A.priceTools:Hide()end
@@ -24590,7 +26899,7 @@ local function ownedPanel(parent,anchor)
 end
 
 local function pricesPanel(parent,anchor,inMarket)
- local draw,panel,query,selected,historyButton,refreshButton,deButton,which
+ local draw,panel,query,selected,historyButton,refreshButton,deButton,autoButton,watchButton,which
  which='Market estimates'
  local function selectEntry(entry) selected=entry;draw() end
  panel=tablePanel(parent,anchor,{{'Item',18,253},{'Price',282,129},{'Source',425,145},{'Seen',587,125}},selectEntry,45)
@@ -24642,6 +26951,11 @@ local function pricesPanel(parent,anchor,inMarket)
   local message=type(result)=='table' and (result.reason or ('Checked %d of %d items.'):format(result.completed,result.total))
   panel.status:SetText(message or 'Price refresh finished.')
  end
+ local function updateWatchControls()
+  local auto=A.RecipePriceAutoRefresh()
+  autoButton:SetText(auto and 'Auto refresh: On' or 'Auto refresh: Off')
+  if auto then watchButton:Hide() else watchButton:Show() end
+ end
  if inMarket then
   refreshButton=button(panel,'Refresh item',102,127,9,function()
    if not selected or selected.kind then return end
@@ -24656,10 +26970,21 @@ local function pricesPanel(parent,anchor,inMarket)
    panel.status:SetText(ok and 'Refreshing disenchant materials…' or reason or 'Price refresh unavailable.')
   end)
   U.Tip(deButton,'Refresh only the materials from the selected item. With no selection, check the equipment in your bags.')
+  autoButton=button(panel,'',140,419,9,function()
+   A.RecipePriceAutoRefresh(not A.RecipePriceAutoRefresh())
+   updateWatchControls()
+  end)
+  U.Tip(autoButton,'At the auction house, check only recipe items without a completed check in the last 24 hours.')
+  watchButton=button(panel,'Refresh watched',143,568,9,function()
+   local ok,reason=A.RefreshRecipePrices(updated)
+   panel.status:SetText(ok and 'Refreshing tracked recipe prices…' or reason or 'Price refresh unavailable.')
+  end)
+  U.Tip(watchButton,'Check prices for all tracked recipe items.')
  end
  panel:SetScript('OnShow',function(self)
   self:RegisterEvent('MAIL_INBOX_UPDATE')
   P.Subscribe(panel,function() draw() end)
+  if autoButton then updateWatchControls() end
   draw(true)
  end)
  panel:SetScript('OnEvent',function() if which=='My auction activity' then draw() end end)

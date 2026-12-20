@@ -10,7 +10,7 @@ S.presets={
  {id='balanced',name='Balanced',summary='Class-aware tracking',icon='Spell_Nature_FarSight',
   tooltip='Keeps Blizzard’s bars and aura rows and adds class trackers, cooldown numbers, and control alerts.'},
  {id='enhanced',name='Enhanced',summary='Full visual suite',icon='Spell_Holy_SurgeOfLight',
-  tooltip='Adds custom bars, expanded frames, a Resources HUD, unified bags, and group and map tools.'},
+  tooltip='Adds custom bars, expanded frames with animated portraits, a Resources HUD, unified bags, and group and map tools.'},
 }
 S.items={
  {id='general',name='General conveniences',page='gameplay',tab=8,note='Gameplay, chat and interface utilities.'},
@@ -31,6 +31,7 @@ S.items={
  {id='cooldowns',tab=13,preview='cooldowns',note='Cooldown text for actions, gear and plates.'},
  {id='displays',tab=14,preview='displays',note='Loot, currencies and skill gains.'},
  {id='combatText',tab=16,preview='combatText',note='Scrolling damage, healing, notifications and Ready alerts.'},
+ {id='nearby',tab=29,preview='nearby',note='Warn about hostile players, rares and individual quest targets.'},
  {id='combatMeter',tab=28,note='Party and raid damage and healing with pull and session totals.'},
  {id='rings',tab=21,note='Use ring shortcuts for spells, items, and equipment sets.'},
  {id='actionbars',page='actionBars',tab=25,preview='actionbars',note='Move and resize the native action and utility bars.'},
@@ -42,7 +43,7 @@ S.items={
 S.presetGroups={
  {id='frames',label='Frames and layout',modules={'playerframe','groupFrames','nameplates','resources','conditionalColors'}},
  {id='tracking',label='Combat tracking',modules={'auras','alerts','cooldowns','combatText','combatMeter','rings'}},
- {id='world',label='Maps and exploration',modules={'questing','minimapControls','dungeonLoot'}},
+ {id='world',label='Maps and exploration',modules={'nearby','questing','minimapControls','dungeonLoot'}},
  {id='inventory',label='Inventory and progress',modules={'bags','displays'}},
  {id='interface',label='Interface and chat',modules={'interface','actionBars','tooltips','chat','gameplay'}},
 }
@@ -92,7 +93,7 @@ function S.Enabled(id)
  if id=='questing'then return d.questing and d.questing.enabled==true or false end
  if id=='groupFrames'then return d.groupFrames and d.groupFrames.enabled==true or false end
  if id=='displays'then return d.displays and d.displays.loot and d.displays.loot.enabled==true or false end
- if id=='combatText'or id=='combatMeter'or id=='dungeonLoot'or id=='rings'then return d[id] and d[id].enabled==true or false end
+ if id=='nearby'or id=='combatText'or id=='combatMeter'or id=='dungeonLoot'or id=='rings'then return d[id] and d[id].enabled==true or false end
  if id=='automation'then return d.bags and d.bags.autoSort==true or false end
  if id=='characterStats'then return d.interface and d.interface.characterSheet and d.interface.characterSheet.extendedStats==true or false end
  local actionBars=d.actionBars
@@ -148,7 +149,7 @@ function S.StartArrangement(feature,showGroupFrames)
  local ok,message=S.Begin();if not ok then return false,message end
  if not fromConfig then S.ClosePreviews()end
  S.globalLayout=fromConfig or nil
- if showGroupFrames then S.arrangeGroupFrames=true end
+ if showGroupFrames then S.arrangementScope='groupFrames'end
  ok,message=S.Arrange(feature)
  if not ok and fromConfig then S.Cancel(false);E.OpenConfig()end
  return ok,message
@@ -222,7 +223,7 @@ function S.Preview(id)
  if not S.active then return false,'Open setup first.'end
  if not S.Enabled(id)then return false,'Select this module before previewing it.'end
  local ok,message=S.Available(id);if not ok then return false,message end
- if id=='displays'or id=='bags'or id=='actionbars'or id=='experience'then
+ if id=='nearby'or id=='displays'or id=='bags'or id=='actionbars'or id=='experience'then
   if S.PreviewPositioned then return S.PreviewPositioned(id)end
   return false,'Preview is unavailable.'
  end

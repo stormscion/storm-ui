@@ -3,9 +3,9 @@ do
 local E=EpochModsStormscion;local S,W=E.Setup,E.ConfigWidgets
 if not S or not W then return end
 local HEIGHT=642
-local TOOLBAR_WIDTH=512
+local TOOLBAR_WIDTH=380
 local moduleIcons={
- general='INV_Misc_Gear_01',bags='INV_Misc_Bag_08',playerframe='INV_Misc_Head_Human_02',
+ nearby='Ability_Hunter_EagleEye',general='INV_Misc_Gear_01',bags='INV_Misc_Bag_08',playerframe='INV_Misc_Head_Human_02',
  nameplates='Ability_Hunter_MarkedForDeath',auras='Spell_Holy_PowerWordShield',auraRows='Spell_Nature_HealingWay',resources='INV_Potion_76',
  healing='Spell_Holy_FlashHeal',alerts='Ability_Gouge',cooldowns='Spell_Nature_TimeStop',
  displays='INV_Misc_Coin_01',combatText='Ability_Warrior_BattleShout',actionbars='INV_Sword_04',experience='INV_Misc_Book_11',
@@ -289,11 +289,11 @@ function S.ShowPreviewBack(id)
   E.CPA.RegisterEscapeWindow(f,function(self)
    if S.active then S.Cancel(false)else self:Hide()end
   end)
-  local back=W.button(f,'Back to setup',170,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
-  back:SetSize(170,30);W.font(back:GetFontString(),13)
-  f.bind=W.button(f,'Bind Mode',100,bindFromLayout)
+  local back=W.button(f,'Back to setup',104,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
+  back:SetSize(104,22)
+  f.bind=W.button(f,'Bind mode',78,bindFromLayout)
   W.tip(f.bind,'Hover a slot and press a key to bind it. Done returns to the layout you were editing.')
-  f.addBar=W.button(f,'Add bar',88,function(self)
+  f.addBar=W.button(f,'Add bar',70,function(self)
    local I=E.Interface
    local choices=I.ActionBarAddChoices()
    if not choices or #choices==0 then return end
@@ -304,21 +304,27 @@ function S.ShowPreviewBack(id)
   end)
   W.tip(f.addBar,'Show an action bar and reveal its drag handle.')
   f.settings=W.button(f,'Configure',90,function()result(S.Configure(f.feature))end)
-  f.cancel=W.button(f,'Cancel',90,function()S.Cancel(false);E.OpenConfig()end)
-  f.hint=W.text(f,'',10,-42,10,TOOLBAR_WIDTH-20);f.hint:SetJustifyH('CENTER')
-  f.moreHint=W.text(f,'Right-click to hide/show  ·  Drag corners to resize  ·  Shift-drop skips snapping',10,-58,10,TOOLBAR_WIDTH-20)
-  f.moreHint:SetJustifyH('CENTER');f.moreHint:SetTextColor(.74,.8,.84)
-  f.storm=W.checkbox(f,'Storm UI',-43,true,function(value)S.SetArrangementFilter('storm',value)end)
-  f.blizzard=W.checkbox(f,'Blizzard frames',-43,false,function(value)S.SetArrangementFilter('native',value)end)
-  f.groupFrames=W.checkbox(f,'Party & Raid',-43,false,function(value)S.SetArrangementFilter('groupFrames',value)end)
-  f.combatText=W.checkbox(f,'Combat text',-43,false,function(value)S.SetArrangementFilter('combatText',value)end)
-  f.filters={{f.storm,60},{f.groupFrames,85},{f.combatText,77},{f.blizzard,105}}
-  for _,row in ipairs(f.filters)do
-   local button=row[1]
-   local label=button.label
-   if label.GetStringWidth then row[2]=math.max(row[2],math.ceil(label:GetStringWidth())+4)end
-   if label.SetWordWrap then label:SetWordWrap(false)end
-   label:ClearAllPoints();label:SetPoint('LEFT',button,'RIGHT',5,0);label:SetWidth(row[2])
+  f.cancel=W.button(f,'Cancel',64,function()S.Cancel(false);E.OpenConfig()end)
+  f:SetMovable(true);f:SetClampedToScreen(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton')
+  f:SetScript('OnDragStart',function(self)self:StartMoving()end)
+  local function stop(self)self:StopMovingOrSizing()end
+  f:SetScript('OnDragStop',stop);f:HookScript('OnHide',stop)
+  for i=0,2 do
+   local line=f:CreateTexture(nil,'ARTWORK')
+   line:SetTexture(.64,.71,.77,.85);line:SetSize(10,1);line:SetPoint('TOPLEFT',f,'TOPLEFT',9,-13-i*3)
+  end
+  f.help=CreateFrame('Button',nil,f)
+  f.help:SetSize(20,22);f.help:SetPoint('TOPRIGHT',f,'TOPRIGHT',-4,-5)
+  f.help:SetNormalFontObject(GameFontNormal);f.help:SetHighlightFontObject(GameFontHighlight);f.help:SetText('?')
+  f.filters={}
+  for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Party & Raid'},{'combatText','Combat text'},{'native','Blizzard'}})do
+   local tab=CreateFrame('Button',nil,f)
+   tab.scope=entry[1];tab:SetNormalFontObject(GameFontHighlightSmall);tab:SetText(entry[2])
+   tab:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
+   tab.line=tab:CreateTexture(nil,'ARTWORK');tab.line:SetTexture(1,.77,.28,1)
+   tab.line:SetPoint('BOTTOMLEFT',tab,'BOTTOMLEFT',5,0);tab.line:SetPoint('BOTTOMRIGHT',tab,'BOTTOMRIGHT',-5,0);tab.line:SetHeight(2)
+   tab:SetScript('OnClick',function(self)S.SetArrangementFilter(self.scope)end)
+   f.filters[#f.filters+1]=tab
   end
  end
  local toolbar=S.previewBack
@@ -332,43 +338,34 @@ function S.ShowPreviewBack(id)
  local last=toolbar.back
  local function place(button,visible)
   if not visible then button:Hide();return end
-  button:ClearAllPoints();button:SetPoint('LEFT',last,'RIGHT',8,0);button:Show()
-  last=button;width=width+8+button:GetWidth()
+  button:ClearAllPoints();button:SetPoint('LEFT',last,'RIGHT',4,0);button:SetHeight(22);button:Show()
+  last=button;width=width+4+button:GetWidth()
  end
  place(toolbar.bind,bind)
  place(toolbar.addBar,choices)
  if choices then enable(toolbar.addBar,#choices>0)end
  place(toolbar.cancel,right==toolbar.cancel)
  place(toolbar.settings,right==toolbar.settings)
- toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-8)
- local hintTop=S.layoutOverview and -64 or -42
- local shortcutHeight=toolbar.moreHint.GetStringHeight and math.ceil(toolbar.moreHint:GetStringHeight())or 0
- toolbar:SetHeight(-hintTop+(S.layoutEditing and 23+math.max(15,shortcutHeight)or 23))
- toolbar.hint:ClearAllPoints();toolbar.hint:SetPoint('TOPLEFT',toolbar,'TOPLEFT',10,hintTop)
- toolbar.moreHint:ClearAllPoints();toolbar.moreHint:SetPoint('TOPLEFT',toolbar,'TOPLEFT',10,hintTop-15)
- if S.layoutEditing then toolbar.moreHint:Show()else toolbar.moreHint:Hide()end
- local filtersWidth=0
- for _,row in ipairs(toolbar.filters)do
-  local button=row[1]
-  local available=(button~=toolbar.groupFrames or E.GroupFramesLoader and E.GroupFramesLoader.Available())
-   and (button~=toolbar.combatText or E.CombatTextLoader and S.Enabled('combatText'))
-  if S.layoutOverview and available then
-   button:Show();button.label:Show();filtersWidth=filtersWidth+button:GetWidth()+row[2]+12
-  else button:Hide();button.label:Hide()end
+ toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-5)
+ toolbar:SetHeight(S.layoutOverview and 57 or 32)
+ local count=0
+ for _,tab in ipairs(toolbar.filters)do
+  local available=(tab.scope~='groupFrames'or E.GroupFramesLoader and E.GroupFramesLoader.Available())
+   and (tab.scope~='combatText'or E.CombatTextLoader and S.Enabled('combatText'))
+  if S.layoutOverview and available then tab:Show();count=count+1 else tab:Hide()end
  end
- local x=(TOOLBAR_WIDTH-filtersWidth+12)/2
- for _,row in ipairs(toolbar.filters)do
-  local button=row[1]
-  if button:IsShown()then
-   button:ClearAllPoints();button:SetPoint('TOPLEFT',toolbar,'TOPLEFT',x,-42)
-   x=x+button:GetWidth()+row[2]+12
+ local x=6
+ for _,tab in ipairs(toolbar.filters)do
+  if tab:IsShown()then
+   local active=tab.scope==(S.arrangementScope or 'storm')
+   local span=(TOOLBAR_WIDTH-12)/count
+   tab:ClearAllPoints();tab:SetSize(span,22);tab:SetPoint('TOPLEFT',toolbar,'TOPLEFT',x,-29)
+   tab:SetNormalFontObject(active and GameFontNormalSmall or GameFontHighlightSmall)
+   if active then tab.line:Show()else tab.line:Hide()end
+   x=x+span
   end
  end
- toolbar.storm:SetChecked(S.arrangeStorm~=false)
- toolbar.blizzard:SetChecked(not not S.arrangeNative)
- toolbar.groupFrames:SetChecked(not not S.arrangeGroupFrames)
- toolbar.combatText:SetChecked(not not S.arrangeCombatText)
- toolbar.hint:SetText(S.layoutEditing and'Drag to move  ·  Scroll to scale  ·  Click for settings'
+ W.tip(toolbar.help,S.layoutEditing and 'Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
   or id=='healing'and'Healing and absorb overlays use your draft colors.'
   or id=='bags'and'Drag to move. Scroll to scale. Drag the corner to change columns.'
   or id=='characterStats'and'The live stats panel docks to your character sheet.'

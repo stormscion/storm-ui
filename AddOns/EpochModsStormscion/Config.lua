@@ -661,6 +661,7 @@ local sidebarGroups={
         {28,'combatMeter','Combat Meter','Compare damage and healing across pulls and sessions.','damage meter dps hps healing encounters instances sessions'},
     }},
     {'Maps & Quests',{
+        {29,'nearby','Nearby','Spot hostile players, rares and specific quest targets nearby.','spy stealth watch list enemies rare alerts'},
         {22,'questing','Questing','Find quest starters, objectives, and turn-ins on the map.'},
         {26,'minimapControls','Minimap','Arrange minimap buttons and customize map markers.'},
         {24,'dungeonLoot','Dungeon Loot','Browse and search boss drops from the dungeon map.'},
@@ -2137,7 +2138,7 @@ local sectionPriority={
         'Five-second rule','power_tickers','Blizzard cast bar','Action button range and mana'},
     auras={'Buffs','Both aura rows','Debuffs','Debuff backdrop','Debuff type colors','Debuff type priority',
         'Blizzard aura frames'},
-    auraTrackers={'tracker_spells_1','tracker_spells_2','tracker_triggers','tracker_colors','tracker_missing','tracker_procs','tracker_priorityDebuffs','tracker_cooldowns','tracker_effects'},
+    auraTrackers={'tracker_spells_1','tracker_spells_2','tracker_combatTimers','tracker_triggers','tracker_colors','tracker_missing','tracker_procs','tracker_priorityDebuffs','tracker_cooldowns','tracker_effects'},
     alerts={'Loss of Control','control_categories','Incoming control announcements','Announce selected effects',
         'Outgoing interrupts','Low resource and potion cooldown','Announcement routing','Troubleshooting'},
     automation={'autoSort','fastloot','sell','repair','consumableMacros','restocking','quests','gossip'},
@@ -3495,6 +3496,7 @@ function E.RenderConfigSample(view,module,section)
  if view.groupFrameSample then view.groupFrameSample:Hide()end
  if view.tickerSample then view.tickerSample:Hide()end
  if view.auraSample then view.auraSample:Hide()end
+ if view.timerSample then view.timerSample:Hide()end
  if view.resourceLayoutSample then view.resourceLayoutSample:Hide()end
  if view.combatMeterSample then view.combatMeterSample:Hide()end
  if view.actionCastSample and not(module=='actionBars'and section.id=='action_cast'and U.Get('interface','actionCast.enabled',false))then
@@ -3505,7 +3507,9 @@ function E.RenderConfigSample(view,module,section)
  local units=useLivePainter and E.PlayerFrame and E.PlayerFrame.PreviewUI
  local resourceHealing=module=='healing'and section.title=='Resources healing'
  local resourceSample=resourceHealing and'healing'or(module=='resources'and (section.id=='shield'or section.id=='text')and section.id or nil)
- if module=='auras'and section.title=='Setup aura rows'then
+ if section.id=='tracker_combatTimers'and E.PlayerAuras and E.PlayerAuras.CombatTimers then
+  top(view,E.PlayerAuras.CombatTimers.Embedded(view))
+ elseif module=='auras'and section.title=='Setup aura rows'then
   local get=lookup('auras',view)
   local custom=get('enabled',true)and(get('showCPABuffs',true)or get('showCPADebuffs',true))
   top(view,custom and'Storm UI buff and debuff rows'or'Blizzard buff and debuff rows')
@@ -14715,6 +14719,8 @@ local function showVisibilityMenu(h)
   local row=menu.inputs[key]
   local value=not (h.backpackSlider and key=='scale')and h.setOption and h.getOption(key)
   if value then
+   if key=='columns'then row.label:SetText(h.backpackSlider and 'Bag width (slots)'or spec[2])end
+   if key=='limit'then row.label:SetText(h.timerGroup and 'Max timers'or spec[2])end
    row.box:ClearAllPoints();row.box:SetPoint('TOPRIGHT',menu,'TOPRIGHT',-12,y)
    row.label:ClearAllPoints();row.label:SetPoint('TOPLEFT',menu,'TOPLEFT',12,y-3)
    row.box:SetText(string.format('%g',value));row.box:Show();row.label:Show()
@@ -14827,6 +14833,37 @@ local function showNativeBags(hidden)
  end
  return true
 end
+local function attachRangeGuide(guide)
+ local range=E.PlayerFrame and E.PlayerFrame.TargetRange
+ if not range or not E.ModuleEnabled('playerframe')then return end
+ local cfg=E.Settings('playerframe')
+ if not cfg.targetRange then return end
+ local host=guide.rangeHost
+ if not host then
+  host=CreateFrame('Frame',nil,guide);guide.rangeHost=host
+  host:SetPoint('TOPRIGHT',guide,'TOPRIGHT');host:SetSize(232,100)
+  host:EnableMouse(false)
+ end
+ host:SetScale(guide:GetWidth()/232)
+ host:SetFrameLevel(guide:GetFrameLevel()+100)
+ range.SetEditing(true)
+ local function refresh()
+  if host.rangeBadge then host.rangeBadge.stormReanchor=true end
+  return range.Preview(host,cfg)
+ end
+ local badge=refresh()
+ local function save(dx,dy,factor)
+  range.Move(cfg,dx,dy,factor,host:GetEffectiveScale())
+ end
+ local h=add(badge,'Target range',function()return (cfg.targetRangeSize or 25)/25 end,
+  save,refresh,20/25,44/25,false,'playerframe')
+ h.settingsModule,h.settingsSection='playerframe','target_range'
+ h.label:ClearAllPoints();h.label:SetPoint('LEFT',h,'RIGHT',6,0)
+ h.getOption=function(key)if key=='scale'then return h.scale()*100 end end
+ h.setOption=function(key,value)if key=='scale'then save(0,0,value/(100*h.scale()))end end
+ h.resetOptions=function()cfg.targetRangeX,cfg.targetRangeY,cfg.targetRangeSize=0,0,25 end
+ guideVisibility(h,'Target range',false,nil)
+end
 local function attachNativeGuide(name,label)
  local frame=nativeFrame(name)
  if not frame then return end
@@ -14908,6 +14945,7 @@ local function attachNativeGuide(name,label)
   end
  end
  guideVisibility(h,label,hidden,save)
+ if name=='TargetFrame'then attachRangeGuide(guide)end
  return true
 end
 attachPartyGroup=function()
@@ -15071,6 +15109,46 @@ local function attachDisplayFeeds()
   end
  end
 end
+local function attachQuestBanner()
+ local B=E.ProgressBanners
+ local target=B and B.PreviewQuest(true)
+ if not target then return end
+ local cfg=E.Settings('questing')
+ local label='Quest completion banner'
+ local limits=B.QuestSizeLimits
+ local function layout()
+  if type(cfg.completionBannerLayout)~='table'then cfg.completionBannerLayout={}end
+  return cfg.completionBannerLayout
+ end
+ local function scale()return target:GetScale()end
+ local function setSize(key,value)
+  local range=limits[key]
+  layout()[key]=math.max(range[1],math.min(range[2],math.floor(value+.5)))
+ end
+ local x,y
+ local h=add(target,label,scale,function(dx,dy,factor)
+  if dx~=0 or dy~=0 then
+   local d=layout()
+   d.x=math.floor(x+dx/uiScale()+.5);d.y=math.floor(y+dy/uiScale()+.5)
+  end
+  if factor~=1 then setSize('scale',scale()*factor*100)end
+ end,function()B.PreviewQuest(true)end,limits.scale[1]/100,limits.scale[2]/100,nil,'questing')
+ h.capture=function()
+  local _,_,_,px,py=target:GetPoint(1)
+  x,y=px*scale(),py*scale()
+ end
+ h.settingsModule,h.settingsSection='questing','quest_context'
+ h.getOption=function(key)
+  if key=='scale'then return scale()*100 end
+  if key=='width'then return target:GetWidth()end
+  if key=='height'then return target:GetHeight()end
+ end
+ h.setOption=function(key,value)if limits[key]then setSize(key,value)end end
+ h.resetOptions=function()cfg.completionBannerLayout=nil end
+ guideVisibility(h,label,cfg.completionNotice==false,function(hidden)cfg.completionNotice=not hidden end)
+ return true
+end
+
 function S.AttachUnifiedBag()
  if not S.layoutEditing or not S.editingBags then return end
  local U=E.Bags and E.Bags.Unified
@@ -15098,7 +15176,7 @@ function S.AttachUnifiedBag()
  end
  h.getOption=function(key)
   if key=='scale'then return cfg.scale or 100 end
-  if key=='columns'then return U.columns end
+  if key=='columns'then return (cfg.columns or 3)>=4 and cfg.columns or U.columns end
  end
  h.setOption=function(key,value)
   if key=='scale'then cfg.scale=math.max(50,math.min(150,math.floor(value+.5)))
@@ -15169,8 +15247,22 @@ local function positioned(id,overview)
   local ok,message=E.CombatTextLoader.Unlock(true,not overview)
   S.editingCombat=ok
   return ok,message
+ elseif id=='nearby'and E.Nearby then
+  local cfg=E.Settings('nearby')
+  local function refresh() E.Nearby.Preview(true)end
+  refresh()
+  local function save(dx,dy,factor)
+   cfg.x=math.floor((cfg.x or 320)+dx/uiScale()+.5)
+   cfg.y=math.floor((cfg.y or 120)+dy/uiScale()+.5)
+   cfg.scale=math.min(150,math.max(50,math.floor((cfg.scale or 100)*factor+.5)))
+  end
+  local h=add(E.Nearby.frame,'Nearby',function()return (cfg.scale or 100)/100 end,save,refresh,.5,1.5,nil,'nearby')
+  h.settingsModule='nearby'
+  return true
  elseif id=='combatMeter'then
   return attachCombatMeter()
+ elseif id=='questing'then
+  return attachQuestBanner()
  elseif id=='displays'and E.TextDisplays then
   local M=E.TextDisplays;local d=E.Settings('displays')
   M.StopPreview()
@@ -15275,16 +15367,57 @@ local function attachTracker(key)
  updateGrip()
  return h
 end
+local function attachCombatTimers()
+ local timers=E.PlayerAuras and E.PlayerAuras.CombatTimers
+ if not timers then return end
+ local settings=timers.Settings()
+ local first
+ for _,key in ipairs(timers.keys)do
+  local g=settings[key]
+  if g.mode>1 then
+   if not first then timers.Preview(true);S.editingTimers=timers end
+   local function refresh()timers.Preview(true)end
+   local h=add(timers.frames[key],timers.labels[key],function()return g.scale end,function(dx,dy,factor)
+    g.x,g.y=g.x+dx/uiScale(),g.y+dy/uiScale()
+    g.scale=math.max(.5,math.min(2,g.scale*factor))
+   end,refresh,.5,2,nil,'auras')
+   h.timerGroup=true
+   h.settingsModule,h.settingsSection='auraTrackers','tracker_combatTimers'
+   local limits={scale={50,200},limit={1,16}}
+   if g.mode==2 then limits.width={110,420};limits.height={14,32}
+   elseif g.mode==4 then limits.width={200,640};limits.iconSize={22,64}
+   else limits.iconSize={22,64}end
+   local function field(option)
+    if option=='width'and g.mode==4 then return 'timelineWidth'end
+    return option=='iconSize'and'size'or option
+   end
+   h.getOption=function(option)
+    if not limits[option]then return end
+    if option=='scale'then return math.floor(g.scale*100+.5)end
+    return g[field(option)]
+   end
+   h.setOption=function(option,value)
+    local bounds=limits[option];if not bounds then return end
+    value=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))
+    if option=='scale'then g.scale=value/100 else g[field(option)]=value end
+   end
+   guideVisibility(h,timers.labels[key],g.hidden==true,function(hidden)g.hidden=hidden or nil end)
+   first=first or h
+  end
+ end
+ return first
+end
 function S.Arrange(feature)
  if not S.active or InCombatLockdown()then return false,'Arrange setup outside combat.'end
  local trackerKey=trackerFeatures[feature]
  local tracker=trackerKey and E.PlayerAuras and E.PlayerAuras.Trackers
- local featureModule=trackerKey and'auras'or feature
+ local featureModule=(trackerKey or feature=='tracker_combatTimers')and'auras'or feature
  if featureModule and featureModule~='minimap'and not S.Enabled(featureModule)then return false,'Enable this feature before arranging it.'end
  S.layoutEditing=true;S.holdPreview=true;S.layoutOverview=feature==nil or nil;S.layoutFeature=feature
  local shown,problem=false,nil
- local storm=feature and feature~='playerframe' or not feature and S.arrangeStorm~=false
- local native=feature=='playerframe'or not feature and S.arrangeNative
+ local scope=S.arrangementScope or 'storm'
+ local storm=feature and feature~='playerframe' or not feature and scope=='storm'
+ local native=feature=='playerframe'or not feature and scope=='native'
  if native then
   for name,m in pairs(S.moves)do
    if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height)then
@@ -15317,6 +15450,13 @@ function S.Arrange(feature)
   end
  end
  if storm then
+  if (not feature or feature=='tracker_combatTimers'or feature=='auras')and S.Enabled('auras')then
+   local timer=attachCombatTimers()
+   if timer then
+    shown=true
+    if feature=='tracker_combatTimers'then showVisibilityMenu(timer)end
+   end
+  end
   if tracker and tracker.Preview(trackerKey)then
    S.editingTracker=tracker
    local handle=attachTracker(trackerKey)
@@ -15334,19 +15474,19 @@ function S.Arrange(feature)
   if not feature or feature=='minimap'then
    if attachMinimap()or feature=='minimap'and attachMinimap(true)then shown=true end
   end
-  for _,kind in ipairs({'actionbars','experience','displays','bags','combatMeter'})do
-   if (not feature or feature==kind)and S.Enabled(kind)and(kind~='bags'or E.CPA.Get('bags','unified.enabled',false))then
+  for _,kind in ipairs({'actionbars','experience','displays','questing','bags','combatMeter','nearby'})do
+   if (not feature or feature==kind)and S.Enabled(kind)and(kind~='nearby'or feature or E.Settings('nearby').showList)and(kind~='bags'or E.CPA.Get('bags','unified.enabled',false))then
     local ok,message=positioned(kind,feature==nil)
     if ok then shown=true elseif feature==kind then problem=message end
    end
   end
  end
  local groups=E.GroupFramesLoader
- if groups and (feature=='groupFrames'or not feature and S.arrangeGroupFrames)then
+ if groups and (feature=='groupFrames'or not feature and scope=='groupFrames')then
   local ok,message=groups.OpenArrangement()
   if ok then shown=true elseif feature=='groupFrames'then problem=message end
  end
- if (feature=='combatText'or not feature and S.arrangeCombatText)and S.Enabled('combatText')then
+ if (feature=='combatText'or not feature and scope=='combatText')and S.Enabled('combatText')then
   local ok,message=positioned('combatText',feature==nil)
   if ok then shown=true elseif feature=='combatText'then problem=message end
  end
@@ -15355,13 +15495,11 @@ function S.Arrange(feature)
  if groups and S.previewBack then groups.AnchorArrangement(S.previewBack)end
  return true
 end
-function S.SetArrangementFilter(scope,visible)
+function S.SetArrangementFilter(scope)
  if not S.active or not S.layoutOverview or InCombatLockdown()then return false end
- if scope=='storm'then S.arrangeStorm=visible
- elseif scope=='native'then S.arrangeNative=visible
- elseif scope=='groupFrames'then S.arrangeGroupFrames=visible
- elseif scope=='combatText'then S.arrangeCombatText=visible
- else return false end
+ if scope~='storm'and scope~='native'and scope~='groupFrames'and scope~='combatText'then return false end
+ if scope==(S.arrangementScope or 'storm')then return true end
+ S.arrangementScope=scope
  S.ClosePreviews(true)
  return S.Arrange()
 end
@@ -15371,8 +15509,8 @@ function S.EndLayout(keepArrangement)
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
  if not keepArrangement then
-  S.arrangeStorm,S.arrangeNative,S.legacyLayoutFrames=nil,nil,nil
-  S.arrangeGroupFrames,S.arrangeCombatText,S.groupArrangeContext,S.groupPreview=nil,nil,nil,nil
+  S.arrangementScope,S.legacyLayoutFrames=nil,nil
+  S.groupArrangeContext,S.groupPreview=nil,nil
   S.RestoreNativePreviews()
  end
  if E.HideChoiceMenu then E.HideChoiceMenu()end
@@ -15382,6 +15520,9 @@ function S.EndLayout(keepArrangement)
   if I.CloseActionBarEditor then I.CloseActionBarEditor()end
  end
  if S.editingCombat and E.CombatText then E.CombatText.SetUnlocked(false)end
+ if E.PlayerFrame and E.PlayerFrame.TargetRange then E.PlayerFrame.TargetRange.SetEditing(false)end
+ if E.Nearby then E.Nearby.StopPreview()end
+ if E.ProgressBanners then E.ProgressBanners.PreviewQuest(false)end
  if S.combatMeterSample and S.combatMeterSample:IsShown()then
   if E.CombatMeterLoader then E.CombatMeterLoader.CloseAppearance(S.combatMeterSample)end
   S.combatMeterSample:Hide()
@@ -15389,6 +15530,7 @@ function S.EndLayout(keepArrangement)
  end
  if S.editingHorizontal then S.editingHorizontal.SetLayoutPreview(false);S.editingHorizontal=nil end
  if S.editingTracker then S.editingTracker.StopPreview();S.editingTracker=nil end
+ if S.editingTimers then S.editingTimers.Preview(false);S.editingTimers=nil end
  if S.editingGearRack then
   local rack=E.GearRack or E.ItemRackIntegration
   if rack then rack.CloseTrinketEditor()end
@@ -15403,6 +15545,51 @@ function S.EndLayout(keepArrangement)
   local unified=E.Bags and E.Bags.Unified
   if unified and unified.open then unified.Close()elseif CloseBag then CloseBag(0)end
   S.openedBackpack=nil
+ end
+end
+local function layoutNameplateLabels(driver)
+ if not S.layoutEditing or not driver.movers[1].target:IsVisible()then return end
+ local blocked={}
+ local gap=3*uiScale()
+ for _,mover in ipairs(driver.movers)do
+  local target=mover.target
+  local x,y=target:GetCenter()
+  if x and y and target:IsVisible()then
+   -- Frame coordinates are in each frame's own scale, including aura hover growth.
+   local scale=target:GetEffectiveScale()
+   x,y=x*scale,y*scale
+   local w,h=target:GetWidth()*scale/2,target:GetHeight()*scale/2
+   blocked[#blocked+1]={mover=mover,x=x,y=y,left=x-w,right=x+w,bottom=y-h,top=y+h}
+  end
+ end
+ for i=1,#blocked do
+  local box=blocked[i]
+  local mover=box.mover
+  local scale=mover:GetEffectiveScale()
+  local label=mover.label
+  local halfWidth=label:GetStringWidth()*scale/2
+  local left,right=box.x-halfWidth,box.x+halfWidth
+  local height=(label.GetStringHeight and label:GetStringHeight()or 10)*scale
+  local below=i>1 and box.y<blocked[1].y
+  local ownEdge=below and box.bottom or box.top
+  local edge=ownEdge+(below and -gap or gap)
+  -- Move outward past any intersecting frame or label. A move can cross an earlier obstacle.
+  repeat
+   local previous=edge
+   for _,other in ipairs(blocked)do
+    local bottom,top=below and edge-height or edge,below and edge or edge+height
+    if left<other.right+gap and right>other.left-gap and bottom<other.top+gap and top>other.bottom-gap then
+     edge=below and other.bottom-gap or other.top+gap
+    end
+   end
+  until edge==previous
+  local point,relative=below and 'TOP'or'BOTTOM',below and 'BOTTOM'or'TOP'
+  local offset=(edge-ownEdge)/scale
+  local current,_,_,_,y=label:GetPoint(1)
+  if current~=point or math.abs((y or 0)-offset)>.01 then
+   label:ClearAllPoints();label:SetPoint(point,mover,relative,0,offset)
+  end
+  blocked[#blocked+1]={left=left,right=right,bottom=below and edge-height or edge,top=below and edge or edge+height}
  end
 end
 function S.AttachPreview(kind)
@@ -15539,11 +15726,12 @@ function S.AttachPreview(kind)
   attachTracker('missing');attachTracker('procs');attachTracker('priorityDebuffs');attachTracker('triggers');attachTracker('cooldowns')
  elseif kind=='nameplates'then
   local N=E.Nameplates;local rec=N.preview
-  if rec then local s=E.Settings('nameplates');local h=colored(rec.plate,'Nameplate sample',function()return(s.npScalePercent or 57.5)/100 end,
+  if rec then local s=E.Settings('nameplates');local h=colored(rec.plate,'Nameplate',function()return(s.npScalePercent or 57.5)/100 end,
    function(_,_,f)s.npScalePercent=math.max(20,math.min(150,(s.npScalePercent or 57.5)*f))end,function()N.ApplySettings();S.AttachPreview(kind)end,.2,1.5,nil,true)
+   local movers={h}
    h.restore=true
    h.settingsModule='nameplates';h.visibilitySubject='sample'
-   guideVisibility(h,'Nameplate sample',S.nameplateSampleHidden,function(hidden)
+   guideVisibility(h,'Nameplate',S.nameplateSampleHidden,function(hidden)
     S.nameplateSampleHidden=hidden or nil
     rec.plate:SetAlpha(hidden and 0 or 1)
    end)
@@ -15555,11 +15743,24 @@ function S.AttachPreview(kind)
       s[row[4]]=math.max(-200,math.min(200,(s[row[4]]or row[6])+dx/scale))
       s[row[5]]=math.max(-200,math.min(200,(s[row[5]]or row[7])+dy/scale))
      end,function()N.ApplySettings();S.AttachPreview(kind)end,nil,nil,true,true)
+     movers[#movers+1]=handle
      handle.settingsModule,handle.settingsSection='nameplates',row[9]
      guideVisibility(handle,row[3],s.npDots==false or s[row[8]]==false,function(hidden)
       s[row[8]]=not hidden
       if not hidden then s.npDots=true end
      end)
+    end
+   end
+   if S.layoutEditing then
+    if not h.labelLayout then
+     h.labelLayout=CreateFrame('Frame',nil,h)
+     h.labelLayout:SetScript('OnUpdate',layoutNameplateLabels)
+    end
+    h.labelLayout.movers=movers;h.labelLayout:Show();layoutNameplateLabels(h.labelLayout)
+   elseif h.labelLayout then
+    h.labelLayout:Hide()
+    for _,mover in ipairs(movers)do
+     mover.label:ClearAllPoints();mover.label:SetPoint('BOTTOM',mover,'TOP',0,3)
     end
    end
   end
@@ -15589,9 +15790,9 @@ do
 local E=EpochModsStormscion;local S,W=E.Setup,E.ConfigWidgets
 if not S or not W then return end
 local HEIGHT=642
-local TOOLBAR_WIDTH=512
+local TOOLBAR_WIDTH=380
 local moduleIcons={
- general='INV_Misc_Gear_01',bags='INV_Misc_Bag_08',playerframe='INV_Misc_Head_Human_02',
+ nearby='Ability_Hunter_EagleEye',general='INV_Misc_Gear_01',bags='INV_Misc_Bag_08',playerframe='INV_Misc_Head_Human_02',
  nameplates='Ability_Hunter_MarkedForDeath',auras='Spell_Holy_PowerWordShield',auraRows='Spell_Nature_HealingWay',resources='INV_Potion_76',
  healing='Spell_Holy_FlashHeal',alerts='Ability_Gouge',cooldowns='Spell_Nature_TimeStop',
  displays='INV_Misc_Coin_01',combatText='Ability_Warrior_BattleShout',actionbars='INV_Sword_04',experience='INV_Misc_Book_11',
@@ -15875,11 +16076,11 @@ function S.ShowPreviewBack(id)
   E.CPA.RegisterEscapeWindow(f,function(self)
    if S.active then S.Cancel(false)else self:Hide()end
   end)
-  local back=W.button(f,'Back to setup',170,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
-  back:SetSize(170,30);W.font(back:GetFontString(),13)
-  f.bind=W.button(f,'Bind Mode',100,bindFromLayout)
+  local back=W.button(f,'Back to setup',104,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
+  back:SetSize(104,22)
+  f.bind=W.button(f,'Bind mode',78,bindFromLayout)
   W.tip(f.bind,'Hover a slot and press a key to bind it. Done returns to the layout you were editing.')
-  f.addBar=W.button(f,'Add bar',88,function(self)
+  f.addBar=W.button(f,'Add bar',70,function(self)
    local I=E.Interface
    local choices=I.ActionBarAddChoices()
    if not choices or #choices==0 then return end
@@ -15890,21 +16091,27 @@ function S.ShowPreviewBack(id)
   end)
   W.tip(f.addBar,'Show an action bar and reveal its drag handle.')
   f.settings=W.button(f,'Configure',90,function()result(S.Configure(f.feature))end)
-  f.cancel=W.button(f,'Cancel',90,function()S.Cancel(false);E.OpenConfig()end)
-  f.hint=W.text(f,'',10,-42,10,TOOLBAR_WIDTH-20);f.hint:SetJustifyH('CENTER')
-  f.moreHint=W.text(f,'Right-click to hide/show  ·  Drag corners to resize  ·  Shift-drop skips snapping',10,-58,10,TOOLBAR_WIDTH-20)
-  f.moreHint:SetJustifyH('CENTER');f.moreHint:SetTextColor(.74,.8,.84)
-  f.storm=W.checkbox(f,'Storm UI',-43,true,function(value)S.SetArrangementFilter('storm',value)end)
-  f.blizzard=W.checkbox(f,'Blizzard frames',-43,false,function(value)S.SetArrangementFilter('native',value)end)
-  f.groupFrames=W.checkbox(f,'Party & Raid',-43,false,function(value)S.SetArrangementFilter('groupFrames',value)end)
-  f.combatText=W.checkbox(f,'Combat text',-43,false,function(value)S.SetArrangementFilter('combatText',value)end)
-  f.filters={{f.storm,60},{f.groupFrames,85},{f.combatText,77},{f.blizzard,105}}
-  for _,row in ipairs(f.filters)do
-   local button=row[1]
-   local label=button.label
-   if label.GetStringWidth then row[2]=math.max(row[2],math.ceil(label:GetStringWidth())+4)end
-   if label.SetWordWrap then label:SetWordWrap(false)end
-   label:ClearAllPoints();label:SetPoint('LEFT',button,'RIGHT',5,0);label:SetWidth(row[2])
+  f.cancel=W.button(f,'Cancel',64,function()S.Cancel(false);E.OpenConfig()end)
+  f:SetMovable(true);f:SetClampedToScreen(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton')
+  f:SetScript('OnDragStart',function(self)self:StartMoving()end)
+  local function stop(self)self:StopMovingOrSizing()end
+  f:SetScript('OnDragStop',stop);f:HookScript('OnHide',stop)
+  for i=0,2 do
+   local line=f:CreateTexture(nil,'ARTWORK')
+   line:SetTexture(.64,.71,.77,.85);line:SetSize(10,1);line:SetPoint('TOPLEFT',f,'TOPLEFT',9,-13-i*3)
+  end
+  f.help=CreateFrame('Button',nil,f)
+  f.help:SetSize(20,22);f.help:SetPoint('TOPRIGHT',f,'TOPRIGHT',-4,-5)
+  f.help:SetNormalFontObject(GameFontNormal);f.help:SetHighlightFontObject(GameFontHighlight);f.help:SetText('?')
+  f.filters={}
+  for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Party & Raid'},{'combatText','Combat text'},{'native','Blizzard'}})do
+   local tab=CreateFrame('Button',nil,f)
+   tab.scope=entry[1];tab:SetNormalFontObject(GameFontHighlightSmall);tab:SetText(entry[2])
+   tab:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
+   tab.line=tab:CreateTexture(nil,'ARTWORK');tab.line:SetTexture(1,.77,.28,1)
+   tab.line:SetPoint('BOTTOMLEFT',tab,'BOTTOMLEFT',5,0);tab.line:SetPoint('BOTTOMRIGHT',tab,'BOTTOMRIGHT',-5,0);tab.line:SetHeight(2)
+   tab:SetScript('OnClick',function(self)S.SetArrangementFilter(self.scope)end)
+   f.filters[#f.filters+1]=tab
   end
  end
  local toolbar=S.previewBack
@@ -15918,43 +16125,34 @@ function S.ShowPreviewBack(id)
  local last=toolbar.back
  local function place(button,visible)
   if not visible then button:Hide();return end
-  button:ClearAllPoints();button:SetPoint('LEFT',last,'RIGHT',8,0);button:Show()
-  last=button;width=width+8+button:GetWidth()
+  button:ClearAllPoints();button:SetPoint('LEFT',last,'RIGHT',4,0);button:SetHeight(22);button:Show()
+  last=button;width=width+4+button:GetWidth()
  end
  place(toolbar.bind,bind)
  place(toolbar.addBar,choices)
  if choices then enable(toolbar.addBar,#choices>0)end
  place(toolbar.cancel,right==toolbar.cancel)
  place(toolbar.settings,right==toolbar.settings)
- toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-8)
- local hintTop=S.layoutOverview and -64 or -42
- local shortcutHeight=toolbar.moreHint.GetStringHeight and math.ceil(toolbar.moreHint:GetStringHeight())or 0
- toolbar:SetHeight(-hintTop+(S.layoutEditing and 23+math.max(15,shortcutHeight)or 23))
- toolbar.hint:ClearAllPoints();toolbar.hint:SetPoint('TOPLEFT',toolbar,'TOPLEFT',10,hintTop)
- toolbar.moreHint:ClearAllPoints();toolbar.moreHint:SetPoint('TOPLEFT',toolbar,'TOPLEFT',10,hintTop-15)
- if S.layoutEditing then toolbar.moreHint:Show()else toolbar.moreHint:Hide()end
- local filtersWidth=0
- for _,row in ipairs(toolbar.filters)do
-  local button=row[1]
-  local available=(button~=toolbar.groupFrames or E.GroupFramesLoader and E.GroupFramesLoader.Available())
-   and (button~=toolbar.combatText or E.CombatTextLoader and S.Enabled('combatText'))
-  if S.layoutOverview and available then
-   button:Show();button.label:Show();filtersWidth=filtersWidth+button:GetWidth()+row[2]+12
-  else button:Hide();button.label:Hide()end
+ toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-5)
+ toolbar:SetHeight(S.layoutOverview and 57 or 32)
+ local count=0
+ for _,tab in ipairs(toolbar.filters)do
+  local available=(tab.scope~='groupFrames'or E.GroupFramesLoader and E.GroupFramesLoader.Available())
+   and (tab.scope~='combatText'or E.CombatTextLoader and S.Enabled('combatText'))
+  if S.layoutOverview and available then tab:Show();count=count+1 else tab:Hide()end
  end
- local x=(TOOLBAR_WIDTH-filtersWidth+12)/2
- for _,row in ipairs(toolbar.filters)do
-  local button=row[1]
-  if button:IsShown()then
-   button:ClearAllPoints();button:SetPoint('TOPLEFT',toolbar,'TOPLEFT',x,-42)
-   x=x+button:GetWidth()+row[2]+12
+ local x=6
+ for _,tab in ipairs(toolbar.filters)do
+  if tab:IsShown()then
+   local active=tab.scope==(S.arrangementScope or 'storm')
+   local span=(TOOLBAR_WIDTH-12)/count
+   tab:ClearAllPoints();tab:SetSize(span,22);tab:SetPoint('TOPLEFT',toolbar,'TOPLEFT',x,-29)
+   tab:SetNormalFontObject(active and GameFontNormalSmall or GameFontHighlightSmall)
+   if active then tab.line:Show()else tab.line:Hide()end
+   x=x+span
   end
  end
- toolbar.storm:SetChecked(S.arrangeStorm~=false)
- toolbar.blizzard:SetChecked(not not S.arrangeNative)
- toolbar.groupFrames:SetChecked(not not S.arrangeGroupFrames)
- toolbar.combatText:SetChecked(not not S.arrangeCombatText)
- toolbar.hint:SetText(S.layoutEditing and'Drag to move  ·  Scroll to scale  ·  Click for settings'
+ W.tip(toolbar.help,S.layoutEditing and 'Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
   or id=='healing'and'Healing and absorb overlays use your draft colors.'
   or id=='bags'and'Drag to move. Scroll to scale. Drag the corner to change columns.'
   or id=='characterStats'and'The live stats panel docks to your character sheet.'

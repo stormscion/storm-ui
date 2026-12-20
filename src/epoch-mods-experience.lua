@@ -441,6 +441,13 @@ local function expandedPlayerName()
   return name
  end
 end
+function I.CenterXPDigits(text,circle)
+ -- Compensate for the outlined digits' side bearing and baseline without
+ -- shifting the progress fill or the native level text.
+ text:ClearAllPoints()
+ text:SetJustifyH('CENTER');text:SetJustifyV('MIDDLE')
+ text:SetPoint('CENTER',circle,'CENTER',.75,-.25)
+end
 local function placeReadout(inCircle,name,nameOffset)
  local pos=get('readoutPosition',{})
  local timers=E.PlayerTimers
@@ -448,9 +455,15 @@ local function placeReadout(inCircle,name,nameOffset)
  readout:SetFrameLevel(level or PlayerFrame:GetFrameLevel()+(inCircle and 600 or 6))
  if inCircle then C.FontLevelCircle(readout.text)else C.Font(readout.text,9,'OUTLINE')end
  readout:ClearAllPoints()
- readout.text:SetJustifyH(name and'LEFT'or'CENTER')
+ readout.text:SetWordWrap(false)
  if inCircle then
-  readout:SetSize(22,13);readout:SetPoint('CENTER',levelAnchor(),'CENTER',0,0)
+  I.CenterXPDigits(readout.text,readout)
+ else
+  readout.text:ClearAllPoints();readout.text:SetAllPoints(readout)
+  readout.text:SetJustifyV('MIDDLE');readout.text:SetJustifyH(name and'LEFT'or'CENTER')
+ end
+ if inCircle then
+  readout:SetSize(22,22);readout:SetPoint('CENTER',levelAnchor(),'CENTER',0,0)
   readout.text:SetTextColor(1,.82,0,1)
  elseif name then
   readout:SetSize(47,13);readout:SetPoint('LEFT',name,'CENTER',nameOffset,0)

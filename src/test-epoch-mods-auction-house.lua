@@ -7,7 +7,7 @@ local function equal(actual,expected,message)
  assert(actual==expected,('%s (expected %s, got %s)'):format(message,tostring(expected),tostring(actual)))
 end
 
-local function fixture(auctionator)
+local function fixture(auctionator,saved)
  local h={now=0,frames={},sent={},observed={},checked={},bids={},items={},names={},rows={},total=0,
   classes={},subclasses={},throttle=true,auctionator=auctionator}
  local noop=function()end
@@ -80,6 +80,12 @@ local function fixture(auctionator)
  end
  function h.change(rows,total)h.rows,h.total=rows,total end
  function h.publish(rows,total)h.change(rows,total);h.fire('AUCTION_ITEM_LIST_UPDATE')end
+ function h.reopen()
+  h.fire('AUCTION_HOUSE_CLOSED')
+  AuctionFrame:Hide()
+  h.change({},0)
+  AuctionFrame:Show();h.fire('AUCTION_HOUSE_SHOW')
+ end
  function h.item(id,name,class,subclass)
   local item={id=id,name=name,class=class,subclass=subclass,link=('|Hitem:%d:0:0:0:0:0:0|h[%s]|h'):format(id,name)}
   h.items[id],h.names[name:lower()]=item,item
@@ -169,7 +175,7 @@ local function fixture(auctionator)
  end
  ui.EditBox=function(parent)return frame('EditBox',nil,parent)end
  ui.Tip,ui.Divider=noop,noop
- h.settings={enabled=true,shopping={},lists={},recent={},scanScope=2,undercutCopper=1}
+ h.settings=saved or {enabled=true,shopping={},lists={},recent={},scanScope=2,undercutCopper=1}
  EpochModsStormscionDB={}
  EpochModsStormscion={CPA={RegisterModule=noop},ResourceConfigUI=ui,Settings=function()return h.settings end,
   ModuleEnabled=function()return h.settings.enabled end,
@@ -354,6 +360,122 @@ local function ownedQuoteAndRefresh()
  assert(not A.market:IsShown()and not A.extraPanels.prices:IsShown())
 end
 
+local function persistentRecipeWatch()
+ local h,A=fixture()
+ local first=h.item(31,'Silver Thread')
+ local second=h.item(32,'Fine Thread')
+ local shopping=h.item(33,'Coarse Thread')
+ assert(A.RecipePriceAutoRefresh())
+ h.fire('AUCTION_HOUSE_CLOSED')
+ AuctionFrame:Hide()
+ local ref={id=31,name=first.name}
+ assert(A.TrackRecipePrices({ref,{id=second.id,name=second.name,link=second.link}}))
+ assert(A.TrackRecipePrices({{link=first.link},{id=tostring(first.id)}}))
+ assert(not A.TrackRecipePrices({{},false}))
+ ref.name='Edited by the caller'
+ local watch=h.settings.recipePriceWatch
+ assert(watch['31'].name==first.name and watch['31'].link==first.link and watch['32'].name==second.name)
+ assert(#h.sent==0 and next(h.settings.shopping)==nil)
+
+ -- Reload the module from saved settings. Interrupted visits advance even
+ -- when the first request never gets an auction response.
+ h,A=fixture(nil,h.settings)
+ first=h.item(31,first.name)
+ second=h.item(32,second.name)
+ shopping=h.item(33,shopping.name)
+ h.throttle=false
+ h.advance(2)
+ equal(#h.sent,0,'recipe refresh waits for the auction throttle')
+ h.throttle=true
+ equal(h.awaitRequest(1).term,first.name,'first saved recipe item')
+ h.reopen()
+ equal(h.awaitRequest(2).term,second.name,'interrupted visit starts at the next recipe item')
+ h.reopen()
+ equal(h.awaitRequest(3).term,first.name,'rotation wraps after all watched items were attempted')
+ h.fire('AUCTION_HOUSE_SHOW')
+ h.publish({h.lot(first,'First seller',1,100)},1)
+ equal(h.awaitRequest(4).term,second.name,'duplicate registrations produce one exact query per item')
+ local request={items={{id=shopping.id,quantity=3}},label='Shopping'}
+ A.shoppingRequest=request
+ local summary
+ assert(A.QueuePriceRefresh(request.items,request.label,function(result)summary=result end))
+ h.publish({h.lot(second,'Second seller',1,150)},1)
+ equal(h.awaitRequest(5).term,shopping.name,'automatic completion preserves the pending shopping refresh')
+ h.publish({h.lot(shopping,'Shopping seller',1,200)},1)
+ h.advance(2)
+ assert(summary and summary.complete and summary.total==1 and summary.label==request.label)
+ assert(A.shoppingRequest==request and #h.bids==0)
+ equal(#h.sent,5,'automatic refresh completes once per visit')
+end
+
+local function dailyRecipeWatch()
+ local h,A=fixture()
+ local item=h.item(39,'Daily Thread')
+ assert(A.TrackRecipePrices({item}))
+ local checked=time()
+ EpochModsStormscion.MarketPrices.LastCompleteCheck=function(key)
+  assert(key=='39')
+  return checked
+ end
+ h.reopen();h.advance(2)
+ equal(#h.sent,0,'reopening with fresh prices sends no requests')
+ assert(A.RefreshRecipePrices())
+ equal(h.awaitRequest(1).term,item.name,'manual check bypasses the daily limit')
+ h.publish({},0);h.advance(2)
+ checked=time()-86400
+ h.reopen()
+ equal(h.awaitRequest(2).term,item.name,'daily check expires after 24 hours')
+end
+
+local function recipeWatchYieldsToBrowse()
+ local h,A=fixture()
+ local watched=h.item(34,'Copper Bar')
+ local manual=h.item(35,'Iron Bar')
+ assert(A.TrackRecipePrices({watched}))
+ h.reopen()
+ equal(h.awaitRequest(1).term,watched.name,'automatic recipe query')
+ h.native(manual.name,0)
+ h.publish({h.lot(watched,'Late seller',1,90)},1);h.advance(.6)
+ h.publish({h.lot(manual,'Browse seller',1,120)},1);h.advance(2)
+ equal(#h.sent,2,'automatic watch leaves the manual browse page alone')
+ equal(#h.observed,1,'only the native query supplied prices')
+ equal(h.observed[1].context.source,'native','manual browse keeps passive price collection')
+ assert(A.ShowExact(manual))
+ equal(h.awaitRequest(3).term,manual.name,'explicit Market search has priority')
+ h.publish({h.lot(manual,'New seller',1,130)},1);h.advance(2)
+ equal(#h.sent,3,'automatic refresh preserves the finished Market buy search')
+ assert(A.SetMode('prices'))
+ equal(h.awaitRequest(4).term,watched.name,'watch resumes when the player leaves the buy search')
+ h.publish({h.lot(watched,'Watch seller',1,110)},1);h.advance(2)
+ assert(h.checked[#h.checked].context.fullItems and #h.bids==0)
+end
+
+local function manualRecipeWatch()
+ local h,A=fixture()
+ local first=h.item(36,'Wool Cloth')
+ local second=h.item(37,'Silk Cloth')
+ assert(A.TrackRecipePrices({first,second}))
+ h.reopen()
+ equal(h.awaitRequest(1).term,first.name,'watch starts enabled by default')
+ assert(not A.RecipePriceAutoRefresh(false))
+ h.publish({h.lot(first,'Late seller',1,50)},1);h.advance(2)
+ equal(#h.sent,1,'disabling automatic refresh stops the remaining watched queries')
+ assert(#h.observed==0)
+ h.reopen()
+ h.advance(2)
+ equal(#h.sent,1,'automatic refresh remains off on later visits')
+ local summary
+ assert(A.RefreshRecipePrices(function(result)summary=result end))
+ equal(h.awaitRequest(2).term,second.name,'manual watch refresh continues the saved rotation')
+ h.publish({h.lot(second,'Silk seller',1,100)},1)
+ equal(h.awaitRequest(3).term,first.name,'manual watch refresh wraps to the other tracked item')
+ h.publish({},0)
+ h.advance(2)
+ assert(summary and summary.complete and summary.completed==2 and summary.label=='Tracked recipe prices')
+ equal(summary.results[2].status,'empty','manual watch uses exact refresh coverage')
+ equal(#h.bids,0,'recipe refresh never submits a bid')
+end
+
 local function watchedScan()
  local h,A=fixture()
  h.settings.scanScope=1
@@ -492,6 +614,10 @@ passiveBrowse()
 nativePageIdentity()
 exactBuyAndPurchase()
 ownedQuoteAndRefresh()
+persistentRecipeWatch()
+dailyRecipeWatch()
+recipeWatchYieldsToBrowse()
+manualRecipeWatch()
 watchedScan()
 lateCancelledPage()
 extendedThrottle()

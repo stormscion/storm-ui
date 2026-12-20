@@ -85,7 +85,7 @@ framework+='\n'+(root/'epoch-mods-ltp-foundation.lua').read_text(encoding='utf-8
 ]),encoding='utf-8')
 alerts=(root/'epoch-mods-alerts.lua').read_text(encoding='utf-8')
 with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
-    for name in ['epoch-mods-combat-text-loader.lua','epoch-mods-bag-destroy.lua','epoch-mods-unified-bags.lua','epoch-mods-display-core.lua','epoch-mods-loot-progress.lua','epoch-mods-bag-money.lua','epoch-mods-combat-text.lua','epoch-mods-progress-banners.lua','epoch-mods-display-config.lua']:
+    for name in ['epoch-mods-combat-text-loader.lua','epoch-mods-bag-destroy.lua','epoch-mods-unified-bags.lua','epoch-mods-display-core.lua','epoch-mods-loot-progress.lua','epoch-mods-bag-money.lua','epoch-mods-combat-text.lua','epoch-mods-progress-banners.lua','epoch-mods-nearby.lua','epoch-mods-display-config.lua']:
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')
     stream.write('\n'+alerts+'\n')
     for name in ['epoch-mods-alerts-engine-owned.lua','epoch-mods-alerts-ownership.lua','epoch-mods-alerts-outgoing.lua','epoch-mods-alerts-casts.lua','epoch-mods-alerts-runtime.lua','epoch-mods-alerts-config.lua']:
@@ -136,7 +136,7 @@ Editor.lua
 ''',encoding='utf-8')
 # Each extension has a local return scope; one optional class cannot abort later modules.
 with (out/'CPAPlayerAuras.lua').open('a',encoding='utf-8') as stream:
-    for name in ['cpa-aura-grid.lua','cpa-aura-gear-proc-data.lua','cpa-aura-trackers.lua','cpa-aura-tracker-clicks.lua','cpa-aura-tracker-config.lua']:
+    for name in ['cpa-aura-grid.lua','cpa-aura-gear-proc-data.lua','cpa-aura-trackers.lua','cpa-aura-tracker-clicks.lua','cpa-aura-tracker-config.lua','cpa-combat-timers.lua']:
         if name=='cpa-aura-gear-proc-data.lua' and not local_input(name):
             continue
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')

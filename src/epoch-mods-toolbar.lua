@@ -3,6 +3,7 @@ local E = EpochModsStormscion
 -- Small monochrome symbols in a 12 x 12 grid. The native button supplies
 -- its own normal, hover, pressed, and disabled backdrop art.
 local glyphs = {
+    categories = {{1,1,4,4},{7,1,4,4},{1,7,4,4},{7,7,4,4}},
     sort = {
         {2,2,1,7}, {0,7,1,1}, {1,8,1,1}, {2,9,1,1}, {3,8,1,1}, {4,7,1,1},
         {6,2,2,2}, {6,5,4,2}, {6,8,6,2},

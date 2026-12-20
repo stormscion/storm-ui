@@ -28,6 +28,10 @@ function B.IsMarkedDestroyJunk(id)
  local marks=settings().markedJunk
  return type(marks)=='table'and marks[id]==true
 end
+function D.HasVendorMarks()
+ local marks=settings().markedJunk
+ return GetContainerItemQuestInfo and type(marks)=='table'and next(marks)~=nil
+end
 local function categoryEnabled(config,category)
  local value=config[category.key]
  if value==nil then return category.default end
@@ -106,6 +110,31 @@ local function eligible(bag,slot,rule,marking)
  if not value then return nil,rarity end
  if marked and flagged(readable)then return end
  return {bag=bag,slot=slot,key=key,id=id,count=count,link=link,value=value,quality=rarity,texture=texture,marked=marked}
+end
+-- Build one rules snapshot per bag layout. The actual delete still rechecks
+-- every slot, including its link, stack size, value and quest flags.
+function D.AutomaticRules()
+ local config=settings()
+ local limit=silver(config.cap or DEFAULT_CAP)
+ if limit and GetContainerItemQuestInfo then return rules(config,limit)end
+end
+function D.AutomaticCategory(rule,bag,slot,id,quality)
+ if not rule then return end
+ if rule.marks and rule.marks[id]then return 'review'end
+ if quality~=0 and not (quality==1 and rule.verifiedWhite)then return end
+ if eligible(bag,slot,rule)then return 'junk'end
+end
+-- Selling preserves the stack's value, so only destruction needs the price cap.
+-- Revalidate the live slot with the same protections used when marking it.
+function D.VendorRules()
+ if D.HasVendorMarks()then return rules(settings(),MAX_SILVER,true)end
+end
+function D.VendorPrice(rule,bag,slot,link,count)
+ local stack,reason=eligible(bag,slot,rule,true)
+ if stack and rule.marks[stack.id]==true and stack.link==link and stack.count==count then
+  return stack.value/count
+ end
+ return nil,reason
 end
 local function sameStack(a,b)
  return a and b and a.bag==b.bag and a.slot==b.slot and a.key==b.key
@@ -315,7 +344,7 @@ local function markClick(button,click)
    return
   end
   marks=marks or{};config.markedJunk=marks;s.destroy=config;marks[id]=true
-  E.Print(link..' marked for destruction. Review in Destroy junk.')
+  E.Print(link..' marked for destruction. Auto-sells first at merchants.')
  end
  if dialog and dialog:IsShown()then refresh()end
  if GameTooltip and GameTooltip:GetOwner()==button and ContainerFrameItemButton_OnEnter then
@@ -331,7 +360,7 @@ if hooksecurefunc and ContainerFrameItemButton_OnEnter then
   local bag,slot=carriedSlot(button)
   local link=bag and GetContainerItemLink(bag,slot)
   if link and B.IsMarkedDestroyJunk(tonumber(link:match('item:(%d+)')))then
-   GameTooltip:AddLine('Marked for destruction. Ctrl-right-click to remove.',1,.82,.28,true)
+   GameTooltip:AddLine('Marked for destruction. Auto-sells first at merchants. Ctrl-right-click to remove.',1,.82,.28,true)
    GameTooltip:Show()
   end
  end)
@@ -492,14 +521,13 @@ end
 function D.Run()
  if not available()or GetCursorInfo()then E.Print('Finish the current bag action before destroying items.');return end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
- local config=settings()
- local limit=silver(config.cap or DEFAULT_CAP)
- if not limit then E.Print('Set a valid stack value limit in Bags settings.');return end
- local rule=rules(config,limit)
- local stacks=collect(rule)
+ local rule=D.AutomaticRules()
+ if not rule then E.Print('Set a valid stack value limit in Bags settings.');return end
+ local stacks,_,pending,over=collect(rule)
  if #stacks==0 then
-  E.Print(rule.marks and 'No automatic junk matches. Left-click Destroy junk to review marked items.'
-   or 'No eligible stacks at this limit.')
+  if pending then E.Print('Waiting for item information. Try again in a moment.')
+  elseif over>0 then E.Print(('No matching stacks under the %ds limit. Left-click Destroy junk to review prices.'):format(rule.cap/100))
+  else E.Print('No automatic junk matches. Left-click Destroy junk to review marks and filters.')end
   return
  end
  D.Close()
@@ -515,7 +543,7 @@ function D.SetButtonActions(button,owner)
  button:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
   GameTooltip:SetText('Destroy junk')
-  GameTooltip:AddLine('Left-click to review. Ctrl-right-click a bag item to mark its stacks for this list.',1,1,1,true)
+  GameTooltip:AddLine('Left-click to review. Ctrl-right-click a bag item to mark its stacks for destruction and automatic sale at merchants.',1,1,1,true)
   GameTooltip:AddLine('Right-click to destroy matching automatic junk within the saved stack value limit.',1,1,1,true)
   GameTooltip:Show()
  end)
@@ -572,7 +600,7 @@ local fields={
  {key='destroy.skipConfirm',type='toggle',label='Skip confirmation for eligible items',default=false,
   tooltip='Applies when dropping an eligible bag stack into the world. Hold Shift to keep the confirmation.'},
  {key='destroy.cap',type='text',label='Stack value limit (silver)',default=tostring(DEFAULT_CAP),maxLetters=5,validate=validateCap,
-  tooltip='Maximum vendor value for the whole stack. Ctrl-right-click items in your bags to mark them for the Destroy junk review. Quest items, usable items, Hearthstones, and sale exceptions are protected.'},
+  tooltip='Limits destruction only. Ctrl-right-click marks an item for review and automatic sale at merchants, even with general auto-sell off. Quest items, usable items, Hearthstones, and sale exceptions are protected.'},
 }
 for _,category in ipairs(categories)do
  fields[#fields+1]={key='destroy.'..category.key,type='toggle',label=category.label,default=category.default,tooltip=category.tooltip}

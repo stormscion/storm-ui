@@ -29,7 +29,8 @@ local function visible(frame)
 end
 local defaults={enabled=true,playerSmoothBars=false,playerCombatGlow=true,priestPlayerValues=true,priestTargetValues=true,priestValueFontSize=9,
  playerLowHealthPulse=false,playerFadeOutOfCombat=false,targetFadeOutOfCombat=false,unitFadeOpacity=35,
- playerClassPortrait=false,targetClassPortrait=false,playerEliteDragon=false,playerEliteDragonStyle=1,
+ portraitEffects=true,targetRange=false,targetRangeSize=25,targetRangeX=0,targetRangeY=0,targetRangeColor={r=.82,g=.93,b=1},targetRangeHideUnknown=true,
+ playerClassPortrait=false,targetClassPortrait=false,animatedPortraits=1,playerEliteDragon=false,playerEliteDragonStyle=1,
  priestPlayerValueX=0,priestPlayerValueY=0,priestTargetValueX=0,priestTargetValueY=0,
  priestPortrait=true,priestPortraitTimer=true,priestPortraitSize=22,priestPortraitX=0,priestPortraitY=0,priestPortraitScale=142,
  priestAbsorbPlayer=true,priestAbsorbTarget=true,priestAbsorbTargetTarget=true,priestAbsorbFocus=true,
@@ -41,6 +42,12 @@ local function settings()
  if db then return db end
  db=C.Seed('playerframe',defaults,{priestValueFontSize=9,priestPlayerValueX=0,priestPlayerValueY=0,priestTargetValueX=0,priestTargetValueY=0})
  if not db.nativeBarTextureV1 then db.playerSmoothBars=false;db.nativeBarTextureV1=true end
+ if not db.rangeIndicatorV2 then
+  if db.targetRangeSize==20 or (not db.compactTargetRangeV1 and db.targetRangeSize==32)then
+   db.targetRangeSize=defaults.targetRangeSize
+  end
+  db.rangeIndicatorV2=true
+ end
  if not db.smallActionCornersV1 then
   if db.priestRangeSize==40 then db.priestRangeSize=15 end
   db.smallActionCornersV1=true
@@ -686,6 +693,17 @@ setDriverState=function(active,pending)
 end
 local function toggle(key,label,default)return {key=key,label=label,type='toggle',default=default~=false}end
 local function number(key,label,min,max,step,default)return {key=key,label=label,type='number',min=min,max=max,step=step,default=default}end
+local rangeEnabled={key='targetRange',equals=true}
+local rangeFields={
+ {key='targetRange',label='Show target range',type='toggle',default=defaults.targetRange,
+  tooltip='Estimated yards. A down arrow means within that distance, an up arrow means farther away. Green means in range for your class or form, amber means too close, red means out of range and gray follows dimmed group frames. Drag the circle in Arrange frames.'},
+ number('targetRangeSize','Badge diameter',20,44,1,defaults.targetRangeSize),
+ number('targetRangeX','Horizontal offset',-100,100,1,defaults.targetRangeX),
+ number('targetRangeY','Vertical offset',-50,50,1,defaults.targetRangeY),
+ {key='targetRangeColor',label='Neutral text color',type='color',default=defaults.targetRangeColor},
+ toggle('targetRangeHideUnknown','Hide when range is unknown'),
+}
+for i=2,#rangeFields do rangeFields[i].visibleWhen=rangeEnabled end
 C.schemas.playerframe={title='Unit Frames',sections={
  {title='Health and power bars',fields={
  toggle('playerCombatGlow','Player combat border glow'),
@@ -701,6 +719,12 @@ C.schemas.playerframe={title='Unit Frames',sections={
   {key='targetFadeOutOfCombat',label='Fade target frame',type='toggle',default=false,tooltip='Dim the target frame outside combat. Hover the frame to see it at its normal opacity.'},
   number('unitFadeOpacity','Outside combat opacity (%)',10,100,5,35)}},
  {title='Portraits',fields={
+ {key='animatedPortraits',label='Animated portraits',type='select',menu=true,default=1,
+  options={'Off','Player only','Target only','Both'},
+  tooltip='Show animated 3D portraits in place of class icons. Priority buffs still appear over the player portrait.'},
+ {key='portraitEffects',label='Animated player transitions',type='toggle',default=true,
+  visible=function()local mode=E.Settings('playerframe').animatedPortraits;return mode==2 or mode==4 end,
+  tooltip='Briefly highlight combat entry, form and stance changes, stealth, low health and low mana.'},
  {key='playerEliteDragon',label='Player elite dragon',type='toggle',default=false,
   tooltip='Adds a mirrored dragon border to the player portrait in the standard and expanded frames.'},
  {key='playerEliteDragonStyle',label='Dragon color',type='select',menu=true,options={'Gold','Silver'},default=1,
@@ -708,6 +732,7 @@ C.schemas.playerframe={title='Unit Frames',sections={
  {key='playerClassPortrait',label='Player class icon',type='toggle',default=false,tooltip='Use the native circular class icon for the player. The priority buff portrait takes precedence while it is active.'},
  {key='targetClassPortrait',label='Target class icon',type='toggle',default=false,tooltip='Use the native circular class icon for player targets. NPCs keep their regular portrait.'},
  toggle('priestPortrait','Priority buff portrait'),toggle('priestPortraitTimer','Portrait countdown'),number('priestPortraitSize','Countdown size',8,32,1,22),number('priestPortraitX','Countdown X',-30,30,1,0),number('priestPortraitY','Countdown Y',-30,30,1,0)}},
+ {id='target_range',title='Target range',fields=rangeFields},
  {title='Absorb buffer',fields={toggle('priestAbsorbPlayer','Player absorb buffer'),toggle('priestAbsorbTarget','Target absorb buffer'),toggle('priestAbsorbTargetTarget','Target of target absorb buffer'),toggle('priestAbsorbFocus','Focus absorb buffer'),
  number('priestAbsorbOpacity','Opacity (%)',0,100,1,70),
  toggle('priestAbsorbSchoolColor','Color by spell school'),

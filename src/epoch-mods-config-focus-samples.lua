@@ -945,6 +945,7 @@ function E.RenderConfigSample(view,module,section)
  if view.groupFrameSample then view.groupFrameSample:Hide()end
  if view.tickerSample then view.tickerSample:Hide()end
  if view.auraSample then view.auraSample:Hide()end
+ if view.timerSample then view.timerSample:Hide()end
  if view.resourceLayoutSample then view.resourceLayoutSample:Hide()end
  if view.combatMeterSample then view.combatMeterSample:Hide()end
  if view.actionCastSample and not(module=='actionBars'and section.id=='action_cast'and U.Get('interface','actionCast.enabled',false))then
@@ -955,7 +956,9 @@ function E.RenderConfigSample(view,module,section)
  local units=useLivePainter and E.PlayerFrame and E.PlayerFrame.PreviewUI
  local resourceHealing=module=='healing'and section.title=='Resources healing'
  local resourceSample=resourceHealing and'healing'or(module=='resources'and (section.id=='shield'or section.id=='text')and section.id or nil)
- if module=='auras'and section.title=='Setup aura rows'then
+ if section.id=='tracker_combatTimers'and E.PlayerAuras and E.PlayerAuras.CombatTimers then
+  top(view,E.PlayerAuras.CombatTimers.Embedded(view))
+ elseif module=='auras'and section.title=='Setup aura rows'then
   local get=lookup('auras',view)
   local custom=get('enabled',true)and(get('showCPABuffs',true)or get('showCPADebuffs',true))
   top(view,custom and'Storm UI buff and debuff rows'or'Blizzard buff and debuff rows')

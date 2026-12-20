@@ -3,7 +3,7 @@ do
 local E=EpochModsStormscion
 local D={records={},active={},hooks={},loggedIn=false,generation=0};E.Cooldowns=D
 local defaults={enabled=true,text=true,textSize=18,fit=true,decimals=true,format=1,swipe=true,swipeOpacity=70,
- flash=true,warning=30,colorByExpiry=true,soonColor={1,.22,.18},shortColor={1,.82,.18},longColor={1,1,1}}
+ actionReadyFlash=true,flash=true,warning=30,colorByExpiry=true,soonColor={1,.22,.18},shortColor={1,.82,.18},longColor={1,1,1}}
 D.surfaces={
  {id='actions',title='Action bars',text=true},
  {id='equipment',title='Equipment and Gear Rack',text=true},

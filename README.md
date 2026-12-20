@@ -8,6 +8,20 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## What's new in 7.0
+
+- **Combat timelines** show your debuffs, major enemy buffs and estimated
+  enemy cooldowns. Choose Timeline, Timer bars or Icons for each group in
+  **Spell Tracking → Combat timers**.
+- **Nearby targets** alerts you to tracked quest enemies, rares and hostile
+  players. Manage watched and ignored names from the minimap menu.
+- **One Bag categories** group equipment sets, quests, supplies and more
+  without moving items. Gold badges highlight gear to review before selling.
+- **Animated portraits, target range and tank threat colors** bring more
+  combat information to unit frames and nameplates.
+
+[Read the 7.0 release notes](https://github.com/stormscion/storm-ui/releases/tag/v7.0.0)
+
 ## Features
 
 - Follow quest pins and objectives, open quest chains, and browse

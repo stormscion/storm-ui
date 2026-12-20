@@ -629,6 +629,8 @@ local function showVisibilityMenu(h)
   local row=menu.inputs[key]
   local value=not (h.backpackSlider and key=='scale')and h.setOption and h.getOption(key)
   if value then
+   if key=='columns'then row.label:SetText(h.backpackSlider and 'Bag width (slots)'or spec[2])end
+   if key=='limit'then row.label:SetText(h.timerGroup and 'Max timers'or spec[2])end
    row.box:ClearAllPoints();row.box:SetPoint('TOPRIGHT',menu,'TOPRIGHT',-12,y)
    row.label:ClearAllPoints();row.label:SetPoint('TOPLEFT',menu,'TOPLEFT',12,y-3)
    row.box:SetText(string.format('%g',value));row.box:Show();row.label:Show()
@@ -741,6 +743,37 @@ local function showNativeBags(hidden)
  end
  return true
 end
+local function attachRangeGuide(guide)
+ local range=E.PlayerFrame and E.PlayerFrame.TargetRange
+ if not range or not E.ModuleEnabled('playerframe')then return end
+ local cfg=E.Settings('playerframe')
+ if not cfg.targetRange then return end
+ local host=guide.rangeHost
+ if not host then
+  host=CreateFrame('Frame',nil,guide);guide.rangeHost=host
+  host:SetPoint('TOPRIGHT',guide,'TOPRIGHT');host:SetSize(232,100)
+  host:EnableMouse(false)
+ end
+ host:SetScale(guide:GetWidth()/232)
+ host:SetFrameLevel(guide:GetFrameLevel()+100)
+ range.SetEditing(true)
+ local function refresh()
+  if host.rangeBadge then host.rangeBadge.stormReanchor=true end
+  return range.Preview(host,cfg)
+ end
+ local badge=refresh()
+ local function save(dx,dy,factor)
+  range.Move(cfg,dx,dy,factor,host:GetEffectiveScale())
+ end
+ local h=add(badge,'Target range',function()return (cfg.targetRangeSize or 25)/25 end,
+  save,refresh,20/25,44/25,false,'playerframe')
+ h.settingsModule,h.settingsSection='playerframe','target_range'
+ h.label:ClearAllPoints();h.label:SetPoint('LEFT',h,'RIGHT',6,0)
+ h.getOption=function(key)if key=='scale'then return h.scale()*100 end end
+ h.setOption=function(key,value)if key=='scale'then save(0,0,value/(100*h.scale()))end end
+ h.resetOptions=function()cfg.targetRangeX,cfg.targetRangeY,cfg.targetRangeSize=0,0,25 end
+ guideVisibility(h,'Target range',false,nil)
+end
 local function attachNativeGuide(name,label)
  local frame=nativeFrame(name)
  if not frame then return end
@@ -822,6 +855,7 @@ local function attachNativeGuide(name,label)
   end
  end
  guideVisibility(h,label,hidden,save)
+ if name=='TargetFrame'then attachRangeGuide(guide)end
  return true
 end
 attachPartyGroup=function()
@@ -985,6 +1019,46 @@ local function attachDisplayFeeds()
   end
  end
 end
+local function attachQuestBanner()
+ local B=E.ProgressBanners
+ local target=B and B.PreviewQuest(true)
+ if not target then return end
+ local cfg=E.Settings('questing')
+ local label='Quest completion banner'
+ local limits=B.QuestSizeLimits
+ local function layout()
+  if type(cfg.completionBannerLayout)~='table'then cfg.completionBannerLayout={}end
+  return cfg.completionBannerLayout
+ end
+ local function scale()return target:GetScale()end
+ local function setSize(key,value)
+  local range=limits[key]
+  layout()[key]=math.max(range[1],math.min(range[2],math.floor(value+.5)))
+ end
+ local x,y
+ local h=add(target,label,scale,function(dx,dy,factor)
+  if dx~=0 or dy~=0 then
+   local d=layout()
+   d.x=math.floor(x+dx/uiScale()+.5);d.y=math.floor(y+dy/uiScale()+.5)
+  end
+  if factor~=1 then setSize('scale',scale()*factor*100)end
+ end,function()B.PreviewQuest(true)end,limits.scale[1]/100,limits.scale[2]/100,nil,'questing')
+ h.capture=function()
+  local _,_,_,px,py=target:GetPoint(1)
+  x,y=px*scale(),py*scale()
+ end
+ h.settingsModule,h.settingsSection='questing','quest_context'
+ h.getOption=function(key)
+  if key=='scale'then return scale()*100 end
+  if key=='width'then return target:GetWidth()end
+  if key=='height'then return target:GetHeight()end
+ end
+ h.setOption=function(key,value)if limits[key]then setSize(key,value)end end
+ h.resetOptions=function()cfg.completionBannerLayout=nil end
+ guideVisibility(h,label,cfg.completionNotice==false,function(hidden)cfg.completionNotice=not hidden end)
+ return true
+end
+
 function S.AttachUnifiedBag()
  if not S.layoutEditing or not S.editingBags then return end
  local U=E.Bags and E.Bags.Unified
@@ -1012,7 +1086,7 @@ function S.AttachUnifiedBag()
  end
  h.getOption=function(key)
   if key=='scale'then return cfg.scale or 100 end
-  if key=='columns'then return U.columns end
+  if key=='columns'then return (cfg.columns or 3)>=4 and cfg.columns or U.columns end
  end
  h.setOption=function(key,value)
   if key=='scale'then cfg.scale=math.max(50,math.min(150,math.floor(value+.5)))
@@ -1083,8 +1157,22 @@ local function positioned(id,overview)
   local ok,message=E.CombatTextLoader.Unlock(true,not overview)
   S.editingCombat=ok
   return ok,message
+ elseif id=='nearby'and E.Nearby then
+  local cfg=E.Settings('nearby')
+  local function refresh() E.Nearby.Preview(true)end
+  refresh()
+  local function save(dx,dy,factor)
+   cfg.x=math.floor((cfg.x or 320)+dx/uiScale()+.5)
+   cfg.y=math.floor((cfg.y or 120)+dy/uiScale()+.5)
+   cfg.scale=math.min(150,math.max(50,math.floor((cfg.scale or 100)*factor+.5)))
+  end
+  local h=add(E.Nearby.frame,'Nearby',function()return (cfg.scale or 100)/100 end,save,refresh,.5,1.5,nil,'nearby')
+  h.settingsModule='nearby'
+  return true
  elseif id=='combatMeter'then
   return attachCombatMeter()
+ elseif id=='questing'then
+  return attachQuestBanner()
  elseif id=='displays'and E.TextDisplays then
   local M=E.TextDisplays;local d=E.Settings('displays')
   M.StopPreview()
@@ -1189,16 +1277,57 @@ local function attachTracker(key)
  updateGrip()
  return h
 end
+local function attachCombatTimers()
+ local timers=E.PlayerAuras and E.PlayerAuras.CombatTimers
+ if not timers then return end
+ local settings=timers.Settings()
+ local first
+ for _,key in ipairs(timers.keys)do
+  local g=settings[key]
+  if g.mode>1 then
+   if not first then timers.Preview(true);S.editingTimers=timers end
+   local function refresh()timers.Preview(true)end
+   local h=add(timers.frames[key],timers.labels[key],function()return g.scale end,function(dx,dy,factor)
+    g.x,g.y=g.x+dx/uiScale(),g.y+dy/uiScale()
+    g.scale=math.max(.5,math.min(2,g.scale*factor))
+   end,refresh,.5,2,nil,'auras')
+   h.timerGroup=true
+   h.settingsModule,h.settingsSection='auraTrackers','tracker_combatTimers'
+   local limits={scale={50,200},limit={1,16}}
+   if g.mode==2 then limits.width={110,420};limits.height={14,32}
+   elseif g.mode==4 then limits.width={200,640};limits.iconSize={22,64}
+   else limits.iconSize={22,64}end
+   local function field(option)
+    if option=='width'and g.mode==4 then return 'timelineWidth'end
+    return option=='iconSize'and'size'or option
+   end
+   h.getOption=function(option)
+    if not limits[option]then return end
+    if option=='scale'then return math.floor(g.scale*100+.5)end
+    return g[field(option)]
+   end
+   h.setOption=function(option,value)
+    local bounds=limits[option];if not bounds then return end
+    value=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))
+    if option=='scale'then g.scale=value/100 else g[field(option)]=value end
+   end
+   guideVisibility(h,timers.labels[key],g.hidden==true,function(hidden)g.hidden=hidden or nil end)
+   first=first or h
+  end
+ end
+ return first
+end
 function S.Arrange(feature)
  if not S.active or InCombatLockdown()then return false,'Arrange setup outside combat.'end
  local trackerKey=trackerFeatures[feature]
  local tracker=trackerKey and E.PlayerAuras and E.PlayerAuras.Trackers
- local featureModule=trackerKey and'auras'or feature
+ local featureModule=(trackerKey or feature=='tracker_combatTimers')and'auras'or feature
  if featureModule and featureModule~='minimap'and not S.Enabled(featureModule)then return false,'Enable this feature before arranging it.'end
  S.layoutEditing=true;S.holdPreview=true;S.layoutOverview=feature==nil or nil;S.layoutFeature=feature
  local shown,problem=false,nil
- local storm=feature and feature~='playerframe' or not feature and S.arrangeStorm~=false
- local native=feature=='playerframe'or not feature and S.arrangeNative
+ local scope=S.arrangementScope or 'storm'
+ local storm=feature and feature~='playerframe' or not feature and scope=='storm'
+ local native=feature=='playerframe'or not feature and scope=='native'
  if native then
   for name,m in pairs(S.moves)do
    if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height)then
@@ -1231,6 +1360,13 @@ function S.Arrange(feature)
   end
  end
  if storm then
+  if (not feature or feature=='tracker_combatTimers'or feature=='auras')and S.Enabled('auras')then
+   local timer=attachCombatTimers()
+   if timer then
+    shown=true
+    if feature=='tracker_combatTimers'then showVisibilityMenu(timer)end
+   end
+  end
   if tracker and tracker.Preview(trackerKey)then
    S.editingTracker=tracker
    local handle=attachTracker(trackerKey)
@@ -1248,19 +1384,19 @@ function S.Arrange(feature)
   if not feature or feature=='minimap'then
    if attachMinimap()or feature=='minimap'and attachMinimap(true)then shown=true end
   end
-  for _,kind in ipairs({'actionbars','experience','displays','bags','combatMeter'})do
-   if (not feature or feature==kind)and S.Enabled(kind)and(kind~='bags'or E.CPA.Get('bags','unified.enabled',false))then
+  for _,kind in ipairs({'actionbars','experience','displays','questing','bags','combatMeter','nearby'})do
+   if (not feature or feature==kind)and S.Enabled(kind)and(kind~='nearby'or feature or E.Settings('nearby').showList)and(kind~='bags'or E.CPA.Get('bags','unified.enabled',false))then
     local ok,message=positioned(kind,feature==nil)
     if ok then shown=true elseif feature==kind then problem=message end
    end
   end
  end
  local groups=E.GroupFramesLoader
- if groups and (feature=='groupFrames'or not feature and S.arrangeGroupFrames)then
+ if groups and (feature=='groupFrames'or not feature and scope=='groupFrames')then
   local ok,message=groups.OpenArrangement()
   if ok then shown=true elseif feature=='groupFrames'then problem=message end
  end
- if (feature=='combatText'or not feature and S.arrangeCombatText)and S.Enabled('combatText')then
+ if (feature=='combatText'or not feature and scope=='combatText')and S.Enabled('combatText')then
   local ok,message=positioned('combatText',feature==nil)
   if ok then shown=true elseif feature=='combatText'then problem=message end
  end
@@ -1269,13 +1405,11 @@ function S.Arrange(feature)
  if groups and S.previewBack then groups.AnchorArrangement(S.previewBack)end
  return true
 end
-function S.SetArrangementFilter(scope,visible)
+function S.SetArrangementFilter(scope)
  if not S.active or not S.layoutOverview or InCombatLockdown()then return false end
- if scope=='storm'then S.arrangeStorm=visible
- elseif scope=='native'then S.arrangeNative=visible
- elseif scope=='groupFrames'then S.arrangeGroupFrames=visible
- elseif scope=='combatText'then S.arrangeCombatText=visible
- else return false end
+ if scope~='storm'and scope~='native'and scope~='groupFrames'and scope~='combatText'then return false end
+ if scope==(S.arrangementScope or 'storm')then return true end
+ S.arrangementScope=scope
  S.ClosePreviews(true)
  return S.Arrange()
 end
@@ -1285,8 +1419,8 @@ function S.EndLayout(keepArrangement)
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
  if not keepArrangement then
-  S.arrangeStorm,S.arrangeNative,S.legacyLayoutFrames=nil,nil,nil
-  S.arrangeGroupFrames,S.arrangeCombatText,S.groupArrangeContext,S.groupPreview=nil,nil,nil,nil
+  S.arrangementScope,S.legacyLayoutFrames=nil,nil
+  S.groupArrangeContext,S.groupPreview=nil,nil
   S.RestoreNativePreviews()
  end
  if E.HideChoiceMenu then E.HideChoiceMenu()end
@@ -1296,6 +1430,9 @@ function S.EndLayout(keepArrangement)
   if I.CloseActionBarEditor then I.CloseActionBarEditor()end
  end
  if S.editingCombat and E.CombatText then E.CombatText.SetUnlocked(false)end
+ if E.PlayerFrame and E.PlayerFrame.TargetRange then E.PlayerFrame.TargetRange.SetEditing(false)end
+ if E.Nearby then E.Nearby.StopPreview()end
+ if E.ProgressBanners then E.ProgressBanners.PreviewQuest(false)end
  if S.combatMeterSample and S.combatMeterSample:IsShown()then
   if E.CombatMeterLoader then E.CombatMeterLoader.CloseAppearance(S.combatMeterSample)end
   S.combatMeterSample:Hide()
@@ -1303,6 +1440,7 @@ function S.EndLayout(keepArrangement)
  end
  if S.editingHorizontal then S.editingHorizontal.SetLayoutPreview(false);S.editingHorizontal=nil end
  if S.editingTracker then S.editingTracker.StopPreview();S.editingTracker=nil end
+ if S.editingTimers then S.editingTimers.Preview(false);S.editingTimers=nil end
  if S.editingGearRack then
   local rack=E.GearRack or E.ItemRackIntegration
   if rack then rack.CloseTrinketEditor()end
@@ -1317,6 +1455,51 @@ function S.EndLayout(keepArrangement)
   local unified=E.Bags and E.Bags.Unified
   if unified and unified.open then unified.Close()elseif CloseBag then CloseBag(0)end
   S.openedBackpack=nil
+ end
+end
+local function layoutNameplateLabels(driver)
+ if not S.layoutEditing or not driver.movers[1].target:IsVisible()then return end
+ local blocked={}
+ local gap=3*uiScale()
+ for _,mover in ipairs(driver.movers)do
+  local target=mover.target
+  local x,y=target:GetCenter()
+  if x and y and target:IsVisible()then
+   -- Frame coordinates are in each frame's own scale, including aura hover growth.
+   local scale=target:GetEffectiveScale()
+   x,y=x*scale,y*scale
+   local w,h=target:GetWidth()*scale/2,target:GetHeight()*scale/2
+   blocked[#blocked+1]={mover=mover,x=x,y=y,left=x-w,right=x+w,bottom=y-h,top=y+h}
+  end
+ end
+ for i=1,#blocked do
+  local box=blocked[i]
+  local mover=box.mover
+  local scale=mover:GetEffectiveScale()
+  local label=mover.label
+  local halfWidth=label:GetStringWidth()*scale/2
+  local left,right=box.x-halfWidth,box.x+halfWidth
+  local height=(label.GetStringHeight and label:GetStringHeight()or 10)*scale
+  local below=i>1 and box.y<blocked[1].y
+  local ownEdge=below and box.bottom or box.top
+  local edge=ownEdge+(below and -gap or gap)
+  -- Move outward past any intersecting frame or label. A move can cross an earlier obstacle.
+  repeat
+   local previous=edge
+   for _,other in ipairs(blocked)do
+    local bottom,top=below and edge-height or edge,below and edge or edge+height
+    if left<other.right+gap and right>other.left-gap and bottom<other.top+gap and top>other.bottom-gap then
+     edge=below and other.bottom-gap or other.top+gap
+    end
+   end
+  until edge==previous
+  local point,relative=below and 'TOP'or'BOTTOM',below and 'BOTTOM'or'TOP'
+  local offset=(edge-ownEdge)/scale
+  local current,_,_,_,y=label:GetPoint(1)
+  if current~=point or math.abs((y or 0)-offset)>.01 then
+   label:ClearAllPoints();label:SetPoint(point,mover,relative,0,offset)
+  end
+  blocked[#blocked+1]={left=left,right=right,bottom=below and edge-height or edge,top=below and edge or edge+height}
  end
 end
 function S.AttachPreview(kind)
@@ -1453,11 +1636,12 @@ function S.AttachPreview(kind)
   attachTracker('missing');attachTracker('procs');attachTracker('priorityDebuffs');attachTracker('triggers');attachTracker('cooldowns')
  elseif kind=='nameplates'then
   local N=E.Nameplates;local rec=N.preview
-  if rec then local s=E.Settings('nameplates');local h=colored(rec.plate,'Nameplate sample',function()return(s.npScalePercent or 57.5)/100 end,
+  if rec then local s=E.Settings('nameplates');local h=colored(rec.plate,'Nameplate',function()return(s.npScalePercent or 57.5)/100 end,
    function(_,_,f)s.npScalePercent=math.max(20,math.min(150,(s.npScalePercent or 57.5)*f))end,function()N.ApplySettings();S.AttachPreview(kind)end,.2,1.5,nil,true)
+   local movers={h}
    h.restore=true
    h.settingsModule='nameplates';h.visibilitySubject='sample'
-   guideVisibility(h,'Nameplate sample',S.nameplateSampleHidden,function(hidden)
+   guideVisibility(h,'Nameplate',S.nameplateSampleHidden,function(hidden)
     S.nameplateSampleHidden=hidden or nil
     rec.plate:SetAlpha(hidden and 0 or 1)
    end)
@@ -1469,11 +1653,24 @@ function S.AttachPreview(kind)
       s[row[4]]=math.max(-200,math.min(200,(s[row[4]]or row[6])+dx/scale))
       s[row[5]]=math.max(-200,math.min(200,(s[row[5]]or row[7])+dy/scale))
      end,function()N.ApplySettings();S.AttachPreview(kind)end,nil,nil,true,true)
+     movers[#movers+1]=handle
      handle.settingsModule,handle.settingsSection='nameplates',row[9]
      guideVisibility(handle,row[3],s.npDots==false or s[row[8]]==false,function(hidden)
       s[row[8]]=not hidden
       if not hidden then s.npDots=true end
      end)
+    end
+   end
+   if S.layoutEditing then
+    if not h.labelLayout then
+     h.labelLayout=CreateFrame('Frame',nil,h)
+     h.labelLayout:SetScript('OnUpdate',layoutNameplateLabels)
+    end
+    h.labelLayout.movers=movers;h.labelLayout:Show();layoutNameplateLabels(h.labelLayout)
+   elseif h.labelLayout then
+    h.labelLayout:Hide()
+    for _,mover in ipairs(movers)do
+     mover.label:ClearAllPoints();mover.label:SetPoint('BOTTOM',mover,'TOP',0,3)
     end
    end
   end

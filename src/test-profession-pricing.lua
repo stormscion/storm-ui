@@ -101,7 +101,7 @@ local function fire(event,...)
 end
 local function button(parent,label)
  for _,frame in ipairs(frames)do
-  if frame.kind=='Button'and frame:IsVisible()and frame.text==label then
+  if frame.kind=='Button'and frame:IsVisible()and (frame.text==label or frame.sortHelp==label) then
    local ancestor=frame.parent
    while ancestor and ancestor~=parent do ancestor=ancestor.parent end
    if ancestor then return frame end
@@ -222,7 +222,7 @@ function GetTrainerServiceInfo()return variable.name,nil,'available'end
 function GetTrainerServiceSkillReq()return 'Engineering',20 end
 function IsTradeskillTrainer()return true end
 function GetSpellInfo(id)
- return id==4036 and 'Engineering'or id==variable.spell and variable.name
+ return id==9999 and 'Unlearned gloves'or id==4036 and 'Engineering'or id==variable.spell and variable.name
 end
 local craft=CreateFrame('Frame','TradeSkillFrame',UIParent);craft:Hide()
 local trainer=CreateFrame('Frame','ClassTrainerFrame',UIParent);trainer:Hide()
@@ -245,7 +245,7 @@ local subscriptions,quotes={},{
  [22]={unitPrice=900},[23]={status='empty',unitPrice=800},[24]={unitPrice=1000},[25]={status='stale'},
 }
 local fee,provenance=.1,'Configured fee'
-local lookups,refresh,shopping,deRefresh=0
+local lookups,shopping,tracked=0,nil,{}
 local P={
  Key=function(item)return item.id and tostring(item.id)or item.name end,
  Get=function(item,maxAge)
@@ -275,12 +275,14 @@ EpochModsStormscion={
  ProfessionMinimumCraftYield={[3931]=1},
  Disenchant={
   Value=function(item)if itemID(item)==20 then return {net=76,cutSource='Estimated AH fee'}end end,
-  QueueMaterialRefresh=function(items,label,callback)
-   deRefresh={items=items,label=label};callback({complete=true});return true
-  end,
  },
  AuctionHouse={
-  QueuePriceRefresh=function(items,label,callback)refresh={items=items,label=label,callback=callback};return true end,
+  TrackRecipePrices=function(items)
+   local seen={}
+   for _,item in ipairs(items)do
+    assert(not seen[item.id]);seen[item.id]=true;tracked[item.id]=true
+   end
+  end,
   OpenShoppingItems=function(items,label)shopping={items=items,label=label};return true end,
  },
 }
@@ -299,40 +301,25 @@ assert(nativeBar:GetAlpha()==0 and not nativeBar:IsMouseEnabled())
 visibleText(craft,'Est. disenchant value / item 76c · est. AH net')
 visibleText(craft,'Item 10 · 1/3 in bags · AH 100c each')
 visibleText(craft,'Item 11 · 0/3 in bags · Vendor 10c each')
-visibleText(craft,'AH shopping estimate 200c · whole stacks may cost more')
+visibleText(craft,'Est. buy 200c')
 click(button(craft,'Buy missing mats'))
 assert(shopping.label==variable.name and #shopping.items==1 and shopping.items[1].id==10 and shopping.items[1].quantity==2)
 TradeSkillInputBox.number=2
 TradeSkillInputBox.scripts.OnTextChanged(TradeSkillInputBox)
 tick()
-visibleText(craft,'2 crafts · AH shopping estimate 500c')
+visibleText(craft,'2 crafts · Est. buy 500c')
 click(button(craft,'Buy missing mats'))
 assert(shopping.items[1].quantity==5)
 bags[10]=6
 fire('BAG_UPDATE',0)
-assert(button(craft,'Buy missing mats').disabled)
+assert(not pcall(button,craft,'Buy missing mats'))
 bags[10]=1
 
-click(button(craft,'Refresh prices'))
-assert(refresh.label==variable.name and #refresh.items==3 and refresh.items[1].quantity==3)
-assert(refresh.items[2].id==11 and refresh.items[3].id==20 and refresh.items[3].quantity==3)
-assert(button(craft,'Refresh prices').disabled)
-refresh.callback({complete=false,completed=2,total=3})
-tick()
-assert(not button(craft,'Refresh prices').disabled)
-visibleText(craft,'Price refresh incomplete · 2/3 items checked')
-shift=true
-click(button(craft,'Refresh prices'))
-shift=false
-assert(#deRefresh.items==1 and deRefresh.items[1].id==20 and deRefresh.label=='Disenchant · Variable')
-visibleText(craft,'Price refresh finished for Disenchant · Variable.')
-AuctionFrame:Hide()
-click(button(craft,'Refresh prices'))
-assert(shopping.label=='Refresh prices · '..variable.name and #shopping.items==3)
-visibleText(craft,'Queued for Market → Shopping → Refresh prices.')
-AuctionFrame:Show()
-
-click(button(craft,'Est. cost'))
+assert(not pcall(button,craft,'Refresh prices'))
+assert(tracked[10]and tracked[20]and not tracked[11])
+TradeSkillFrameEditBox:Show()
+assert(not TradeSkillFrameEditBox:IsShown())
+click(button(craft,'Sort by estimated material cost'))
 assert(recipes[2].open)
 local sorted=entries()
 assert(sorted[1].recipe.name=='Absent' and sorted[6].recipe.name=='Variable' and sorted[7].recipe.name=='Unknown')
@@ -341,25 +328,70 @@ assert(sorted[2].result.saleReason=='Untradeable')
 assert(sorted[5].result.saleReason=='Stale AH data')
 assert(sorted[7].result.cost==nil and sorted[7].result.knownCost==10 and sorted[7].result.profit==nil)
 click(recipeButton('Unknown'))
-visibleText(craft,'Known cost 10c · 1 missing')
-visibleText(craft,'AH shopping estimate unknown')
+assert(sorted[7].costLabel=='' and sorted[7].detail=='')
+assert(sorted[2].costLabel=='' and sorted[2].detail=='' and not tracked[24])
+assert(tracked[12] and tracked[22])
+assert(not pcall(visibleText,craft,'unknown'))
 click(button(craft,'Buy missing mats'))
 assert(shopping.label==unknown.name and #shopping.items==1 and shopping.items[1].id==12)
 click(recipeButton('Variable'))
-click(button(craft,'Est. profit'))
+click(button(craft,'Sort by estimated profit (* before AH cut)'))
 sorted=entries()
 assert(sorted[1].recipe.name=='Variable'and sorted[2].recipe.name=='Cheap')
-click(button(craft,'Est. profit v'))
+click(button(craft,'Sort by estimated profit (* before AH cut)'))
 assert(entries()[1].recipe.name=='Cheap' and entries()[2].recipe.name=='Variable')
-click(button(craft,'Recipe'))
+click(button(craft,'Restore recipe categories'))
 assert(not recipes[2].open and craft.selectedSkill==2)
-click(button(craft,'Est. cost'))
+click(button(craft,'Sort by estimated material cost'))
 click(recipeButton('Absent'))
-visibleText(craft,'Profit unknown · No AH listings')
-click(button(craft,'Recipe'))
+assert(not pcall(visibleText,craft,'Profit unknown'))
+click(button(craft,'Restore recipe categories'))
 assert(recipes[2].open and rows()[craft.selectedSkill]==absent)
 click(recipeButton('Variable'))
 CollapseTradeSkillSubClass(5);TradeSkillFrame_Update();tick()
+
+-- A clipped list can return to its very first header with the wheel.
+local list=recipeButton('Variable').parent
+local height=list:GetHeight()
+list:SetHeight(36);list:Refresh(list.entries)
+list.scripts.OnMouseWheel(list,-1)
+assert(list.offset>0)
+list.scripts.OnMouseWheel(list,1)
+assert(list.offset==0 and list.rows[1].entry.header)
+list:SetHeight(height);list:Refresh(list.entries)
+
+-- The catalogue adds just the profit line, only when all inputs are priced.
+function UnitRace()end
+function UnitClass()end
+function Frame:AddDoubleLine(left,right)self:AddLine(left..right)end
+E.CPA.SetPanelAppearance=noop
+E.CPA.RegisterEscapeWindow=noop
+E.ProfessionMinimumCraftYield[9999]=1
+table.insert(E.ProfessionRecipes[202],{9999,202,50,20,5,1,8800,0,0,10,3})
+function GameTooltip:GetItem()return 'Pattern',link(8800)end
+local function hoverPattern()
+ GameTooltip.scripts.OnTooltipCleared(GameTooltip)
+ GameTooltip:ClearLines()
+ GameTooltip.scripts.OnTooltipSetItem(GameTooltip)
+ GameTooltip.scripts.OnTooltipSetItem(GameTooltip)
+end
+hoverPattern()
+assert(#GameTooltip.lines==1 and GameTooltip.lines[1]:find('Est. profit 150c',1,true))
+local cached=quotes[20]
+quotes[20]=nil
+hoverPattern()
+assert(#GameTooltip.lines==0)
+quotes[20]=cached
+click(button(craft,'Unlearned recipes'))
+local unlearned
+for _,row in ipairs(frames)do
+ if row.entry and row.entry.label=='Unlearned gloves'then unlearned=row end
+end
+assert(unlearned);unlearned.scripts.OnEnter(unlearned)
+local tip=table.concat(GameTooltip.lines,' ')
+assert(tip:find('Est. profit 150c',1,true) and not tip:find('Est. cost',1,true))
+unlearned.scripts.OnLeave(unlearned)
+click(button(craft,'Unlearned recipes'))
 
 ClassTrainerFrame.selectedService=1
 trainer:Show()
@@ -368,9 +400,9 @@ visibleText(trainer,'Est. profit 570c')
 visibleText(trainer,'Yield 2 · 10.0% AH cut · Configured fee')
 fee=nil
 notify();tick()
-visibleText(trainer,'Before-cut margin 670c')
+visibleText(trainer,'Est. profit before AH cut 670c')
 visibleText(craft,'AH cut unverified · before cut')
-assert(entries()[2].detail=='*6s70c')
+assert(entries()[2].detail:find('*6s70c',1,true))
 fee,provenance=.1,'Estimated AH fee'
 quotes[20].unitPrice=100
 local before=lookups

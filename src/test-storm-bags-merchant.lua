@@ -58,16 +58,23 @@ function GetContainerItemLink(_,index)
 end
 function GetContainerItemInfo(_,index)
  infoReads[index]=(infoReads[index]or 0)+1
- local entry=stocks[index];return nil,entry and entry.count,entry and entry.locked
+ local entry=stocks[index];return entry and 'icon',entry and entry.count,entry and entry.locked,entry and entry.quality
 end
 function GetItemInfo(link)
+ if link==2794 then return 'Quest',nil,1,nil,nil,'Quest'end
  local id=tonumber(link:match('%d+'))
  local entry=stocks[id]
- return 'Item '..id,nil,entry.quality,nil,nil,nil,nil,nil,nil,nil,entry.price
+ return 'Item '..id,nil,entry.quality,nil,nil,'Trade Goods',nil,nil,'',nil,entry.price
 end
 function UseContainerItem(_,index)uses[#uses+1]=index end
 local saleConfig={enabled=true,summary=true,exclude='4 5',markedJunk={[6]=true}}
-B.IsMarkedDestroyJunk=function(id)return id==7 end
+local destroy={cap=0,markedJunk={[7]=true,[8]=true}}
+local profile={vendorSell=saleConfig,destroy=destroy}
+E.Settings=function()return profile end
+function GetContainerItemQuestInfo(_,slot)return slot==8 end
+function GetItemSpell()end
+function GetItemFamily()return 0 end
+dofile('epoch-mods-bag-destroy.lua')
 B.QoL={Active=function(key)return key=='vendorSell'and saleConfig.enabled end}
 E.FeatureSettings={Initialize=function()end,CanOwn=function()return true end,Group=function(_,key)
  return key=='vendorSell'and saleConfig or {}
@@ -82,7 +89,8 @@ local function tick()now=now+.25;Q.driver:OnUpdate()end
 Q.ApplySettings()
 Q.repairFrame:OnEvent('MERCHANT_SHOW')
 tick()
-assert(table.concat(uses,',')=='2,4','sale honors lock, quality, and both junk-mark lists')
+assert(table.concat(uses,',')=='7,2,4','destroy marks sell first, even over the destruction cap, except protected stacks')
+stocks[7]=nil
 assert(not linkReads[1],'merchant scan skips empty slot link reads')
 stocks[2].count=1
 stocks[4]=nil
@@ -90,10 +98,24 @@ stocks[3].locked=nil
 local removedStackReads=infoReads[4]
 Q.seller:OnEvent('ITEM_LOCK_CHANGED')
 tick()
-assert(table.concat(uses,',')=='2,4,3','unlocked stack is attempted once after earlier sales settle')
+assert(table.concat(uses,',')=='7,2,4,3','unlocked stack is attempted once after earlier sales settle')
 assert(infoReads[4]==removedStackReads,'confirmation skips count reads after the original link disappears')
 stocks[3]=nil
 tick()
-assert(messages[1]=='Sold junk for 55c.'and #messages==1,'summary counts partial and complete sales')
+assert(messages[1]=='Sold junk for 85c.'and #messages==1,'summary counts partial and complete sales')
 assert(saleFinished==1 and idle==1 and not Q.IsMerchantBusy()and not Q.driver.OnUpdate,'sale finishes and scheduler sleeps')
+MerchantFrame:Hide();Q.repairFrame:OnEvent('MERCHANT_CLOSED');tick()
+saleConfig.enabled=false
+stocks[7]={id=7,count=2,quality=1,price=30,locked=1}
+MerchantFrame:Show();Q.repairFrame:OnEvent('MERCHANT_SHOW');tick()
+assert(#uses==4 and Q.IsSelling(),'locked marked stack waits')
+stocks[7].locked=nil;tick()
+assert(#uses==5 and uses[5]==7,'only explicitly destroy-marked items sell with general sales off')
+stocks[7]=nil;tick()
+assert(messages[2]=='Sold junk for 60c.'and not Q.IsMerchantBusy()and #uses==5)
+MerchantFrame:Hide();Q.repairFrame:OnEvent('MERCHANT_CLOSED');tick()
+stocks[7]={id=7,count=1,quality=1,price=30}
+function IsShiftKeyDown()return true end
+MerchantFrame:Show();Q.repairFrame:OnEvent('MERCHANT_SHOW')
+assert(not Q.IsMerchantBusy()and #uses==5,'Shift bypass also skips destruction marks')
 print('Storm UI bag sorting and merchant sale tests passed')

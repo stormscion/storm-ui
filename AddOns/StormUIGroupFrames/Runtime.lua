@@ -264,6 +264,7 @@ local function nativeRaid(owned)
 end
 local function updatePortrait(want)
  local p=PlayerPortrait or PlayerFrame and PlayerFrame.portrait
+ local wasHidden=portrait~=nil
  if portrait and (not want or portrait~=p)then
   if portrait:GetAlpha()==0 then portrait:SetAlpha(portraitAlpha)end
   portrait,portraitAlpha=nil,nil
@@ -272,6 +273,8 @@ local function updatePortrait(want)
   if not portrait then portrait,portraitAlpha=p,p:GetAlpha()end
   if p:GetAlpha()~=0 then p:SetAlpha(0)end
  end
+ local class=E.PlayerFrame and E.PlayerFrame.ClassPortraits
+ if class and wasHidden~=(portrait~=nil)then class.Update('player')end
 end
 local function placePartyTiles(a,resize)
  local p=hosts.party
@@ -570,6 +573,15 @@ local function indexRoster()
  subscribe(cfg.showHeals and hasTiles)
  if role~=previousRole and G.RefreshEmbeddedPreviews then G.RefreshEmbeddedPreviews()end
  if G.UpdateArrangementBounds then G.UpdateArrangementBounds()end
+end
+-- Share the exact cached decision used to dim this unit's group tile.
+function G.TargetFadeRange()
+ if not active or not cfg or cfg.fadeOutOfRange==false then return end
+ local guid=UnitGUID('target')
+ local m=guid and visible[guid]and #visible[guid]>0 and cache[guid]
+ if not m or m.fadeInRange==nil then return end
+ local distance=role==2 and 3 or cfg.rangeDistance or 2
+ return distance==3 and 40 or distance==1 and 10 or 30,m.fadeInRange
 end
 local function inGroupRange(unit,distance)
  local range

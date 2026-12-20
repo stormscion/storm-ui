@@ -61,6 +61,11 @@ for _,surface in ipairs(D.surfaces)do
   local pulse=choice(key..'flash','Expiry pulse',inherit);pulse.override=sharedPulse
   fields[#fields+1]=pulse
  end
+ if surface.id=='actions'then
+  local ready=f('actionReadyFlash','Flash when an action cooldown ends')
+  ready.aliases={'cooldown complete','cooldown ready'}
+  fields[#fields+1]=ready
+ end
  if surface.id=='playerBuffs'or surface.id=='playerDebuffs'then
   local buff=surface.id=='playerBuffs'
   fields[#fields+1]={module='auras',key=buff and'buffTimerSize'or'debuffTimerSize',

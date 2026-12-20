@@ -31,6 +31,10 @@ local saleAt,saleUntil,saleTick
 local closeAt,closeVisit
 local visitStarted,merchantGUID,merchantHooks
 local merchantWasBusy
+local function saleEnabled()
+ return Q.Active('vendorSell')or (B.DestroyItems and B.DestroyItems.HasVendorMarks
+  and E.ModuleEnabled('bags')and M.CanOwn()and B.DestroyItems.HasVendorMarks())
+end
 function Q.IsSelling()return sale~=nil end
 function Q.IsMerchantBusy()return repairAt~=nil or saleAt~=nil or Q.IsSelling()end
 -- Restock keeps its queue while a merchant close is being checked.
@@ -51,7 +55,7 @@ local function tick()
  if repairAt and now>=repairAt then repairTick(now)end
  if saleAt and not repairAt and now>=saleAt then saleTick(now)end
  if sale then
-  if not Q.Active('vendorSell')or not canUseMerchant()then Q.StopSelling()
+  if not saleEnabled()or not canUseMerchant()then Q.StopSelling()
   elseif not repairAt and now>=sale.next then updateSale(now)end
  end
  if searchAt and now>=searchAt then searchAt=nil;searchStorage()end
@@ -82,10 +86,15 @@ local function finishSale()
   if B.AutoSort then B.AutoSort.VendorSaleFinished()end
  end
 end
-local function isSellable(visit,bag,slot,link,count,locked)
+local function isSellable(visit,bag,slot,link,count,locked,priority)
  if not link then return end
  local id=tonumber(link:match('item:(%d+)'))
  if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
+ if priority then
+  if visit.rules.marks[id]~=true or not B.IsMarkedDestroyJunk(id)then return end
+  if locked then return nil,'pending'end
+  return B.DestroyItems.VendorPrice(visit.rules,bag,slot,link,count)
+ end
  local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
  if type(price)~='number'or price<=0 then return end
  local automatic=quality==0 and not visit.exceptions[id]
@@ -115,26 +124,35 @@ updateSale=function(now)
  end
  if #pending>0 then return end
  local sent,lockedItems=0,false
- for bag=0,NUM_BAG_SLOTS or 4 do
-  for slot=1,GetContainerNumSlots(bag)do
-   local key=bag*1000+slot
-   if not visit.attempted[key]then
-    local _,count,locked=GetContainerItemInfo(bag,slot)
-    local link=count and count>=1 and GetContainerItemLink(bag,slot)
-    locked=yes(locked)
-    local price=isSellable(visit,bag,slot,link,count,locked)
-    if price and locked then lockedItems=true
-    elseif price then
-     visit.attempted[key]=true
-     pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
-     UseContainerItem(bag,slot)
-     if sale~=visit or closeAt or not canUseMerchant()then return end
-     sent=sent+1
-     if sent>=12 then return end
+ -- Share one batch budget across both passes. Ordinary visits skip the first.
+ local function scan(priority)
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for slot=1,GetContainerNumSlots(bag)do
+    local key=bag*1000+slot
+    if not visit.attempted[key]then
+     local _,count,locked=GetContainerItemInfo(bag,slot)
+     local link=count and count>=1 and GetContainerItemLink(bag,slot)
+     locked=yes(locked)
+     local price,reason=isSellable(visit,bag,slot,link,count,locked,priority)
+     if price and locked or reason=='pending'then lockedItems=true
+     elseif price then
+      visit.attempted[key]=true
+      pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
+      UseContainerItem(bag,slot)
+      if sale~=visit or closeAt or not canUseMerchant()then return end
+      sent=sent+1
+      if sent>=12 then return end
+     end
     end
    end
   end
+  return true
  end
+ if visit.rules then
+  if not scan(true)then return end
+  if not lockedItems then visit.rules=nil end
+ end
+ if visit.general and not scan(false)then return end
  if sent==0 and (not lockedItems or now>=visit.untilTime)then finishSale()end
 end
 local function startSelling(now)
@@ -142,7 +160,12 @@ local function startSelling(now)
  local exceptions={}
  for id in tostring(config.exclude or ''):gmatch('%d+')do exceptions[tonumber(id)]=true end
  sale={config=config,exceptions=exceptions,attempted={},pending={},total=0,next=now,untilTime=now+5}
- sale.supplies=Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
+ sale.general=Q.Active('vendorSell')
+ sale.rules=B.DestroyItems and B.DestroyItems.VendorRules and B.DestroyItems.VendorRules()
+ if sale.rules then
+  for id in tostring(config.smartKeep or ''):gmatch('%d+')do sale.rules.keep[tonumber(id)]=true end
+ end
+ sale.supplies=sale.general and Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
  seller:RegisterEvent('ITEM_LOCK_CHANGED')
  seller:RegisterEvent('BAG_UPDATE')
  wake()
@@ -347,7 +370,7 @@ local function showVisit()
  merchantGUID=guid or merchantGUID
  if merchantShown()then closeAt=nil end
  if not visitStarted then
-  local selling=Q.Active('vendorSell')
+  local selling=saleEnabled()
   local automation=E.Automation
   if not (repairSettings or selling or automation and automation.RestockEnabled())then return end
   visitStarted=true
@@ -400,7 +423,7 @@ local function applyMerchant()
 end
 saleTick=function(now)
  saleUntil=saleUntil or now+merchantWait
- local selling=Q.Active('vendorSell')
+ local selling=saleEnabled()
  if not selling or now>=saleUntil then
   Q.StopSelling();return
  end
@@ -652,7 +675,7 @@ local function fastApply(enabled)
 end
 function Q.ApplySettings()
  M.Initialize('bags')
- if not Q.Active('vendorSell')then Q.StopSelling()end
+ if not saleEnabled()or sale and sale.general and not Q.Active('vendorSell')then Q.StopSelling()end
  applyMerchant()
  fastApply(not not Q.Active('fastLoot'))
  if Q.Active('search')then

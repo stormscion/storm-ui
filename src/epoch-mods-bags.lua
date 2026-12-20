@@ -158,8 +158,9 @@ local function refreshClasses()
         if subclass then consumableSubgroups[subclass]=group;consumableReferences[id]=nil end
     end
 end
+B.RefreshItemClasses=refreshClasses
 function B.Classify(id, class, isQuest, s, equipLoc, quality)
-    local override = s.overrides[tostring(id)]
+    local override = s.overrides and s.overrides[tostring(id)]
     if labels[override] then return override end
     -- Epoch trinkets can have custom classes/quest flags; their slot is definitive.
     if equipLoc=='INVTYPE_TRINKET' then return 'equipment' end
@@ -247,7 +248,7 @@ local function itemLess(a,b,s,aPosition,bPosition)
     return aPosition~=nil and aPosition<bPosition
 end
 function B.ItemLess(a,b,s)
-    return itemLess(a,b,s)
+    return itemLess(a,b,s,a.position,b.position)
 end
 
 local function groupAcrossBags(slots,s,placementOnly,checkpoint)

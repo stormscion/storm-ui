@@ -121,8 +121,18 @@ your action bars.
 
 <img src="screenshots/gear-rack.png" alt="Gear Rack quick menu with saved Feral and Heal sets" width="480">
 
-Search profession recipes and browse unlearned recipes when a matching
-catalogue is installed.
+Search recipes and use the scroll, ingot, and coin buttons to restore category
+order, sort by material cost, or sort by profit. Green shows a gain and red
+shows a loss. An asterisk means the estimate excludes the auction cut.
+Missing prices stay blank. Hover an unlearned recipe to see its estimated
+profit when a matching catalogue and prices are available.
+
+With Market enabled, opening a profession tracks recipe materials and products
+for your next auction house visit. Automatic checks skip items checked in
+the past 24 hours, including items with no listings. Under **Market → Prices**,
+turn off **Auto refresh** to force a full check with **Refresh watched**.
+**Buy missing mats**
+opens a shopping list for the selected craft quantity. You review each purchase.
 
 ![Leatherworking window with searchable learned and unlearned recipes](screenshots/profession-browser.png)
 

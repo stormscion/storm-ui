@@ -44,6 +44,11 @@ function Frame:SetSize(width,height)self.width,self.height=width,height end
 function Frame:SetWidth(width)self.width=width end
 function Frame:SetHeight(height)self.height=height end
 function Frame:SetText(value)self.text=value end
+function Frame:GetStringWidth()
+ self.measures=(self.measures or 0)+1
+ local _,characters=self.text:gsub('[^\128-\191]','')
+ return characters*self.fontSize*.6
+end
 function Frame:SetWordWrap(value)self.wrap=value end
 function Frame:SetJustifyH(value)self.justify=value end
 function Frame:SetOrientation(value)self.orientation=value end
@@ -92,6 +97,28 @@ G.Style(tile,healing.width,nil,nil,nil,healing)
 G.Paint(tile,model,cfg,'raid',2,10)
 assert(tile.health.orientation=='VERTICAL' and tile.health.value==.5)
 assert(tile.name.points[1][1]=='BOTTOM' and tile.name.justify=='CENTER' and tile.name.text=='Player')
+assert(cfg.fitNames==false and cfg.nameLimit==0)
+model.name='Stormscion'
+G.Paint(tile,model,cfg,'raid',2,10)
+assert(tile.name.text=='Storms' and tile.name.fontSize==9)
+local measured=tile.name.measures
+G.Paint(tile,model,cfg,'raid',2,10)
+assert(tile.name.measures==measured,'unchanged names should not be remeasured')
+cfg.nameLimit=3
+model.name='Åé猫wolf'
+G.Paint(tile,model,cfg,'raid',2,10)
+assert(tile.name.text=='Åé猫')
+cfg.fitNames=true
+model.name='Andromed'
+G.Paint(tile,model,cfg,'raid',2,10)
+assert(tile.name.text==model.name and tile.name.fontSize==7)
+model.name='Verylongplayername'
+G.Paint(tile,model,cfg,'raid',2,10)
+assert(tile.name.fontSize==6 and tile.name.text=='Verylongpl')
+model.name='Player'
+G.Paint(tile,model,cfg,'raid',2,10)
+assert(tile.name.fontSize==9 and tile.name.text=='Player')
+cfg.fitNames,cfg.nameLimit=false,0
 assert(tile.hp.points[1][1]=='TOP' and tile.hp.text=='-500')
 assert(tile.power.orientation=='VERTICAL' and tile.power.points[1][1]=='TOPLEFT')
 assert(tile.hot.orientation=='HORIZONTAL' and tile.hot:IsShown())
@@ -127,6 +154,11 @@ parent:SetSize(raw.width,raw.height)
 G.Style(tile,raw.width,nil,nil,nil,raw)
 G.Paint(tile,model,cfg,'raid',2,10)
 assert(tile.health.orientation=='HORIZONTAL' and tile.name.points[1][1]=='TOPLEFT')
+cfg.nameLimit=4
+G.Paint(tile,model,cfg,'party',1,10)
+assert(tile.name.text=='Play')
+cfg.nameLimit=0
+G.Paint(tile,model,cfg,'raid',2,10)
 assert(tile.hp.points[1][1]=='CENTER' and tile.mark.points[1][1]=='LEFT')
 assert(tile.overflow.points[1][1]=='TOPRIGHT' and tile.heal.points[1][1]=='TOPLEFT')
 assert(tile.groups.debuff[1].points[1][1]=='BOTTOMRIGHT' and tile.hot:IsShown())

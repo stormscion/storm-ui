@@ -41,6 +41,17 @@ local function Register()
         if lib.DefaultMedia then lib.DefaultMedia.font=NAME end
     end
 end
+local function SetFace(object)
+    if type(object.GetFont)~='function' or type(object.SetFont)~='function' then return end
+    local path,size,flags=object:GetFont()
+    if path~=FONT and type(size)=='number' and size>0 then
+        object:SetFont(FONT,size,flags or '')
+    end
+end
+local function ApplyFont(object)
+    local kind=type(object)
+    if kind=='table' or kind=='userdata' then pcall(SetFace,object) end
+end
 local function StandardFonts()
     STANDARD_TEXT_FONT=FONT
     UNIT_NAME_FONT=FONT
@@ -48,11 +59,48 @@ local function StandardFonts()
     NAMEPLATE_FONT=FONT
     local seen={}
     for _,object in pairs(_G) do
-        if (type(object)=='table' or type(object)=='userdata') and not seen[object]
-            and type(object.GetFont)=='function' and type(object.SetFont)=='function' then
+        local kind=type(object)
+        if (kind=='table' or kind=='userdata') and not seen[object] then
             seen[object]=true
-            local ok,path,size,flags=pcall(object.GetFont,object)
-            if ok and path~=FONT and type(size)=='number' and size>0 then pcall(object.SetFont,object,FONT,size,flags or '') end
+            pcall(SetFace,object)
+        end
+    end
+end
+local function ApplyChatFont(chatFrame)
+    if chatFrame then
+        ApplyFont(chatFrame)
+        local editBox=chatFrame.editBox
+        if editBox then
+            ApplyFont(editBox)
+            ApplyFont(editBox.header)
+        end
+    end
+end
+local function ApplyChatFonts()
+    ApplyFont(ChatFontNormal)
+    ApplyFont(ChatFontSmall)
+    ApplyChatFont(DEFAULT_CHAT_FRAME)
+    ApplyChatFont(GMChatFrame)
+    for _,name in pairs(CHAT_FRAMES or {}) do ApplyChatFont(_G[name]) end
+end
+local function HookChatFonts()
+    if not hooksecurefunc then return end
+    -- Run after FrameXML restores the window size or copies it to another tab.
+    if type(ChatFrame_ConfigEventHandler)=='function' then
+        hooksecurefunc('ChatFrame_ConfigEventHandler',function(chatFrame,event)
+            if event=='UPDATE_CHAT_WINDOWS' then ApplyChatFont(chatFrame) end
+        end)
+    end
+    if type(FCF_SetChatWindowFontSize)=='function' then
+        hooksecurefunc('FCF_SetChatWindowFontSize',function(_,chatFrame)
+            chatFrame=chatFrame or (FCF_GetCurrentChatFrame and FCF_GetCurrentChatFrame())
+            ApplyChatFont(chatFrame)
+            if chatFrame==DEFAULT_CHAT_FRAME then ApplyChatFont(GMChatFrame) end
+        end)
+    end
+    for _,name in ipairs({'FCF_OpenNewWindow','FCF_OpenTemporaryWindow'}) do
+        if type(_G[name])=='function' then
+            hooksecurefunc(name,ApplyChatFonts)
         end
     end
 end
@@ -80,12 +128,19 @@ end
 local loggedIn=false
 local frame=CreateFrame('Frame')
 frame:RegisterEvent('PLAYER_LOGIN')
+frame:RegisterEvent('PLAYER_ENTERING_WORLD')
 frame:RegisterEvent('ADDON_LOADED')
-frame:SetScript('OnEvent',function(_,event)
+frame:SetScript('OnEvent',function(_,event,addon)
+    if event=='PLAYER_ENTERING_WORLD' then
+        ApplyChatFonts()
+        return
+    end
     Register()
     if event=='PLAYER_LOGIN' then
         loggedIn=true
+        HookChatFonts()
         StandardFonts()
+        ApplyChatFonts()
         if AuraFonts()==false then
             local elapsed=0
             frame:SetScript('OnUpdate',function(self,dt)
@@ -93,6 +148,11 @@ frame:SetScript('OnEvent',function(_,event)
                 if AuraFonts()then self:SetScript('OnUpdate',nil)end
             end)
         end
-    elseif loggedIn then StandardFonts() end
+    elseif loggedIn then
+        StandardFonts()
+        ApplyChatFonts()
+    elseif addon=='EpochModsStormscion' then
+        ApplyChatFonts()
+    end
 end)
 Register()

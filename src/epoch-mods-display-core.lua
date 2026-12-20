@@ -34,12 +34,12 @@ local function position(feed)
  local root=feed.root;local scale=feed.scale/100
  root:SetScale(scale);root:ClearAllPoints();root:SetPoint('TOPLEFT',UIParent,'CENTER',feed.x/scale,feed.y/scale)
 end
-local function createRow(feed,index)
+function M.CreateFeedRow(feed,index,kind)
  if not feed.root then
   feed.root=CreateFrame('Frame',nil,UIParent);feed.root:SetSize(feed.width,feed.step*feed.capacity)
   feed.root:SetFrameStrata('LOW');feed.root:EnableMouse(false);position(feed)
  end
- local row=CreateFrame('Frame',nil,feed.root);row:SetSize(feed.width,feed.step)
+ local row=CreateFrame(kind or 'Frame',nil,feed.root);row:SetSize(feed.width,feed.step)
  row:SetPoint('TOPLEFT',feed.root,'TOPLEFT',0,-(index-1)*feed.step)
  row.back=texture(row,'BACKGROUND');row.back:SetPoint('TOPLEFT',row,'TOPLEFT',0,-1);row.back:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',0,1)
  row.icon=texture(row,'ARTWORK');row.icon:SetPoint('LEFT',row,'LEFT',iconLeft,0);row.icon:SetSize(feed.iconSize,feed.iconSize)
@@ -109,6 +109,19 @@ function M.SetFeedHidden(feed,hidden)
  cfg.hiddenFeeds[feed.key]=hidden or nil
  if hidden then for _,row in ipairs(feed.rows)do row:Hide()end end
 end
+function M.PaintFeedBorder(row,iconSize,width,itemQuality,quest,accent)
+  local geometry=row.itemBorderGeometry
+  if not geometry then
+   -- The bag painter's foreground rim shares the icon's row and inherited alpha.
+   geometry={anchor=row,drawWidth=iconSize,drawHeight=iconSize,
+    offsetX=iconLeft+(iconSize-width)/2,offsetY=0}
+   row.itemBorderGeometry=geometry
+  end
+  E.PaintItemBorder(row.icon,row,itemQuality,quest,geometry);E.SetItemBorderAlpha(row.icon,1)
+  if accent and row.icon.epochLootBorder then
+   for _,edge in ipairs(row.icon.epochLootBorder)do edge:SetVertexColor(unpack(accent))end
+  end
+end
 function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace,itemQuality)
  local hidden=M.FeedHidden(feed)
  if hidden and not sample then return end
@@ -119,7 +132,7 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
   if not oldTime or row.started<oldTime then oldest,oldTime=i,row.started end
  end
  index=index or oldest
- local row=feed.rows[index]or createRow(feed,index)
+ local row=feed.rows[index]or M.CreateFeedRow(feed,index)
  row.started,row.sample=GetTime(),sample
  row.duration=sample and 8 or feed.scroll and(crit and 1.6 or 1.35)or 3.5
  row.fade=feed.scroll and .38 or .55
@@ -151,14 +164,7 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
  row.amount:SetText(amount or '')
  if icon then row.icon:SetTexture(icon);row.icon:Show()else row.icon:Hide()end
  if icon and (quest or itemQuality~=nil) and E.PaintItemBorder then
-  local geometry=row.itemBorderGeometry
-  if not geometry then
-   -- The bag painter's foreground rim shares the icon's row and inherited alpha.
-   geometry={anchor=row,drawWidth=feed.iconSize,drawHeight=feed.iconSize,
-    offsetX=iconLeft+(feed.iconSize-feed.width)/2,offsetY=0}
-   row.itemBorderGeometry=geometry
-  end
-  E.PaintItemBorder(row.icon,row,itemQuality,quest,geometry);E.SetItemBorderAlpha(row.icon,1)
+  M.PaintFeedBorder(row,feed.iconSize,feed.width,itemQuality,quest)
  elseif E.HideItemBorder then E.HideItemBorder(row.icon)end
  updateRow(feed,row,index,row.started)
  if hidden then row:Hide()else row:Show()end

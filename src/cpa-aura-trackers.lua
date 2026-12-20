@@ -906,6 +906,7 @@ function T.OnUpdate(_,delta)
  T.elapsed=(T.elapsed or 0)+delta;if T.elapsed<(T.updateInterval or .02)then return end;T.elapsed=0;T.Render(GetTime())
 end
 function T.ApplySettings()
+ if M.CombatTimers then M.CombatTimers.Apply()end
  T.failed=nil;T.applying=true
  T.fontEpoch=(T.fontEpoch or 0)+1
  T.cfg=T.Settings()

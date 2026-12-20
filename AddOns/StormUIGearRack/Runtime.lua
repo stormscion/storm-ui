@@ -281,6 +281,16 @@ local function moveItem(change)
  local target,source=change.target,change.from
  if InCombatLockdown()and (not combatSlots[target]or source and source.slot and not combatSlots[source.slot])then return false end
  if invLocked(target)or R.GetID(target)~=change.displaced then return false end
+ -- The native equip API needs a secure hardware action in combat. Never
+ -- retry a blocked cursor drop from the transaction's OnUpdate callback.
+ if InCombatLockdown()and EquipItemByName then return false end
+ if target>=16 and target<=18 and source and source.bag and EquipItemByName then
+  if bagLocked(source)or R.GetID(source.bag,source.index)~=source.id then return false end
+  local link=GetContainerItemLink(source.bag,source.index)
+  if not link then return false end
+  EquipItemByName(link,target)
+  return true
+ end
  if target==0 then
   if source then
    if bagLocked(source)or R.GetID(source.bag,source.index)~=source.id then return false end
@@ -345,6 +355,7 @@ local function setQueued(request)
  R.queuedSet=request
  if E.GearRack then E.GearRack.queuedSet=request end
  driver:UnregisterEvent('CURSOR_UPDATE')
+ if E.GearRack and E.GearRack.RefreshMinimapSet then E.GearRack.RefreshMinimapSet()end
 end
 function R.CancelQueuedSet()
  if not R.queuedSet then return false end
@@ -415,6 +426,13 @@ local function reconcile(tx,target)
    tx.moves,tx.index,tx.lockDeadline=moves,1,nil
    return
   end
+ end
+ if target then
+  local key=tostring(tx.name)..':'..target
+  if R.lastFailure==key and GetTime()<(R.retryAfter or 0)then
+   releaseTransaction();R.Paint();return
+  end
+  R.lastFailure,R.retryAfter=key,GetTime()+5
  end
  finish(false,target and ('Gear Rack could not confirm the swap in equipment slot '..target..'.'))
 end
@@ -506,6 +524,13 @@ local function pvpRestricted(set)
 end
 local function startCombatSet(request)
  request.tryCombat=nil
+ if EquipItemByName then
+  -- Secure binding executes between PreClick and PostClick. Observe the
+  -- result on equipment events, never issue protected calls from Lua.
+  if not matchesEquip(request.equip,true)then announceQueued(request)end
+  R.Schedule()
+  return
+ end
  local equip={}
  for slot,id in pairs(request.equip)do if combatSlots[slot]then equip[slot]=id end end
  if matchesEquip(request.equip)then
@@ -533,8 +558,10 @@ function R.EquipSet(name,automatic)
  if saved.options.EquipToggle and R.current==name and R.previous and R.IsSetEquipped(name)then
   equip,resultName=importItems(R.previous),false
  end
- local request={name=name,source=set.equip,equip=equip,resultName=resultName,profile=profile,profileName=profileName,old={}}
+ local request={name=name,source=set.equip,equip=equip,resultName=resultName,profile=profile,profileName=profileName,old={},
+  previousSet=E.GearRack and E.GearRack.minimapSet}
  if InCombatLockdown()then
+  if EquipItemByName then request.before=slots();request.checkGear=true end
   setQueued(request)
   if R.transaction then
    request.tryCombat=true
@@ -572,6 +599,7 @@ function R.SaveSet(name,items,icon)
  if R.queuedSet and R.queuedSet.name==name then R.CancelQueuedSet()end
  before.equip,before.icon=equip,safeText(icon)
  sets[name]=before
+ R.RefreshBindings()
  R.Paint()
  return true
 end
@@ -700,12 +728,24 @@ function R.RefreshBindings()
    index=index+1
    local button=bindButtons[index]
    if not button then
-    button=CreateFrame('Button','StormUIGearSetBinding'..index)
-    button:SetScript('OnClick',function(self)R.EquipSet(self.set)end)
+    button=CreateFrame('Button','StormUIGearSetBinding'..index,bindOwner,'SecureActionButtonTemplate')
+    button:RegisterForClicks('LeftButtonUp')
+    button:SetScript('PreClick',function(self)R.EquipSet(self.set)end)
     button:Hide();bindButtons[index]=button
    end
    local buttonName=button:GetName()
-   button.set=name;SetOverrideBindingClick(bindOwner,false,key,buttonName);used[key]=true
+   -- Bind the item identity, never bag coordinates that change after sorting.
+   local lines={}
+   for _,slot in ipairs({16,17,18,0})do
+    local item=saved.sets[name].equip[slot]
+    if item and item~=0 and R.BaseID(item)>0 then
+     local command=slot==0 and '/equip [combat] 'or '/equipslot [combat] '..slot..' '
+     lines[#lines+1]=command..R.ItemLink(R.ItemID(item))
+    end
+   end
+   button:SetAttribute('type','macro')
+   button:SetAttribute('macrotext',table.concat(lines,'\n'))
+   button.set=name;SetOverrideBindingClick(bindOwner,false,key,buttonName,'LeftButton');used[key]=true
    activeKeys[key]='CLICK '..buttonName..':LeftButton'
   end
  end
@@ -891,6 +931,18 @@ nextWork=function()
  scheduled=false
  local request=R.queuedSet
  if request then
+  if request.before and request.checkGear and validRequest(request)then
+   request.checkGear=nil
+   for slot in pairs(combatSlots)do
+    local old=request.before[slot]
+    if (request.equip[slot]~=nil or slot==17 and request.equip[16])and R.GetID(slot)~=old then request.old[slot]=old end
+   end
+   if matchesEquip(request.equip)then
+    R.current=request.resultName or nil
+    if next(request.old)then R.previous=request.old end
+    setQueued(nil);R.Paint();return
+   end
+  end
   if not validRequest(request)then R.CancelQueuedSet()
   elseif InCombatLockdown()then
    if request.tryCombat then startCombatSet(request)end
@@ -906,10 +958,13 @@ nextWork=function()
     end
     return
    end
-   R.CancelQueuedSet()
+   -- Keep the badge until the last protected slot has been confirmed.
+   R.queuedSet=nil
+   if E.GearRack then E.GearRack.queuedSet=nil end
+   driver:UnregisterEvent('CURSOR_UPDATE')
    local ok,message=startEquip(request.equip,request.resultName,false,request)
    if ok then runRules(R.Data(),true)
-   else notify(message)end
+   else notify(message);R.Paint()end
    return
   else return end
  end
@@ -946,6 +1001,9 @@ function R.SetActive(value)
 end
 driver:SetScript('OnEvent',function(_,event,unit)
  if not R.active or event=='UNIT_AURA'and unit~='player'then return end
+ if R.queuedSet and (event=='PLAYER_EQUIPMENT_CHANGED'or event=='BAG_UPDATE'or event=='PLAYER_REGEN_ENABLED')then
+  R.queuedSet.checkGear=true
+ end
  if event=='PLAYER_EQUIPMENT_CHANGED'and not R.transaction then R.Paint()end
  if event=='PLAYER_REGEN_ENABLED'or event=='UPDATE_BINDINGS'then R.RefreshBindings()end
  if event=='PLAYER_REGEN_ENABLED'and R.queuedSet then R.queuedSet.ready=true end

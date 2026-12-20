@@ -26,6 +26,7 @@ local function visible(frame)
 end
 local function requested(key,state)
  if key=='bank' then return bankOpen and state.request end
+ if B.Unified and B.Unified.Categorized()then return false end
  if state.vendorRequest or merchantOpen and state.merchantRequest then return true end
  return visible(state.request) and state.request:GetID()==state.bagID
 end
@@ -88,7 +89,7 @@ local function resume()
  wake()
 end
 function A.VendorSaleFinished()
- if not A.enabled then return end
+ if not A.enabled or B.Unified and B.Unified.Categorized()then return end
  local state=A.states.bags
  state.vendorRequest=true;state.dirty=true;state.changed=GetTime()
  if merchantOpen then state.merchantRequest=true end
@@ -155,6 +156,7 @@ tick=function(_,dt)
  end
 end
 local function bagToggled(bagID)
+ if B.Unified and B.Unified.Categorized()then return end
  -- Backpack and the All Bags binding both call ToggleBag. Native vendor
  -- and mail windows also call it through OpenBackpack while their panel is up.
  if not A.enabled or type(bagID)~='number' or bagID<0 or bagID>4 or interacting() then return end

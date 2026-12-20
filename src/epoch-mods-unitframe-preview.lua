@@ -86,7 +86,7 @@ local function make()
   if E.SetModulePreview then E.SetModulePreview('playerframe',false)else P.Preview(false)end
  end end)
  f:RegisterEvent('PLAYER_REGEN_DISABLED')
- V.samples={player=makeSample(f,'player',8,-64),target=makeSample(f,'target',286,-64),targettarget=makeSample(f,'targettarget',340,-204,true)}
+ V.samples={player=makeSample(f,'player',8,-64),target=makeSample(f,'target',244,-64),targettarget=makeSample(f,'targettarget',340,-204,true)}
  local extras=makeActions(f);V.actions=extras;place(extras,f,32,-215,88,38)
  extras.label=text(extras,9);extras.label:SetPoint('TOP',extras,'BOTTOM',0,0);extras.label:SetText('Action corners')
  local link=CreateFrame('Button',nil,f,'UIPanelButtonTemplate');V.healingLink=link;place(link,f,147,-228,176,24);link:SetText('Healing / Absorbs')
@@ -125,10 +125,12 @@ local function paintSample(f,settings,now,section,casting,ticker)
  if not mini then f.art:SetTexCoord(player and 1 or .09375,player and .09375 or 1,0,.78125);f.glow:SetTexCoord(f.art:GetTexCoord())else f.art:SetTexCoord(0,1,0,1)end
  place(f.nameBg,f,x,-22,w,18);color(f.nameBg,tint,.35);shown(f.nameBg,not expanded and not mini)
  place(f.portrait,f,mini and 5 or player and 42 or 126,mini and-6 or-12,mini and 36 or 64,mini and 36 or 64)
- local showBuff=not colors and player and settings.priestPortrait~=false and select(2,UnitClass('player'))=='PRIEST'
+ local animatePlayer=settings.animatedPortraits==2 or settings.animatedPortraits==4
+ local showBuff=not animatePlayer and not colors and player and settings.priestPortrait~=false and select(2,UnitClass('player'))=='PRIEST'
  local icon=showBuff and select(3,GetSpellInfo(17))or nil
  local guid=UnitGUID and UnitGUID(unit)
- local class=not icon and not mini and settings[player and'playerClassPortrait'or'targetClassPortrait']==true
+ local animated=not mini and P.ClassPortraits and P.ClassPortraits.Preview and P.ClassPortraits.Preview(f,settings,icon)
+ local class=not animated and not icon and not mini and settings[player and'playerClassPortrait'or'targetClassPortrait']==true
  if f.portraitIcon~=icon or f.portraitUnit~=unit or f.portraitGuid~=guid or f.portraitClass~=class then
   f.portrait:SetTexCoord(0,1,0,1)
   if class and P.ClassPortraits and P.ClassPortraits.Paint and P.ClassPortraits.Paint(f.portrait,unit)then
@@ -186,6 +188,7 @@ local function paintSample(f,settings,now,section,casting,ticker)
  if not colors and player and settings.playerCombatGlow~=false then f.glow:SetAlpha(.55+.2*math.cos(now*math.pi*2/1.2))end
  local fade=section=='Visibility outside combat'and settings[player and'playerFadeOutOfCombat'or'targetFadeOutOfCombat']
  f:SetAlpha(fade and (settings.unitFadeOpacity or 35)/100 or 1)
+ if unit=='target'and P.TargetRange and (not section or section=='Target range')then P.TargetRange.Preview(f.labels,settings,f.portrait)end
  if ticker=='energy'then f.caption:SetText(settings.energyTicker and'Energy regeneration'or'Energy in combat')
  elseif ticker=='mana'then f.caption:SetText(casting and'After spending mana'or'Regenerating mana')
  else f.caption:SetText(player and'Player'or mini and'Target of target'or'Target')end
@@ -243,13 +246,25 @@ function V.RenderEmbedded(view,section)
  end
  local title=section.title
  local settings=E.Settings('playerframe');local scene=panel.scene
+ -- Unit samples already scale to fit. Keep their coordinates in the settings
+ -- page's space, with no nested scrolling surface between it and the portrait.
+ local host=(title=='Action button range and mana'or section.id=='horizontal_timers')and panel.content or panel
+ if scene:GetParent()~=host then
+  scene:ClearAllPoints();scene:SetParent(host);scene:SetPoint('CENTER',host,'CENTER',0,-2)
+ end
  panel.content:SetSize(view:GetWidth(),view:GetHeight());panel:Show()
- for _,unit in ipairs({'player','target','casting','actions','cast'})do if panel[unit]then panel[unit]:Hide()end end
+ for _,unit in ipairs({'player','target','casting','actions','cast','range'})do if panel[unit]then panel[unit]:Hide()end end
  if panel.xp then panel.xp:Hide()end
  if panel.xpFill then panel.xpFill:Hide()end
  if title=='Action button range and mana'then
   if not panel.actions then panel.actions=makeActions(scene);panel.actions:SetPoint('CENTER',scene,'CENTER',4,-4)end
   scene:SetSize(110,64);scene:SetScale(view.featureZoom and math.min((view:GetWidth()-16)/110,(view:GetHeight()-8)/64)or 1);paintActions(panel.actions,settings,true)
+ elseif section.id=='target_range'then
+  if not panel.range then
+   panel.range=makeSample(scene,'target',16,-68);panel.range.caption:Hide()
+  end
+  scene:SetSize(350,176);scene:SetScale(math.min(1,(view:GetWidth()-14)/350,(view:GetHeight()-6)/176))
+  panel.range:Show();paintSample(panel.range,settings,0,title,false)
  elseif section.id=='experience'then
   local I=E.Interface
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
@@ -270,9 +285,10 @@ function V.RenderEmbedded(view,section)
    if C.PaintLevelFill then
     if not panel.xpFill then
      local fill=CreateFrame('Frame',nil,player.labels);panel.xpFill=fill
-     fill:SetSize(22,13);fill:SetFrameLevel(player.labels:GetFrameLevel())
-     fill:SetPoint('CENTER',player.level,'CENTER')
+     fill:SetSize(22,22);fill:SetFrameLevel(player.labels:GetFrameLevel())
+     fill:SetPoint('CENTER',player,'TOPLEFT',53,-66)
     end
+    I.CenterXPDigits(player.level,panel.xpFill)
     C.PaintLevelFill(panel.xpFill,progress,r*.76,g*.76,b*.76)
     panel.xpFill:Show()
    end
@@ -308,9 +324,9 @@ function V.RenderEmbedded(view,section)
   C.Font(panel.player.level,10,'OUTLINE')
   panel.player.caption:Show()
   local second=timers and(section.id=='power_tickers'and settings.energyTicker and'energy'or'mana')or nil
+  panel.player:Show();panel[key]:Show()
   paintSample(panel.player,settings,0,title,false,timers and'mana'or nil)
   paintSample(panel[key],settings,0,title,second=='mana',second)
-  panel.player:Show();panel[key]:Show()
  end
 end
 function V.Refresh()

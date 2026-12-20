@@ -5,7 +5,8 @@ local C=E.CPA
 if not C or not C.RegisterModule then return end
 local A={rows={}}
 E.AuctionHouse=A
-local defaults={enabled=false,shopping={},lists={},recent={},scanScope=2,undercutCopper=1}
+local defaults={enabled=false,shopping={},lists={},recent={},scanScope=2,undercutCopper=1,
+ recipePriceWatch={},autoRefreshRecipePrices=true}
 local scanScopes={'Watched items','All items'}
 local PAGE_SIZE=NUM_AUCTION_ITEMS_PER_PAGE or 50
 local HISTORY_AGE=30*86400
@@ -68,6 +69,9 @@ local function itemRef(item)
   id=resolved or id
  end
  if id or name then return {id=id,link=link,name=name,key=key,suffix=suffix}end
+end
+local function itemKey(item)
+ return item.key or (item.id and tostring(item.id)or 'name:'..lower(item.name))
 end
 local function resolveName(item)
  local name=item.id and GetItemInfo and GetItemInfo(item.link or item.id)
@@ -207,7 +211,7 @@ end
 -- until it settles or drains, even when its UI job has already been cancelled.
 local driver=CreateFrame('Frame')
 local session={nextSend=0}
-local quote,refresh,tick
+local quote,refresh,recipeRefresh,tick
 local function wake()driver:SetScript('OnUpdate',tick)end
 
 local function querySpec(term,class,subclass,className,subclassName)
@@ -341,13 +345,15 @@ end
 local function externalQuery(term,_,_,_,class,subclass,page)
  if not session.open or session.sending then return end
  local now=GetTime()
+ local browsing=nativeBrowseVisible()
+ if browsing then session.manualBrowse=true end
  -- A stock or third-party request can replace our page. Retry it from the
  -- same cursor only after the outside request has released the browse cache.
  session.live,session.native,session.flight,session.hold=nil,nil,nil,nil
  session.origin='external'
  session.foreign={query=querySpec(type(term)=='string'and term or '',class,subclass),
   page=type(page)=='number'and page or nil,deadline=now+RESPONSE_WAIT+LATE_GRACE,
-  capture=nativeBrowseVisible()}
+  capture=browsing}
  session.nextSend=math.max(session.nextSend,now+SEARCH_INTERVAL)
  wake()
 end
@@ -434,8 +440,11 @@ tick=function()
   session.hold=nil
  end
  if session.flight or session.foreign or session.native then return end
- local job=A.purchaseRefresh or quote or A.busy or refresh or A.pageScan
+ local job=A.purchaseRefresh or quote or A.busy or refresh or A.pageScan or recipeRefresh
  if not job then driver:SetScript('OnUpdate',nil);return end
+ -- Leave native search results and the live Market buy page under player control.
+ if job==recipeRefresh and (now<job.startAt or A.search or A.sell and A.sell.posting
+  or session.manualBrowse and nativeBrowseVisible())then return end
  if not enabled()or now<session.nextSend or now<(session.blockedUntil or 0)then return end
  if job.prepare and not job.prepare(job,now)then return end
  job.waitUntil=job.waitUntil or (now+SLOT_WAIT)
@@ -510,7 +519,9 @@ function A.RequestSellQuote(name,link,callback)
 end
 
 local function finishRefresh(batch,reason)
- refresh=nil
+ if batch==recipeRefresh then recipeRefresh=nil
+ elseif batch==refresh then refresh=nil
+ else return end
  cancel(batch)
  local scope=batch.scope
  if scope then
@@ -540,6 +551,9 @@ end
 local function refreshPage(job,rows,_,complete)
  observe(complete and job.scope.rows or rows,'refresh',complete,complete)
 end
+local function rememberRecipeAttempt(job)
+ if job.watchSettings then job.watchSettings.recipePriceCursor=itemKey(job.items[job.index])end
+end
 local function finishRefreshItem(job,complete,reason)
  local scope=job.scope
  local item=scope and scope.item or job.items[job.index]
@@ -553,6 +567,7 @@ local function finishRefreshItem(job,complete,reason)
   if not buyout then status='no_buyout'end
  end
  markChecked(item,status,complete)
+ rememberRecipeAttempt(job)
  job.results[#job.results+1]={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
  job.scope=nil;job.index=job.index+1;job.nameDeadline=nil
  if complete then job.completed=job.completed+1 end
@@ -574,6 +589,10 @@ local function prepareRefresh(job,now)
  job.scope=scopeFor(querySpec(trim(name)),item)
  return true
 end
+local function newRefresh(items,labelText,onFinish)
+ return {items=items,index=1,completed=0,results={},label=labelText,
+  callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
+end
 function A.QueuePriceRefresh(items,labelText,onFinish)
  if not session.open or session.leaving or not enabled()then return false,'Market queries are unavailable' end
  if refresh then return false,'A price refresh is already queued' end
@@ -582,13 +601,12 @@ function A.QueuePriceRefresh(items,labelText,onFinish)
  for _,value in ipairs(items)do
   local item=itemRef(value)
   if item then
-   local key=item.key or (item.id and tostring(item.id)or 'name:'..lower(item.name))
+   local key=itemKey(item)
    if not seen[key]then refs[#refs+1]=item;seen[key]=true end
   end
  end
  if #refs==0 then return false,'No items to refresh' end
- refresh={items=refs,index=1,completed=0,results={},label=labelText,
-  callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
+ refresh=newRefresh(refs,labelText,onFinish)
  wake()
  return true
 end
@@ -596,6 +614,77 @@ function A.CancelPriceRefresh()
  if not refresh then return false end
  cancelRefresh('Price refresh cancelled')
  return true
+end
+
+function A.TrackRecipePrices(items)
+ if type(items)~='table'then return false,'Provide recipe items to track' end
+ local s=settings()
+ local watch=s.recipePriceWatch or {}
+ local found=false
+ for _,value in ipairs(items)do
+  local item=type(value)=='table'and itemRef(value)
+  if item then
+   local key=itemKey(item)
+   local saved=watch[key]or {}
+   saved.id=item.id or saved.id
+   saved.name=item.name or saved.name
+   saved.link=item.link or saved.link
+   watch[key]=saved
+   found=true
+  end
+ end
+ if not found then return false,'No recipe items to track' end
+ s.recipePriceWatch=watch
+ return true
+end
+local function recipeItems(s,automatic)
+ local watch=s.recipePriceWatch or {}
+ local keys,items={},{}
+ local lastCheck=automatic and E.MarketPrices and E.MarketPrices.LastCompleteCheck
+ local now=time()
+ for key in pairs(watch)do
+  local checked=lastCheck and lastCheck(key)
+  if not checked or checked>now or now-checked>=86400 then keys[#keys+1]=key end
+ end
+ table.sort(keys)
+ -- Reopen after the last attempt, even if its response never arrived.
+ local first=1
+ if s.recipePriceCursor then
+  for i,key in ipairs(keys)do
+   if key>s.recipePriceCursor then first=i;break end
+  end
+ end
+ for offset=0,#keys-1 do
+  local index=(first+offset-1)%#keys+1
+  local item=itemRef(watch[keys[index]])
+  if item then items[#items+1]=item end
+ end
+ return items
+end
+function A.RecipePriceAutoRefresh(value)
+ local s=settings()
+ if value~=nil then
+  s.autoRefreshRecipePrices=value
+  if not value and recipeRefresh then finishRefresh(recipeRefresh,'Automatic recipe refresh disabled')end
+ end
+ return s.autoRefreshRecipePrices~=false
+end
+function A.RefreshRecipePrices(onFinish)
+ local s=settings()
+ local ok,reason=A.QueuePriceRefresh(recipeItems(s),'Tracked recipe prices',onFinish)
+ if ok then refresh.watchSettings,refresh.onSend=s,rememberRecipeAttempt end
+ return ok,reason
+end
+local function startRecipeRefresh()
+ if session.recipeAutoStarted or not enabled()or not A.RecipePriceAutoRefresh()then return end
+ local s=settings()
+ local items=recipeItems(s,true)
+ session.recipeAutoStarted=true
+ if #items==0 then return end
+ recipeRefresh=newRefresh(items,'Tracked recipe prices')
+ recipeRefresh.watchSettings,recipeRefresh.onSend=s,rememberRecipeAttempt
+ recipeRefresh.startAt=GetTime()+SEARCH_INTERVAL
+ wake()
 end
 
 local function watchNames()
@@ -1216,9 +1305,11 @@ local function openSession()
   hooksecurefunc('QueryAuctionItems',externalQuery)
   session.hooked=true
  end
+ startRecipeRefresh()
 end
 local function closeSession(reason)
  session.open=false
+ session.manualBrowse,session.recipeAutoStarted=nil,nil
  if session.flight or session.foreign then session.blockedUntil=GetTime()+LATE_GRACE end
  session.flight,session.foreign,session.native,session.live,session.cache,session.hold=nil,nil,nil,nil,nil,nil
  session.nativeSeen,session.nativeOrder=nil,nil
@@ -1226,6 +1317,7 @@ local function closeSession(reason)
  driver:UnregisterEvent('NEW_AUCTION_UPDATE')
  driver:SetScript('OnUpdate',nil)
  leaveRefresh(reason)
+ if recipeRefresh then finishRefresh(recipeRefresh,reason)end
  A.CancelSellQuote()
  if A.market then A.market:Hide()end
  release()
@@ -1242,6 +1334,7 @@ function A.ApplySettings()
  driver:RegisterEvent('AUCTION_HOUSE_SHOW');driver:RegisterEvent('AUCTION_HOUSE_CLOSED')
  if conflict()then
   leaveRefresh('Auctionator is managing auction queries')
+  if recipeRefresh then finishRefresh(recipeRefresh,'Auctionator is managing auction queries')end
   if A.market and A.market:IsShown()then selectTab(1);A.market:Hide()end
   if A.open then A.open:Hide()end
   if A.priceTools then A.priceTools:Hide()end

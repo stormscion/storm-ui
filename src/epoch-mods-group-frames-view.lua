@@ -274,9 +274,9 @@ local function restoreHorizontal(f)
  f.hp:SetWidth(0);f.info:SetWidth(0)
  for _,label in ipairs({f.name,f.hp,f.info,f.stateIcon})do
   label.raidPoint,label.raidTextWidth=nil,nil
-  if label.SetWordWrap then label:SetWordWrap(true)end
+  if label.SetWordWrap then label:SetWordWrap(label~=f.name)end
  end
- f.nameX,f.nameWidth=nil,nil
+ f.nameX=nil
  f.defensiveInset,f.prepShift=defensiveOffset,0
  f.mark:SetSize(12,12);f.mark:ClearAllPoints();f.mark:SetPoint('LEFT',f.health,'LEFT',-9,0)
  f.mark.raidCorner=nil
@@ -319,7 +319,7 @@ function G.Style(f,width,pet,partyPowerHeight,textureChoice,raidLayout)
   end
  end
 end
-local function paintName(f,m,name,hasStatus)
+local function nameSpace(f,m,name,hasStatus)
  local x=4
  for _,slot in ipairs(badgeOrder)do
   local key=slot=='role' and m.role or m[slot] and slot
@@ -332,14 +332,12 @@ local function paintName(f,m,name,hasStatus)
   end
   show(t,art)
  end
- if f.raidTile then f.name:SetText(name or '');return end
+ if f.raidTile then return f.hp.raidTextWidth end
  if x>4 then x=x+1 end
  if x~=f.nameX then
   f.name:ClearAllPoints();f.name:SetPoint('TOPLEFT',f.art,'TOPLEFT',x,-4);f.nameX=x
  end
- local width=math.max(1,f.tileWidth-x-(hasStatus and 40 or 4))
- if width~=f.nameWidth then f.name:SetWidth(width);f.nameWidth=width end
- f.name:SetText(name or '')
+ return math.max(1,f.tileWidth-x-(hasStatus and 40 or 4))
 end
 local function clip(t,bar,from,to,vertical)
  if to<=from then show(t,false);return end
@@ -473,6 +471,41 @@ local function textStyle(region,size,color,outline)
   region:SetTextColor(r,g,b);region.textR,region.textG,region.textB=r,g,b
  end
 end
+-- Measure the unrestricted string. A constrained FontString adds its own ellipsis.
+local function paintName(f,m,name,hasStatus,cfg,size,color,outline)
+ local width=nameSpace(f,m,name,hasStatus)
+ local label=f.name
+ local fit=cfg.fitNames==true
+ local limit=fit and 0 or cfg.nameLimit or 0
+ name=name or ''
+ if label.sourceName==name and label.fitWidth==width and label.baseSize==size
+  and label.textOutline==outline and label.fitNames==fit and label.nameLimit==limit then
+  textStyle(label,label.textSize,color,outline)
+  return
+ end
+ label.sourceName,label.fitWidth,label.baseSize=name,width,size
+ label.fitNames,label.nameLimit=fit,limit
+ if limit>0 and #name>limit then
+  local count=0
+  for pos in name:gmatch('()[^\128-\191]')do
+   if count==limit then name=name:sub(1,pos-1);break end
+   count=count+1
+  end
+ end
+ textStyle(label,size,color,outline)
+ label:SetText(name)
+ if name=='' then return end
+ while label:GetStringWidth()>width do
+  if fit and size>6 then
+   size=size-1
+   textStyle(label,size,color,outline)
+  else
+   name=name:sub(1,(name:find('[^\128-\191][\128-\191]*$')or 1)-1)
+   label:SetText(name)
+   if name=='' then break end
+  end
+ end
+end
 local function formatHealth(amount)
  if amount>=1000 then return ('%.1fk'):format(amount/1000)end
  return tostring(amount)
@@ -508,7 +541,7 @@ local function layoutRaidText(f,nameMode,nameSize,healthSize)
   healthY=healthAt==1 and -offset or offset
  end
  local width=math.max(1,f.tileWidth-f.raidInsets.LEFT-f.raidInsets.RIGHT-4)
- raidTextPoint(f.name,f.health,tileTextPoints[nameAt],nameY,width)
+ raidTextPoint(f.name,f.health,tileTextPoints[nameAt],nameY)
  raidTextPoint(f.hp,f.health,tileTextPoints[healthAt],healthY,width)
  raidTextPoint(f.info,f.health,tileTextPoints[healthAt],healthY,width)
  raidTextPoint(f.stateIcon,f.health,tileTextPoints[healthAt],healthY)
@@ -620,7 +653,6 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
  end
  if not f.pet then
   textStyle(f.hp,hpSize,state=='Offline'and offlineColor or textConfig.healthColor,outline)
-  textStyle(f.name,nameSize,textConfig.nameColor,outline)
   textStyle(f.info,8,whiteText,outline)
  end
  local info=not f.pet and (m.info or '')or ''
@@ -630,7 +662,7 @@ function G.Paint(f,m,cfg,layout,role,now,textLayout)
  end
  show(f.stateIcon,not f.pet and stateIcon and (not f.raidTile or info==''))
  f.hp:SetText(f.raidTile and info~='' and '' or healthText)
- paintName(f,m,name,m.info and m.info~='')
+ paintName(f,m,name,m.info and m.info~='',cfg,nameSize,textConfig.nameColor,outline)
  f.info:SetText(info)
  if m.mark and SetRaidTargetIconTexture then SetRaidTargetIconTexture(f.mark,m.mark)end
  show(f.mark,not f.pet and m.mark~=nil)

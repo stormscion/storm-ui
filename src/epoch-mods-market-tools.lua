@@ -379,7 +379,7 @@ local function ownedPanel(parent,anchor)
 end
 
 local function pricesPanel(parent,anchor,inMarket)
- local draw,panel,query,selected,historyButton,refreshButton,deButton,which
+ local draw,panel,query,selected,historyButton,refreshButton,deButton,autoButton,watchButton,which
  which='Market estimates'
  local function selectEntry(entry) selected=entry;draw() end
  panel=tablePanel(parent,anchor,{{'Item',18,253},{'Price',282,129},{'Source',425,145},{'Seen',587,125}},selectEntry,45)
@@ -431,6 +431,11 @@ local function pricesPanel(parent,anchor,inMarket)
   local message=type(result)=='table' and (result.reason or ('Checked %d of %d items.'):format(result.completed,result.total))
   panel.status:SetText(message or 'Price refresh finished.')
  end
+ local function updateWatchControls()
+  local auto=A.RecipePriceAutoRefresh()
+  autoButton:SetText(auto and 'Auto refresh: On' or 'Auto refresh: Off')
+  if auto then watchButton:Hide() else watchButton:Show() end
+ end
  if inMarket then
   refreshButton=button(panel,'Refresh item',102,127,9,function()
    if not selected or selected.kind then return end
@@ -445,10 +450,21 @@ local function pricesPanel(parent,anchor,inMarket)
    panel.status:SetText(ok and 'Refreshing disenchant materials…' or reason or 'Price refresh unavailable.')
   end)
   U.Tip(deButton,'Refresh only the materials from the selected item. With no selection, check the equipment in your bags.')
+  autoButton=button(panel,'',140,419,9,function()
+   A.RecipePriceAutoRefresh(not A.RecipePriceAutoRefresh())
+   updateWatchControls()
+  end)
+  U.Tip(autoButton,'At the auction house, check only recipe items without a completed check in the last 24 hours.')
+  watchButton=button(panel,'Refresh watched',143,568,9,function()
+   local ok,reason=A.RefreshRecipePrices(updated)
+   panel.status:SetText(ok and 'Refreshing tracked recipe prices…' or reason or 'Price refresh unavailable.')
+  end)
+  U.Tip(watchButton,'Check prices for all tracked recipe items.')
  end
  panel:SetScript('OnShow',function(self)
   self:RegisterEvent('MAIL_INBOX_UPDATE')
   P.Subscribe(panel,function() draw() end)
+  if autoButton then updateWatchControls() end
   draw(true)
  end)
  panel:SetScript('OnEvent',function() if which=='My auction activity' then draw() end end)

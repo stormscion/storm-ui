@@ -16,6 +16,7 @@ local defaults={npDots=true,npSpellIds='2944, 589, 15286',npOnlyMine=true,npSwip
  priestHideNameplateNumbers=true,npScalePercent=57.5,npNameSizePercent=67,npNameHoverFull=true,
  npNameHoverColorEnabled=false,npNameHoverColor='FFD100',npHoverHealth=true,npAlwaysHealth=true}
 defaults.npFitCollision=true;defaults.npOpaque=true;defaults.npAggroGlow=true;defaults.npCompactClassification=true
+defaults.npTankThreat=2
 defaults.npDebuffs=true;defaults.npBuffs=true;defaults.npDebuffsListedOnly=true;defaults.npMajorBuffsOnly=true
 defaults.npComboPoints=false
 defaults.npAllPlateDebuffs=false
@@ -59,7 +60,11 @@ E.CPA.schemas.nameplates={title='Nameplates',description='Customize enemy names,
  {id='appearance',title='Appearance',fields={
   field('npScalePercent','Nameplate size (%)','number',20,150,.5),field('npNameSizePercent','NPC name size (%)','number',25,100,1),
   field('npAlwaysHealth','Always show health'),field('npHoverHealth','Show health on hover'),
-  field('npFitCollision','Match spacing to nameplate size'),field('npOpaque','Keep nameplates opaque'),field('npAggroGlow','Show aggro glow'),
+  field('npFitCollision','Match spacing to nameplate size'),field('npOpaque','Keep nameplates opaque'),
+  {key='npAggroGlow',label='Show aggro glow',type='toggle',default=true,
+   tooltip='Adds a glow along the nameplate edge. It follows tank threat colors when available.'},
+  {key='npTankThreat',label='Tank threat colors',type='select',menu=true,options={'Off','Automatic','Always'},default=2,
+   tooltip='Colors enemy health bars in combat. Green means secure, amber means losing your lead, red means another target has aggro, and blue means another tank is tanking. Automatic checks your group role or tank stance.'},
   {key='npCompactClassification',label='Compact elite and rare icons',type='toggle',default=true,
    tooltip='Shows a gold elite star by the level and a silver rare star at the left of the health bar. Turn off to restore the full dragon border.'},
   {label='Target health color',type='action',visible=function()return E.ConditionalColors~=nil end,
@@ -242,6 +247,7 @@ function N.HoverNameColor()
  return tonumber(hex:sub(1,2),16)/255,tonumber(hex:sub(3,4),16)/255,tonumber(hex:sub(5,6),16)/255
 end
 local function resetIdentity(rec)
+ rec.tankColor=nil
  rec.guid=nil;rec.unit=nil;rec.aura=nil;rec.lastGuid=nil;rec.castMemory=nil;rec.currentCastIconPath=nil
  rec.observedAuras=nil
  rec.cameraAuras=nil
@@ -360,6 +366,44 @@ local function sameName(rec,unit)
 end
 local function enemy(unit)
  return UnitExists(unit)and UnitGUID(unit)and(not UnitCanAttack or UnitCanAttack('player',unit))and(not UnitIsDeadOrGhost or not UnitIsDeadOrGhost(unit))
+end
+-- Wrath clients may return three role flags instead of a role token.
+local function tankRole(unit)
+ if GetPartyAssignment and GetPartyAssignment('MAINTANK',unit)then return true end
+ if UnitGroupRolesAssigned then
+  local tank,heal,damage,role=UnitGroupRolesAssigned(unit)
+  if tank==true or tank==1 or tank=='TANK'or role=='TANK'then return true end
+  if heal==true or heal==1 or damage==true or damage==1 or tank=='HEALER'or tank=='DAMAGER'
+   or role=='HEALER'or role=='DAMAGER'then return false end
+ end
+end
+function N.TankMode(mode)
+ if mode==1 then return false end
+ if mode==3 then return true end
+ local assigned=tankRole('player')
+ if assigned~=nil then return assigned end
+ local group=E.Settings('groupFrames')
+ if group and group.enabled and group.role==4 then return true end
+ local class=select(2,UnitClass('player'))
+ if class=='DRUID'then return UnitPowerType('player')==1 end
+ if class=='WARRIOR'then return GetShapeshiftForm()==2 end
+ local spell=class=='PALADIN'and 25780 or class=='DEATHKNIGHT'and 48263
+ local buff=spell and GetSpellInfo(spell)
+ return buff and UnitBuff('player',buff)~=nil or false
+end
+local tankColors={secure={.12,.76,.39},risk={1,.62,.08},lost={.96,.15,.13},other={.2,.55,1}}
+function N.TankThreat(unit,guid)
+ if not unit or not guid or UnitGUID(unit)~=guid or not enemy(unit)or UnitIsPlayer(unit)
+  or not UnitAffectingCombat(unit)or not UnitThreatSituation then return end
+ local status=UnitThreatSituation('player',unit)
+ if status==3 then return tankColors.secure end
+ if status==2 then return tankColors.risk end
+ local victim=unit..'target'
+ if UnitExists(victim)and not UnitIsUnit(victim,'player')and UnitIsPlayer(victim)
+  and (UnitInParty(victim)or UnitInRaid(victim))and (UnitThreatSituation(victim,unit)or 0)>=2 then
+  return tankRole(victim)and tankColors.other or tankColors.lost
+ end
+ if status==0 or status==1 then return tankColors.lost end
 end
 local function updateComboPoints()
  N.comboGUID,N.comboPoints=nil,nil
@@ -770,8 +814,9 @@ local function refreshPreview(now,force)
  if not rec then return end
  if now>=N.previewUntil then N.Preview(false);return end
  if rec.staticPreview and not force then return end
+ show(rec.title,not (E.Setup and E.Setup.layoutEditing))
  local scale=number('npScalePercent',20,150)/100
- if rec.plate:GetScale()~=scale then rec.plate:SetScale(scale)end
+ if not rec.plate.stormLayoutDragging and rec.plate:GetScale()~=scale then rec.plate:SetScale(scale)end
  if rec.staticPreview then
   local D=E.Cooldowns
   local policy=D and D.Policy and D.Policy('nameplates')
@@ -818,10 +863,19 @@ function N.Tick(elapsed,worldChecked)
   local badges,names,size,fallback
   if quest and quest.NameplateContext then badges,names,size,fallback=quest.NameplateContext()end
   N.Resolve()
+  N.tanking=UnitAffectingCombat('player')and N.TankMode(value('npTankThreat'))
   stackPlates()
+  local nearby=E.Nearby
+  local observe=nearby and nearby.active and nearby.CheckPlates()
   local camera=(IsMouselooking and IsMouselooking())or(IsMouseButtonDown and IsMouseButtonDown('RightButton'))
   for _,rec in pairs(N.plates)do
    if rec.plate:IsShown()and rec.health then
+    if observe and rec.health:GetValue()>0 then
+     local raw=rec.name and rec.name:GetText()
+     if rec.questRawName~=raw then rec.questRawName,rec.questName=raw,cleanName(raw)end
+     nearby.Plate(rec.questName,rec.guid,questSymbol(rec,badges,names,fallback))
+    end
+    rec.tankColor=N.tanking and N.TankThreat(rec.unit,rec.guid)or nil
     applyPlateScale(rec.plate)
     paintHealthFill(rec)
     if badges or rec.questBadge then paintQuestBadge(rec,questSymbol(rec,badges,names,fallback),size)end
@@ -905,7 +959,7 @@ function N.Preview(visible,colonValue)
   local plate=CreateFrame('Frame',nil,UIParent);plate:SetPoint('CENTER',UIParent,'CENTER',0,100);plate:SetSize(110,14)
   local hp=CreateFrame('StatusBar',nil,plate);hp:SetAllPoints(plate);hp:SetStatusBarTexture(WHITE);hp:SetStatusBarColor(.25,.25,.3,1);hp:SetMinMaxValues(0,1);hp:SetValue(.7)
   local title=plate:CreateFontString(nil,'OVERLAY');title:SetFont(FONT,11,'OUTLINE');title:SetPoint('BOTTOM',plate,'TOP',0,3);title:SetText('Storm UI nameplate preview')
-  rec={plate=plate,health=hp,preview=true,aura={n=0,spells={},buffs={n=0,spells={}}}};makeDisplay(rec);N.previewRecord=rec
+  rec={plate=plate,health=hp,title=title,preview=true,aura={n=0,spells={},buffs={n=0,spells={}}}};makeDisplay(rec);N.previewRecord=rec
  end
  rec.aura.n=0
  for _,spell in ipairs(tracked)do
@@ -923,7 +977,7 @@ function N.Preview(visible,colonValue)
  N.previewUntil=hold and math.huge or now+10
  rec.staticPreview=not not(E.Setup and E.Setup.layoutOverview)
  if enabled()or not rec.staticPreview then N.driver:SetScript('OnUpdate',N.OnUpdate)end
- if rec.staticPreview then refreshPreview(now,true)else render(rec);syncPreviewThreat(rec,true)end
+ refreshPreview(now,true)
 end
 local total,renderDirty=0,false
 function N.OnUpdate(_,elapsed)
@@ -1341,7 +1395,9 @@ local function syncBar(state,b)
  local colors=E.ConditionalColors
  local guid=state.rec and state.rec.guid
  local execute=b.roundedHealth and guid and colors and colors.TargetHealthColor and colors.TargetHealthColor(guid)
- if execute then r,g,blue=execute.r,execute.g,execute.b end
+ local threat=b.roundedHealth and state.tankColor
+ if execute then r,g,blue=execute.r,execute.g,execute.b
+ elseif threat then r,g,blue=threat[1],threat[2],threat[3]end
  -- Do not copy the old alpha-zero suppression into the new owned fill.
  local opacity=source:GetAlpha();if b.frame:GetAlpha()~=opacity then b.frame:SetAlpha(opacity)end
  local sourceShown=visible(source)
@@ -1368,16 +1424,25 @@ local function syncBar(state,b)
 end
 local THREAT_GLOW=[[Interface\AddOns\EpochModsStormscion\Media\CPA\CastGlow.tga]]
 local THREAT_OPACITY=.72
+local function tintThreat(glow,color)
+ if glow.tint==color then return end
+ glow.tint=color
+ local r,g,b=1,.06,.04
+ if color then r,g,b=unpack(color)end
+ for i=1,2 do glow.halves[i]:SetGradientAlpha('HORIZONTAL',r,g,b,i-1,r,g,b,2-i)end
+end
 local function createThreatGlow(parent)
  local glow=CreateFrame('Frame',nil,parent);glow:EnableMouse(false)
+ glow.halves={};glow.tint=false
  glow:SetFrameLevel(parent:GetFrameLevel()+1);glow.epochThreatGlow=true
  for i=1,2 do
   local left=i==1
   local half=glow:CreateTexture(nil,'ARTWORK');half.epochThreatGlow=true
   half:SetPoint('TOPLEFT',glow,left and'TOPLEFT'or'TOP');half:SetPoint('BOTTOMRIGHT',glow,left and'BOTTOM'or'BOTTOMRIGHT')
   half:SetTexture(THREAT_GLOW);half:SetTexCoord(.10,.90,1,.50);half:SetBlendMode('BLEND')
-  half:SetGradientAlpha('HORIZONTAL',1,.06,.04,left and 0 or 1,1,.06,.04,left and 1 or 0)
+  glow.halves[i]=half
  end
+ tintThreat(glow,nil)
  return glow
 end
 local function positionThreatGlow(glow,anchor,x,top,width,height)
@@ -1393,22 +1458,33 @@ syncPreviewThreat=function(rec,wanted)
    rec.embedded and rec.health:GetWidth()or width,rec.embedded and 13 or height)
   glow:SetAlpha(THREAT_OPACITY)
  end
- if rec.threatGlow then show(rec.threatGlow,wanted)end
+ if rec.threatGlow then tintThreat(rec.threatGlow,rec.tankColor);show(rec.threatGlow,wanted)end
 end
-local function syncThreat(rec,source,info)
+local function syncThreat(rec,source,info,state)
  local bounds=rec.bodyBounds or rec.healthBounds
  local health=rec.healthBounds or bounds
  local glow=rec.threatGlow
- local sourceAlpha=on('npAggroGlow')and bounds and visible(source)and source:GetAlpha()
+ local sourceAlpha=bounds and visible(source)and source:GetAlpha()
  local shown=sourceAlpha and sourceAlpha>0 and type(info.path)=='string'
- local a
- if shown then a=select(4,source:GetVertexColor())or 1;shown=a>0 end
+ local a=1
+ if shown then
+  local r,g,b,alpha=source:GetVertexColor()
+  a=alpha or 1;shown=a>0
+  -- Unmatched legacy plates only supply the native red/orange/yellow glow.
+  -- A missing glow alone says nothing about whether the mob is engaged.
+  if shown and N.tanking and not rec.unit and r>.8 and b<.35 then
+   state.tankColor=g<.25 and tankColors.secure or g<.8 and tankColors.risk or tankColors.lost
+  end
+ end
+ if state.tankColor and bounds then shown=true;sourceAlpha=1;a=1 end
+ shown=shown and on('npAggroGlow')
  if not shown then if glow then show(glow,false)end;return end
  if not glow then glow=createThreatGlow(rec.view);rec.threatGlow=glow end
  if glow.bounds~=bounds or glow.healthBounds~=health then
   positionThreatGlow(glow,rec.view,health.x,bounds.y+bounds.height/2,health.width,bounds.height)
   glow.bounds,glow.healthBounds=bounds,health
  end
+ tintThreat(glow,state.tankColor)
  setAlpha(glow,sourceAlpha*a*THREAT_OPACITY)
  show(glow,true)
 end
@@ -1743,6 +1819,7 @@ end
 syncView=function(state)
  local nativeSkull,level,showSkull=refreshCastPieces(state,true)
  local rec=state.rec;local hover=N.IsHovered(rec)
+ state.tankColor=rec.tankColor
  local compact,nativeElite=on('npCompactClassification'),false
  local raidBadge
  -- Keep native alpha available for target identification.
@@ -1812,7 +1889,7 @@ syncView=function(state)
    -- update. Collapse the glow UV too, as legacy nameplate replacements do,
    -- so a C++ texture rebind cannot flash the original oversized glow.
    if info.glow then
-    syncThreat(rec,source,info)
+    syncThreat(rec,source,info,state)
    end
    if info.glow or(info.hoverArt and info.path)then collapseUV(source)end
    if info.copy then
@@ -1982,12 +2059,15 @@ function N.RenderEmbedded(view,section)
   level:SetPoint('CENTER',plate,'TOPLEFT',116,-23);level:SetTextColor(.39,.93,.26,1);level:SetText('41')
   local amount=trim:CreateFontString(nil,'OVERLAY');amount:SetFont(FONT,8,'OUTLINE')
   amount:SetPoint('CENTER',hp,'CENTER',0,0);amount:SetText('2.1k')
-  local rec={plate=plate,view=plate,art=trim,health=hp,preview=true,embedded=true,name=name,amount=amount,
+  local rec={plate=plate,view=plate,art=trim,health=hp,geometry=geometry,preview=true,embedded=true,name=name,amount=amount,
    aura={debuffs={n=1,spells={{}}},buffs={n=1,spells={{}}}}}
   makeDisplay(rec);panel.rec=rec;view.nameplateSample=panel
  end
  local rec=panel.rec
  local appearance=section.id=='appearance'
+ rec.tankColor=appearance and N.TankMode(value('npTankThreat'))and tankColors.secure or nil
+ local tint=rec.tankColor
+ paintHealthRows(rec.geometry,.72,[[Interface\TargetingFrame\UI-StatusBar]],tint and tint[1]or .87,tint and tint[2]or .10,tint and tint[3]or .08,1,true,1)
  local hover=section.title=='Name color on hover'or section.id=='auraIcons' and on('npHoverIconGrow')
   or appearance and(on('npNameHoverColorEnabled')or not on('npAlwaysHealth')and on('npHoverHealth'))
  local showThreat=(appearance or section.title=='Spacing and readability')and on('npAggroGlow')

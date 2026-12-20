@@ -4,14 +4,32 @@ local E=EpochModsStormscion
 local B={};E.ProgressBanners=B
 local driver=CreateFrame('Frame')
 local frame,queue=nil,{}
+local gold={.91,.72,.38}
+local accents={player={1,.32,.27},stealth={1,.51,.18},rare={.77,.57,1},quest={.36,1,.58},watch={.33,.85,1}}
 local fadeIn,hold,fadeOut=.20,4.35,.45
+local questPreview
+local questSample={kind='quest',heading='Quest complete',title='A New Beginning'}
+local questSizeLimits={scale={50,175},width={120,640},height={44,120}}
 
+B.NearbyColors=accents
+B.QuestSizeLimits=questSizeLimits
+local function questLayout()
+ local layout=E.Settings('questing').completionBannerLayout
+ return type(layout)=='table'and layout or nil
+end
+local function questSize(layout,key,default)
+ local value=layout and tonumber(layout[key])
+ if not value or value~=value then return default end
+ local limits=questSizeLimits[key]
+ return math.max(limits[1],math.min(limits[2],value))
+end
 local function gradient(parent,anchor,height,r,g,b,alpha)
  for _,side in ipairs({'LEFT','RIGHT'})do
   local region=parent:CreateTexture(nil,anchor and'ARTWORK'or'BACKGROUND')
   local inner=side=='LEFT'and'RIGHT'or'LEFT'
   region:SetTexture([[Interface\Buttons\WHITE8X8]])
   if anchor then
+   parent.edges[#parent.edges+1]={region,side=='LEFT'}
    region:SetHeight(height)
    region:SetPoint(side,parent,anchor..side,0,0);region:SetPoint(inner,parent,anchor,0,0)
   else
@@ -22,42 +40,44 @@ local function gradient(parent,anchor,height,r,g,b,alpha)
   else region:SetVertexColor(r,g,b,alpha*.55)end
  end
 end
-local playNext
-local function animate(self)
- local elapsed=GetTime()-self.started
- local fadeStart=fadeIn+hold
- if elapsed<fadeIn then self:SetAlpha(elapsed/fadeIn)
- elseif elapsed>=fadeStart+fadeOut then playNext()
- elseif elapsed>=fadeStart then self:SetAlpha(1-(elapsed-fadeStart)/fadeOut)
- elseif self:GetAlpha()~=1 then self:SetAlpha(1)end
-end
-playNext=function()
- local entry=table.remove(queue,1)
- if not entry then frame.kind=nil;frame:SetScript('OnUpdate',nil);frame:Hide();return end
- local width=math.min(286,UIParent:GetWidth()-16)
- frame.kind=entry.kind
- frame.heading:SetText(entry.heading)
- frame:SetWidth(width);frame.title:SetWidth(width-22);frame.title:SetText(entry.title)
- local height=frame.title.GetStringHeight and frame.title:GetStringHeight()or 15
- frame:SetHeight(math.max(44,math.min(60,26+height)))
- frame:ClearAllPoints()
- local y=-math.min(218,UIParent:GetHeight()*.38)
+local function defaultY()
  if E.FrameRectInUI then
   local _,_,_,top=E.FrameRectInUI(WatchFrame or QuestWatchFrame)
   if top then
    local uiTop=UIParent.GetTop and UIParent:GetTop()or UIParent:GetHeight()
-   y=top-uiTop
+   return top-uiTop
   end
  end
- frame:SetPoint('TOP',UIParent,'TOP',0,y)
- frame.started=GetTime();frame:SetAlpha(0);frame:Show();frame:SetScript('OnUpdate',animate)
+ return -math.min(218,UIParent:GetHeight()*.38)
+end
+local function paintBanner(frame,entry,layout)
+ local accent=entry.kind=='nearby'and accents[entry.category]or gold
+ local r,g,b=unpack(accent)
+ frame.heading:SetTextColor(r,g,b)
+ if accent==gold then frame.title:SetTextColor(1,.85,.56)
+ else frame.title:SetTextColor(.55+.45*r,.55+.45*g,.55+.45*b)end
+ for _,edge in ipairs(frame.edges)do
+  local line,left=unpack(edge)
+  if line.SetGradientAlpha then line:SetGradientAlpha('HORIZONTAL',r,g,b,left and 0 or .78,r,g,b,left and .78 or 0)
+  else line:SetVertexColor(r,g,b,.43)end
+ end
+ local scale=questSize(layout,'scale',100)/100
+ local width=math.max(23,math.min(questSize(layout,'width',286),(UIParent:GetWidth()-16)/scale))
+ frame.heading:SetText(entry.heading)
+ frame:SetScale(scale);frame:SetWidth(width)
+ frame.title:SetWidth(width-22);frame.title:SetText(entry.title)
+ local titleHeight=frame.title.GetStringHeight and frame.title:GetStringHeight()or 15
+ local height=math.max(44,math.min(60,26+titleHeight))
+ frame:SetHeight(math.max(height,questSize(layout,'height',height)))
+ local x=layout and tonumber(layout.x)or 0
+ local y=layout and tonumber(layout.y)or defaultY()
+ frame:ClearAllPoints();frame:SetPoint('TOP',UIParent,'TOP',x/scale,y/scale)
 end
 
-function B.Warm()
- if frame then return end
- if InCombatLockdown()then driver:RegisterEvent('PLAYER_REGEN_ENABLED');return end
- frame=CreateFrame('Frame','StormUIProgressBanner',UIParent)
+local function createBanner(name)
+ local frame=CreateFrame('Frame',name,UIParent)
  frame:SetFrameStrata('MEDIUM');frame:SetClampedToScreen(true);frame:EnableMouse(false)
+ frame.edges={}
  gradient(frame,nil,nil,.04,.033,.027,.70)
  gradient(frame,'TOP',1.5,.86,.66,.33,.78)
  gradient(frame,'BOTTOM',1.5,.86,.66,.33,.78)
@@ -70,12 +90,48 @@ function B.Warm()
  if frame.title.SetMaxLines then frame.title:SetMaxLines(2)end
  if E.CPA.Font then E.CPA.Font(label,11,'OUTLINE');E.CPA.Font(frame.title,14,'OUTLINE')end
  frame:Hide()
+ return frame
+end
+
+local playNext
+local function animate(self)
+ local elapsed=GetTime()-self.started
+ local fadeStart=fadeIn+hold
+ if elapsed<fadeIn then self:SetAlpha(elapsed/fadeIn)
+ elseif elapsed>=fadeStart+fadeOut then playNext()
+ elseif elapsed>=fadeStart then self:SetAlpha(1-(elapsed-fadeStart)/fadeOut)
+ elseif self:GetAlpha()~=1 then self:SetAlpha(1)end
+end
+playNext=function()
+ local entry=table.remove(queue,1)
+ if not entry then frame.kind=nil;frame:SetScript('OnUpdate',nil);frame:Hide();return end
+ frame.kind=entry.kind
+ paintBanner(frame,entry,entry.kind=='quest'and questLayout()or nil)
+ frame.started=GetTime();frame:SetAlpha(0);frame:Show();frame:SetScript('OnUpdate',animate)
+end
+
+function B.Warm()
+ if frame then return end
+ if InCombatLockdown()then driver:RegisterEvent('PLAYER_REGEN_ENABLED');return end
+ frame=createBanner('StormUIProgressBanner')
  if #queue>0 then playNext()end
 end
 
-function B.Show(kind,heading,title)
+function B.PreviewQuest(show)
+ if not show then if questPreview then questPreview:Hide()end;return end
+ if InCombatLockdown()then return end
+ if not questPreview then
+  questPreview=createBanner()
+  questPreview:SetFrameStrata('DIALOG')
+ end
+ paintBanner(questPreview,questSample,questLayout())
+ questPreview:Show()
+ return questPreview
+end
+
+function B.Show(kind,heading,title,category)
  if #queue>=25 then return end
- queue[#queue+1]={kind=kind,heading=heading,title=title}
+ queue[#queue+1]={kind=kind,heading=heading,title=title,category=category}
  B.Warm()
  if frame and not frame:IsShown()then playNext()end
 end

@@ -12,6 +12,234 @@ local atlas=[[Interface\TargetingFrame\UI-Classes-Circles]]
 local cells={WARRIOR=0,MAGE=1,ROGUE=2,DRUID=3,HUNTER=4,SHAMAN=5,PRIEST=6,WARLOCK=7,PALADIN=8,DEATHKNIGHT=9}
 local portraits={}
 local Class={};P.ClassPortraits=Class
+local models,modelEvents={},nil
+local function animated(mode,unit)
+ return mode==4 or mode==2 and unit=='player'or mode==3 and unit=='target'
+end
+-- Only live player portraits own a transition driver. All textures are
+-- pooled and the driver sleeps between short, event-triggered effects.
+local healthTint,manaTint={1,.12,.06},{.1,.54,1}
+local stealthTint,revealTint={.68,.36,1},{.61,.91,1}
+local stances={{1,.72,.23},{.27,.71,1},{1,.22,.09}}
+local forms={[1]={1,.45,.17},[3]={1,.84,.19},[0]={.33,1,.56}}
+local state={}
+local function finishEffect(f)
+ f:SetScript('OnUpdate',nil);f:Hide();f.priority=0
+end
+local function drawEffect(f,elapsed)
+ f.elapsed=f.elapsed+elapsed
+ local p=f.elapsed/f.duration
+ if p>=1 then finishEffect(f);return end
+ local intensity=math.sin(math.pi*p)
+ local radius=f.diameter*.415
+ if f.warning then
+  intensity=math.sin(math.pi*2*p)^2
+  radius=radius*(.9+.1*intensity)
+ else
+  local progress=1-(1-p)^3
+  radius=radius*(f.inward and 1-.58*progress or .56+.44*progress)
+  for i,star in ipairs(f.stars)do
+   local angle=math.pi*(progress*(f.inward and -1 or 1)+i)
+   star:SetPoint('CENTER',f,'CENTER',math.cos(angle)*radius*.86,math.sin(angle)*radius*.86)
+  end
+ end
+ f.ring:SetSize(radius*2.28,radius*2.28)
+ f:SetAlpha(intensity)
+end
+local function flash(tint,priority,inward)
+ local record=models.player
+ if not record or not record.texture or not record.model:IsVisible()then return end
+ local f=record.fx
+ if not f then
+  f=CreateFrame('Frame',nil,record.model);record.fx=f
+  f:SetAllPoints(record.model);f:EnableMouse(false);f.priority=0
+  local function art(file)
+   local texture=f:CreateTexture(nil,'OVERLAY')
+   texture:SetTexture(C.media..file);texture:SetBlendMode('ADD');return texture
+  end
+  f.ring=art('PortraitHalo.tga');f.ring:SetPoint('CENTER')
+  f.stars={art('PortraitSpark.tga'),art('PortraitSpark.tga')}
+  f:SetScript('OnHide',function(self)self:SetScript('OnUpdate',nil);self.priority=0 end)
+ end
+ if f.priority>priority then return end
+ f.priority=priority;f.warning=priority>=4;f.inward=inward
+ f.diameter=math.min(record.texture:GetWidth(),record.texture:GetHeight())
+ -- Sparks draw above the edge fade. Reserve their half-diagonal inside the rim.
+ local size=f.diameter*.18
+ for _,star in ipairs(f.stars)do star:SetSize(size,size)end
+ f.elapsed=0;f.duration=f.warning and .76 or inward and .34 or .42
+ f.ring:SetVertexColor(unpack(tint))
+ for _,star in ipairs(f.stars)do
+  if f.warning then star:Hide()else star:SetVertexColor(unpack(tint));star:Show()end
+ end
+ f:Show();drawEffect(f,0);f:SetScript('OnUpdate',drawEffect)
+end
+local function lowResource(health,prime)
+ local key=health and 'hp'or 'mana'
+ local power=not health and UnitPowerType('player')
+ if power and power~=0 then state[key]=nil;return end
+ local value=health and UnitHealth('player')or UnitPower('player',0)
+ local maximum=health and UnitHealthMax('player')or UnitPowerMax('player',0)
+ if maximum<=0 or UnitIsDeadOrGhost('player')then state[key]=nil;return end
+ local ratio=value/maximum
+ local cutoff=health and .20 or .15
+ if ratio>=cutoff+.05 then state[key]=false
+ elseif ratio<cutoff then
+  local timer=key..'At'
+  if not prime and state[key]==false and GetTime()>=(state[timer]or 0)then
+   state[timer]=GetTime()+8
+   flash(health and healthTint or manaTint,health and 5 or 4)
+  end
+  state[key]=true
+ elseif state[key]==nil then state[key]=false end
+end
+local function seedState()
+ state.form=GetShapeshiftForm and GetShapeshiftForm()or 0
+ state.hidden=IsStealthed and yes(IsStealthed())or false
+ state.class=UnitClass and select(2,UnitClass('player'))
+ local color=RAID_CLASS_COLORS and RAID_CLASS_COLORS[state.class]
+ state.tint=color and {color.r,color.g,color.b}or revealTint
+ if UnitHealth and UnitPower then lowResource(true,true);lowResource(false,true)end
+end
+local function transition(event,unit)
+ if event=='UNIT_HEALTH'or event=='UNIT_MANA'then
+  if unit=='player'then lowResource(event=='UNIT_HEALTH')end
+ elseif event=='PLAYER_REGEN_DISABLED'then flash(state.tint,1)
+ elseif event=='UPDATE_STEALTH'then
+  local hidden=yes(IsStealthed())
+  if hidden~=state.hidden then state.hidden=hidden;flash(hidden and stealthTint or revealTint,3,hidden)end
+ elseif event=='UPDATE_SHAPESHIFT_FORM'then
+  local form=GetShapeshiftForm()or 0
+  if state.form==form then return end
+  state.form=form
+  Class.Update('player',true)
+  lowResource(false,true)
+  local tint=state.class=='WARRIOR'and stances[form]or state.class=='DRUID'and forms[UnitPowerType('player')]
+  flash(tint or state.tint,2,form==0)
+ else return false end
+ return true
+end
+local function hideModel(record)
+ if not record or not record.texture then return end
+ if record.fx then finishEffect(record.fx)end
+ record.model:Hide()
+ record.model:ClearModel()
+ record.texture:SetVertexColor(unpack(record.color))
+ record.texture,record.guid,record.color=nil,nil,nil
+end
+-- Wrath draws PlayerModel viewports independently of ScrollFrame content.
+-- Project the portrait from the scroll child into the window's coordinate
+-- system, keeping the viewport outside the scroll child altogether.
+local function previewWindow(frame)
+ local window=E.configWindow
+ if not window or not window.content then return end
+ while frame and frame.GetParent do
+  if frame==window.content then return window end
+  frame=frame:GetParent()
+ end
+end
+local function positionPreview(record,sample)
+ local window,texture,model=record.window,record.texture,record.model
+ if not texture then return end
+ local scroll,content=window.scroll,window.content
+ local x,y=texture:GetCenter()
+ local left,top=content:GetLeft(),content:GetTop()
+ if not x or not y or not left or not top or not sample:IsVisible()then
+  model:Hide();return
+ end
+ local scale=sample:GetEffectiveScale()/scroll:GetEffectiveScale()
+ local pageScale=content:GetEffectiveScale()/scroll:GetEffectiveScale()
+ x=x*scale-left*pageScale-scroll:GetHorizontalScroll()
+ y=y*scale-top*pageScale+scroll:GetVerticalScroll()
+ local side=record.side*scale
+ local half=side/2
+ if x<half or x+half>scroll:GetWidth()or y> -half or half-y>scroll:GetHeight()then
+  if model:IsShown()then model:Hide();texture:SetVertexColor(unpack(record.color))end
+  return
+ end
+ if record.x~=x or record.y~=y or record.size~=side then
+  model:ClearAllPoints()
+  model:SetPoint('CENTER',scroll,'TOPLEFT',x,y)
+  model:SetSize(side,side)
+  record.x,record.y,record.size=x,y,side
+ end
+ if not model:IsShown()then model:Show();texture:SetVertexColor(0,0,0)end
+end
+-- Revisit full-circle coverage if model clipping becomes available. Keep the native
+-- camera and transparent surroundings even on targets without an elite dragon.
+local squareDiagonal=math.sqrt(2)
+local function showModel(key,parent,texture,unit,force)
+ local record=models[key]
+ local guid=UnitGUID(unit)
+ if not guid or not yes(UnitIsVisible(unit))or not parent or not texture or texture:GetAlpha()==0 then
+  hideModel(record);return false
+ end
+ if not record then
+  local window=key==parent and previewWindow(parent)
+  local model=CreateFrame('PlayerModel',nil,window or parent)
+  model:EnableMouse(false)
+  model:SetFrameLevel(parent:GetFrameLevel()+(key==parent and 1 or 0))
+  -- A transparent overlay cannot erase model pixels on this client. Blend
+  -- the viewport perimeter into the round stock portrait's black backing.
+  local edge=CreateFrame('Frame',nil,model)
+  edge:SetAllPoints(model);edge:EnableMouse(false)
+  local shade=edge:CreateTexture(nil,'OVERLAY')
+  shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
+  record={model=model,window=window};models[key]=record
+  if key==parent then
+   if window then
+    parent:HookScript('OnUpdate',function(self)
+     if record.texture then positionPreview(record,self)end
+    end)
+   end
+   parent:HookScript('OnHide',function()
+    record.guid=nil
+    if window then model:Hide()end
+   end)
+   parent:HookScript('OnShow',function()
+    if record.texture then Class.Preview(parent,E.Settings('playerframe'),parent.portraitIcon)end
+   end)
+  end
+ end
+ if record.texture~=texture then
+  hideModel(record)
+  record.texture,record.color=texture,{texture:GetVertexColor()}
+  local model=record.model
+  if not record.window then
+   model:ClearAllPoints()
+   model:SetPoint('CENTER',texture,'CENTER',0,0)
+  end
+ end
+ -- The edge overlay darkens pixels, it cannot clip the rectangular model.
+ -- Inscribe the entire viewport with a pixel of clearance for rounding.
+ local diameter=math.min(texture:GetWidth(),texture:GetHeight())
+ local side=math.max(1,math.floor((diameter-2)/squareDiagonal))
+ if record.side~=side then
+  if not record.window then record.model:SetSize(side,side)end
+  record.side=side
+ end
+ if force or record.guid~=guid then
+  local model=record.model
+  if record.window then positionPreview(record,parent)end
+  model:ClearModel()
+  model:Show()
+  local loaded=model:SetUnit(unit)
+  if loaded==false or loaded==0 then hideModel(record);return false end
+  if model.SetPortraitZoom then model:SetPortraitZoom(1)
+  elseif model.SetCamera then model:SetCamera(0)end
+  -- Keep the stock circular alpha mask as the dark background.
+  texture:SetVertexColor(0,0,0)
+  record.guid=guid
+ end
+ if record.window then positionPreview(record,parent)end
+ return true
+end
+function Class.Preview(frame,settings,icon)
+ if animated(settings.animatedPortraits,frame.unit)and not icon then
+  return showModel(frame,frame,frame.portrait,UnitExists(frame.unit)and frame.unit or 'player')
+ end
+ hideModel(models[frame])
+end
 local classHooked
 local function portraitFrame(unit)
  if unit=='player'then return PlayerFrame,PlayerPortrait or PlayerFrame and PlayerFrame.portrait end
@@ -25,6 +253,7 @@ local function releasePortrait(unit,restoreTexture)
  if restoreTexture and texture:GetTexture()==atlas then SetPortraitTexture(texture,unit)end
 end
 function Class.BeforeAura()
+ hideModel(models.player)
  releasePortrait('player',not SetPortraitToTexture)
 end
 function Class.Paint(texture,unit)
@@ -34,11 +263,15 @@ function Class.Paint(texture,unit)
  texture:SetTexture(atlas);texture:SetTexCoord(x,x+.25,y,y+.25)
  return true
 end
-function Class.Update(unit)
+function Class.Update(unit,force)
  local toggled=unit=='player'and Class.player or unit=='target'and Class.target
  local aura=unit=='player'and P.portrait
- if aura and aura.auraTexture then return end
- local _,texture=portraitFrame(unit)
+ if aura and aura.auraTexture then hideModel(models.player);return end
+ local frame,texture=portraitFrame(unit)
+ if animated(Class.mode,unit)and not (unit=='player'and vehicle())then
+  releasePortrait(unit,true)
+  if showModel(unit,frame,texture,unit,force)then return end
+ else hideModel(models[unit])end
  local class=toggled and not(unit=='player'and vehicle())and yes(UnitIsPlayer(unit))and select(2,UnitClass(unit))
  local cell=cells[class]
  if not texture or cell==nil then releasePortrait(unit,true);return end
@@ -58,7 +291,38 @@ function Class.Apply()
  local settings=E.Settings('playerframe')
  Class.player=enabled and settings.playerClassPortrait==true
  Class.target=enabled and settings.targetClassPortrait==true
- if (Class.player or Class.target)and not classHooked and UnitFramePortrait_Update then
+ Class.mode=enabled and settings.animatedPortraits or 1
+ Class.effects=animated(Class.mode,'player')and settings.portraitEffects~=false
+ if not Class.effects and models.player and models.player.fx then finishEffect(models.player.fx)end
+ local active=animated(Class.mode,'player')or animated(Class.mode,'target')
+ if active and not modelEvents then
+  modelEvents=CreateFrame('Frame')
+  modelEvents:SetScript('OnEvent',function(_,event,unit)
+   if event=='PLAYER_ENTERING_WORLD'then
+    if Class.effects then seedState()end
+    Class.Update('player',true);Class.Update('target',true)
+   elseif event=='PLAYER_TARGET_CHANGED'then Class.Update('target',true)
+   elseif Class.effects and transition(event,unit)then return
+   elseif event=='UPDATE_SHAPESHIFT_FORM'then Class.Update('player',true)
+   elseif (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
+  end)
+ end
+ if modelEvents then
+  modelEvents:UnregisterAllEvents()
+  if active then
+   modelEvents:RegisterEvent('PLAYER_ENTERING_WORLD')
+   modelEvents:RegisterEvent('UNIT_MODEL_CHANGED')
+   modelEvents:RegisterEvent('UNIT_PORTRAIT_UPDATE')
+   if animated(Class.mode,'player')then modelEvents:RegisterEvent('UPDATE_SHAPESHIFT_FORM')end
+   if Class.effects then
+    seedState()
+    modelEvents:RegisterEvent('UPDATE_STEALTH');modelEvents:RegisterEvent('PLAYER_REGEN_DISABLED')
+    modelEvents:RegisterEvent('UNIT_HEALTH');modelEvents:RegisterEvent('UNIT_MANA')
+   end
+   if animated(Class.mode,'target')then modelEvents:RegisterEvent('PLAYER_TARGET_CHANGED')end
+  end
+ end
+ if (active or Class.player or Class.target)and not classHooked and UnitFramePortrait_Update then
   hooksecurefunc('UnitFramePortrait_Update',function(frame)
    if frame==PlayerFrame then
     local aura=P.portrait
@@ -69,6 +333,356 @@ function Class.Apply()
   classHooked=true
  end
  Class.Update('player');Class.Update('target')
+end
+
+local Range={};P.TargetRange=Range
+do
+local target,book='target',BOOKTYPE_SPELL or'spell'
+local interval,unknown=.2,'?'
+local defaultColor={.82,.93,1,1}
+local circleArt=[[Interface\Minimap\UI-Minimap-Background]]
+local interactIndexes={3,2,4}
+-- Approximate 3.3.5 interaction thresholds vary with the player's race.
+local interactRanges={8,9,28}
+local raceRanges={Tauren={6,7,25},Scourge={7,8,27}}
+local spellEvents={SPELLS_CHANGED=true,LEARNED_SPELL_IN_TAB=true,PLAYER_TALENT_UPDATE=true,
+ ACTIVE_TALENT_GROUP_CHANGED=true,GLYPH_ADDED=true,GLYPH_REMOVED=true,GLYPH_UPDATED=true,
+ UPDATE_SHAPESHIFT_FORM=true,PLAYER_EQUIPMENT_CHANGED=true}
+local targetEvents={'PLAYER_ENTERING_WORLD','PLAYER_TARGET_CHANGED','UNIT_FACTION','UNIT_FLAGS'}
+local driver,spellChecks,thresholds
+
+-- Resolve localized spell names once per spellbook change, including learned
+-- melee abilities whose database range is zero. The latter only inform color.
+local choices={
+ WARRIOR={100,20252,78,1715,355},ROGUE={1833,6770,1776,1752,53},
+ DRUID={16979,49376,1082,6807,5176,8921},HUNTER={75,3044,2973},
+ PALADIN={20271,35395,879},SHAMAN={403,8042,17364},MAGE={116,133},
+ PRIEST={585,589,8092},WARLOCK={686,172},DEATHKNIGHT={49576,45477,49998},
+}
+local heals={DRUID={774,5185},PRIEST={2061,2050},PALADIN={19750,635},SHAMAN={8004,331}}
+local function learnChecks(checks,learned)
+ local class=UnitClass and select(2,UnitClass('player'))
+ checks.class=class
+ for _,list in ipairs({choices[class]or {},heals[class]or {}})do
+  for _,id in ipairs(list)do
+   local name=GetSpellInfo(id)
+   if name then checks[id]=learned[name]end
+  end
+ end
+end
+local function preferred(checks,reaction)
+ local class=checks.class
+ if reaction=='friendly'then
+  local spells=heals[class]
+  if spells then return checks[spells[1]]or checks[spells[2]]end
+ elseif class=='WARRIOR'then
+  local stance=GetShapeshiftForm and GetShapeshiftForm()
+  if stance==3 then return checks[20252]or checks[1715]end
+  if stance==2 then return checks[355]or checks[1715]end
+  return checks[100]or checks[1715]or checks[78]
+ elseif class=='DRUID'then
+  local power=UnitPowerType('player')
+  if power==1 then return checks[16979]or checks[6807]end
+  if power==3 then return checks[49376]or checks[1082]end
+  return checks[5176]or checks[8921]
+ elseif class=='ROGUE'then
+  if IsStealthed and yes(IsStealthed())then return checks[1833]or checks[1776]or checks[6770]or checks[1752]end
+  return checks[1776]or checks[1752]or checks[53]
+ elseif class=='SHAMAN'and checks[17364]then return checks[17364]
+ elseif class=='DEATHKNIGHT'and checks[49576]then return checks[49576]
+ else
+  local list=choices[class]
+  if list then return checks[list[1]]or checks[list[2]]or checks[list[3]]end
+ end
+end
+local colors={hit={.32,1,.35},miss={1,.29,.23},close={1,.72,.18},dim={.65,.65,.65}}
+local function collectSpells()
+ local checks={friendly={},hostile={}}
+ if not (GetNumSpellTabs and GetSpellTabInfo and GetSpellLink and GetSpellInfo and IsSpellInRange)then return checks end
+ local learned={}
+ for tab=1,GetNumSpellTabs()do
+  local _,_,offset,count=GetSpellTabInfo(tab)
+  for slot=offset+1,offset+count do
+   if not IsPassiveSpell or not yes(IsPassiveSpell(slot,book))then
+    local link=GetSpellLink(slot,book)
+    local id=link and tonumber(link:match('spell:(%d+)'))
+    if id then
+     -- The 3.3.5 return list includes cost, funnel and power type.
+     local name,_,_,_,_,_,_,minimum,maximum=GetSpellInfo(id)
+     if name and type(minimum)=='number'and type(maximum)=='number'and minimum>=0 and maximum>=minimum then
+      learned[name]={slot=slot,minimum=minimum,maximum=maximum}
+     end
+    end
+   end
+  end
+ end
+ learnChecks(checks,learned)
+ for _,spell in pairs(learned)do
+  if spell.maximum>spell.minimum then
+  local helpful=IsHelpfulSpell and yes(IsHelpfulSpell(spell.slot,book))
+  local harmful=IsHarmfulSpell and yes(IsHarmfulSpell(spell.slot,book))
+  if helpful or not harmful then table.insert(checks.friendly,spell)end
+  if harmful or not helpful then table.insert(checks.hostile,spell)end
+  end
+ end
+ local function compare(a,b)
+  if a.maximum~=b.maximum then return a.maximum<b.maximum end
+  if a.minimum~=b.minimum then return a.minimum>b.minimum end
+  return a.slot>b.slot
+ end
+ table.sort(checks.friendly,compare);table.sort(checks.hostile,compare)
+ return checks
+end
+
+local function estimate()
+ if UnitIsVisible and not yes(UnitIsVisible(target)) or UnitIsDeadOrGhost and yes(UnitIsDeadOrGhost(target))
+  or UnitIsUnit and yes(UnitIsUnit('player',target)) then return end
+ local reaction
+ if UnitCanAttack and yes(UnitCanAttack('player',target))then reaction='hostile'
+ elseif UnitCanAssist and yes(UnitCanAssist('player',target))then reaction='friendly'end
+ local lower,upper,probe,resultForProbe,checked
+ if reaction then
+  spellChecks=spellChecks or collectSpells()
+  probe=preferred(spellChecks,reaction)
+  for _,spell in ipairs(spellChecks[reaction])do
+   if not lower or spell.maximum>lower then
+    local result=IsSpellInRange(spell.slot,book,target)
+    if spell==probe then resultForProbe,checked=result,true end
+    if yes(result)then
+     if spell.minimum>0 and (not lower or spell.minimum>lower)then lower=spell.minimum end
+     upper=spell.maximum;break
+    -- A failed check can extend the lower bound only outside its dead zone.
+    elseif (result==0 or result==false)and (spell.minimum==0 or lower and lower>=spell.minimum)then
+     lower=spell.maximum
+    end
+   end
+  end
+ end
+ -- Refine only thresholds inside the spell bounds. An interaction uses a
+ -- different distance check and can disagree with a spell near the edge.
+ if CheckInteractDistance then
+  for i,distance in ipairs(thresholds)do
+   if (not lower or distance>lower)and (not upper or distance<upper)then
+    if yes(CheckInteractDistance(target,interactIndexes[i]))then upper=distance;break end
+    lower=distance
+   end
+  end
+ end
+ local color
+ if probe then
+  if not checked then resultForProbe=IsSpellInRange(probe.slot,book,target)end
+  if yes(resultForProbe)then
+   color='hit'
+   if probe.maximum>0 and (not upper or probe.maximum<upper)then upper=probe.maximum end
+   if probe.minimum>0 and (not lower or lower<probe.minimum)then lower=probe.minimum end
+   if lower and upper and lower>=upper then lower=nil end
+  elseif resultForProbe==0 or resultForProbe==false then
+   color=probe.minimum>0 and upper and upper<=probe.minimum and 'close'or 'miss'
+  end
+ end
+ if reaction=='friendly'and E.GroupFrames and E.GroupFrames.TargetFadeRange then
+  local limit,inside=E.GroupFrames.TargetFadeRange()
+  if limit and inside==false then
+   color='dim'
+   if limit==40 and (not upper or upper>40)then lower=math.max(lower or 0,40)end
+  elseif limit and inside then
+   if limit==40 and (not lower or lower<40)then upper=math.min(upper or 40,40)end
+   color=color or 'hit'
+  end
+ end
+ return lower,upper,color
+end
+
+local function formatRange(lower,upper,compact)
+ if compact then
+  if upper then return tostring(math.ceil(upper)),-1 end
+  if lower then return tostring(math.floor(lower)),1 end
+  return unknown
+ end
+ if lower and upper then return ('%d–%d'):format(math.floor(lower),math.ceil(upper))end
+ if upper then return ('≤%d'):format(math.ceil(upper))end
+ if lower then return ('>%d'):format(math.floor(lower))end
+ return unknown
+end
+
+local function fitNumerals(badge)
+ local label,diameter=badge.label,badge.diameter
+ local compact=diameter<28
+ local size=math.floor(diameter*(compact and .51 or .45))
+ C.Font(label,size,'OUTLINE')
+ local width=label:GetStringWidth()
+ local height=label.GetStringHeight and label:GetStringHeight()or size
+ local diagonal=math.sqrt(width*width+height*height)
+ local available=diameter-(diameter<28 and 2 or 6)
+ if diagonal>available then
+  C.Font(label,math.max(1,math.floor(size*available/diagonal)),'OUTLINE')
+ end
+end
+
+-- Draw the bound independently of the font so it never shifts the digits.
+local function updateBound(badge,direction)
+ if badge.direction==direction then return end
+ badge.direction=direction
+ for i,line in ipairs(badge.arrow)do
+  if direction then
+   line:ClearAllPoints()
+   line:SetPoint('CENTER',badge,'CENTER',0,direction*(math.floor(badge.diameter*.4)-i+1))
+   line:Show()
+  else line:Hide()end
+ end
+end
+
+local function layoutBadge(host,settings,live,portrait)
+ local badge=host.rangeBadge
+ if not badge then
+  badge=CreateFrame('Frame',nil,host);host.rangeBadge=badge
+  badge:EnableMouse(false);badge:Hide()
+  if live then badge:SetClampedToScreen(true)end
+  local disk=badge:CreateTexture(nil,'BACKGROUND');badge.disk=disk
+  disk:SetAllPoints(badge);disk:SetTexture(circleArt);disk:SetVertexColor(.08,.12,.16,.94)
+  local rim=badge:CreateTexture(nil,'ARTWORK');badge.rim=rim
+  rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]]);rim:SetTexCoord(0,40/64,0,40/64)
+  rim:SetPoint('CENTER',badge,'CENTER',0,0)
+  local label=badge:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall');badge.label=label
+  label:SetPoint('CENTER',badge,'CENTER',0,1);label:SetWordWrap(false)
+  badge.arrow={}
+  for i=1,3 do
+   local line=badge:CreateTexture(nil,'OVERLAY')
+   line:SetTexture(1,.87,.5,1);line:SetSize(2*i-1,1);line:Hide()
+   badge.arrow[i]=line
+  end
+  label:SetJustifyH('CENTER');label:SetJustifyV('MIDDLE')
+ end
+ local diameter=math.max(20,math.min(44,tonumber(settings.targetRangeSize)or 25))
+ local fontPath=E.GetUIFontPath and E.GetUIFontPath()
+ if badge.diameter~=diameter or badge.fontPath~=fontPath then
+  badge.diameter,badge.fontPath=diameter,fontPath
+  badge:SetSize(diameter,diameter)
+  badge.rim:SetSize(diameter*1.28,diameter*1.28)
+  if badge.direction then
+   local dir=badge.direction;badge.direction=nil;updateBound(badge,dir)
+  end
+  if badge.value then fitNumerals(badge)end
+ end
+ local x,y=settings.targetRangeX or 0,settings.targetRangeY or 0
+ if badge.x~=x or badge.y~=y or badge.portrait~=portrait or badge.stormReanchor then
+  badge:ClearAllPoints()
+  if portrait then badge:SetPoint('CENTER',portrait,'TOPRIGHT',x-29,y+4)
+  else badge:SetPoint('CENTER',host,'TOPRIGHT',x-71,y-8)end
+  badge.x,badge.y,badge.portrait,badge.stormReanchor=x,y,portrait,nil
+ end
+ local r,g,b,a=C.Color(settings.targetRangeColor,defaultColor)
+ badge.base={r,g,b,a}
+ if badge.r~=r or badge.g~=g or badge.b~=b or badge.a~=a then
+  badge.label:SetTextColor(r,g,b,a);badge.r,badge.g,badge.b,badge.a=r,g,b,a
+ end
+end
+
+local function paintBadge(host,value,state,direction)
+ local badge=host.rangeBadge
+ if not badge then return end
+ local c=colors[state]or badge.base
+ if badge.r~=c[1]or badge.g~=c[2]or badge.b~=c[3]then
+  badge.r,badge.g,badge.b=c[1],c[2],c[3]
+  badge.label:SetTextColor(badge.r,badge.g,badge.b,badge.a)
+ end
+ updateBound(badge,direction)
+ if badge.value==value then return end
+ badge.value=value
+ if value then
+  badge.label:SetText(value);badge:Show();fitNumerals(badge)
+ else badge:Hide()end
+end
+
+local function refreshBadge(frame)
+ local lower,upper,state=estimate()
+ frame.rangeState=state
+ if frame.lower~=lower or frame.upper~=upper or not frame.reading then
+  frame.lower,frame.upper=lower,upper
+  frame.reading,frame.direction=formatRange(lower,upper,frame.rangeBadge.diameter<28)
+ end
+ paintBadge(frame,(frame.reading~=unknown or frame.showUnknown)and frame.reading or nil,state,frame.direction)
+end
+
+local function stopPolling(frame)
+ frame:SetScript('OnUpdate',nil)
+ frame.reading=nil
+ paintBadge(frame,nil)
+end
+local function tick(frame,dt)
+ frame.elapsed=frame.elapsed+dt
+ if frame.elapsed<interval then return end
+ frame.elapsed=0
+ if not yes(UnitExists(target))then stopPolling(frame);return end
+ refreshBadge(frame)
+end
+local function startPolling(frame)
+ if not yes(frame:IsVisible())or not yes(UnitExists(target))then stopPolling(frame);return end
+ frame.elapsed=0
+ frame:SetScript('OnUpdate',tick)
+ refreshBadge(frame)
+end
+
+function Range.Apply()
+ local settings=E.Settings('playerframe')
+ if Range.editing or not (TargetFrame and E.ModuleEnabled('playerframe')and settings.targetRange==true)then
+  if driver and driver:IsShown()then
+   driver:UnregisterAllEvents();driver:Hide();spellChecks=nil
+  end
+  return
+ end
+ if not driver then
+  driver=CreateFrame('Frame',nil,TargetFrame);driver:Hide();driver:SetAllPoints(TargetFrame)
+  -- Expanded health draws its own rim above the native health bar.
+  driver:SetFrameLevel(TargetFrame:GetFrameLevel()+80)
+  driver:SetScript('OnShow',startPolling);driver:SetScript('OnHide',stopPolling)
+  driver:SetScript('OnEvent',function(frame,event,unit)
+   if spellEvents[event]then spellChecks=nil;return end
+   if event=='PLAYER_ENTERING_WORLD'then spellChecks=nil
+   elseif (event=='UNIT_FACTION'or event=='UNIT_FLAGS')and unit~=target and unit~='player'then return end
+   startPolling(frame)
+  end)
+ end
+ local top=math.max(TargetFrame:GetFrameLevel()+80,
+  TargetFrameTextureFrame and TargetFrameTextureFrame:GetFrameLevel()+2 or 0,
+  TargetFrameHealthBar and TargetFrameHealthBar:GetFrameLevel()+24 or 0)
+ if driver:GetFrameLevel()~=top then driver:SetFrameLevel(top)end
+ layoutBadge(driver,settings,true,TargetFramePortrait or TargetFrame.portrait)
+ driver.rangeBadge:SetFrameLevel(top+1)
+ driver.showUnknown=settings.targetRangeHideUnknown==false
+ if not driver:IsShown()then
+  local race=UnitRace and select(2,UnitRace('player'))
+  thresholds=raceRanges[race]or interactRanges
+  for event in pairs(spellEvents)do driver:RegisterEvent(event)end
+  for _,event in ipairs(targetEvents)do driver:RegisterEvent(event)end
+  driver:Show()
+ else
+  driver.reading,driver.direction=formatRange(driver.lower,driver.upper,driver.rangeBadge.diameter<28)
+  paintBadge(driver,(driver.reading~=unknown or driver.showUnknown)and driver.reading or nil,driver.rangeState,driver.direction)
+ end
+end
+
+function Range.Move(cfg,dx,dy,factor,scale)
+ local function clamp(n,lo,hi)return math.max(lo,math.min(hi,math.floor(n+.5)))end
+ cfg.targetRangeX=clamp((cfg.targetRangeX or 0)+dx/scale,-100,100)
+ cfg.targetRangeY=clamp((cfg.targetRangeY or 0)+dy/scale,-50,50)
+ cfg.targetRangeSize=clamp((cfg.targetRangeSize or 25)*factor,20,44)
+end
+function Range.SetEditing(value)
+ if Range.editing==value then return end
+ Range.editing=value
+ if driver then
+  Range.Apply()
+ end
+end
+function Range.Preview(host,settings,portrait)
+ if settings.targetRange==true then
+  layoutBadge(host,settings,false,portrait)
+  local value,direction=formatRange(28,40,host.rangeBadge.diameter<28)
+  paintBadge(host,value,'hit',direction)
+  return host.rangeBadge
+ else paintBadge(host,nil)end
+end
 end
 
 local actionGroups={}
@@ -266,7 +880,7 @@ end
 local applyPlayer=P.ApplySettings
 P.ApplySettings=function(...)
  local first,second=applyPlayer(...)
- Class.Apply();fades.Apply()
+ Class.Apply();Range.Apply();fades.Apply()
  return first,second
 end
 local applyInterface=I.ApplySettings

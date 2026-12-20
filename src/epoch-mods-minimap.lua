@@ -4,8 +4,28 @@ if not E then return end
 local NAME = "EpochModsStormscion"
 local ICON = "Interface\\Icons\\Trade_Engineering"
 local state = {ready=false}
-function E.SetGearRackMinimapIcon(name,texture)
+local function updateBadge()
+    local button=E.minimapButton
+    if not button then return end
+    if not state.badge then
+        local badge=CreateFrame('Frame',nil,button)
+        badge:SetSize(16,16);badge:SetPoint('BOTTOMRIGHT',button,'BOTTOMRIGHT',1,-1)
+        badge:EnableMouse(false)
+        local rim=badge:CreateTexture(nil,'BACKGROUND')
+        rim:SetAllPoints();rim:SetTexture(1,.76,.16,1)
+        local icon=badge:CreateTexture(nil,'ARTWORK')
+        icon:SetSize(14,14);icon:SetPoint('CENTER');icon:SetTexCoord(.08,.92,.08,.92)
+        badge.icon=icon;state.badge=badge
+    end
+    if state.queuedSet then
+        state.badge.icon:SetTexture(state.queuedIcon or ICON)
+        state.badge:Show()
+    else state.badge:Hide()end
+end
+function E.SetGearRackMinimapIcon(name,texture,queued,queuedIcon)
     state.equippedSet=name
+    state.queuedSet,state.queuedIcon=queued,queuedIcon
+    updateBadge()
     texture=texture or ICON
     if texture==state.iconTexture then return end
     state.iconTexture=texture
@@ -41,11 +61,12 @@ local quickActions={arrange=arrangeFrames,
     settings=function()E.OpenConfig()end,
     actionbars=function()openSettings('actionBars','action_layout')end,
     playerframe=function()openSettings('playerframe')end,
+    nearby=function()E.Nearby.ToggleMenu()end,
     resources=function()openSettings('resources')end,
     combatText=function()openSettings('combatText')end,
     reload=function()if not InCombatLockdown()then ReloadUI()end end}
 local arrangeOption={value='arrange',label='Arrange frames',icon=[[Interface\Icons\INV_Misc_Spyglass_03]],disabled=InCombatLockdown}
-local reloadOption={value='reload',label='Reload UI',disabled=InCombatLockdown}
+local reloadOption={value='reload',label='Reload UI',icon=[[Interface\Icons\Spell_Nature_TimeStop]],disabled=InCombatLockdown}
 local quickOptions={
     {value='settings',label='Settings',icon=[[Interface\Icons\Trade_Engineering]]},
     arrangeOption,
@@ -69,11 +90,15 @@ function E.OpenQuickMenu(anchor,minimap,hover)
     local rack=E.ItemRackIntegration
     if onMinimap then
         if rack then rack.AppendMinimapSets(options)end
+        if E.Nearby then
+            options[#options+1]={value='nearby',label='Nearby targets',icon=[[Interface\Icons\Ability_Hunter_EagleEye]],separator=#options>0}
+        end
+        options[#options+1]={heading=true,label='Interface',separator=#options>0}
         local map=minimapLayout()
         if map and map.IsHidden and map.IsHidden()then
             options[#options+1]={value='showMinimap',label='Show minimap',disabled=InCombatLockdown}
         end
-        options[#options+1]={value='arrange',label='Arrange frames',separator=#options>0,disabled=InCombatLockdown}
+        options[#options+1]=arrangeOption
         options[#options+1]=reloadOption
     else
         for _,option in ipairs(quickOptions)do
@@ -104,6 +129,7 @@ end
 local function tooltip(ttp)
     ttp:AddLine("Storm UI", 1, 0.82, 0)
     if state.equippedSet then ttp:AddLine("Equipped set: "..state.equippedSet,1,.86,.56)end
+    if state.queuedSet then ttp:AddLine("Queued set: "..state.queuedSet,1,.76,.16)end
     local queued=E.ItemRackIntegration and E.ItemRackIntegration.queuedSet
     if queued then ttp:AddLine('Queued set: '..queued.name,.72,.84,1)end
     ttp:AddLine("Left-click to open or close settings.", 1, 1, 1)
@@ -238,6 +264,7 @@ local function initialize()
     else fallback() end
     local launcher=E.minimapButton
     if launcher then
+        updateBadge()
         state.events:RegisterEvent('PLAYER_REGEN_DISABLED')
         launcher:HookScript('OnEnter',function(self)
             if not InCombatLockdown()and not quickMenuOpen()then E.OpenQuickMenu(self,true,true)end

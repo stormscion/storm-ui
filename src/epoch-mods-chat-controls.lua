@@ -18,13 +18,15 @@ M.Register('chat','history',function(s)return{extended=imported(s,'MaxChatHstory
 M.Register('chat','layout',function(s)return{buttons=imported(s,'NoChatButtons'),unclamp=imported(s,'UnclampChat'),resize=imported(s,'UseEasyChatResizing')}end)
 M.Register('chat','input',function(s)return{arrows=imported(s,'UseArrowKeysInChat'),fonts=imported(s,'MoreFontSizes'),invite=imported(s,'AltClickInv')}end)
 local features={classes={'colors','classNames'},raid={'colors','raid'},scrollback={'history','extended'},restore={'history','restore'},buttons={'layout','buttons'},unclamp={'layout','unclamp'},resize={'layout','resize'},arrows={'input','arrows'},fonts={'input','fonts'},invite={'input','invite'}}
-local function active(key)local p=features[key];return E.ModuleEnabled('chat')and M.CanOwn()and M.Group('chat',p[1])[p[2]]end
+local function ownsChat()return E.ModuleEnabled('chat')and M.CanOwn()end
+local function active(key)local p=features[key];return ownsChat()and M.Group('chat',p[1])[p[2]]end
+local yes=C.IsClientFlag
 local driver=CreateFrame('Frame');H.driver=driver
 local gmPanel,gmArt,gmClamp
 local function updateGMChat()
  local frame,tab=GMChatFrame,GMChatTab
  if not frame or not tab then return end
- if not (E.ModuleEnabled('chat')and M.CanOwn())then
+ if not ownsChat()then
   if gmArt then
    gmPanel:Hide()
    for _,texture in ipairs(gmArt)do texture:Show()end
@@ -65,6 +67,320 @@ local function updateGMChat()
  end
  gmPanel:Show()
 end
+
+local function findChatEscape(line, start, marker)
+ local pipe=line:find('|',start,true)
+ while pipe do
+  local code=line:sub(pipe+1,pipe+1)
+  if code==marker then return pipe end
+  -- Skip both halves of a literal pipe when looking for the closing tag.
+  pipe=line:find('|',pipe+(code=='|' and 2 or 1),true)
+ end
+end
+
+local function copyChatLine(line)
+ local parts={}
+ local start,linkEnd=1,nil
+ while start<=#line do
+  local pipe=line:find('|',start,true)
+  if not pipe then parts[#parts+1]=line:sub(start);break end
+  parts[#parts+1]=line:sub(start,pipe-1)
+  local code=line:sub(pipe+1,pipe+1)
+  local nextByte
+  if code=='c' and line:sub(pipe+2,pipe+9):match('^%x%x%x%x%x%x%x%x$') then
+   nextByte=pipe+10
+  elseif pipe==linkEnd then
+   linkEnd=nil
+   nextByte=pipe+2
+  elseif code=='r' then
+   nextByte=pipe+2
+  elseif code=='T' or code=='A' then
+   local finish=findChatEscape(line,pipe+2,code=='T' and 't' or 'a')
+   if finish then nextByte=finish+2 end
+  elseif code=='H' and not linkEnd then
+   local label=findChatEscape(line,pipe+2,'h')
+   linkEnd=label and findChatEscape(line,label+2,'h')
+   if linkEnd then nextByte=label+2 end
+  end
+  if not nextByte then
+   -- SetText accepts UI escapes. Keep literal pipes escaped in the edit box.
+   parts[#parts+1]='||'
+   nextByte=pipe+(code=='|' and 2 or 1)
+  end
+  start=nextByte
+ end
+ return table.concat(parts)
+end
+
+local chatCaptures=setmetatable({},{__mode='k'})
+local function nativeChatCount(chat)
+ if type(chat.GetNumMessages)~='function' then return 0 end
+ local ok,count=pcall(chat.GetNumMessages,chat)
+ if ok and type(count)=='number' and count>=0 and count%1==0 then return count end
+ return 0
+end
+
+local function trimChatCapture(capture)
+ local first=math.max(capture.first,capture.last-capture.limit+1)
+ for index=capture.first,first-1 do capture.lines[index]=nil end
+ capture.first=first
+end
+
+local function trackChatMessages(chat)
+ if type(chat.AddMessage)~='function' then return end
+ local capture=chatCaptures[chat]
+ if not capture then
+  capture={}
+  chatCaptures[chat]=capture
+  -- Observe the final per-window text, including history replay and direct AddMessage calls.
+  hooksecurefunc(chat,'AddMessage',function(_,line,_,_,_,kind,prepend,accessID)
+   if not capture.lines or not ownsChat() or type(line)~='string' then return end
+   if yes(prepend) then
+    if capture.last-capture.first+1>=capture.limit then return end
+    capture.first=capture.first-1
+    capture.lines[capture.first]={line,kind,accessID}
+   else
+    capture.last=capture.last+1
+    capture.lines[capture.last]={line,kind,accessID}
+    trimChatCapture(capture)
+   end
+  end)
+  if chat.Clear then
+   hooksecurefunc(chat,'Clear',function()
+    if capture.lines then capture.lines,capture.first,capture.last={},1,0 end
+   end)
+  end
+  if chat.SetMaxLines then
+   hooksecurefunc(chat,'SetMaxLines',function(frame,limit)
+    if not capture.lines then return end
+    capture.limit=frame.GetMaxLines and frame:GetMaxLines() or limit
+    trimChatCapture(capture)
+   end)
+  end
+  if chat.RemoveMessagesByAccessID then
+   hooksecurefunc(chat,'RemoveMessagesByAccessID',function(_,accessID)
+    if not capture.lines or accessID==nil then return end
+    local nextIndex=capture.first
+    for index=capture.first,capture.last do
+     local row=capture.lines[index]
+     capture.lines[index]=nil
+     if not row or row[3]~=accessID then
+      capture.lines[nextIndex]=row
+      nextIndex=nextIndex+1
+     end
+    end
+    capture.last=nextIndex-1
+   end)
+  end
+ end
+ if not capture.lines then
+  -- Leave room for any pre-existing native messages without re-reading them at setup.
+  capture.limit=chat.GetMaxLines and chat:GetMaxLines() or 4096
+  capture.lines,capture.last={},nativeChatCount(chat)
+  capture.first=math.max(1,capture.last-capture.limit+1)
+ end
+end
+
+local function readChatMessages(chat,limit)
+ local capture=chatCaptures[chat]
+ local captured=capture and capture.lines
+ local read=type(chat.GetMessageInfo)=='function' and chat.GetMessageInfo
+ if read then
+  local count=nativeChatCount(chat)
+  local rows,hasNative={},false
+  for index=limit and math.max(1,count-limit+1) or 1,count do
+   -- Match captured rows to the native buffer's newest end. Earlier rows may predate the hook.
+   local row=captured and captured[capture.last-count+index]
+   local ok,line,_,kind=pcall(read,chat,index)
+   if ok and type(line)=='string' and (line~='' or not row) then
+    row,hasNative={line,kind},true
+   end
+   if row then rows[#rows+1]=row end
+  end
+  if hasNative then return rows end
+ end
+
+ local rows={}
+ if captured then
+  local first=limit and math.max(capture.first,capture.last-limit+1) or capture.first
+  for index=first,capture.last do
+   local row=captured[index]
+   if row then rows[#rows+1]=row end
+  end
+ end
+ return rows
+end
+
+local copyPanel,copyButton
+local copyTabs={}
+local function canCopyChat()
+ -- Taking focus from IM chat mode would clear the player's draft.
+ return ownsChat() and not MOVING_CHATFRAME and not ChatEdit_GetActiveWindow()
+end
+
+local function createCopyPanel()
+ local panel=CreateFrame('Frame',nil,UIParent)
+ panel:Hide()
+ panel:SetFrameStrata('MEDIUM')
+ panel:EnableMouse(true)
+ panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12})
+ panel:SetBackdropColor(.035,.04,.055,1)
+ panel:SetBackdropBorderColor(.5,.55,.62,1)
+
+ local scroll=CreateFrame('ScrollFrame','StormUIChatCopyScroll',panel,'UIPanelScrollFrameTemplate')
+ scroll:SetPoint('TOPLEFT',panel,'TOPLEFT',7,-6)
+ scroll:SetPoint('BOTTOMRIGHT',panel,'BOTTOMRIGHT',-27,6)
+ scroll:EnableMouseWheel(true)
+ local edit=CreateFrame('EditBox',nil,scroll)
+ edit:SetMultiLine(true)
+ edit:SetAutoFocus(false)
+ edit:EnableMouse(true)
+ edit:SetAltArrowKeyMode(false)
+ edit:SetFontObject(ChatFontNormal)
+ edit:SetTextColor(.95,.95,.95,1)
+ edit:SetMaxBytes(0)
+ edit:SetMaxLetters(0)
+ -- Give the scroll child a size before loading text. Multiline height grows with the text.
+ edit:SetSize(1,1)
+ edit:SetPoint('TOPLEFT',scroll,'TOPLEFT')
+ scroll:SetScrollChild(edit)
+ scroll:SetScript('OnSizeChanged',function(self,width)
+  if width>0 then
+   edit:SetWidth(width)
+   self:UpdateScrollChildRect()
+  end
+ end)
+ panel.scroll,panel.edit=scroll,edit
+
+ edit:SetScript('OnEscapePressed',function()panel:Hide()end)
+ edit:SetScript('OnEditFocusLost',function()
+  if not yes(panel:IsMouseOver()) then panel:Hide() end
+ end)
+ edit:SetScript('OnTextChanged',function(self,userInput)
+  if yes(userInput) then self:SetText(panel.snapshot) end
+ end)
+ edit:SetScript('OnCursorChanged',ScrollingEdit_OnCursorChanged)
+ panel:SetScript('OnUpdate',function(self,elapsed)
+  local mouseDown=yes(IsMouseButtonDown())
+  -- Observe outside clicks without intercepting them or dismissing during a selection drag.
+  if not canCopyChat() or not yes(self.tab:IsVisible()) or not yes(self.anchor:IsVisible())
+     or (mouseDown and not self.mouseDown and not yes(self:IsMouseOver())) then
+   self:Hide()
+   return
+  end
+  self.mouseDown=mouseDown
+  ScrollingEdit_OnUpdate(edit,elapsed,scroll)
+ end)
+ panel:SetScript('OnHide',function(self)
+  -- Hiding UIParent can fire OnHide while the panel itself is still marked shown.
+  if yes(self:IsShown()) then self:Hide() end
+  edit:ClearFocus()
+  edit:SetText('')
+  self.tab,self.anchor,self.snapshot=nil,nil,nil
+  self:ClearAllPoints()
+ end)
+ C.RegisterEscapeWindow(panel)
+ return panel
+end
+
+local function openChatCopy(chat,tab)
+ if not canCopyChat() or not yes(tab:IsVisible()) then return end
+ local anchor=chat
+ if yes(chat.isDocked) and not yes(chat:IsVisible()) then
+  anchor=FCFDock_GetSelectedWindow(GENERAL_CHAT_DOCK)
+ end
+ if not anchor or not yes(anchor:IsVisible()) then return end
+
+ local lines={}
+ for _,row in ipairs(readChatMessages(chat)) do
+  lines[#lines+1]=copyChatLine(row[1])
+ end
+
+ copyPanel=copyPanel or createCopyPanel()
+ local panel=copyPanel
+ panel.snapshot=table.concat(lines,'\n')
+ panel.tab,panel.anchor,panel.mouseDown=tab,anchor,yes(IsMouseButtonDown())
+ panel:ClearAllPoints()
+ panel:SetAllPoints(anchor)
+ local edit,scroll=panel.edit,panel.scroll
+ local font,size,flags=chat:GetFont()
+ if font and size and size>0 then
+  edit:SetFont(font,size,flags)
+ else
+  edit:SetFontObject(ChatFontNormal)
+ end
+ panel:Show()
+ edit:SetWidth(math.max(1,scroll:GetWidth()))
+ edit:SetText(panel.snapshot)
+ edit:SetFocus()
+ edit:SetCursorPosition(#panel.snapshot)
+ scroll:UpdateScrollChildRect()
+ scroll:SetVerticalScroll(scroll:GetVerticalScrollRange())
+end
+
+local function createCopyButton()
+ -- Parent to UIParent so the dock's scroll frame cannot clip the icon above a tab.
+ local button=CreateFrame('Button',nil,UIParent)
+ button:Hide()
+ button:SetSize(16,16)
+ button:SetFrameStrata('MEDIUM')
+ button:SetClampedToScreen(true)
+ button:RegisterForClicks('LeftButtonUp')
+ button:SetNormalTexture([[Interface\Buttons\UI-GuildButton-PublicNote-Up]])
+ button:GetNormalTexture():SetAlpha(.68)
+ button:SetHighlightTexture([[Interface\Buttons\UI-Common-MouseHilight]],'ADD')
+ button:SetScript('OnEnter',function(self)
+  GameTooltip:SetOwner(self,'ANCHOR_TOP')
+  GameTooltip:SetText('Copy chat')
+  GameTooltip:Show()
+ end)
+ local function hideTooltip(self)
+  if yes(GameTooltip:IsOwned(self)) then GameTooltip:Hide() end
+ end
+ button:SetScript('OnLeave',hideTooltip)
+ button:SetScript('OnHide',function(self)
+  if yes(self:IsShown()) then self:Hide() end
+  hideTooltip(self)
+ end)
+ button:SetScript('OnClick',function(self)
+  self:Hide()
+  openChatCopy(self.chat,self.tab)
+ end)
+ button:SetScript('OnUpdate',function(self)
+  local focus=GetMouseFocus()
+  if not canCopyChat() or not yes(self.tab:IsVisible())
+     or (focus~=self.tab and focus~=self) then self:Hide() end
+ end)
+ return button
+end
+
+local function attachCopyButton(chat,tab)
+ if not chat or not tab then return end
+ trackChatMessages(chat)
+ if copyTabs[tab] then return end
+ copyTabs[tab]=true
+ tab:HookScript('OnEnter',function(self)
+  if not canCopyChat() then return end
+  copyButton=copyButton or createCopyButton()
+  copyButton.chat,copyButton.tab=chat,self
+  copyButton:ClearAllPoints()
+  copyButton:SetPoint('BOTTOMRIGHT',self,'TOPRIGHT',-2,-7)
+  copyButton:Show()
+ end)
+end
+
+local function applyChatCopy()
+ if ownsChat() then
+  attachCopyButton(ChatFrame1,ChatFrame1Tab)
+  for _,name in ipairs(CHAT_FRAMES or {}) do attachCopyButton(_G[name],_G[name..'Tab']) end
+  attachCopyButton(GMChatFrame,GMChatTab)
+ else
+  for _,capture in pairs(chatCaptures) do capture.lines=nil end
+  if copyButton then copyButton:Hide() end
+  if copyPanel then copyPanel:Hide() end
+ end
+end
+
 local jobs={}
 local function cancel(key)jobs[key]=nil;if not next(jobs)then driver:SetScript('OnUpdate',nil)end end
 local function after(key,delay,fn)
@@ -132,7 +448,6 @@ local function restoreProps()
 end
 local buttonWheel=setmetatable({},{__mode='k'})
 local unread=setmetatable({},{__mode='k'})
-local yes=E.CPA.IsClientFlag
 local function makeButtons()
  local SetScript,HookScript=binders('buttons')
  local scrollMethods={{'ScrollDown','PageDown','ScrollToBottom'},{'ScrollUp','PageUp','ScrollToTop'}}
@@ -345,10 +660,8 @@ function H.SaveHistory()
  c.windows={}
  for index,frame in chatWindowsWithHistory()do
   local lines={}
-  local count=frame:GetNumMessages()
-  for line=math.max(1,count-127),count do
-   local text,_,kind=frame:GetMessageInfo(line)
-   if type(text)=='string'and not notice(text)then lines[#lines+1]=CanonicalChatLine(text,kind)end
+  for _,row in ipairs(readChatMessages(frame,128))do
+   if not notice(row[1])then lines[#lines+1]=CanonicalChatLine(row[1],row[2])end
   end
   if #lines>0 then c.windows[index]=lines end
  end
@@ -363,6 +676,7 @@ local function restoreHistory()
  for index,frame in chatWindowsWithHistory()do
   local lines=c.windows[index]
   if type(lines)=='table'and #lines>0 then
+   trackChatMessages(frame)
    frame:Clear()
    local count=0
    for line=math.max(1,#lines-127),#lines do
@@ -380,6 +694,7 @@ local applying=false
 function H.ApplySettings()
  if applying then return end;applying=true;M.Initialize('chat')
  updateGMChat()
+ applyChatCopy()
  restoreButtons()
  if active('buttons')then
   for _,name in ipairs({'ChatFrameMenuButton','FriendsMicroButton'})do local b=_G[name];if b then capture(b,'parent');b:SetParent(hidden)end end
@@ -396,7 +711,10 @@ function H.ApplySettings()
  applying=false
 end
 local nativeHook=hooksecurefunc
-for _,name in ipairs({'FCF_OpenTemporaryWindow','FCF_OpenNewWindow'})do if type(_G[name])=='function'then nativeHook(name,function()if E.ModuleEnabled('chat')and M.CanOwn()then H.ApplySettings()end end)end end
+if type(FloatingChatFrame_OnLoad)=='function' then
+ nativeHook('FloatingChatFrame_OnLoad',function(chat)if ownsChat()then trackChatMessages(chat)end end)
+end
+for _,name in ipairs({'FCF_OpenTemporaryWindow','FCF_OpenNewWindow'})do if type(_G[name])=='function'then nativeHook(name,function()if ownsChat()then H.ApplySettings()end end)end end
 if type(ChatConfig_CreateCheckboxes)=='function'then nativeHook('ChatConfig_CreateCheckboxes',function()if active('classes')then applyClasses()end end)end
 local function toggle(key,label,tooltip)return{key=key,label=label,type='toggle',tooltip=tooltip}end
 local function reset(key)local method='Reset'..key;H[method]=function()return M.Reset('chat',key)end;return{type='action',label='Reset defaults',method=method,tooltip='Restore the default switches and settings for this section.'}end
@@ -411,7 +729,7 @@ driver:RegisterEvent('PLAYER_LOGIN');driver:RegisterEvent('PLAYER_LOGOUT');drive
 driver:SetScript('OnEvent',function(self,event,name)
  if event=='PLAYER_LOGOUT'then H.SaveHistory()
  elseif event=='ADDON_LOADED'then
-  if name=='Blizzard_GMChatUI'then updateGMChat();self:UnregisterEvent(event)end
+  if name=='Blizzard_GMChatUI'then updateGMChat();applyChatCopy();self:UnregisterEvent(event)end
  else
   if GMChatFrame then self:UnregisterEvent('ADDON_LOADED')end
   H.ApplySettings()

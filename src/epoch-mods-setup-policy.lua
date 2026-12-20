@@ -31,7 +31,7 @@ function E.ConservativeProfile(module)
  p.interface.actionLabels={hotkeys=false,macros=false};p.interface.errorFilter={enabled=false};p.interface.errorLayout={enabled=false}
  p.interface.characterSheet={durability=false,vanity=false,alternate=false,extendedStats=false};p.interface.dressup={enabled=false};p.interface.professions={enabled=false};p.interface.trainers={enabled=false}
  p.displays={loot={enabled=false},combat={enabled=false},banners={reputation=false,flightPaths=false}}
- p.combatText={enabled=false,legacyMigrated=true};p.combatMeter={enabled=false};p.automation={restock={enabled=false}}
+ p.combatText={enabled=false,legacyMigrated=true};p.combatMeter={enabled=false};p.nearby={enabled=false};p.automation={restock={enabled=false}}
  p.itemrack={enabled=false,trinkets=false}
  p.playerframe.nativeHealPrediction={enabled=false};p.playerframe.expandedHealth=false;p.playerframe.unitBarTexture=1
  p.playerframe.priestFiveSecond=false
@@ -163,6 +163,9 @@ function E.SetupPreset(mode,specialization)
  if mode~='basic' and mode~='balanced' and mode~='enhanced'then return end
  local p=E.ConservativeProfile()
  p._stormSetup.preset=mode
+ p.playerframe.targetRange=mode~='basic'
+ p.nearby={enabled=mode~='basic',showList=mode=='enhanced',sound=mode=='enhanced'and 2 or 1,players=true,stealth=true,rares=true,quests=true,toast=true}
+ p.playerframe.animatedPortraits=mode=='enhanced'and 4 or 1
  if E.SeedDruidCastBudget then E.SeedDruidCastBudget(p)end
  p.conditionalColors.importedV1=true
  p.cooldowns.iconTimerPolicyVersion=2;p.cooldowns.swipeOpacity=70;p.cooldowns.colorByExpiry=true

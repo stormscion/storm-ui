@@ -374,7 +374,9 @@ local function syncBar(state,b)
  local colors=E.ConditionalColors
  local guid=state.rec and state.rec.guid
  local execute=b.roundedHealth and guid and colors and colors.TargetHealthColor and colors.TargetHealthColor(guid)
- if execute then r,g,blue=execute.r,execute.g,execute.b end
+ local threat=b.roundedHealth and state.tankColor
+ if execute then r,g,blue=execute.r,execute.g,execute.b
+ elseif threat then r,g,blue=threat[1],threat[2],threat[3]end
  -- Do not copy the old alpha-zero suppression into the new owned fill.
  local opacity=source:GetAlpha();if b.frame:GetAlpha()~=opacity then b.frame:SetAlpha(opacity)end
  local sourceShown=visible(source)
@@ -401,16 +403,25 @@ local function syncBar(state,b)
 end
 local THREAT_GLOW=[[Interface\AddOns\EpochModsStormscion\Media\CPA\CastGlow.tga]]
 local THREAT_OPACITY=.72
+local function tintThreat(glow,color)
+ if glow.tint==color then return end
+ glow.tint=color
+ local r,g,b=1,.06,.04
+ if color then r,g,b=unpack(color)end
+ for i=1,2 do glow.halves[i]:SetGradientAlpha('HORIZONTAL',r,g,b,i-1,r,g,b,2-i)end
+end
 local function createThreatGlow(parent)
  local glow=CreateFrame('Frame',nil,parent);glow:EnableMouse(false)
+ glow.halves={};glow.tint=false
  glow:SetFrameLevel(parent:GetFrameLevel()+1);glow.epochThreatGlow=true
  for i=1,2 do
   local left=i==1
   local half=glow:CreateTexture(nil,'ARTWORK');half.epochThreatGlow=true
   half:SetPoint('TOPLEFT',glow,left and'TOPLEFT'or'TOP');half:SetPoint('BOTTOMRIGHT',glow,left and'BOTTOM'or'BOTTOMRIGHT')
   half:SetTexture(THREAT_GLOW);half:SetTexCoord(.10,.90,1,.50);half:SetBlendMode('BLEND')
-  half:SetGradientAlpha('HORIZONTAL',1,.06,.04,left and 0 or 1,1,.06,.04,left and 1 or 0)
+  glow.halves[i]=half
  end
+ tintThreat(glow,nil)
  return glow
 end
 local function positionThreatGlow(glow,anchor,x,top,width,height)
@@ -426,22 +437,33 @@ syncPreviewThreat=function(rec,wanted)
    rec.embedded and rec.health:GetWidth()or width,rec.embedded and 13 or height)
   glow:SetAlpha(THREAT_OPACITY)
  end
- if rec.threatGlow then show(rec.threatGlow,wanted)end
+ if rec.threatGlow then tintThreat(rec.threatGlow,rec.tankColor);show(rec.threatGlow,wanted)end
 end
-local function syncThreat(rec,source,info)
+local function syncThreat(rec,source,info,state)
  local bounds=rec.bodyBounds or rec.healthBounds
  local health=rec.healthBounds or bounds
  local glow=rec.threatGlow
- local sourceAlpha=on('npAggroGlow')and bounds and visible(source)and source:GetAlpha()
+ local sourceAlpha=bounds and visible(source)and source:GetAlpha()
  local shown=sourceAlpha and sourceAlpha>0 and type(info.path)=='string'
- local a
- if shown then a=select(4,source:GetVertexColor())or 1;shown=a>0 end
+ local a=1
+ if shown then
+  local r,g,b,alpha=source:GetVertexColor()
+  a=alpha or 1;shown=a>0
+  -- Unmatched legacy plates only supply the native red/orange/yellow glow.
+  -- A missing glow alone says nothing about whether the mob is engaged.
+  if shown and N.tanking and not rec.unit and r>.8 and b<.35 then
+   state.tankColor=g<.25 and tankColors.secure or g<.8 and tankColors.risk or tankColors.lost
+  end
+ end
+ if state.tankColor and bounds then shown=true;sourceAlpha=1;a=1 end
+ shown=shown and on('npAggroGlow')
  if not shown then if glow then show(glow,false)end;return end
  if not glow then glow=createThreatGlow(rec.view);rec.threatGlow=glow end
  if glow.bounds~=bounds or glow.healthBounds~=health then
   positionThreatGlow(glow,rec.view,health.x,bounds.y+bounds.height/2,health.width,bounds.height)
   glow.bounds,glow.healthBounds=bounds,health
  end
+ tintThreat(glow,state.tankColor)
  setAlpha(glow,sourceAlpha*a*THREAT_OPACITY)
  show(glow,true)
 end
@@ -776,6 +798,7 @@ end
 syncView=function(state)
  local nativeSkull,level,showSkull=refreshCastPieces(state,true)
  local rec=state.rec;local hover=N.IsHovered(rec)
+ state.tankColor=rec.tankColor
  local compact,nativeElite=on('npCompactClassification'),false
  local raidBadge
  -- Keep native alpha available for target identification.
@@ -845,7 +868,7 @@ syncView=function(state)
    -- update. Collapse the glow UV too, as legacy nameplate replacements do,
    -- so a C++ texture rebind cannot flash the original oversized glow.
    if info.glow then
-    syncThreat(rec,source,info)
+    syncThreat(rec,source,info,state)
    end
    if info.glow or(info.hoverArt and info.path)then collapseUV(source)end
    if info.copy then
@@ -1015,12 +1038,15 @@ function N.RenderEmbedded(view,section)
   level:SetPoint('CENTER',plate,'TOPLEFT',116,-23);level:SetTextColor(.39,.93,.26,1);level:SetText('41')
   local amount=trim:CreateFontString(nil,'OVERLAY');amount:SetFont(FONT,8,'OUTLINE')
   amount:SetPoint('CENTER',hp,'CENTER',0,0);amount:SetText('2.1k')
-  local rec={plate=plate,view=plate,art=trim,health=hp,preview=true,embedded=true,name=name,amount=amount,
+  local rec={plate=plate,view=plate,art=trim,health=hp,geometry=geometry,preview=true,embedded=true,name=name,amount=amount,
    aura={debuffs={n=1,spells={{}}},buffs={n=1,spells={{}}}}}
   makeDisplay(rec);panel.rec=rec;view.nameplateSample=panel
  end
  local rec=panel.rec
  local appearance=section.id=='appearance'
+ rec.tankColor=appearance and N.TankMode(value('npTankThreat'))and tankColors.secure or nil
+ local tint=rec.tankColor
+ paintHealthRows(rec.geometry,.72,[[Interface\TargetingFrame\UI-StatusBar]],tint and tint[1]or .87,tint and tint[2]or .10,tint and tint[3]or .08,1,true,1)
  local hover=section.title=='Name color on hover'or section.id=='auraIcons' and on('npHoverIconGrow')
   or appearance and(on('npNameHoverColorEnabled')or not on('npAlwaysHealth')and on('npHoverHealth'))
  local showThreat=(appearance or section.title=='Spacing and readability')and on('npAggroGlow')

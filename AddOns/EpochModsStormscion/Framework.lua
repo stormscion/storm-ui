@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='6.6.0'}
+EpochModsStormscion = {version='7.0.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -473,7 +473,7 @@ function E.ConservativeProfile(module)
  p.interface.actionLabels={hotkeys=false,macros=false};p.interface.errorFilter={enabled=false};p.interface.errorLayout={enabled=false}
  p.interface.characterSheet={durability=false,vanity=false,alternate=false,extendedStats=false};p.interface.dressup={enabled=false};p.interface.professions={enabled=false};p.interface.trainers={enabled=false}
  p.displays={loot={enabled=false},combat={enabled=false},banners={reputation=false,flightPaths=false}}
- p.combatText={enabled=false,legacyMigrated=true};p.combatMeter={enabled=false};p.automation={restock={enabled=false}}
+ p.combatText={enabled=false,legacyMigrated=true};p.combatMeter={enabled=false};p.nearby={enabled=false};p.automation={restock={enabled=false}}
  p.itemrack={enabled=false,trinkets=false}
  p.playerframe.nativeHealPrediction={enabled=false};p.playerframe.expandedHealth=false;p.playerframe.unitBarTexture=1
  p.playerframe.priestFiveSecond=false
@@ -605,6 +605,9 @@ function E.SetupPreset(mode,specialization)
  if mode~='basic' and mode~='balanced' and mode~='enhanced'then return end
  local p=E.ConservativeProfile()
  p._stormSetup.preset=mode
+ p.playerframe.targetRange=mode~='basic'
+ p.nearby={enabled=mode~='basic',showList=mode=='enhanced',sound=mode=='enhanced'and 2 or 1,players=true,stealth=true,rares=true,quests=true,toast=true}
+ p.playerframe.animatedPortraits=mode=='enhanced'and 4 or 1
  if E.SeedDruidCastBudget then E.SeedDruidCastBudget(p)end
  p.conditionalColors.importedV1=true
  p.cooldowns.iconTimerPolicyVersion=2;p.cooldowns.swipeOpacity=70;p.cooldowns.colorByExpiry=true
@@ -763,7 +766,7 @@ end
 function E.SaveDefaults()
     if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before saving account defaults.');return false end
     local db=database();local profile={}
-    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'})do
+    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'})do
         local enabled=E.ModuleEnabled(module)
         local settings=E.Settings(module);local snapshot=copy(settings)
         local schema=E.CPA and E.CPA.schemas and E.CPA.schemas[module]
@@ -788,7 +791,7 @@ function E.ModuleEnabled(module)
     local settings=E.Settings(module)
     if interfaceModules[module] and settings.enabled==nil then E.MigrateInterfaceModule(module,settings,E.Settings('interface'))end
     local enabled=settings.enabled
-    if module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
+    if module=='nearby'or module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
     return enabled~=false
 end
 function E.FeatureEnabled(module,feature)
@@ -828,7 +831,7 @@ local E=EpochModsStormscion
 local P={defaults={}};E.Profiles=P
 local root,key,live,state,assignment
 local customBaseline
-local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'}
+local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'}
 local accountKeys={'configScalePercent','uiFont','pendingUIFont','window','minimap'}
 local MAX_SETUP_BACKUPS=10
 local function clone(v)
@@ -1457,6 +1460,7 @@ local E = EpochModsStormscion
 -- Small monochrome symbols in a 12 x 12 grid. The native button supplies
 -- its own normal, hover, pressed, and disabled backdrop art.
 local glyphs = {
+    categories = {{1,1,4,4},{7,1,4,4},{1,7,4,4},{7,7,4,4}},
     sort = {
         {2,2,1,7}, {0,7,1,1}, {1,8,1,1}, {2,9,1,1}, {3,8,1,1}, {4,7,1,1},
         {6,2,2,2}, {6,5,4,2}, {6,8,6,2},
@@ -1605,6 +1609,17 @@ local function Register()
         if lib.DefaultMedia then lib.DefaultMedia.font=NAME end
     end
 end
+local function SetFace(object)
+    if type(object.GetFont)~='function' or type(object.SetFont)~='function' then return end
+    local path,size,flags=object:GetFont()
+    if path~=FONT and type(size)=='number' and size>0 then
+        object:SetFont(FONT,size,flags or '')
+    end
+end
+local function ApplyFont(object)
+    local kind=type(object)
+    if kind=='table' or kind=='userdata' then pcall(SetFace,object) end
+end
 local function StandardFonts()
     STANDARD_TEXT_FONT=FONT
     UNIT_NAME_FONT=FONT
@@ -1612,11 +1627,48 @@ local function StandardFonts()
     NAMEPLATE_FONT=FONT
     local seen={}
     for _,object in pairs(_G) do
-        if (type(object)=='table' or type(object)=='userdata') and not seen[object]
-            and type(object.GetFont)=='function' and type(object.SetFont)=='function' then
+        local kind=type(object)
+        if (kind=='table' or kind=='userdata') and not seen[object] then
             seen[object]=true
-            local ok,path,size,flags=pcall(object.GetFont,object)
-            if ok and path~=FONT and type(size)=='number' and size>0 then pcall(object.SetFont,object,FONT,size,flags or '') end
+            pcall(SetFace,object)
+        end
+    end
+end
+local function ApplyChatFont(chatFrame)
+    if chatFrame then
+        ApplyFont(chatFrame)
+        local editBox=chatFrame.editBox
+        if editBox then
+            ApplyFont(editBox)
+            ApplyFont(editBox.header)
+        end
+    end
+end
+local function ApplyChatFonts()
+    ApplyFont(ChatFontNormal)
+    ApplyFont(ChatFontSmall)
+    ApplyChatFont(DEFAULT_CHAT_FRAME)
+    ApplyChatFont(GMChatFrame)
+    for _,name in pairs(CHAT_FRAMES or {}) do ApplyChatFont(_G[name]) end
+end
+local function HookChatFonts()
+    if not hooksecurefunc then return end
+    -- Run after FrameXML restores the window size or copies it to another tab.
+    if type(ChatFrame_ConfigEventHandler)=='function' then
+        hooksecurefunc('ChatFrame_ConfigEventHandler',function(chatFrame,event)
+            if event=='UPDATE_CHAT_WINDOWS' then ApplyChatFont(chatFrame) end
+        end)
+    end
+    if type(FCF_SetChatWindowFontSize)=='function' then
+        hooksecurefunc('FCF_SetChatWindowFontSize',function(_,chatFrame)
+            chatFrame=chatFrame or (FCF_GetCurrentChatFrame and FCF_GetCurrentChatFrame())
+            ApplyChatFont(chatFrame)
+            if chatFrame==DEFAULT_CHAT_FRAME then ApplyChatFont(GMChatFrame) end
+        end)
+    end
+    for _,name in ipairs({'FCF_OpenNewWindow','FCF_OpenTemporaryWindow'}) do
+        if type(_G[name])=='function' then
+            hooksecurefunc(name,ApplyChatFonts)
         end
     end
 end
@@ -1644,12 +1696,19 @@ end
 local loggedIn=false
 local frame=CreateFrame('Frame')
 frame:RegisterEvent('PLAYER_LOGIN')
+frame:RegisterEvent('PLAYER_ENTERING_WORLD')
 frame:RegisterEvent('ADDON_LOADED')
-frame:SetScript('OnEvent',function(_,event)
+frame:SetScript('OnEvent',function(_,event,addon)
+    if event=='PLAYER_ENTERING_WORLD' then
+        ApplyChatFonts()
+        return
+    end
     Register()
     if event=='PLAYER_LOGIN' then
         loggedIn=true
+        HookChatFonts()
         StandardFonts()
+        ApplyChatFonts()
         if AuraFonts()==false then
             local elapsed=0
             frame:SetScript('OnUpdate',function(self,dt)
@@ -1657,7 +1716,12 @@ frame:SetScript('OnEvent',function(_,event)
                 if AuraFonts()then self:SetScript('OnUpdate',nil)end
             end)
         end
-    elseif loggedIn then StandardFonts() end
+    elseif loggedIn then
+        StandardFonts()
+        ApplyChatFonts()
+    elseif addon=='EpochModsStormscion' then
+        ApplyChatFonts()
+    end
 end)
 Register()
 

@@ -71,11 +71,18 @@ local function classColor(unit)
  local color=RAID_CLASS_COLORS and RAID_CLASS_COLORS[select(2,UnitClass(unit))]
  return color and colorCode(color.r,color.g,color.b)or '|cffffffff'
 end
-local function unitColor(unit,isPlayer)
+local function enemyColor(level)
+ local color=level and level>0 and GetQuestDifficultyColor and GetQuestDifficultyColor(level)
+ if color then return color.r,color.g,color.b end
+ return 1,.2,.2
+end
+local function tappedByOthers(unit)
+ return yes(UnitIsTapped(unit))and not (UnitIsTappedByPlayer and yes(UnitIsTappedByPlayer(unit)))
+end
+local function unitColor(unit,isPlayer,reaction,difficulty)
  if isPlayer then return classColor(unit)end
- if yes(UnitIsTapped(unit))and not (UnitIsTappedByPlayer and yes(UnitIsTappedByPlayer(unit)))then return '|cff999999'end
- local reaction=UnitReaction(unit,'player')
- if reaction and reaction<4 then return '|cffff3333'end
+ if tappedByOthers(unit)then return '|cff999999'end
+ if difficulty then return difficulty end
  if reaction==4 then return '|cffffff00'end
  if reaction and reaction>4 then return '|cff33ff66'end
  return '|cffffffff'
@@ -92,6 +99,78 @@ local function levelText(level)
  local format=TOOLTIP_UNIT_LEVEL or 'Level %s'
  return format:find('%%d')and format:format(level)or format:format(tostring(level))
 end
+local function stripMobLevel(tooltip,unit,level)
+ local creature=UnitCreatureType(unit)
+ local corpse=CORPSE or 'Corpse'
+ local rows={}
+ if level>0 then
+  rows[(UNIT_LEVEL_TEMPLATE or 'Level %d'):format(level)]=''
+  rows[(UNIT_PLUS_LEVEL_TEMPLATE or 'Level %d Elite'):format(level)]=''
+  rows[(UNIT_LEVEL_DEAD_TEMPLATE or 'Level %d Corpse'):format(level)]=corpse
+  if creature and creature~=''then
+   rows[(UNIT_TYPE_LEVEL_TEMPLATE or 'Level %d %s'):format(level,creature)]=creature
+   rows[(UNIT_TYPE_PLUS_LEVEL_TEMPLATE or 'Level %d Elite %s'):format(level,creature)]=creature
+   rows[(TOOLTIP_UNIT_LEVEL_TYPE or 'Level %s (%s)'):format(tostring(level),creature)]=creature
+  end
+ else
+  rows[UNIT_LETHAL_LEVEL_TEMPLATE or 'Level ??']=''
+  rows[UNIT_LETHAL_LEVEL_DEAD_TEMPLATE or 'Level ?? Corpse']=corpse
+  if creature and creature~=''then
+   rows[(UNIT_TYPE_LETHAL_LEVEL_TEMPLATE or 'Level ?? %s'):format(creature)]=creature
+  end
+ end
+ for index=2,tooltip:NumLines()do
+  local line=fontLine(tooltip,index)
+  local replacement=line and rows[plain(line:GetText())]
+  if replacement then line:SetText(replacement);return end
+ end
+end
+local mobStars={}
+local function clearMobStars()
+ for _,star in ipairs(mobStars)do star:Hide()end
+end
+local function showMobStar(tooltip,title,index,silver,x,size)
+ local star=mobStars[index]
+ if not star then
+  star=tooltip:CreateTexture(nil,'OVERLAY')
+  -- Same atlas crop as the nameplate classification star.
+  star:SetTexture([[Interface\Glues\CharacterSelect\Glues-AddOn-Icons]])
+  star:SetTexCoord(.75,1,0,1)
+  mobStars[index]=star
+ end
+ star:SetSize(size,size)
+ star:SetPoint('LEFT',title,'LEFT',x,0)
+ star:SetDesaturated(silver)
+ if silver then star:SetVertexColor(1,1,1,1)else star:SetVertexColor(1,.92,.65,1)end
+ star:Show()
+end
+local function mobPrefix(tooltip,title,level,kind)
+ local elite=kind=='elite'or kind=='rareelite'
+ local rare=kind=='rare'or kind=='rareelite'
+ local label=level>0 and tostring(level)or '??'
+ local stars=level>0 and (elite or rare)and E.Nameplates and E.ModuleEnabled('nameplates')
+  and E.Settings('nameplates').npCompactClassification~=false
+ if stars then
+  -- Measure in the title font so the silver/gold textures sit inside the brackets.
+  local count=elite and rare and 2 or 1
+  title:SetText('['..label)
+  local x=title:GetStringWidth()
+  title:SetText('X\194\160X')
+  local padded=title:GetStringWidth()
+  title:SetText('XX')
+  local space=math.max(1,padded-title:GetStringWidth())
+  local length=math.ceil(11*count/space)
+  local step=length*space/count
+  for i=1,count do
+   showMobStar(tooltip,title,i,not elite or i==2,x+(i-.5)*step-5,10)
+  end
+  label=label..('\194\160'):rep(length)
+ else
+  if elite then label=label..'+'end
+  if rare then label=label..' '..(ITEM_QUALITY3_DESC or 'Rare')end
+ end
+ return '['..label..'] '
+end
 local targetLine,lastTargetText
 local function formatUnit(tooltip)
  local _,unit=tooltip:GetUnit()
@@ -100,11 +179,22 @@ local function formatUnit(tooltip)
  if not name then return end
  local details=M.Group('interface','tooltipDetails')
  local player=yes(UnitIsPlayer(unit))
+ local reaction=not player and UnitReaction(unit,'player')
+ local hostile=reaction and reaction<4
+ local level=hostile and UnitLevel(unit)
+ local difficulty=hostile and colorCode(enemyColor(level))
  local first=fontLine(tooltip,1)
  if first then
   local title=player and (UnitPVPName(unit)or name)or name
   if realm and realm~=''then title=title..' - '..realm end
-  first:SetText(unitColor(unit,player)..title..'|r')
+  local color=unitColor(unit,player,reaction,difficulty)
+  if level and (level>0 or level==-1)then
+   local kind=UnitClassification(unit)
+   local prefix=mobPrefix(tooltip,first,level,kind)
+   title=difficulty..prefix..(color~=difficulty and '|r'..color or '')..title
+   stripMobLevel(tooltip,unit,level)
+  else title=color..title end
+  first:SetText(title..'|r')
  end
  if player then
   local guild,rank=GetGuildInfo(unit)
@@ -217,7 +307,16 @@ local function installHooks()
  if hooked or not GameTooltip then return end;hooked=true
  if GameTooltip_SetDefaultAnchor then hooksecurefunc('GameTooltip_SetDefaultAnchor',applyDefaultAnchor)end
  GameTooltip:HookScript('OnTooltipSetUnit',function(self)
-  if active()then formatUnit(self)end
+  clearMobStars()
+  if not ownsTooltips()then return end
+  if appearance().enabled then formatUnit(self);return end
+  -- Preserve the native title and layout when custom styling is off.
+  local _,unit=self:GetUnit()
+  local reaction=unit and UnitReaction(unit,'player')
+  if reaction and reaction<4 and not yes(UnitIsPlayer(unit))and not tappedByOthers(unit)then
+   local title=fontLine(self,1)
+   if title then title:SetTextColor(enemyColor(UnitLevel(unit)))end
+  end
  end)
  -- An addon that appends a line can call Show after the unit hook. Keep the
  -- world-unit combat rule consistent in either addon load order.
@@ -225,7 +324,11 @@ local function installHooks()
   if active()then hideWorldUnit(self)end
   if self:IsShown()then startFollow()end
  end)
- GameTooltip:HookScript('OnHide',function()if follower then follower:Hide();follower.x=nil end end)
+ GameTooltip:HookScript('OnTooltipCleared',clearMobStars)
+ GameTooltip:HookScript('OnHide',function()
+  clearMobStars()
+  if follower then follower:Hide();follower.x=nil end
+ end)
  if GameTooltipStatusBar then GameTooltipStatusBar:HookScript('OnShow',hideHealth)end
 end
 local driver=CreateFrame('Frame');T.driver=driver
@@ -234,7 +337,7 @@ function T.ApplySettings()
  local anchor=placement()
  local wasFollowing=follow
  follow=ownsTooltips()and anchor.follow and anchor or nil
- if enabled or follow or (ownsTooltips()and anchor.mode~=1)then installHooks()end
+ if ownsTooltips()then installHooks()end
  if wasFollowing and not follow then
   if follower then follower:Hide()end
   if GameTooltip and GameTooltip:IsShown()then GameTooltip:Hide()end

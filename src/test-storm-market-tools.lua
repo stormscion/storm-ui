@@ -63,12 +63,21 @@ end
 U.Dropdown=U.Button
 function U.EditBox(parent) return CreateFrame('EditBox',nil,parent) end
 U.Tip,U.Divider=nop,nop
-local opened,checked
+local opened,checked,watchCallback
+local config={shopping={'Linen Cloth'},lists={}}
 local A={
  Inset=function(parent) return CreateFrame('Frame',nil,parent) end,
  Show=function() return true end,
  QueuePriceRefresh=function(items,label,callback)
   checked={items=items,label=label,complete=callback}
+  return true
+ end,
+ RecipePriceAutoRefresh=function(value)
+  if value~=nil then config.autoRefreshRecipePrices=value end
+  return config.autoRefreshRecipePrices~=false
+ end,
+ RefreshRecipePrices=function(callback)
+  watchCallback=callback
   return true
  end,
  RequestSellQuote=function(_,__,callback)
@@ -85,7 +94,6 @@ function A.SetMode(mode)
  if A.extraPanels[mode] then A.extraPanels[mode]:Show() end
  return true
 end
-local config={shopping={'Linen Cloth'},lists={}}
 local P={
  Key=function(item)
   if type(item)=='table' then item=item.link or item.id end
@@ -102,12 +110,12 @@ EpochModsStormscion={
 }
 dofile('epoch-mods-market-tools.lua')
 A.BuildMarketExtras(CreateFrame('Frame'),CreateFrame('Frame'))
-local function widget(label)
+local function visibleWidget(label)
  for _,frame in ipairs(frames) do
   if frame:IsVisible() and frame:GetText()==label then return frame end
  end
- error('Missing widget '..label)
 end
+local function widget(label) return assert(visibleWidget(label),'Missing widget '..label) end
 assert(A.OpenShoppingItems({{id=2589,quantity=3}},'First Aid'))
 widget('Find stacks'):Click()
 assert(opened[1].id==2589 and opened[1].quantity==3 and opened[4]=='Linen Cloth')
@@ -136,6 +144,15 @@ StaticPopupDialogs[popup.key].OnAccept(nil,popup.data)
 assert(cancellations==1 and widget('Cancel auction').enabled==false)
 assert(owned.status:GetText():find('Cancellation requested',1,true))
 assert(A.SetMode('prices') and not owned:IsVisible() and popup==nil)
+assert(not visibleWidget('Refresh watched'))
+widget('Auto refresh: On'):Click()
+assert(config.autoRefreshRecipePrices==false and widget('Auto refresh: Off'))
+widget('Refresh watched'):Click()
+assert(watchCallback and A.extraPanels.prices.status:GetText()=='Refreshing tracked recipe prices…')
+watchCallback({completed=2,total=2})
+assert(A.extraPanels.prices.status:GetText()=='Checked 2 of 2 items.')
+widget('Auto refresh: Off'):Click()
+assert(config.autoRefreshRecipePrices==true and not visibleWidget('Refresh watched'))
 A.extraModes.shopping:Click()
 widget('Find stacks'):Click()
 assert(opened[1].id==2589 and opened[1].quantity==3)
@@ -148,6 +165,7 @@ widget('Find stacks'):Click()
 assert(opened[1].quantity==8)
 SlashCmdList.STORMUIMARKET()
 assert(A.priceWindow:IsShown())
+assert(not visibleWidget('Auto refresh: On') and not visibleWidget('Refresh watched'))
 SlashCmdList.STORMUIMARKET()
 assert(not A.priceWindow:IsShown())
-print('PASS: Market shopping handoff, exact price refresh, stale cancellation protection and offline history')
+print('PASS: Market shopping handoff, recipe watch controls, exact refresh, stale cancellation protection and offline history')

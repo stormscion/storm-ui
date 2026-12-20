@@ -27,7 +27,11 @@ local specialtyColor={.36,.74,.68}
 local specialtyBackdrop={edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=6}
 local art={'Portrait','BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot','Name','CloseButton','PortraitButton'}
 local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE'}
-if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100}})end
+if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100,categories=false,splitSets=false,splitMaterials=false}})end
+function U.Categorized()
+ local s=E.Settings('bags').unified
+ return s and s.enabled and s.categories
+end
 local function carried(id)return type(id)=='number'and id>=0 and id<=LAST end
 local function cursorFree()return not GetCursorInfo or not GetCursorInfo()end
 local function hasSplit()
@@ -176,6 +180,9 @@ end
 local function request()
  if enabled and not U.syncing and not U.closing then driver:SetScript('OnUpdate',refresh)end
 end
+function U.RefreshCategories()
+ if U.open and U.Categorized()then request()end
+end
 local function nativeFrame(id)
  local index=IsBagOpen(id)
  return type(index)=='number'and _G['ContainerFrame'..index]or nil
@@ -308,6 +315,34 @@ local function stopMoving(self)
  end
  if self:IsShown()then request()end
 end
+local function toggleCategory(key)
+ local settings=E.Settings('bags').unified
+ settings[key]=not settings[key]
+ if key=='categories'and settings.categories then
+  if B.AutoSort then B.AutoSort.ManualInput(false)end
+  local running,bank=B.IsOrganizing()
+  if running and not bank then B.InterruptAutomaticSort()end
+ end
+ request()
+end
+local categoryMenu
+local function openCategoryMenu(button)
+ if not categoryMenu then
+  categoryMenu=CreateFrame('Frame','StormBagCategoriesMenu',UIParent,'UIDropDownMenuTemplate')
+  UIDropDownMenu_Initialize(categoryMenu,function(_,level)
+   local function add(key,label)
+    local info=UIDropDownMenu_CreateInfo()
+    info.text=label;info.isNotRadio=true;info.checked=E.Settings('bags').unified[key]
+    info.func=function()toggleCategory(key)end
+    UIDropDownMenu_AddButton(info,level)
+   end
+   add('categories','Show categories')
+   add('splitSets','Separate gear sets')
+   add('splitMaterials','Separate material types')
+  end,'MENU')
+ end
+ ToggleDropDownMenu(1,nil,categoryMenu,button,0,0)
+end
 local function build()
  local f=CreateFrame('Frame','StormUIUnifiedBags',UIParent)
  -- Keep the bag surface above the action-bar editing handles and utility tray.
@@ -338,7 +373,16 @@ local function build()
  title:SetJustifyH('LEFT')
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-5)
  close:SetScript('OnClick',U.Close)
- local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',close,'LEFT',-2,0)
+ local categories=E.CreateToolbarButton(f,'categories');categories:SetPoint('RIGHT',close,'LEFT',-2,0)
+ categories:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ categories:SetScript('OnClick',function(self,button)
+  if button=='RightButton'then openCategoryMenu(self)else toggleCategory('categories')end
+ end)
+ categories:SetScript('OnEnter',function(self)
+  tip(self,U.Categorized()and 'Switch to grid' or 'Show categories','Group items without moving them. Right-click for gear set and material options.')
+ end)
+ f.categories=categories;f.headings={}
+ local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',categories,'LEFT',-2,0)
  sort:RegisterForClicks('LeftButtonUp','RightButtonUp')
  sort:SetScript('OnClick',function(_,button)if button=='RightButton'then B.OpenSettings()else B.Organize(false)end end)
  sort:SetScript('OnEnter',function(self)tip(self,'Organize bags','Left-click to sort the entire carried inventory. Right-click for Bags settings.')end)
@@ -348,7 +392,7 @@ local function build()
   B.DestroyItems.SetButtonActions(destroy,f)
   f.destroy=destroy
  end
- title:SetPoint('BOTTOMRIGHT',f.destroy or sort,'LEFT',-5,-15)
+ f.title=title
  f.sort=sort;f.bagIcons={}
  for id=0,LAST do
   local bag=id
@@ -401,6 +445,9 @@ end
 function U.UpdateSearchResults(matches)
  if not panel or not U.open then return end
  if matches==0 then panel.emptySearch:Show()else panel.emptySearch:Hide()end
+ for i=1,panel.headingCount or 0 do
+  if matches==0 then panel.headings[i]:Hide()else panel.headings[i]:Show()end
+ end
  local filtered=B.QoL and B.QoL.IsSearchFiltered
  for _,mark in ipairs(specialtyMarks)do
   if mark:IsShown()then mark:SetAlpha(filtered and filtered(mark.slot)and 0 or 1)end
@@ -455,20 +502,143 @@ local function connectHeader(backpack)
   if onTextChanged then onTextChanged(search)end
  else U.UpdateSearchResults()end
 end
+-- Sections reorder the coordinates of native slots only. In particular, a
+-- stack shared by two saved outfits must still have exactly one click target.
+local sections={quest={'1','Quests'},sets={'2','Sets'},equipment={'3','Equipment'},
+ consumables={'4','Consumables'},profession={'5','Professions'},misc={'6','Other'},
+ review={'6r','Review'},vendor={'6v','Vendor'},junk={'7','Junk'},empty={'8','Free slots'}}
+-- Choose breaks between consecutive sections, keeping their reading order.
+-- At most six sections fit across an 18-column bag. Compare only those
+-- possibilities, once per heading, independent of the number of items.
+function U.PackSections(groups,columns)
+ local cost,ends,rows={[#groups+1]=0},{},{}
+ for first=#groups,1,-1 do
+  local height=1
+  for last=first,math.min(#groups,first+math.floor(columns/3)-1)do
+   local used
+   repeat
+    used=0
+    for i=first,last do used=used+math.max(3,math.ceil(#groups[i]/height))end
+    if used>columns then height=height+1 end
+   until used<=columns
+   local score=19+height*PITCH+cost[last+1]
+   if not cost[first]or score<=cost[first]then
+    cost[first],ends[first],rows[first]=score,last,height
+   end
+  end
+ end
+ local first,y=1,0
+ while first<=#groups do
+  local last,height=ends[first],rows[first]
+  local left=columns
+  for i=first,last do
+   local g=groups[i]
+   g.span=math.max(3,math.ceil(#g/height));left=left-g.span
+  end
+  -- Give spare columns to the densest block first.
+  while left>0 do
+   local best
+   for i=first,last do
+    local g=groups[i]
+    if #g>g.span and (not best or #g*best.span>#best*g.span)then best=g end
+   end
+   if not best then break end
+   best.span=best.span+1;left=left-1
+  end
+  local x=0
+  for i=first,last do
+   local group=groups[i]
+   group.x,group.y,group.width=x,y,group.span*PITCH-4
+   for n,item in ipairs(group)do
+    item.x=x+(n-1)%group.span*PITCH
+    item.y=y+19+math.floor((n-1)/group.span)*PITCH
+   end
+   x=x+group.span*PITCH
+  end
+  y=y+19+height*PITCH;first=last+1
+ end
+ return y
+end
+function U.CategoryLayout(settings,columns,order)
+ local profile=E.Settings('bags')
+ local destroy=B.DestroyItems
+ local automatic=destroy and destroy.AutomaticRules()
+ B.RefreshItemClasses()
+ local sets,itemID
+ if E.GearRack and E.GearRack.BagSetIndex then sets,itemID=E.GearRack.BagSetIndex()end
+ local groups,byKey,slots={},{},{}
+ local function add(item,category,detail)
+  local section=sections[category]
+  local key=section[1]..(detail or '')
+  local group=byKey[key]
+  if not group then
+   group={key=key,label=detail or section[2]}
+   groups[#groups+1]=group;byKey[key]=group
+  end
+  group[#group+1]=item
+ end
+ U.waiting=nil
+ for _,bag in ipairs(order)do
+  for slot=1,U.sizes[bag]or 0 do
+   local link=GetContainerItemLink(bag,slot)
+   local icon,count=GetContainerItemInfo(bag,slot)
+   local item={position=#slots+1,link=link or '',count=count or 1,id=0,category='misc'}
+   slots[item.position]=item
+   if link then
+    local name,_,q,level,req,class,sub,_,loc,_,value=GetItemInfo(link)
+    local quest,questID
+    if GetContainerItemQuestInfo then quest,questID=GetContainerItemQuestInfo(bag,slot)end
+    item.id=tonumber(link:match('item:(%d+)'))or 0
+    item.name,item.quality,item.itemLevel,item.requiredLevel=name,q,level,req
+    item.subclass,item.equipLoc,item.sellPrice=sub,loc,value
+    item.family=GetItemFamily and GetItemFamily(link)
+    item.category=B.Classify(item.id,class,quest==true or quest==1 or (tonumber(questID)or 0)>0,profile,loc,q)
+    item._subgroup=B.Subgroup(item)
+    item._sortName=(name or ''):lower()
+    local set=sets and sets[itemID(link)]
+    local action=automatic and destroy.AutomaticCategory(automatic,bag,slot,item.id,q)
+    if set then add(item,'sets',settings.splitSets and set)
+    elseif action and item.category~='quest'then add(item,action)
+    elseif item.category=='profession'and settings.splitMaterials and sub and sub~=''then add(item,'profession',sub)
+    elseif item.category=='misc'and q==0 and value and value>0 then add(item,'vendor')
+    else add(item,item.category)end
+    if not name then U.waiting=true end
+   elseif icon then add(item,'misc');U.waiting=true
+   else add(item,'empty')end
+  end
+ end
+ table.sort(groups,function(a,b)return a.key<b.key end)
+ local function less(a,b)return B.ItemLess(a,b,profile)end
+ for _,group in ipairs(groups)do
+  if group.key~='8'then table.sort(group,less)end
+ end
+ return slots,groups,U.PackSections(groups,columns)
+end
 local function layout(total,settings)
  if not panel then
   panel=build();U.frame=panel
   U.ApplyBackgroundOpacity(B.BackgroundOpacity())
  end
- local nearest=math.ceil(math.sqrt(total))
+ local nearest=math.ceil(math.sqrt(total*(settings.categories and 1.7 or 1)))
  local preferred=math.floor(tonumber(settings.columns)or 3)
  local columns=preferred<=3 and nearest or preferred
  columns=math.max(4,math.min(18,columns))
  local width=math.max(285,columns*PITCH+22)
- local rows=math.ceil(total/columns)
+ local order=B.UnifiedBagOrder(settings)
+ local gridHeight=math.ceil(total/columns)*PITCH
+ local positions,groups
+ if settings.categories then
+  positions,groups,gridHeight=U.CategoryLayout(settings,columns,order)
+  panel.sort:Hide()
+ else panel.sort:Show();U.waiting=nil end
+ local nextButton=settings.categories and panel.categories or panel.sort
+ if panel.destroy then
+  panel.destroy:ClearAllPoints();panel.destroy:SetPoint('RIGHT',nextButton,'LEFT',-2,0)
+ end
+ panel.title:SetPoint('BOTTOMRIGHT',panel.destroy or nextButton,'LEFT',-5,-15)
  local watch=watchedTokens(U.bags[0])
  local footer=(watch and watch:IsShown())and 55 or 34
- local height=GRID_TOP+rows*PITCH+footer
+ local height=GRID_TOP+gridHeight+footer
  local gridX=(width-columns*PITCH)*.5
  local position=type(settings.position)=='table'and settings.position
  local x,y=position and tonumber(position.x),position and tonumber(position.y)
@@ -480,10 +650,22 @@ local function layout(total,settings)
  panel:SetScale(scale);panel:ClearAllPoints()
  panel:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',(x or -offsetX)/scale,(y or offsetY)/scale);panel:SetSize(width,height)
  panel.tray:ClearAllPoints();panel.tray:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX-5,-GRID_TOP+6)
- panel.tray:SetSize(columns*PITCH+7,rows*PITCH+8)
+ panel.tray:SetSize(columns*PITCH+7,gridHeight+8)
+ panel.headingCount=groups and #groups or 0
+ for i,heading in ipairs(panel.headings)do heading:Hide()end
+ for i,group in ipairs(groups or {})do
+  local heading=panel.headings[i]
+  if not heading then
+   heading=panel.tray:CreateFontString(nil,'OVERLAY');C.Font(heading,12,'OUTLINE')
+   heading:SetJustifyH('LEFT');heading:SetTextColor(1,.82,.32)
+   panel.headings[i]=heading
+  end
+  heading:ClearAllPoints();heading:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX+group.x,-GRID_TOP-group.y)
+  heading:SetSize(group.width,16);heading:SetText(group.label);heading:Show()
+ end
  U.columns=columns
  local slotPosition,specialtyCount=0,0
- for index,id in ipairs(B.UnifiedBagOrder(settings))do
+ for index,id in ipairs(order)do
   local frame=U.bags[id]
   local bagIcon=panel.bagIcons[id]
   local family=updateBag(id)
@@ -511,8 +693,9 @@ local function layout(total,settings)
     local button=_G[name..'Item'..(frame.size+1-slot)]
     local state=record.slots[button]
     if not state then state=positionState(button);record.slots[button]=state end
-    local x=gridX+(slotPosition%columns)*PITCH
-    local y=-GRID_TOP-math.floor(slotPosition/columns)*PITCH
+    local pos=positions and positions[slotPosition+1]
+    local x=gridX+(pos and pos.x or (slotPosition%columns)*PITCH)
+    local y=-GRID_TOP-(pos and pos.y or math.floor(slotPosition/columns)*PITCH)
     placeWidget(button,'TOPLEFT',panel,'TOPLEFT',x,y)
     styleSlotFace(button,state,family)
     if family>0 then specialtyCount=specialtyCount+1;markSpecialty(button,specialtyCount,family)end
@@ -558,6 +741,8 @@ refresh=function()
  U.syncing=false
  if total==0 then stop();return end
  local settings=E.Settings('bags').unified
+ if U.open and settings.categories and (hasSplit()or not cursorFree())then U.deferred=true;return end
+ U.deferred=nil
  for _,frame in pairs(U.bags)do
   local button=_G[frame:GetName()..'Item1']
   if not button then stop();return end
@@ -592,12 +777,16 @@ function U.Apply()
  if previous~=(enabled==true)and E.Interface and E.Interface.OnUnifiedBagModeChanged then E.Interface.OnUnifiedBagModeChanged()end
 end
 driver:RegisterEvent('PLAYER_LOGIN')
+driver:RegisterEvent('GET_ITEM_INFO_RECEIVED')
 driver:SetScript('OnEvent',function(_,event,id)
  if event=='PLAYER_LOGIN'then U.Apply();return end
  if not enabled then return end
  if nativeBagDrag and cursorFree()then clearBagDrag()end
- if event=='BAG_UPDATE'then
+ if event=='GET_ITEM_INFO_RECEIVED'then
+  if U.waiting then U.RefreshCategories()end
+ elseif event=='BAG_UPDATE'then
   if U.open and carried(id)then
+   U.RefreshCategories()
    if GetContainerNumSlots(id)~=U.sizes[id]then request()
    else
     if id>0 and not U.closed[id] then updateBagIcon(panel.bagIcons[id],id)end
@@ -614,6 +803,7 @@ driver:SetScript('OnEvent',function(_,event,id)
   end
  elseif event=='CURSOR_UPDATE'then
   if U.open and cursorFree()then
+   if U.deferred then request()end
    for bag=0,LAST do if GetContainerNumSlots(bag)~=U.sizes[bag]then request();break end end
   end
  else
@@ -626,8 +816,12 @@ local schema=C.schemas.bags
 table.insert(schema.sections,1,{id='unified',title='Bag layout',fields={
  {key='unified.enabled',label='Use one carried-bag window',type='toggle',default=false,
   tooltip='Display and sort carried bags as one inventory. Drag the bag icons to change the grid and sort order. Saved affinities apply in separate bags. Specialty bags retain their item restrictions.'},
- {key='unified.columns',label='Columns',type='range',min=3,max=18,step=1,default=3,valueLabels={[3]='Auto'},
-  visibleWhen={key='unified.enabled',equals=true},tooltip='Auto picks a nearly square grid. Other values set the number of columns, with a minimum of four.'},
+ {key='unified.categories',label='Show categories',type='toggle',default=false,visibleWhen={key='unified.enabled',equals=true},
+  tooltip='Group carried items visually and pause automatic bag sorting. Right-click the grid button in One Bag to split sets or materials.'},
+ {key='unified.columns',label='Bag width (slots)',type='range',min=3,max=18,step=1,default=3,valueLabels={[3]='Auto'},
+  visibleWhen={key='unified.enabled',equals=true},tooltip='Sets the total width in slots. Categories share rows and adjust their widths to fit. Auto sizes the window for your inventory.'},
+ {module='itemrack',key='bagDowngrades',type='toggle',default=true,label='Gold badges for gear outside saved sets',
+  tooltip='With Gear Rack enabled and at least one saved set, mark sellable equipment outside your sets in both bag views. This never sells or marks items as junk.'},
  {key='backgroundOpacity',label='Background opacity',type='range',min=0,max=100,step=1,default=100,stableDrag=true,
   tooltip='Changes bag and bank artwork and borders while keeping item icons and text readable.'},
 }})

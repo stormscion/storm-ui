@@ -27,10 +27,50 @@ local function repaint(frame)
  local entry=frame and movers[frame]
  if entry then E.PaintMover(frame,entry.label,entry.module,entry.hidden)end
 end
+-- The translucent handle and the visible preview can be independent frames.
+-- One Bag also borrows item buttons from several native container parents.
+local raised={}
+local pendingRestore
+local function restoreFocus()
+ for frame,strata in pairs(raised)do
+  if InCombatLockdown()and frame.IsProtected and frame:IsProtected()then
+   if not pendingRestore then
+    pendingRestore=CreateFrame('Frame')
+    pendingRestore:SetScript('OnEvent',function(self)
+     self:UnregisterEvent('PLAYER_REGEN_ENABLED')
+     restoreFocus()
+    end)
+   end
+   pendingRestore:RegisterEvent('PLAYER_REGEN_ENABLED')
+  else
+   if frame:GetFrameStrata()=='FULLSCREEN'then frame:SetFrameStrata(strata)end
+   raised[frame]=nil
+  end
+ end
+end
+local function raise(frame)
+ if not frame or frame==UIParent or frame==WorldFrame or not frame.GetFrameStrata or raised[frame]then return end
+ if InCombatLockdown()and frame.IsProtected and frame:IsProtected()then return end
+ raised[frame]=frame:GetFrameStrata()
+ frame:SetFrameStrata('FULLSCREEN')
+end
+local function focusPreview(frame)
+ if not frame or not movers[frame]then return end
+ local unified=E.Bags and E.Bags.Unified
+ raise(frame.target)
+ if unified and unified.frame and frame.target==unified.frame then
+  for _,container in pairs(unified.bags)do raise(container)end
+ end
+ raise(frame)
+ raise(frame.grip or frame.gridGrip)
+end
 function E.SelectLayoutMover(frame)
  E.CPA.SelectArrangementOwner(frame)
  local previous=active
+ if previous~=frame then restoreFocus()end
  active=frame
+ focusPreview(frame)
+ E.QueueLayoutMoverOrder()
  repaint(previous)
  if frame~=previous then repaint(frame)end
 end
@@ -44,6 +84,7 @@ local function sortMovers()
   end
  end
  table.sort(order,function(a,b)
+  if a==active or b==active then return a~=active end
   local x,y=movers[a],movers[b]
   if x.area==y.area then return x.order<y.order end
   return x.area>y.area
@@ -78,12 +119,13 @@ function E.TrackLayoutMover(frame,label,module)
   frame:HookScript('OnHide',function(self)
    entry.hover=nil
    E.CPA.CloseArrangementPanel(self)
-   if active==self then active=nil end
+   if active==self then restoreFocus();active=nil end
    repaint(self)
    E.QueueLayoutMoverOrder()
   end)
  end
  entry.label,entry.module=label,module
+ if active==frame then focusPreview(frame)end
  repaint(frame);E.QueueLayoutMoverOrder()
 end
 end

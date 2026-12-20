@@ -53,6 +53,24 @@ def disk(x, y):
     return 1, coverage(.48 - radius)
 
 
+def portrait_halo(x, y):
+    d = abs(hypot(x - .5, y - .5) - .438)
+    return 1, max(0, 1 - d / .062) ** 2
+
+
+def portrait_spark(x, y):
+    u, v = abs(x - .5) * 2, abs(y - .5) * 2
+    core = max(0, 1 - hypot(u, v)) ** 4
+    rays = max(0, 1 - max(u, v)) ** 2 * max(0, 1 - 9 * min(u, v))
+    return 1, min(1, core + rays)
+
+
+def portrait_edge(x, y):
+    # Opaque at every viewport edge, with a smooth circular transition.
+    t = min(1, max(0, (hypot(x - .5, y - .5) - .40) / .08))
+    return 0, t * t * (3 - 2 * t)
+
+
 def ring(x, y):
     radius = hypot(x - .5, y - .5)
     return 1, coverage(min(radius - .41, .48 - radius))
@@ -91,5 +109,8 @@ if globals().get("PORTABLE_BUILD", True):
     write_texture("CPA/Ring.tga", 64, 64, ring)
     write_texture("CPA/DebuffGradient.tga", 64, 8, lambda x, _: (1, 1 - x))
     write_texture("ResourceHUD/TimerLine.tga", 64, 8, lambda _, y: (1, 1 - abs(2 * y - 1) ** 4))
+write_texture("CPA/PortraitSpark.tga", 32, 32, portrait_spark)
+write_texture("CPA/PortraitHalo.tga", 128, 128, portrait_halo)
+write_texture("CPA/PortraitEdge.tga", 128, 128, portrait_edge)
 write_color_texture("Professions/Panel.tga", 1024, 512, profession_panel)
 write_color_texture("Professions/Parchment.tga", 256, 256, profession_paper)
