@@ -238,6 +238,7 @@ local function setArrangementOption(key,value)
  end
  if bounds then value=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))end
  target[key]=value
+ if key=='groupsVertical'then target.horizontal=value end
 end
 local function closeMoverMenu(frame)
  if E.Setup and E.Setup.CloseMoverMenu then E.Setup.CloseMoverMenu(frame)end
@@ -438,7 +439,9 @@ local function makeOptions()
  switch(p,'hidePortrait','Hide native player portrait',-182)
  choiceField(p,'nameVisibility','Show player names',L.NameVisibilityLabels,-205)
  switch(p,'pets','Show party pets',-232)
- switch(p,'groupsVertical','Raid groups grow vertically',-232)
+ switch(p,'groupsVertical','Raid groups grow vertically',-157)
+ p.directionHint=widgets().text(p,'',15,-232-arrangementStatusHeight,11,245)
+ p.directionHint:SetTextColor(.75,.78,.81,1)
  field(p,'Power bar height (0 = off)','powerHeight',-258)
  field(p,'Raid group spacing','groupGap',-258)
  switch(p,'tanks','Separate assigned tanks',-289)
@@ -586,11 +589,13 @@ refresh=function()
  panel:SetHeight((raid and 422 or 295)+arrangementStatusHeight)
  if panel:IsShown()then updateLayoutStatus(panel)end
  panel.fields.height.label:SetText(raid and 'Tile height' or 'Health tile height')
+ G.Show(panel.directionHint,raid)
+ if raid then panel.directionHint:SetText(l.groupsVertical and '5 across, groups stack down' or '5 down, groups stack right')end
  for key,control in pairs(panel.fields)do
   local value=raw[key]
   if raid and raidTileFields[key]then value=l[key]end
   if raid and key=='layoutMode'then value=value or 1 end
-  local shown=value~=nil and (key~='keepTanks' or raw.tanks)
+  local shown=value~=nil and not(raid and key=='horizontal')and (key~='keepTanks' or raw.tanks)
   G.Show(control,shown)
   if control.label then G.Show(control.label,shown)end
   if key=='nameVisibility'then control:SetText(L.NameVisibilityLabels[value])
@@ -798,21 +803,23 @@ local function refreshBindings()
  local list=L.Settings().bindings or {};local provider=S.Active()
  for key,control in pairs(bindingsWindow.buttons)do
   local rule=list[key]
-  control:SetText(rule and rule.provider==provider and GetSpellInfo(rule.id)or 'Choose spell')
+  control:SetText(type(rule)=='table'and rule.provider==provider and type(rule.id)=='number'and GetSpellInfo(rule.id)or 'Choose spell')
  end
 end
 function G.OpenBindings()
  if InCombatLockdown()then return false,'Change group click bindings outside combat.'end
  if not bindingsWindow then
-  local f=window('StormUIGroupBindings',386,294);bindingsWindow=f;f:SetPoint('CENTER')
+  local f=window('StormUIGroupBindings',386,414);bindingsWindow=f;f:SetPoint('CENTER')
   widgets().heading(f,'Group frame click bindings',nil,14,-14)
   widgets().text(f,'Left-click targets. Right-click opens the unit menu.',14,-40,10,350)
   f.buttons={}
-  for i,mod in ipairs({'shift','ctrl','alt'})do for button=1,2 do
-   local key=mod..button;local y=-63-30*((i-1)*2+button-1)
-   widgets().text(f,mod:upper()..(button==1 and ' + Left'or' + Right'),14,y-5,10,115)
+  for i,click in ipairs(G.ClickBindings)do
+   local key=click.key;local y=-63-30*(i-1)
+   widgets().text(f,click.label,14,y-5,10,115)
    f.buttons[key]=action(f,'Choose spell',168,133,y,function(b)
+    local provider=S.Active()
     E.ShowSpellSearch(b,function(id)
+     if InCombatLockdown()or not f:IsShown()or provider~=S.Active()then return end
      id=tonumber(id)
      if not id or not S.Known({id},S.Spellbook())then E.Print('Choose a learned spell.');return end
      local cfg=L.Settings();cfg.bindings=cfg.bindings or {};cfg.bindings[key]={provider=S.Active(),id=id}
@@ -820,11 +827,12 @@ function G.OpenBindings()
     end)
    end)
    action(f,'Clear',58,307,y,function()
+    if InCombatLockdown()then return end
     local cfg=L.Settings();if cfg.bindings then cfg.bindings[key]=nil end
     L.ApplySettings();refreshBindings()
    end)
-  end end
-  action(f,'Close',78,287,-250,function()f:Hide()end)
+  end
+  action(f,'Close',78,287,-370,function()f:Hide()end)
   f:SetScript('OnHide',editorHidden)
   C.RegisterEscapeWindow(f)
   f:RegisterEvent('PLAYER_REGEN_DISABLED');f:SetScript('OnEvent',function()f:Hide()end)

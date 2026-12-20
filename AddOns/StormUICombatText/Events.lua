@@ -253,6 +253,9 @@ local function castBudgetStyle(a,entry)
 end
 function M.Notify(id,value,name,icon,other,guid,castEntry)
  local a=appearance[id];if not a or not a.enabled then return false end
+ if E.ClaimNotice and name and (id=='NOTIFICATION_COOLDOWN'or id=='NOTIFICATION_MONSTER_EMOTE')then
+  if not E.ClaimNotice(id,(guid or other or '')..'\031'..name,.35)then return false end
+ end
  if castEntry then a=castBudgetStyle(a,castEntry)end
  return display(a,{amount=value,skillName=name,icon=icon or a.icon,name=other,unitGUID=guid})
 end

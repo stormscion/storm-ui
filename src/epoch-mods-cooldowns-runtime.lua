@@ -108,7 +108,7 @@ local function observeReady(r,action,start,duration,enable)
   clearReadyDeadline(r)
   -- A reset before the deadline, a stale timer, or a replacement interval cannot certify completion.
   if now>=tracked and now<=tracked+.35 and (duration==0 or start>0 and duration>1.5 and math.abs(expires-tracked)<.01)then
-   r.readyFlash:Show();r.readyFade:Play()
+   if not (E.ReducedMotion and E.ReducedMotion())then r.readyFlash:Show();r.readyFade:Play()end
   end
  end
 end

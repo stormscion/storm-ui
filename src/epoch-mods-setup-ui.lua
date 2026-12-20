@@ -9,7 +9,8 @@ local moduleIcons={
  nameplates='Ability_Hunter_MarkedForDeath',auras='Spell_Holy_PowerWordShield',auraRows='Spell_Nature_HealingWay',resources='INV_Potion_76',
  healing='Spell_Holy_FlashHeal',alerts='Ability_Gouge',cooldowns='Spell_Nature_TimeStop',
  displays='INV_Misc_Coin_01',combatText='Ability_Warrior_BattleShout',actionbars='INV_Sword_04',experience='INV_Misc_Book_11',
- minimapControls='INV_Misc_Map_01',dungeonLoot='INV_Misc_TreasureChest_01',rings='INV_Jewelry_Ring_03',
+ minimapControls='INV_Misc_Map_01',dungeonLoot='INV_Box_01',rings='INV_Jewelry_Ring_03',
+ questing='INV_Letter_15',groupFrames='INV_Misc_GroupLooking',itemrack='INV_Chest_Plate04',combatMeter='Ability_Warrior_SavageBlow',
  automation='INV_Staff_08',characterStats='INV_Misc_Book_11',mouseover='Spell_Nature_FarSight',
 }
 local function result(ok,message)if ok==false and message then E.Print(message)end;if S.Refresh then S.Refresh()end;return ok end
@@ -116,7 +117,7 @@ local function build()
  else
   f:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=20})
  end
- local title=W.text(f,'Storm UI setup',20,-16,20,784);title:SetTextColor(.94,.81,.49)
+ local title=W.text(f,'Storm UI setup',20,-16,20,600);title:SetTextColor(.94,.81,.49)
  f.scope=W.checkbox(f,'Use as shared account profile',-52,false,function(value)S.shared=value;S.Refresh()end);f.scope.label:SetWidth(350)
  f.scope:ClearAllPoints();f.scope:SetPoint('TOPLEFT',f,'TOPLEFT',20,-52)
  f.scope.label:ClearAllPoints();f.scope.label:SetPoint('TOPLEFT',f,'TOPLEFT',44,-55)
@@ -157,16 +158,18 @@ local function build()
   if id~='automation'then
    local row=CreateFrame('Frame',nil,content);row:SetSize(328,25);row:SetPoint('TOPLEFT',content,'TOPLEFT',0,-y)
    y=y+26
-   row.check=W.checkbox(row,itemLabel(item),0,false,function(value)f.selectedItem=item;result(S.SetEnabled(id,value))end)
-   row.check:ClearAllPoints();row.check:SetPoint('TOPLEFT',row,'TOPLEFT',0,0)
-   row.check.label:ClearAllPoints();row.check.label:SetPoint('TOPLEFT',row,'TOPLEFT',26,-4);row.check.label:SetWidth(270);row.check.label:SetHeight(18)
-   if E.CreateFocusChoice then
-    row.check.label:Hide()
-    if row.check.SetHitRectInsets then row.check:SetHitRectInsets(0,0,0,0)end
-    local choose=E.CreateFocusChoice(row,300,24,true);row.focus=choose;choose:SetPoint('TOPLEFT',row,'TOPLEFT',22,0)
-    choose:SetScript('OnClick',function()f.selectedItem=item;S.Refresh()end)
-    tooltip(choose,item.note)
-   end
+   local choose=E.CreateFocusChoice(row,326,24,true)
+   row.focus=choose;choose:SetPoint('TOPLEFT',row,'TOPLEFT',0,0)
+   choose.title:SetWidth(248)
+   if choose.title.SetWordWrap then choose.title:SetWordWrap(false)end
+   if choose.SetHitRectInsets then choose:SetHitRectInsets(0,46,0,0)end
+   choose:SetScript('OnClick',function()f.selectedItem=item;S.Refresh()end)
+   tooltip(choose,item.note)
+   row.check=E.CreateFocusToggle(row,choose)
+   row.check:SetScript('OnClick',function()
+    f.selectedItem=item
+    result(S.SetEnabled(id,not S.Enabled(id)))
+   end)
    f.rows[id]=row
   end
  end
@@ -187,7 +190,7 @@ local function build()
  f.inspectorTitle:SetWidth(395)
  f.inspectorNote=W.text(f,'',380,-182,11,420);f.inspectorNote:SetHeight(38)
  if E.CreateConfigSample then
-  f.sample=E.CreateConfigSample(f,420,117);f.sample:SetPoint('TOPLEFT',f,'TOPLEFT',380,-224)
+  f.sample=E.CreateConfigSample(f,420,117);f.sample.setupPreview=true;f.sample:SetPoint('TOPLEFT',f,'TOPLEFT',380,-224)
   if E.AttachConfigPreviewControls then f.inspector=E.AttachConfigPreviewControls(f.sample)end
  end
  f.inspectorState=W.text(f,'',380,-377,10,420);f.inspectorState:SetHeight(31)
@@ -195,7 +198,7 @@ local function build()
  f.cancel=W.button(f,'Cancel',nil,function()S.Cancel(true)end);f.cancel:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',20,16)
  f.configure=W.button(f,'Back to configuration',nil,function()E.OpenConfig()end);f.configure:SetPoint('BOTTOM',f,'BOTTOM',0,16)
  f.arrange=arrangeButton(f,144,'Show enabled frames together. Drag the outlined frames, compact XP, action bars and unified backpack before saving.')
- f.arrange:SetPoint('RIGHT',f.configure,'LEFT',-12,0)
+ f.arrange:SetPoint('TOPRIGHT',f,'TOPRIGHT',-20,-14)
  f.finish=W.button(f,'Finish',nil,function()result(S.Finish())end);f.finish:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-20,16)
  f:SetScript('OnHide',function()
   -- UIParent/cinematics may hide a still-shown child. This is not dismissal.
@@ -220,8 +223,8 @@ function S.Refresh()
   local row=f.rows[item.id]
   if row then
    local ok,message=S.Available(item.id)
-   row.check:SetChecked(S.Enabled(item.id));enable(row.check,(ok or S.Enabled(item.id))and not InCombatLockdown())
-   tooltip(row.check,ok and item.note or message)
+   E.SetFocusToggle(row.check,S.Enabled(item.id));enable(row.check,(ok or S.Enabled(item.id))and not InCombatLockdown())
+   tooltip(row.check,ok and ((S.Enabled(item.id)and 'Disable 'or'Enable ')..itemLabel(item)..' in this draft.')or message)
    if row.focus then E.SetFocusChoice(row.focus,itemLabel(item),moduleIcons[item.id],nil,f.selectedItem==item)end
   end
  end
@@ -239,7 +242,8 @@ function S.Refresh()
  f.inspectorState:SetText(available and(S.Enabled(selected.id)and'Enabled in this draft.'or'Off in this draft.')or'Unavailable')
  if f.sample then
   local id,section=selected.id
-  if id=='actionbars'then section={id='action_layout'};id='actionBars'
+  if id=='general'or id=='dungeonLoot'or id=='itemrack'or id=='nearby'or id=='rings'or id=='mouseover'then section={id='setupExample',title=itemLabel(selected)}
+  elseif id=='actionbars'then section={id='action_layout'};id='actionBars'
   elseif id=='experience'or id=='characterStats'then
    section={id=id=='experience'and'experience'or'characterSheet'};id='interface'
   elseif id=='auraRows'then section={title='Setup aura rows'};id='auras'
@@ -295,6 +299,124 @@ local function bindFromLayout()
  end
  if not I.StartQuickBind(closed)then closed(true)end
 end
+local alignmentChoices={
+ {value='left',label='Align left edges'}, {value='centerX',label='Center horizontally'},
+ {value='right',label='Align right edges'}, {value='top',label='Align top edges'},
+ {value='centerY',label='Center vertically'}, {value='bottom',label='Align bottom edges'},
+}
+local function attachmentName(link)
+ return type(link)=='table'and type(link.target)=='string'and link.target or false
+end
+local function openLayoutTools(anchor)
+ local h=S.ArrangementMover()
+ if not h or not E.ResourceChoiceMenu then return end
+ local panel=S.layoutTools
+ if panel and panel:IsShown()then panel:Hide();return end
+ local function current()return panel:IsShown()and panel.owner==S.ArrangementMover()and panel.owner end
+ if not panel then
+  panel=CreateFrame('Frame',nil,UIParent);S.layoutTools=panel
+  panel:SetWidth(222);panel:SetFrameStrata('FULLSCREEN_DIALOG');panel:SetClampedToScreen(true)
+  E.CPA.SetArrangementPanelAppearance(panel)
+  E.CPA.ConfigureArrangementPanel(panel)
+  panel.title=W.text(panel,'Layout options',12,-10,11,178)
+  panel.referenceChoice=W.dropdown(panel,'Align to screen',198,function(self)
+   local owner=current();if not owner then return end
+   local choices={{value=false,label='Screen'}}
+   for _,entry in ipairs(E.LayoutMoverChoices())do
+    if entry.value~=owner and E.LayoutMoverRect(entry.value)then choices[#choices+1]=entry end
+   end
+   E.ResourceChoiceMenu(self,choices,panel.reference,function(frame)
+    if current()~=owner then return end
+    panel.reference=frame
+    for _,entry in ipairs(choices)do if entry.value==frame then self:SetText('Align to '..entry.label);break end end
+   end)
+  end)
+  panel.align=W.dropdown(panel,'Align edges or centers',198,function(self)
+   local owner=current();if not owner then return end
+   E.ResourceChoiceMenu(self,alignmentChoices,nil,function(axis)
+    if current()==owner then result(S.AlignMover(owner,panel.reference,axis))end
+   end)
+  end)
+  panel.attach=W.dropdown(panel,'Attach to frame',198,function(self)
+   local owner=current();if not owner then return end
+   local N=E.NativeLayout
+   local target=attachmentName(S.MoverLayoutValue(owner).attachment)
+   local choices={{value=false,label='Free position'}}
+   for _,entry in ipairs(E.LayoutMoverChoices())do
+    local name=entry.value.nativeName
+    if name and N.CanAttach(owner.nativeName,name)and E.LayoutMoverRect(entry.value)then
+     choices[#choices+1]={value=name,label=entry.label}
+    end
+   end
+   E.ResourceChoiceMenu(self,choices,target,function(value)
+    if current()~=owner then return end
+    local ok,message=S.SetMoverAttachment(owner,value)
+    if result(ok,message)then
+     for _,entry in ipairs(choices)do
+      if entry.value==value then self:SetText(value and 'Attached to '..entry.label or 'Attach to frame');break end
+     end
+    end
+   end)
+  end)
+  panel.visibility=W.dropdown(panel,'Default visibility',198,function(self)
+   local owner=current();if not owner then return end
+   local N=E.NativeLayout
+   E.ResourceChoiceMenu(self,N.VisibilityChoices(owner.nativeName)or{},S.MoverLayoutValue(owner).visibilityRule or false,function(rule)
+    if current()~=owner then return end
+    if result(S.SetMoverVisibilityRule(owner,rule))then self:SetText(N.VisibilityLabel(rule))end
+   end)
+  end)
+  W.tip(panel.attach,'Keep the current spacing and follow the chosen Blizzard frame. Choose Free position to detach.')
+  W.tip(panel.visibility,'Show this frame only under the selected condition. The frame still follows its normal availability and manual Hide setting.')
+  panel:HookScript('OnHide',function()panel.owner,panel.reference=nil,nil end)
+ end
+ panel.owner=h
+ panel.title:SetText(E.LayoutMoverTitle());panel.referenceChoice:SetText('Align to screen')
+ local N=E.NativeLayout
+ local canAttach=N and N.CanAttachFrame and N.CanAttachFrame(h.nativeName)
+ local canSetVisibility=N and N.VisibilityChoices and N.VisibilityChoices(h.nativeName)
+ local y=-32
+ local function row(button,visible)
+  if not visible then button:Hide();return end
+  button:ClearAllPoints();button:SetPoint('TOP',panel,'TOP',0,y);button:Show()
+  y=y-button:GetHeight()-5
+ end
+ row(panel.referenceChoice,h.nudge);row(panel.align,h.nudge)
+ if canAttach or canSetVisibility then
+  local value=S.MoverLayoutValue(h)
+  local target=attachmentName(value.attachment)
+  local targetLabel=target
+  if target then
+   for _,entry in ipairs(E.LayoutMoverChoices())do
+    if entry.value.nativeName==target then targetLabel=entry.label;break end
+   end
+  end
+  panel.attach:SetText(target and 'Attached to '..targetLabel or 'Attach to frame')
+  panel.visibility:SetText(N.VisibilityLabel(value.visibilityRule))
+ end
+ row(panel.attach,canAttach);row(panel.visibility,canSetVisibility)
+ panel:SetHeight(-y+7);panel:SetScale(E.GetConfigScale())
+ if not panel.userPlaced then panel:ClearAllPoints();panel:SetPoint('TOPRIGHT',anchor,'BOTTOMRIGHT',0,-5)end
+ E.CPA.ShowArrangementPanel(panel,h)
+end
+function S.RefreshLayoutTools()
+ local f=S.previewBack
+ if not f or not f.layoutOptions then return end
+ local h=S.ArrangementMover()
+ local N=E.NativeLayout
+ local show=h and (h.nudge or N and N.VisibilityChoices and N.VisibilityChoices(h.nativeName))
+ if show then
+  f.layoutSelection:SetText(E.LayoutMoverTitle())
+  if S.focused then f.layoutSelection:Hide()else f.layoutSelection:Show()end
+  f.layoutOptions:Show()
+ else f.layoutSelection:Hide();f.layoutOptions:Hide()end
+ f:SetHeight(show and 84 or S.layoutEditing and 57 or 32)
+ local offset=show and 32 or 5
+ if f.focusButton then
+  f.focusButton:ClearAllPoints();f.focusButton:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-6,offset)
+ end
+ f.focusName:ClearAllPoints();f.focusName:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',9,offset)
+end
 function S.ShowPreviewBack(id)
  if S.bindingLayout then return end
  hideChooser()
@@ -342,6 +464,10 @@ function S.ShowPreviewBack(id)
   W.tip(f.focusName,'Switch frames without leaving focus. Use arrows to move, or Shift and arrows for ten pixels.')
   f.moveHint=W.text(f,'Alt-click to focus   ·   Arrows to move',12,-34,11,278)
   f.moveHint:Hide()
+  f.layoutSelection=W.text(f,'',12,-65,11,224)
+  if f.layoutSelection.SetWordWrap then f.layoutSelection:SetWordWrap(false)end
+  f.layoutOptions=W.button(f,'Layout options',116,openLayoutTools)
+  f.layoutOptions:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-6,5)
   f.filters={}
   for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Groups'},{'combatText','Combat text'},{'native','Blizzard'}})do
    local tab=CreateFrame('Button',nil,f)
@@ -373,7 +499,6 @@ function S.ShowPreviewBack(id)
  place(toolbar.cancel,right==toolbar.cancel)
  place(toolbar.settings,right==toolbar.settings)
  toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-5)
- toolbar:SetHeight(S.layoutEditing and 57 or 32)
  local count=0
  for _,tab in ipairs(toolbar.filters)do
   local available=(tab.scope~='groupFrames'or E.GroupFramesLoader and E.GroupFramesLoader.Available())
@@ -396,7 +521,8 @@ function S.ShowPreviewBack(id)
  else toolbar.moveHint:Hide()end
  toolbar.focusName:Hide()
  if S.focused and S.RefreshFocus then S.RefreshFocus()end
- W.tip(toolbar.help,S.layoutEditing and 'Alt-click to focus. Arrows move one pixel, Shift moves ten. Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
+ S.RefreshLayoutTools()
+ W.tip(toolbar.help,S.layoutEditing and 'Select a frame for layout options. Alt-click to focus. Arrows move one pixel, Shift moves ten. Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
   or id=='healing'and'Healing and absorb overlays use your draft colors.'
   or id=='bags'and'Drag to move. Scroll to scale. Drag the corner to change columns.'
   or id=='characterStats'and'The live stats panel docks to your character sheet.'
@@ -429,9 +555,9 @@ E.OpenConfig=function(...)
   page.searchCapture=capture
  end
  if f and not f.setupReturn then
-  f.setupReturn=W.button(f,'Back to setup',100,function()E.OpenSetup()end);f.setupReturn:SetPoint('TOPLEFT',f,'TOPLEFT',574,-12);W.font(f.setupReturn:GetFontString(),10)
+  f.setupReturn=W.button(f,'Back to setup',100,function()E.OpenSetup()end);f.setupReturn:SetPoint('TOPLEFT',f,'TOPLEFT',178,-12);W.font(f.setupReturn:GetFontString(),10)
   f.arrange=arrangeButton(f,132,'Unlocks enabled layouts and shows placement samples. Lock layout saves changes. Cancel restores the previous layout.')
-  f.arrange:SetPoint('TOPLEFT',f,'TOPLEFT',178,-12)
+  f.arrange:SetPoint('RIGHT',f.reload,'LEFT',-8,0)
   if InCombatLockdown()then f.arrange:Disable()end
   local previous=f:GetScript('OnHide')
   f:SetScript('OnHide',function(...)

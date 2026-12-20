@@ -93,16 +93,41 @@ local function leaveTooltip(button)
  if hovered==button then hovered=nil;clearTooltip()end
 end
 local popup
-local modifiers={'shift','ctrl','alt'}
+-- Keep bare left and right available for the secure target and menu actions.
+local clicks={}
+G.ClickBindings=clicks
+for _,mod in ipairs({'','shift','ctrl','alt'})do
+ for button=mod==''and 3 or 1,3 do
+  local prefix=mod==''and ''or mod..'-'
+  local label=(mod==''and ''or mod:upper()..' + ')..({'Left','Right','Middle'})[button]
+  clicks[#clicks+1]={key=mod..button,label=label,action=prefix..'type'..button,spell=prefix..'spell'..button}
+ end
+end
 local bound={}
 local function setBindings(f)
- for _,mod in ipairs(modifiers)do for button=1,2 do
-  local prefix=mod..'-'
-  local spell=bound[mod..button]
-  f:SetAttribute(prefix..'type'..button,spell and 'spell' or nil)
-  f:SetAttribute(prefix..'spell'..button,spell)
- end end
+ for _,click in ipairs(clicks)do
+  local spell=bound[click.key]
+  f:SetAttribute(click.action,spell and 'spell' or nil)
+  f:SetAttribute(click.spell,spell)
+ end
 end
+local clicksPending
+local function refreshClicks(cfg,active)
+ if InCombatLockdown()then clicksPending=true;return end
+ clicksPending=nil
+ local changed=false
+ local known=active and cfg.bindings and E.SpellRules.Spellbook()
+ local provider=known and E.SpellRules.Active()
+ for _,click in ipairs(clicks)do
+  local key=click.key
+  local binding=cfg.bindings and cfg.bindings[key]
+  local spell=active and binding and type(binding)=='table'and type(binding.id)=='number'and binding.provider==provider and E.SpellRules.Known({binding.id},known)
+   and GetSpellInfo(binding.id)or nil
+  if spell~=bound[key]then bound[key]=spell;changed=true end
+ end
+ if changed then for _,f in ipairs(members)do setBindings(f)end end
+end
+G.RefreshClickBindings=refreshClicks
 local function menu(button)
  local unit=unitOf(button)
  if not unit or button.pet and unit~='pet' then return end
@@ -329,8 +354,8 @@ local function layout()
  for i,f in ipairs(p.pets)do visibility(f,active and not a.native and a.pets and ('[@partypet'..i..',exists] show; hide'))end
  tileAt(s.self,s,a.width,a.height,0,0)
  s.self:Show()
- local dx=b.groupsVertical and 0 or ((b.horizontal and (b.width+b.gap)*5-b.gap or b.width)+b.groupGap)
- local dy=b.groupsVertical and -((b.horizontal and b.height or (b.height+b.gap)*5-b.gap)+b.groupGap)or 0
+ local dx=b.groupsVertical and 0 or b.width+b.groupGap
+ local dy=b.groupsVertical and -(b.height+b.groupGap)or 0
  local tanksFirst=sortRaidTanks(b)
  for i,h in ipairs(r.headers)do placeHeader(h,b,b.horizontal,(i-1)*dx,(i-1)*dy,tanksFirst)end
  local tanks=settings.tanks
@@ -678,7 +703,8 @@ driver:SetScript('OnEvent',function(_,event,unit)
  if event=='PLAYER_REGEN_DISABLED'then clearTooltip()end
  if event=='PLAYER_REGEN_ENABLED'and restoreLayout then restoreLayout=nil;layout()end
  if cfg.tanksFirst and tankOrderEvents[event]then tankOrderDirty=true end
- if event=='SPELLS_CHANGED'then compiled=G.Compile(cfg)end
+ if event=='SPELLS_CHANGED'then compiled=G.Compile(cfg);refreshClicks(cfg,active)
+ elseif event=='PLAYER_REGEN_ENABLED'and clicksPending then refreshClicks(cfg,active)end
  if event=='PLAYER_TARGET_CHANGED'then
   personalDirty=nil;updatePersonalBar()
   for guid in pairs(visible)do dirtyUnit(guid)end
@@ -717,14 +743,7 @@ function G.Apply(settings,on)
  tankOrderDirty=nil
  if not active then arrangeLayout=nil end
  restoreLayout=nil
- local known=active and E.SpellRules.Spellbook()
- local provider=active and E.SpellRules.Active()
- for _,mod in ipairs(modifiers)do for button=1,2 do
-  local key=mod..button
-  local binding=cfg.bindings and cfg.bindings[key]
-  bound[key]=active and binding and binding.provider==provider and E.SpellRules.Known({binding.id},known)
-   and GetSpellInfo(binding.id)or nil
- end end
+ refreshClicks(cfg,active)
  if active and not hosts.party then create()end
  if active and not personalBar and PlayerFrame and PlayerFrameHealthBar then
   personalBar=G.CreateThreatBar(PlayerFrameHealthBar,PlayerFrameHealthBar,-1)
@@ -734,7 +753,6 @@ function G.Apply(settings,on)
  heal=E.HealPredictionBackend and E.HealPredictionBackend.GetLibrary()
   or LibStub and LibStub:GetLibrary('LibHealComm-4.0',true)
  compiled=active and G.Compile(cfg)
- for _,f in ipairs(members)do setBindings(f)end
  layout()
  listen(rosterEvents,active)
  if not active then

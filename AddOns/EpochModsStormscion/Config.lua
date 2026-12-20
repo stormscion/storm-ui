@@ -7,23 +7,68 @@ local fieldBackdrop = {bgFile=white, edgeFile=white, edgeSize=1.5}
 local fieldBorder = {.40, .52, .60, 1}
 local focusBorder = {.62, .86, 1, 1}
 local errorColor = {1, .57, .46, 1}
+local contrastFill = {.015, .02, .028, 1}
+local contrastBorder = {.72, .82, .90, 1}
+local contrastFocus = {1, .90, .54, 1}
+local contrastError = {1, .69, .62, 1}
+local textTones = {
+    ink = {{.95, .96, .97, 1}, {1, 1, 1, 1}},
+    muted = {{.77, .81, .85, 1}, {.88, .92, .96, 1}},
+    accent = {{1, .85, .54, 1}, {1, .91, .63, 1}},
+    error = {errorColor, contrastError},
+}
+local colors = setmetatable({}, {__mode='k'})
+
+local function higherContrast()
+    return E.HigherContrast and E.HigherContrast()
+end
+
+function U.ThemeColor(region, method, normal, contrast)
+    local styles = colors[region]
+    if not styles then styles = {}; colors[region] = styles end
+    local style = styles[method]
+    if not style then style = {}; styles[method] = style end
+    style[1], style[2] = normal, contrast
+    region[method](region, unpack(higherContrast() and contrast or normal))
+end
+
+function U.TextTone(region, tone, normal)
+    local style = textTones[tone]
+    U.ThemeColor(region, 'SetTextColor', normal or style[1], style[2])
+end
+
+function U.RefreshContrast()
+    local index = higherContrast() and 2 or 1
+    for region, styles in pairs(colors) do
+        for method, style in pairs(styles) do region[method](region, unpack(style[index])) end
+    end
+end
+
+function U.ThemeBackdrop(widget, fill, border)
+    U.ThemeColor(widget, 'SetBackdropColor', fill, contrastFill)
+    U.ThemeColor(widget, 'SetBackdropBorderColor', border, contrastBorder)
+end
+
+function U.ClearTheme(widget)
+    colors[widget] = nil
+end
 
 function U.StyleField(widget)
     widget:SetBackdrop(fieldBackdrop)
-    widget:SetBackdropColor(.055, .075, .095, 1)
-    widget:SetBackdropBorderColor(unpack(fieldBorder))
+    U.ThemeBackdrop(widget, {.055, .075, .095, 1}, fieldBorder)
 end
 
 local function updateEditBorder(edit)
     if not edit.uiFieldStyled then return end
     local color = edit.uiNumericError and errorColor or edit.uiFieldFocused and focusBorder or fieldBorder
-    edit:SetBackdropBorderColor(unpack(color))
+    local contrast = edit.uiNumericError and contrastError or edit.uiFieldFocused and contrastFocus or contrastBorder
+    U.ThemeColor(edit, 'SetBackdropBorderColor', color, contrast)
 end
 
 function U.StyleEditBox(edit)
     U.StyleField(edit)
     edit.uiFieldStyled = true
-    edit:SetTextColor(1, 1, 1, 1)
+    U.TextTone(edit, 'ink', {1, 1, 1, 1})
     edit:SetTextInsets(7, 7, 0, 0)
     edit:SetJustifyH('LEFT')
     edit:SetJustifyV('MIDDLE')
@@ -43,7 +88,7 @@ function U.SliderThumb(slider, width, height)
     slider:SetThumbTexture(white)
     local thumb = slider:GetThumbTexture()
     thumb:SetSize(width, height)
-    thumb:SetVertexColor(.70, .88, .96, 1)
+    U.ThemeColor(thumb, 'SetVertexColor', {.70, .88, .96, 1}, {1, .93, .67, 1})
 end
 
 function U.Slider(parent, name, thumbWidth, thumbHeight)
@@ -56,7 +101,7 @@ function U.Slider(parent, name, thumbWidth, thumbHeight)
     track:SetPoint('LEFT', slider, 'LEFT')
     track:SetPoint('RIGHT', slider, 'RIGHT')
     track:SetHeight(4)
-    track:SetVertexColor(.31, .43, .51, 1)
+    U.ThemeColor(track, 'SetVertexColor', {.31, .43, .51, 1}, {.64, .75, .84, 1})
     return slider
 end
 
@@ -70,7 +115,7 @@ end
 function U.ClearNumericError(edit)
     if not edit.uiNumericError then return end
     edit.uiNumericError = nil
-    edit:SetTextColor(1, 1, 1, 1)
+    U.TextTone(edit, 'ink', {1, 1, 1, 1})
     updateEditBorder(edit)
 end
 
@@ -80,7 +125,7 @@ function U.BindNumber(edit, commit, restore)
         local value = tonumber(self:GetText())
         if not value or value ~= value or math.abs(value) == math.huge then
             self.uiNumericError = 'Enter a number, or press Escape to restore the current value.'
-            self:SetTextColor(unpack(errorColor))
+            U.TextTone(self, 'error')
             updateEditBorder(self)
             return
         end
@@ -134,11 +179,6 @@ local function registerEscape(frame, name)
     end
 end
 local FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-SemiBold.ttf]]
-local HELP_FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-TooltipItalic.ttf]]
-local HELP_BACKGROUND={.045,.055,.075,1}
-local INK={.95,.96,.97,1}
-local MUTED={.77,.81,.85,1}
-local GOLD={1,.85,.54,1}
 local HELP_TEXT={.89,.92,.95,1}
 local TOGGLE_ICON = [[Interface\Buttons\UI-CheckBox-Check]]
 local WHITE = [[Interface\Buttons\WHITE8X8]]
@@ -146,8 +186,12 @@ local HELP_BACKDROP={bgFile=WHITE,edgeFile=WHITE,edgeSize=1,
     insets={left=1,right=1,top=1,bottom=1}}
 local function setHelpBackdrop(frame)
     frame:SetBackdrop(HELP_BACKDROP)
-    frame:SetBackdropColor(unpack(HELP_BACKGROUND))
-    frame:SetBackdropBorderColor(.46,.57,.65,1)
+    controls.ThemeBackdrop(frame,{.045,.055,.075,1},{.46,.57,.65,1})
+end
+local function themePanel(frame)
+    if frame.GetBackdropColor and frame.GetBackdropBorderColor then
+        controls.ThemeBackdrop(frame,{frame:GetBackdropColor()},{frame:GetBackdropBorderColor()})
+    end
 end
 local WINDOW_WIDTH=935
 local ACTION_WIDTH,ACTION_HEIGHT,ACTION_GAP=28,24,5
@@ -155,6 +199,10 @@ local SCALE_MIN,SCALE_MAX,SCALE_DEFAULT=50,100,67
 local function clampScalePercent(value)
     return math.max(SCALE_MIN,math.min(SCALE_MAX,math.floor(value+.5)))
 end
+local function validScale(value)
+    return value and value==value and math.abs(value)~=math.huge
+end
+local function compactView()return E.ConfigCompact and E.ConfigCompact()end
 function E.ConfigStacked()
     local window=E.configWindow
     if not window or not window.scroll then return false end
@@ -163,7 +211,7 @@ function E.ConfigStacked()
 end
 function E.GetConfigScalePercent()
     local value=tonumber(EpochModsStormscionDB and EpochModsStormscionDB.configScalePercent)
-    return value and value==value and clampScalePercent(value) or SCALE_DEFAULT
+    return validScale(value) and clampScalePercent(value) or SCALE_DEFAULT
 end
 function E.GetConfigScale()
     -- 100% preserves the old screen-fit scale; the preference affects only
@@ -195,25 +243,71 @@ function E.ApplyConfigScale()
     if E.Diagnostics and E.Diagnostics.window then E.Diagnostics.window:SetScale(E.GetConfigScale())end
 end
 function E.SetConfigScalePercent(value)
-    value=tonumber(value);if not value or value~=value then return false end
+    value=tonumber(value);if not validScale(value) then return false end
     EpochModsStormscionDB=EpochModsStormscionDB or{}
     EpochModsStormscionDB.configScalePercent=clampScalePercent(value)
     E.ApplyConfigScale();return true
 end
 local fontTargets=setmetatable({},{__mode='k'})
-local function selectedFont()return E.GetUIFontPath and E.GetUIFontPath()or FONT end
-local function font(region,size,flags)
+local autoButtons=setmetatable({},{__mode='k'})
+local function selectedFont()
+    if E.GetConfigFont then return E.GetConfigFont().path end
+    return E.GetUIFontPath and E.GetUIFontPath()or FONT
+end
+local function fontSize(size)return E.ConfigFontSize and E.ConfigFontSize(size)or size end
+local function labelWidth(region,label)
+    local width=region and region.GetStringWidth and region:GetStringWidth()
+    return math.ceil(width and width>0 and width or #(label or'')*6)
+end
+local function fitButton(button)
+    button:SetWidth(math.max(54,labelWidth(button:GetFontString(),button:GetText())+26))
+end
+local function font(region,size,flags,fixedSize)
     if not region then return end
     size,flags=size or 12,flags or''
-    fontTargets[region]=size;region.configFontFlags=flags
-    region:SetFont(selectedFont(),size,flags)
+    local spec=fontTargets[region]
+    if not spec then spec={};fontTargets[region]=spec end
+    spec.size,spec.flags,spec.fixedSize=size,flags,fixedSize
+    region:SetFont(selectedFont(),fixedSize and size or fontSize(size),flags)
+end
+local function relayoutReadability()
+    local f=E.configWindow
+    if not f then return end
+    local page=f.pages[f.selectedTab]
+    if page and page.blocks and #page.blocks>0 then E.ResourceConfigUI.LayoutPage(page)end
+    if E.ConfigSearch then E.ConfigSearch.RefreshResults()end
 end
 function E.RefreshConfigFonts()
     local path=selectedFont()
-    for region,size in pairs(fontTargets)do region:SetFont(path,size,region.configFontFlags)end
+    for region,spec in pairs(fontTargets)do
+        region:SetFont(path,spec.fixedSize and spec.size or fontSize(spec.size),spec.flags)
+    end
+    for button in pairs(autoButtons)do fitButton(button)end
     local f=E.configWindow
-    if f and f.RefreshFontChoices then f.RefreshFontChoices()end
+    if f and f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+    if f and f.moduleHint then f.moduleHint:Hide()end
+    if E.HideConfigTooltip then E.HideConfigTooltip()end
+    relayoutReadability()
     E.RefreshConfigFooter()
+end
+function E.RefreshConfigContrast()
+    controls.RefreshContrast()
+    if E.HideConfigTooltip then E.HideConfigTooltip()end
+    local f=E.configWindow
+    if f and f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+end
+function E.RefreshConfigDensity()
+    local f=E.configWindow
+    if not f then return end
+    if f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+    if f.RefreshSidebar then f.RefreshSidebar()end
+    if E.LayoutGeneralFocus then E.LayoutGeneralFocus(f.pages[1],f.searchResults and f.searchResults:IsShown())end
+    relayoutReadability()
+end
+function E.RefreshConfigMotion()
+    local f=E.configWindow
+    if f and f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+    if E.RefreshConfigPreviewMotion then E.RefreshConfigPreviewMotion()end
 end
 local function trackSearch(parent,widget,label)
     if label then widget.uiLabel=label end
@@ -236,13 +330,13 @@ local function text(parent, value, x, y, size, width)
     t:SetJustifyH("LEFT")
     t:SetJustifyV("TOP")
     font(t, size)
-    t:SetTextColor(unpack(INK))
+    controls.TextTone(t,'ink')
     t:SetText(value)
     return trackSearch(parent,t,value)
 end
 local function heading(parent,label,icon,x,y,size)
     local title=text(parent,label,x+(icon and 18 or 0),y,size or 12,686)
-    title:SetHeight(18);title:SetJustifyV('MIDDLE');title:SetTextColor(unpack(GOLD))
+    title:SetHeight(18);title:SetJustifyV('MIDDLE');controls.TextTone(title,'accent')
     if icon then
         local art=parent:CreateTexture(nil,'ARTWORK');art:SetSize(13,13)
         art:SetPoint('RIGHT',title,'LEFT',-4,0)
@@ -271,15 +365,12 @@ local function styleCheckmark(mark)
     mark:SetTexture(TOGGLE_ICON);mark:SetTexCoord(.09,.91,.09,.91)
     mark:SetVertexColor(1,.93,.57,1)
 end
-local function labelWidth(region,label)
-    local width=region and region.GetStringWidth and region:GetStringWidth()
-    return math.ceil(width and width>0 and width or #(label or'')*6)
-end
 local function button(parent, label, width, handler)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetText(label)
     font(b:GetFontString(), 11)
-    b:SetSize(width or math.max(54,labelWidth(b:GetFontString(),label)+26),ACTION_HEIGHT)
+    b:SetHeight(ACTION_HEIGHT)
+    if width then b:SetWidth(width)else autoButtons[b]=true;fitButton(b)end
     b:SetScript("OnClick", handler)
     b.uiRole='action'
     return trackSearch(parent,b,label)
@@ -298,7 +389,8 @@ local function refreshIconButton(control)
     local disabled=control.iconDisabled
     local shade=disabled and .6 or 1
     control.actionIcon:SetVertexColor(shade,shade,shade,1)
-    control:SetBackdropBorderColor(.56,.66,.71,disabled and .55 or 1)
+    controls.ThemeColor(control,'SetBackdropBorderColor',{.56,.66,.71,disabled and .55 or 1},
+        {.86,.93,.99,disabled and .65 or 1})
 end
 local function iconButton(parent,label,icon,handler,width,height)
     width,height=width or ACTION_WIDTH,height or ACTION_HEIGHT
@@ -363,8 +455,8 @@ local function dropdown(parent,label,width,handler)
         self.leadingGlyph:SetKind(kind,color);caption:ClearAllPoints();caption:SetPoint('TOPLEFT',self,'TOPLEFT',28,0);caption:SetPoint('BOTTOMRIGHT',self,'BOTTOMRIGHT',-28,0)
     end
     local enable,disable=b.Enable,b.Disable
-    b.Enable=function(self)enable(self);caption:SetTextColor(unpack(INK));arrow:SetVertexColor(1,1,1,1)end
-    b.Disable=function(self)disable(self);caption:SetTextColor(unpack(MUTED));arrow:SetVertexColor(1,1,1,.55)end
+    b.Enable=function(self)enable(self);controls.TextTone(caption,'ink');arrow:SetVertexColor(1,1,1,1)end
+    b.Disable=function(self)disable(self);controls.TextTone(caption,'muted');arrow:SetVertexColor(1,1,1,.55)end
     b:SetScript('OnClick',handler);return trackSearch(parent,b,label)
 end
 local choices,choiceCatcher
@@ -484,6 +576,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             choices:SetBackdrop({bgFile=WHITE,edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
         end
+        themePanel(choices)
     end
     choices.options=options;choices.current=current;choices.choose=choose;choices.offset=0;choices.anchor=anchor
     choices:SetScale(E.GetConfigScale())
@@ -524,9 +617,9 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             end
             if b.separator then if option.separator then b.separator:Show()else b.separator:Hide()end end
             local disabled=option.disabled==true or type(option.disabled)=='function'and option.disabled()
-            if option.heading then b:Disable();caption:SetTextColor(unpack(GOLD))
-            elseif disabled then b:Disable();caption:SetTextColor(unpack(MUTED))
-            else b:Enable();caption:SetTextColor(unpack(INK))end
+            if option.heading then b:Disable();controls.TextTone(caption,'accent')
+            elseif disabled then b:Disable();controls.TextTone(caption,'muted')
+            else b:Enable();controls.TextTone(caption,'ink')end
             b:SetScript('OnClick',not option.heading and function()E.HideChoiceMenu();choices.choose(option.value)end or nil);b:Show()
         end
         for i=count+1,#choices.buttons do choices.buttons[i]:Hide()end
@@ -568,7 +661,7 @@ function E.RefreshConfigFooter()
     elseif E.Setup and E.Setup.active then
         hint='Setup draft. Finish saves your changes.'
     elseif page==1 and EpochModsStormscionDB.pendingUIFont then
-        hint='Restart WoW to apply the new font.'
+        hint='Restart WoW to apply this font in game.'
     elseif page and f.footerQueuedPage==page and InCombatLockdown()then
         hint='Changes on this page apply after combat.'
     elseif page==23 and E.GroupFramesLoader then
@@ -761,8 +854,8 @@ local function showModuleHint(window,tab,description)
         setHelpBackdrop(hint)
         local label=hint:CreateFontString(nil,'ARTWORK');hint.label=label
         label:SetPoint('TOPLEFT',hint,'TOPLEFT',10,-7);label:SetWidth(226);label:SetJustifyH('LEFT')
-        if label:SetFont(HELP_FONT,11,'')==false then label:SetFont(selectedFont(),11,'')end
-        label:SetTextColor(unpack(HELP_TEXT))
+        font(label,11)
+        controls.TextTone(label,'ink',HELP_TEXT)
     end
     if E.HideConfigTooltip then E.HideConfigTooltip()end
     hint.owner=tab;hint.label:SetText(description)
@@ -784,7 +877,7 @@ local function build()
     f:SetMovable(true)
     f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
-    if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'window',1)
+    if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'window',1);themePanel(f)
     else controls.StyleField(f)end
     local w = EpochModsStormscionDB.window or {}
     local valid = {CENTER=true,TOP=true,BOTTOM=true,LEFT=true,RIGHT=true,TOPLEFT=true,
@@ -796,7 +889,7 @@ local function build()
         if not self.movingConfig then return end
         self:StopMovingOrSizing();self.movingConfig=nil
         savePosition(self)
-        if self.pendingScale then self.pendingScale=nil;self:SetScale(E.GetConfigScale())end
+        if self.pendingScale then self.pendingScale=nil;E.ApplyConfigScale()end
     end
     f:SetScript('OnDragStart',function(self)self.movingConfig=true;self:StartMoving()end)
     f:SetScript('OnDragStop',stopMoving)
@@ -857,11 +950,17 @@ local function build()
     local disabledHeader=sectionHeader('Disabled')
     local function layoutSidebar()
         hideModuleHint(f)
+        local compact=compactView()
+        local tabHeight,groupGap=compact and 24 or 29,compact and 3 or 6
         local y=0
         local function place(widget,x,height)
             widget:ClearAllPoints()
             widget:SetPoint('TOPLEFT',menu,'TOPLEFT',x,y)
             y=y-height
+        end
+        local function placeTab(tab)
+            tab:SetHeight(tabHeight-2);tab.label:SetHeight(tabHeight-2);tab.selected:SetHeight(tabHeight-8)
+            place(tab,3,tabHeight)
         end
         for i,group in ipairs(sidebarGroups)do
             local header,hasRows=headers[i],false
@@ -869,30 +968,31 @@ local function build()
                 local tab=f.tabs[spec[1]]
                 if tab.destinationStatus~='Off'then
                     if not hasRows then place(header,0,23);hasRows=true end
-                    place(tab,3,29)
+                    placeTab(tab)
                 end
             end
-            if hasRows then header:Show();y=y-6 else header:Hide()end
+            if hasRows then header:Show();y=y-groupGap else header:Hide()end
         end
         local hasDisabled=false
         for _,route in ipairs(ordered)do
             local tab=f.tabs[route.index]
             if tab.destinationStatus=='Off'then
                 if not hasDisabled then place(disabledHeader,0,23);hasDisabled=true end
-                place(tab,3,29)
+                placeTab(tab)
             end
         end
-        if hasDisabled then disabledHeader:Show();y=y-6 else disabledHeader:Hide()end
+        if hasDisabled then disabledHeader:Show();y=y-groupGap else disabledHeader:Hide()end
         menu:SetHeight(math.max(-y,nav:GetHeight()))
     end
     local function scrollSidebar(offset)
         hideModuleHint(f)
         nav:SetVerticalScroll(math.max(0,math.min(menu:GetHeight()-nav:GetHeight(),offset)))
     end
-    local laidOut
+    local laidOut,lastCompact
     function f.RefreshSidebar(index)
         local current=index or f.selectedTab
-        local layoutChanged=not laidOut
+        local compact=compactView()
+        local layoutChanged=not laidOut or lastCompact~=compact
         local hasEnabled,hasDisabled=false,false
         if E.ConditionalColors then
             hasEnabled=E.ModuleEnabled('conditionalColors')
@@ -907,18 +1007,18 @@ local function build()
                 tab.destinationStatus,tab.isSelected=status,selected
                 E.PaintConfigModuleIcon(tab.statusMark,status)
                 if selected then
-                    tab.background:SetVertexColor(.38,.29,.13,.94)
-                    tab.label:SetTextColor(1,.90,.64)
+                    controls.ThemeColor(tab.background,'SetVertexColor',{.38,.29,.13,.94},{.27,.20,.07,1})
+                    controls.TextTone(tab.label,'accent',{1,.90,.64})
                 elseif status=='Off' then
-                    tab.background:SetVertexColor(.23,.23,.24,.72)
-                    tab.label:SetTextColor(unpack(MUTED))
+                    controls.ThemeColor(tab.background,'SetVertexColor',{.23,.23,.24,.72},{.09,.10,.12,1})
+                    controls.TextTone(tab.label,'muted')
                 else
-                    tab.background:SetVertexColor(.10,.14,.17,.72)
-                    tab.label:SetTextColor(unpack(INK))
+                    controls.ThemeColor(tab.background,'SetVertexColor',{.10,.14,.17,.72},{.025,.04,.06,1})
+                    controls.TextTone(tab.label,'ink')
                 end
             end
         end
-        if layoutChanged then layoutSidebar();laidOut=true end
+        if layoutChanged then layoutSidebar();laidOut=true;lastCompact=compact end
         if hasDisabled then enableAll:Enable()else enableAll:Disable()end
         if hasEnabled then disableAll:Enable()else disableAll:Disable()end
         local tab=f.tabs[index or layoutChanged and current]
@@ -1007,45 +1107,65 @@ local function build()
     general.minimap:ClearAllPoints();general.minimap:SetPoint('TOPLEFT',general,'TOPLEFT',8,-234)
     general.minimap.label:ClearAllPoints();general.minimap.label:SetPoint('TOPLEFT',general,'TOPLEFT',32,-234)
     general.minimap.label:SetSize(250,16);general.minimap.label:SetJustifyV('MIDDLE')
-    general.diagnostics=button(general,'Diagnostics...',nil,function()if E.OpenDiagnostics then E.OpenDiagnostics()end end)
-    general.diagnostics:SetPoint('TOPLEFT',general,'TOPLEFT',430,-230)
-    E.ConfigWidgets.tip(general.diagnostics,'Opens preview simulators, test controls and optional performance sampling. Diagnostics remain off until explicitly enabled.')
     local shortcut=text(general,'Type /ss to open Storm UI settings.',8,-263,11,420)
-    shortcut:SetTextColor(unpack(MUTED))
+    controls.TextTone(shortcut,'muted')
+    searchGroup(general,'Readability')
+    general.searchCapture.searchText='Accessibility typography interface font configuration panel window scale text size'
+    general.searchCapture.previousFavorites={'general/General/Interface font','general/General/Configuration scale'}
     if E.fontChoices then
-        searchGroup(general,'Interface font')
+        text(general,'Interface font',8,-298,11,112)
         local options={};for _,choice in ipairs(E.fontChoices)do options[#options+1]={value=choice.id,label=choice.label}end
         general.fontChoice=dropdown(general,'',340,function(self)
-            local selected=EpochModsStormscionDB.pendingUIFont or E.GetUIFont().id
-            E.ResourceChoiceMenu(self,options,selected,function(id)E.SetUIFont(id)end)
+            E.ResourceChoiceMenu(self,options,E.GetConfigFont().id,E.SetUIFont)
         end)
-        general.fontChoice.options=options;general.fontChoice:SetPoint('TOPLEFT',general,'TOPLEFT',8,-292)
-        E.ConfigWidgets.tip(general.fontChoice,'Selects the account-wide interface font while preserving text sizes. Fully exit and restart WoW to apply a different font; Reload UI alone does not apply it.')
-        general.fontStatus=text(general,'',370,-292,11,332);general.fontStatus:SetHeight(24);general.fontStatus:SetJustifyV('MIDDLE')
-        general.fontStatus:SetTextColor(unpack(MUTED))
-        f.RefreshFontChoices=function()
-            local current=E.GetUIFont()
-            local selected=EpochModsStormscionDB and EpochModsStormscionDB.pendingUIFont or current.id
-            local pending
-            if selected~=current.id then
-                for _,choice in ipairs(E.fontChoices)do
-                    if choice.id==selected then pending=choice.label;break end
-                end
-            end
-            general.fontChoice:SetText(pending or current.label)
-            general.fontStatus:SetText(pending and ('Current font: '..current.label) or '')
-            if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Interface font')end
-        end
-        f.RefreshFontChoices()
-        generalSample(-322)
+        general.fontChoice.options=options;general.fontChoice:SetPoint('TOPLEFT',general,'TOPLEFT',124,-292)
+        E.ConfigWidgets.tip(general.fontChoice,'The font changes in settings now and in the rest of the game after you restart WoW.')
+        general.fontStatus=text(general,'',478,-289,11,224);general.fontStatus:SetHeight(32);general.fontStatus:SetJustifyV('MIDDLE')
+        controls.TextTone(general.fontStatus,'muted')
     end
-    searchGroup(general,'Configuration scale')
-    heading(general,'Configuration scale (%)',nil,8,-416)
+    if E.configTextScaleChoices then
+        text(general,'Text size',8,-334,11,112)
+        general.textScale=dropdown(general,'',118,function(self)
+            E.ResourceChoiceMenu(self,E.configTextScaleChoices,E.GetConfigTextScalePercent(),E.SetConfigTextScalePercent)
+        end)
+        general.textScale:SetPoint('TOPLEFT',general,'TOPLEFT',124,-328)
+        E.ConfigWidgets.tip(general.textScale,'Change the text size in Storm UI settings.')
+        local function readabilityCheck(caption,x,get,set,help)
+            local box=checkbox(general,caption,-366,get(),set)
+            box:ClearAllPoints();box:SetPoint('TOPLEFT',general,'TOPLEFT',x,-366)
+            box.label:ClearAllPoints();box.label:SetPoint('TOPLEFT',general,'TOPLEFT',x+24,-366)
+            box.label:SetSize(190,18);box.label:SetJustifyV('MIDDLE')
+            if box.SetHitRectInsets then box:SetHitRectInsets(-3,-198,-4,-4)end
+            E.ConfigWidgets.tip(box,help)
+            return box
+        end
+        general.higherContrast=readabilityCheck('Higher contrast',8,E.HigherContrast,E.SetHigherContrast,
+            'Brighten settings text and control outlines against darker backgrounds.')
+        general.reducedMotion=readabilityCheck('Reduced motion',228,E.ReducedMotion,E.SetReducedMotion,
+            'Reduce animations in Storm UI, including animated settings previews.')
+        general.compactView=readabilityCheck('Compact view',448,E.ConfigCompact,E.SetConfigCompact,
+            'Tighten spacing in settings and keep all available controls and values visible.')
+    end
+    f.RefreshReadabilityControls=function()
+        if general.fontChoice then
+            local current,selected=E.GetUIFont(),E.GetConfigFont()
+            general.fontChoice:SetText(selected.label)
+            general.fontStatus:SetText(selected~=current and ('In game until restart: '..current.label) or '')
+        end
+        if general.textScale then
+            general.textScale:SetText(E.GetConfigTextScalePercent()..'%')
+            general.higherContrast:SetChecked(E.HigherContrast())
+            general.reducedMotion:SetChecked(E.ReducedMotion())
+            general.compactView:SetChecked(E.ConfigCompact())
+        end
+        if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Readability')end
+    end
+    heading(general,'Panel scale (%)',nil,8,-397)
     local scaleSlider=controls.Slider(general,nil,10,20);general.configScale=scaleSlider
-    scaleSlider:SetSize(298,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-440)
+    scaleSlider:SetSize(298,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-421)
     scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1)
     trackSearch(general,scaleSlider,'Config UI scale (%)')
-    local scaleEdit=editBox(general,64,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',318,-437)
+    local scaleEdit=editBox(general,64,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',318,-418)
     E.ConfigWidgets.tip(scaleSlider,'Drag from 50% to 100%, then release to resize Storm UI configuration windows.')
     E.ConfigWidgets.tip(scaleEdit,'Enter a configuration-window scale from 50% to 100%, then press Enter.')
     local trackingScale
@@ -1070,14 +1190,23 @@ local function build()
     local resetScale=resetButton(general,'Reset the configuration window scale to 67%.',function()E.SetConfigScalePercent(SCALE_DEFAULT)end)
     resetScale:SetPoint('LEFT',scaleEdit,'RIGHT',6,0)
     refreshScale()
+    generalSample(-455)
+    f.RefreshReadabilityControls()
+    searchGroup(general,'Diagnostics')
+    general.searchCapture.searchText='Performance CPU memory sampling simulator test tools'
+    general.diagnostics=button(general,'Open diagnostics',nil,function()if E.OpenDiagnostics then E.OpenDiagnostics()end end)
+    general.diagnostics:SetPoint('TOPLEFT',general,'TOPLEFT',8,-552)
+    E.ConfigWidgets.tip(general.diagnostics,'Opens preview simulators, test controls and optional performance sampling. Diagnostics remain off until explicitly enabled.')
+    local help=text(general,'Test previews and measure memory and CPU usage. Closing Diagnostics stops all tests.',8,-588,11,680)
+    controls.TextTone(help,'muted')
     general.searchCapture=nil
     f.footerHint=text(f,'',0,0,11,f.scroll:GetWidth()-130)
     f.footerHint:ClearAllPoints();f.footerHint:SetPoint('BOTTOMLEFT',f.scroll,'BOTTOMLEFT',6,-35)
-    f.footerHint:SetHeight(15);f.footerHint:SetJustifyV('MIDDLE');f.footerHint:SetTextColor(unpack(MUTED))
+    f.footerHint:SetHeight(17);f.footerHint:SetJustifyV('MIDDLE');controls.TextTone(f.footerHint,'muted')
     f.footerVersion=text(f,E.version and('v'..E.version)or'',0,0,10,140)
     f.footerVersion:ClearAllPoints();f.footerVersion:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-18,15)
     f.footerVersion:SetHeight(15);f.footerVersion:SetJustifyH('RIGHT');f.footerVersion:SetJustifyV('MIDDLE')
-    f.footerVersion:SetTextColor(unpack(MUTED))
+    controls.TextTone(f.footerVersion,'muted')
     f.reload = button(f, "Reload UI", nil, function()
         if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before reloading.');return end
         -- Always check at the actual click as well as updating the disabled UI.
@@ -1235,6 +1364,7 @@ local function showConfigTooltip(owner)
         if path and size then tooltip.nativeHelpFont={path,size,flags}end
     end
     if spellID and tooltip.helpStyled then
+        controls.ClearTheme(tooltip)
         if line and tooltip.nativeHelpFont then line:SetFont(unpack(tooltip.nativeHelpFont))end
         tooltip:SetBackdrop(tooltip.nativeBackdrop)
         if tooltip.nativeBackground then tooltip:SetBackdropColor(unpack(tooltip.nativeBackground))end
@@ -1243,8 +1373,9 @@ local function showConfigTooltip(owner)
     end
     local ok=spellID and pcall(tooltip.SetHyperlink,tooltip,'spell:'..spellID)
     if not ok then
-        if line and line:SetFont(HELP_FONT,11,'')==false then line:SetFont(selectedFont(),11,'')end
-        tooltip:SetText(label or'No spell selected.',HELP_TEXT[1],HELP_TEXT[2],HELP_TEXT[3],1,true)
+        if line then line:SetFont(selectedFont(),fontSize(11),'')end
+        local color=E.HigherContrast and E.HigherContrast() and {1,1,1} or HELP_TEXT
+        tooltip:SetText(label or'No spell selected.',color[1],color[2],color[3],1,true)
         setHelpBackdrop(tooltip)
         tooltip.helpStyled=true
     end
@@ -1689,7 +1820,7 @@ local function colorSwatch(parent,width,height)
     width,height=width or 72,height or 24
     local picker=CreateFrame('Button',nil,parent);picker:SetSize(width,height)
     picker:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    picker:SetBackdropColor(.06,.08,.1,1);picker:SetBackdropBorderColor(.48,.6,.66,1)
+    controls.ThemeBackdrop(picker,{.06,.08,.1,1},{.48,.6,.66,1})
     -- Neutral checkerboard makes the selected alpha visible, including zero.
     local tileWidth,tileHeight=(width-8)/2,(height-8)/2
     for i=0,3 do
@@ -1713,7 +1844,7 @@ local function makeControl(page,module,field)
     page.controls[#page.controls+1]=row
     if kind=='separator'then
         row.layoutHeight=22
-        local label=text(row,field.label or'',6,-4,10,328);label:SetTextColor(.85,.76,.45,1);label:SetHeight(15)
+        local label=text(row,field.label or'',6,-4,10,328);controls.TextTone(label,'accent',{.85,.76,.45,1});label:SetHeight(15)
         divider(row,'BOTTOM',1,6,.66);row.refresh=function()end
     elseif kind=='toggle'then
         row.layoutHeight=26
@@ -1742,9 +1873,9 @@ local function makeControl(page,module,field)
         local edit=editBox(row,integer and 44 or 70,24);row.edit=edit
         if unit then
             local suffix=text(row,unit,0,0,10,30)
-            local width=labelWidth(suffix,unit)+1
+            local width=NUMERIC_UNIT_GUTTER
             suffix:ClearAllPoints();suffix:SetPoint('LEFT',edit,'RIGHT',4,0);suffix:SetSize(width,20)
-            suffix:SetJustifyV('MIDDLE');suffix:SetTextColor(.74,.8,.84)
+            suffix:SetJustifyV('MIDDLE');controls.TextTone(suffix,'muted',{.74,.8,.84})
             if suffix.SetWordWrap then suffix:SetWordWrap(false)end
             row.unit=suffix
         end
@@ -1781,7 +1912,7 @@ local function makeControl(page,module,field)
             local formatted=string.format((field.step or 1)<1 and'%.2f'or'%.0f',v)
             if formatted=='-0'or formatted=='-0.00'then formatted=formatted:sub(2)end
             edit:SetText(formatted);controls.ClearNumericError(edit);syncing=false
-            label:SetText(field.suffix or caption);label:SetTextColor(unpack(INK))
+            label:SetText(field.suffix or caption);controls.TextTone(label,'ink')
             if slider and field.valueLabels then local name=field.valueLabels[v];row.numeric.caption=caption..(name and(': '..name)or'');if row.numeric.mode=='normal'then label:SetText(row.numeric.caption)end end
             displayed,key=v,field.key
         end
@@ -1840,7 +1971,7 @@ local function makeControl(page,module,field)
         local function save(result)
             local errorMessage
             if field.validate then result,errorMessage=field.validate(result)end
-            if result==nil then label:SetText(errorMessage or'Invalid value');label:SetTextColor(1,.46,.36,1);return end
+            if result==nil then label:SetText(errorMessage or'Invalid value');controls.TextTone(label,'error',{1,.46,.36,1});return end
             changed(module,field.key,result);row.refresh();edit:ClearFocus()
         end
         local function search(anchor)
@@ -1860,12 +1991,12 @@ local function makeControl(page,module,field)
             local picker=CreateFrame('Button',nil,row);row.hexPicker=picker
             picker:SetSize(38,22);picker:SetPoint('TOPLEFT',row,'TOPLEFT',106,-20)
             picker:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Buttons\\WHITE8X8',edgeSize=1})
-            picker:SetBackdropBorderColor(.48,.60,.66,1)
+            controls.ThemeColor(picker,'SetBackdropBorderColor',{.48,.60,.66,1},{.72,.82,.90,1})
             picker:SetScript('OnClick',function()openColor(module,field,row.refresh)end)
             tip(picker,'Choose a color or enter a hex value in the field. Cancel restores the previous color.')
         end
         row.refresh=function()
-            label:SetText(field.label);label:SetTextColor(unpack(INK))
+            label:SetText(field.label);controls.TextTone(label,'ink')
             edit:SetText(tostring(value()or''))
             if row.hexPicker then local r,g,b=hexRGB(value());row.hexPicker:SetBackdropColor(r,g,b,1)end
             if row.spellIcon then
@@ -1944,13 +2075,13 @@ local function sectionHeader(page,title,width,collapsible,icon,coords)
     width=width or 704
     local h=CreateFrame(collapsible and'Button'or'Frame',nil,page);h:SetSize(width,22)
     h.labelX=coords and 22 or 4
-    h.label=text(h,title,h.labelX,-3,12,width-h.labelX-(collapsible and 29 or 6));h.label:SetTextColor(unpack(GOLD));h.label:SetHeight(18)
+    h.label=text(h,title,h.labelX,-3,12,width-h.labelX-(collapsible and 29 or 6));controls.TextTone(h.label,'accent');h.label:SetHeight(18)
     if coords then
         local art=h:CreateTexture(nil,'ARTWORK');art:SetSize(14,14);art:SetPoint('TOPLEFT',h,'TOPLEFT',4,-3)
         art:SetTexture(icon);art:SetTexCoord(unpack(coords));h.classIcon=art
     end
     if collapsible then
-        h.indicator=text(h,'+',width-26,-3,12,20);h.indicator:SetTextColor(.88,.71,.43,1)
+        h.indicator=text(h,'+',width-26,-3,12,20);controls.TextTone(h.indicator,'accent',{.88,.71,.43,1})
         h.indicator:ClearAllPoints();h.indicator:SetPoint('TOPRIGHT',h,'TOPRIGHT',-6,-3)
         tip(h,'Expand or collapse this section. The selected state is saved.')
     end
@@ -2062,6 +2193,8 @@ local function layoutPage(page)
     end
     local panelColumn,panelHeight=0,0
     local stacked=E.ConfigStacked()
+    local compact=compactView()
+    local sectionGap=compact and 2 or 6
     for _,block in ipairs(page.blocks)do
         local visible=active and(not focused or focused==block)and not block.retired
             and not block.searchOnly and(not block.visible or block.visible())
@@ -2072,13 +2205,13 @@ local function layoutPage(page)
         local inline=block.inlineLayout and page.resourceEditor
         if inline then block.header:Hide()else block.header:Show()end
         local paired=not detailX and block.compact and not stacked
-        if not paired and panelColumn>0 then y=y-panelHeight-6;panelColumn=0;panelHeight=0 end
+        if not paired and panelColumn>0 then y=y-panelHeight-sectionGap;panelColumn=0;panelHeight=0 end
         local top=y;local x=detailX or 8+(paired and panelColumn*364 or 0)
         local width=detailX and(712-detailX)or block.headerWidth or block.header:GetWidth()
         block.headerWidth=block.headerWidth or block.header:GetWidth()
         block.header:SetWidth(width)
         block.header:ClearAllPoints();block.header:SetPoint('TOPLEFT',page,'TOPLEFT',x,y)
-        local rowY=inline and y or y-24
+        local rowY=inline and y or y-(compact and 22 or 24)
         if block.header.indicator then
             block.header.indicator:SetText(block.collapsed and'+'or'-')
             if focused then block.header.indicator:Hide()else block.header.indicator:Show()end
@@ -2095,6 +2228,11 @@ local function layoutPage(page)
         end
         layoutControlRows(block.rows,applicable,function(row,other,height)
             if row.sectionReset then return end
+            if height==30 and row.field and row.field.type~='readout' then
+                height=compact and 28 or 30
+                row:SetHeight(height)
+                if other then other:SetHeight(height)end
+            end
             if detailX and not grid then
                 row:ClearAllPoints();row:SetPoint('TOPLEFT',page,'TOPLEFT',x,rowY)
                 if row.toggleLabelX then setGridWidth(row,width)end
@@ -2139,11 +2277,11 @@ local function layoutPage(page)
         header.label:SetWidth(math.max(54,header:GetWidth()-header.labelX-(header.indicator and 29 or 2)-5))
         if paired then
             panelHeight=math.max(panelHeight,top-rowY);panelColumn=panelColumn+1
-            if panelColumn==2 then y=top-panelHeight-6;panelColumn=0;panelHeight=0 end
-        else y=rowY-6 end
+            if panelColumn==2 then y=top-panelHeight-sectionGap;panelColumn=0;panelHeight=0 end
+        else y=rowY-sectionGap end
         end
     end
-    if panelColumn>0 then y=y-panelHeight-6 end
+    if panelColumn>0 then y=y-panelHeight-sectionGap end
     if railBottom then y=math.min(y,railBottom)end
     page.contentHeight=math.max(526,-y+12);page:SetHeight(page.contentHeight)
     local f=E.configWindow;if f.pages[f.selectedTab]==page and not(f.searchResults and f.searchResults:IsShown())then
@@ -2604,19 +2742,22 @@ local function paint(view,x,y,w,h,color,texture,crop,alpha,layer)
  place(region,view,x,y,w,h);region:Show()
  return region
 end
-local function text(view,value,x,y,width,size,color,align)
+local function text(view,value,x,y,width,size,color,align,tone)
  local index=view.labelCount+1;view.labelCount=index
  local label=view.labels[index]
  if not label then label=U.Text(view.labelsHost,'',0,0,size,width);view.labels[index]=label end
- U.Font(label,size,'OUTLINE');label:SetJustifyH(align or'LEFT');label:SetJustifyV('MIDDLE')
- label:SetTextColor(unpack(color or colors.ink));label:SetText(value or'')
- place(label,view,x,y,width,size+4);label:Show()
+ U.Font(label,size,'OUTLINE',not tone);label:SetJustifyH(align or'LEFT');label:SetJustifyV('MIDDLE')
+ if tone then E.UIControls.TextTone(label,tone,color)
+ else label:SetTextColor(unpack(color or colors.ink))end
+ label:SetText(value or'')
+ local height=tone and E.ConfigFontSize(size)or size
+ place(label,view,x,y,width,height+4);label:Show()
  return label
 end
 local function icon(view,key,x,y,size,rim,alpha)
  paint(view,x,y,size,size,rim or{.40,.36,.30},nil,nil,alpha,'BORDER')
  paint(view,x+1,y+1,size-2,size-2,colors.back,nil,nil,alpha)
- local texture=key and(key:find('\\',1,true)and key or art..key)or [[Interface\Buttons\UI-EmptySlot]]
+ local texture=type(key)=='number'and key or key and(key:find('\\',1,true)and key or art..key)or [[Interface\Buttons\UI-EmptySlot]]
  paint(view,x+2,y+2,size-4,size-4,colors.ink,texture,key,alpha,'OVERLAY')
 end
 local function bar(view,x,y,w,h,value,color,texture)
@@ -2718,7 +2859,15 @@ local function bags(view,section,get)
     local corner=(row==0 and'top'or'bottom')..(index==1 and'left'or index==count and'right'or'')
     key=corner==pinned and 1 or math.max(2,key)
    end
-   bagItem(view,key,14+(index-1)*(size+2)+(not unified and index>4 and 9 or 0),29+row*(size+2),size,borders)
+   local x=14+(index-1)*(size+2)+(not unified and index>4 and 9 or 0)
+   local y=29+row*(size+2)
+   local slot=row*count+index
+   if view.setupPreview and GetContainerNumSlots and GetContainerItemInfo and slot<=GetContainerNumSlots(0)then
+    local texture,stack,_,quality=GetContainerItemInfo(0,slot)
+    local tint=borders and quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+    icon(view,texture,x,y,size,tint and {tint.r,tint.g,tint.b})
+    if stack and stack>1 then text(view,tostring(stack),x,y+size-13,size-2,9,colors.ink,'RIGHT')end
+   else bagItem(view,key,x,y,size,borders)end
   end end
   foot(view,unified and(columns..' columns  /  '..get('unified.scale',100)..'% scale')or'Bag affinities apply in separate windows.')
  end
@@ -3288,7 +3437,14 @@ local function interface(view,section,get)
    local fade=get('actionBarFadeOpacity.'..barID,get('actionBarsFadeOpacity'))
    local alpha=get('actionBarFade.'..barID,false)and clamp(fade,10,100,35)/100 or 1
    local start,size=centeredIcons(view,#auraArt,view.featureZoom and 59 or 45,7)
-   for i,key in ipairs(auraArt)do icon(view,key,start+(i-1)*(size+7),31,size,colors.muted,alpha)end
+   for i,key in ipairs(auraArt)do
+    local button=view.setupPreview and _G['ActionButton'..i]
+    local texture=button and GetActionTexture and GetActionTexture(button.action or i)
+    local x=start+(i-1)*(size+7)
+    icon(view,texture or key,x,31,size,colors.muted,alpha)
+    local bind=button and GetBindingKey and GetBindingKey('ACTIONBUTTON'..i)
+    if bind then text(view,bind,x,32,size-3,9,colors.ink,'RIGHT')end
+   end
   end
  elseif id=='action_cast'then
   top(view,'Cast and channel')
@@ -3303,7 +3459,9 @@ local function interface(view,section,get)
   local mode=get('experience.mode',1)
   if mode==3 then
    local preview=not view.savedSampleProfile and E.PlayerFrame and E.PlayerFrame.PreviewUI
-   if preview then preview.RenderEmbedded(view,{id='experience',title='Experience display'})end
+   if preview and preview.RenderEmbedded then preview.RenderEmbedded(view,{id='experience',title='Experience display'});return end
+   units(view,{title='Health and power bars'},lookup('playerframe',view))
+   foot(view,'Experience on the player frame')
    return
   end
   top(view,mode==2 and'Compact experience bar'or'Blizzard experience bar')
@@ -3386,31 +3544,11 @@ local function general(view,section)
    text(view,option.name,x+37,32,w-45,12,active and colors.gold or colors.ink)
    text(view,option.summary,x+37,49,w-45,9,colors.muted)
   end
- elseif group=='Window and minimap'then
-  top(view,'Configuration shortcuts')
-  local hidden=EpochModsStormscionDB.minimap and EpochModsStormscionDB.minimap.hide
-  icon(view,'Trade_Engineering',17,32,30,colors.gold,hidden and .35 or 1)
-  text(view,hidden and'Minimap button hidden' or'Minimap button visible',57,34,220,12)
-  text(view,'/ss',57,52,220,10,colors.muted)
- elseif group=='Interface font'then
-  local font=E.GetUIFont()
-  for _,choice in ipairs(E.fontChoices or{})do
-   if choice.id==EpochModsStormscionDB.pendingUIFont then font=choice;break end
-  end
-  top(view,font.label)
-  local index=view.labelCount+1
-  text(view,'Aa Bb Cc  0123456789',16,32,width-32,19,colors.ink)
-  view.labels[index]:SetFont(font.path,19,'OUTLINE')
-  text(view,'Health   Mana   Experience',16,59,width-32,10,colors.muted)
-  view.labels[index+1]:SetFont(font.path,10,'OUTLINE')
- elseif group=='Configuration scale'then
-  top(view,'Window scale')
-  local scale=E.GetConfigScalePercent()
-  local w,h=216*scale/100,36*scale/100
-  paint(view,17,30,w,h,{.34,.37,.41})
-  paint(view,18,31,w-2,h-2,colors.back)
-  paint(view,18,31,w-2,math.max(4,h/4),{.30,.24,.13})
-  text(view,scale..'%',251,35,100,13,colors.ink)
+ elseif group=='Readability'then
+  E.UIControls.ThemeBackdrop(view,{.64,.64,.67,1},{.52,.56,.59,.9})
+  text(view,E.GetConfigFont().label,12,8,width-24,10,colors.gold,nil,'accent')
+  text(view,'Aa Bb Cc  0123456789',12,27,width-24,19,colors.ink,nil,'ink')
+  text(view,'Health   Mana   Experience',12,59,width-24,10,colors.muted,nil,'muted')
  end
 end
 local function questing(view,section)
@@ -3426,7 +3564,7 @@ local function questing(view,section)
   local mini=which=='minimap'
   local visible=on and get(mini and'minimap'or'worldMap',true)
   text(view,mini and'Minimap'or'Zone map',left,8,mapWidth,10,colors.gold)
-  local backdrop=paint(view,left,23,mapWidth,78,colors.ink,[[Interface\WorldMap\Elwynn\Elwynn6]],false,visible and .9 or .4)
+  local backdrop=paint(view,left,23,mapWidth,78,colors.ink,[[Interface\WorldMap\Elwynn\Elwynn6]],false,visible and .9 or .4,'BORDER')
   if backdrop then
    if mini then backdrop:SetTexCoord(.25,.69,.24,.66)else backdrop:SetTexCoord(.05,.82,.12,.79)end
   end
@@ -3439,16 +3577,16 @@ local function questing(view,section)
   if loader.MapOffers(prefs,which)then entries[#entries+1]={'start','Available',.8,55}end
   local size=loader.PinSize(14,loader.MapPinScale(prefs,which),get('iconScale',100))
   if loader.MapClustering(prefs,which)==1 then
-   paint(view,left+mapWidth*.16-size/2,23+32-size/2,size,size,colors.ink,loader.art.kill)
-   paint(view,left+mapWidth*.43-size/2,23+17-size/2,size,size,colors.ink,loader.art.kill)
+   paint(view,left+mapWidth*.16-size/2,23+32-size/2,size,size,colors.ink,loader.art.kill,nil,nil,'OVERLAY')
+   paint(view,left+mapWidth*.43-size/2,23+17-size/2,size,size,colors.ink,loader.art.kill,nil,nil,'OVERLAY')
   end
   for index,entry in ipairs(entries)do
-   paint(view,left+mapWidth*entry[3]-size/2,23+entry[4]-size/2,size,size,colors.ink,loader.art[entry[1]])
+   paint(view,left+mapWidth*entry[3]-size/2,23+entry[4]-size/2,size,size,colors.ink,loader.art[entry[1]],nil,nil,'OVERLAY')
    if legend then
     local column=(width-mapWidth-39)/2
     local x=31+mapWidth+((index-1)%2)*column
     local y=31+math.floor((index-1)/2)*21
-    paint(view,x,y,14,14,colors.ink,loader.art[entry[1]])
+    paint(view,x,y,14,14,colors.ink,loader.art[entry[1]],nil,nil,'OVERLAY')
     text(view,entry[2],x+18,y,column-19,10,colors.ink)
    end
   end
@@ -3472,9 +3610,9 @@ local function groupSample(view,section,get)
  local tiles=section.id=='group_raid_tiles'
  local raid=raidPreviewSection(section)
  local missing=view.sampleScene=='missing'
- if raid and E.GroupFramesLoader and
-  E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,'raid')then
-  top(view,(view.raidPreviewSize or 20)..'-player raid preview')
+ if (raid or view.setupPreview)and E.GroupFramesLoader and E.GroupFramesLoader.RenderPreview and
+  E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,raid and'raid'or'party')then
+  top(view,raid and (view.raidPreviewSize or 20)..'-player raid preview'or missing and'Missing group buff'or'Incoming party healing')
   return
  end
  top(view,raid and'Raid frames'or section.id=='group_party_text'and'Party frames'or missing and'Missing group buff'or'Incoming party healing')
@@ -3504,6 +3642,69 @@ local function combatMeter(view,_,get)
  sample:ClearAllPoints();sample:SetPoint('TOP',view,'TOP',0,-8/fit)
  L.PaintPreview(sample,cfg,false,lookup('playerframe',view)('unitBarTexture',1))
 end
+-- Setup examples share the inspector's region pools. Never open the real
+-- inventory, send a sighting, or make a secure action button for a sample.
+local setupExamples={}
+function setupExamples.general(view)
+ chat(view,{},lookup('chat',view))
+end
+function setupExamples.itemrack(view)
+ local get=lookup('itemrack',view)
+ top(view,'Equipped trinkets')
+ local start,size=centeredIcons(view,2,52,5)
+ for i=1,2 do
+  local texture=GetInventoryItemTexture and GetInventoryItemTexture('player',12+i)
+  local quality=texture and GetInventoryItemQuality and GetInventoryItemQuality('player',12+i)
+  local tint=quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+  local rim=tint and {tint.r,tint.g,tint.b}or colors.muted
+  local x=start+(i-1)*(size+5)
+  icon(view,texture or [[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]],x,31,size,rim)
+ end
+ foot(view,get('trinkets',true)and 'Hover a slot to choose a replacement.'or'Trinket buttons are hidden.')
+end
+function setupExamples.dungeonLoot(view)
+ top(view,'The Deadmines  /  Edwin VanCleef')
+ for i,entry in ipairs({{'INV_Sword_24','Cruel Barb','One-Hand'},{'INV_Chest_Leather_07',"Blackened Defias Armor",'Chest'}})do
+  local y=26+(i-1)*41
+  paint(view,12,y,view:GetWidth()-24,38,colors.back)
+  icon(view,entry[1],15,y+2,34,colors.blue)
+  text(view,entry[2],58,y+10,224,12,colors.blue)
+  text(view,entry[3],view:GetWidth()-117,y+10,95,10,colors.muted,'RIGHT')
+ end
+end
+function setupExamples.nearby(view)
+ local rows=E.Nearby and E.Nearby.SampleRows
+ local palette=E.ProgressBanners and E.ProgressBanners.NearbyColors
+ if not rows then top(view,'Nearby targets unavailable');return end
+ for i,entry in ipairs(rows)do
+  local y=8+(i-1)*34
+  local tint=palette and palette[entry.kind]or colors.gold
+  paint(view,12,y,view:GetWidth()-24,31,colors.back)
+  paint(view,12,y,2,31,tint)
+  icon(view,entry.icon,18,y+2,27,tint)
+  text(view,entry.name,54,y+7,184,12,tint)
+  text(view,entry.label,view:GetWidth()-164,y+8,141,10,colors.muted,'RIGHT')
+ end
+end
+function setupExamples.rings(view)
+ if E.RadialRings and E.RadialRings.RenderSetupSample then return E.RadialRings.RenderSetupSample(view)end
+ local cx,cy=math.floor(view:GetWidth()/2),math.floor(view:GetHeight()/2)
+ for i,key in ipairs({'INV_Potion_54','INV_Misc_Food_15','INV_Drink_07','INV_Misc_Bandage_08','INV_Potion_76','INV_Misc_Rune_01'})do
+  local angle=(i-1)*math.pi/3
+  icon(view,key,cx-13+math.floor(43*math.cos(angle)),cy-13+math.floor(43*math.sin(angle)),26,i==1 and colors.gold or colors.muted)
+ end
+ icon(view,'INV_Jewelry_Ring_03',cx-14,cy-14,28,colors.gold)
+end
+function setupExamples.mouseover(view)
+ local x=math.floor((view:GetWidth()-292)/2)
+ top(view,'Mouseover casting')
+ bar(view,x,40,185,27,.62,colors.green)
+ text(view,'Alyra',x+8,46,120,11,colors.ink)
+ text(view,'62%',x+126,46,51,11,colors.ink,'RIGHT')
+ paint(view,x+82,48,27,27,{1,1,1},[[Interface\Cursor\Point]],false,1,'OVERLAY')
+ icon(view,'Spell_Holy_FlashHeal',x+232,30,46,colors.gold)
+ foot(view,'Cast on the hovered unit without changing targets.')
+end
 local renderers={general=general,bags=bags,resources=resources,nameplates=nameplates,playerframe=units,auras=auras,questing=questing,
  horizontalBars=units,auraTrackers=auras,groupFrames=groupSample,
  healing=healing,cooldowns=cooldowns,alerts=alerts,displays=displays,combatText=combatText,combatMeter=combatMeter,chat=chat,interface=interface,actionBars=interface,minimapControls=interface,tooltips=interface}
@@ -3515,6 +3716,7 @@ local defaults={general={title='Window and minimap'},bags={id='unified',title='B
  chat={title='Chat colors'},interface={id='experience',title='Experience display'},actionBars={id='action_layout',title='Action bar layout'},minimapControls={id='minimapLayout',title='Minimap'},tooltips={id='tooltipStyle',title='Tooltips'},questing={id='quest_pins',title='Map pins'},
  groupFrames={title='Party and Raid'},combatMeter={id='meter_display',title='Combat Meter'}}
 function E.HasConfigSample(module,section)
+ if section and section.id=='setupExample'then return setupExamples[module]~=nil end
  if not renderers[module]then return false end
  if not section then return true end
  local id=section.id or section.title
@@ -3541,10 +3743,12 @@ function E.RenderConfigSample(view,module,section)
  view.textureCount=0;view.labelCount=0;view.barCount=0
  section=section or defaults[module]
  if view.unitFrameSample then view.unitFrameSample:Hide()end
+ if view.ringSample then view.ringSample:Hide()end
  if view.nameplateSample then view.nameplateSample:Hide()end
  if view.groupFrameSample then view.groupFrameSample:Hide()end
  if view.tickerSample then view.tickerSample:Hide()end
  if view.auraSample then view.auraSample:Hide()end
+ if view.setupAuras then for _,panel in ipairs(view.setupAuras)do panel:Hide()end end
  if view.timerSample then view.timerSample:Hide()end
  if view.resourceLayoutSample then view.resourceLayoutSample:Hide()end
  if view.combatMeterSample then view.combatMeterSample:Hide()end
@@ -3552,21 +3756,39 @@ function E.RenderConfigSample(view,module,section)
   view.actionCastSample:Hide()
  end
  local render=renderers[module]
- local useLivePainter=not view.sampleCompare and not view.sampleScene
+ local useLivePainter=not view.savedSampleProfile and not view.sampleScene
  local units=useLivePainter and E.PlayerFrame and E.PlayerFrame.PreviewUI
  local resourceHealing=module=='healing'and section.title=='Resources healing'
  local resourceSample=resourceHealing and'healing'or(module=='resources'and (section.id=='shield'or section.id=='text')and section.id or nil)
- if section.id=='tracker_combatTimers'and E.PlayerAuras and E.PlayerAuras.CombatTimers then
+ if section.id=='setupExample'and setupExamples[module]then
+  setupExamples[module](view)
+ elseif section.id=='tracker_combatTimers'and E.PlayerAuras and E.PlayerAuras.CombatTimers then
   top(view,E.PlayerAuras.CombatTimers.Embedded(view))
  elseif module=='auras'and section.title=='Setup aura rows'then
   local get=lookup('auras',view)
   local custom=get('enabled',true)and(get('showCPABuffs',true)or get('showCPADebuffs',true))
+  local live=custom and useLivePainter and E.PlayerAuras and E.PlayerAuras.RenderEmbedded
+  if live then
+   view.setupAuras=view.setupAuras or {}
+   local width=math.floor(view:GetWidth()/2)
+   for i,title in ipairs({'Buffs','Debuffs'})do
+    local panel=view.setupAuras[i]
+    if not panel then
+     panel=CreateFrame('Frame',nil,view);panel.featureZoom=true;view.setupAuras[i]=panel
+    end
+    place(panel,view,(i-1)*width,21,width,view:GetHeight()-22)
+    text(view,title,(i-1)*width,6,width,10,colors.gold,'CENTER')
+    if live(panel,{title=title})then panel:Show()
+    else text(view,'Hidden',(i-1)*width,58,width,10,colors.muted,'CENTER')end
+   end
+  else
   top(view,custom and'Storm UI buff and debuff rows'or'Blizzard buff and debuff rows')
   for i,key in ipairs(auraArt)do
    local size=custom and clamp(get('buffIconSize'),16,33,22)or 29
    icon(view,key,16+(i-1)*(size+(custom and 2 or 7)),30,size,custom and colors.blue or colors.muted)
    local debuffSize=custom and clamp(get('debuffIconSize'),16,33,23)or 29
    if i<=3 then icon(view,auraArt[#auraArt-i+1],16+(i-1)*(debuffSize+5),73,debuffSize,colors.red)end
+  end
   end
  elseif (module=='playerframe'or section.id=='horizontal_timers')and units and units.RenderEmbedded then
   units.RenderEmbedded(view,section)
@@ -3602,6 +3824,29 @@ local function stopInspector(inspector)
  inspector:SetScript('OnUpdate',nil);inspector.playing=nil;inspector.elapsed=nil
  inspector.play:SetText('Play')
 end
+local function reducedMotion()return E.ReducedMotion and E.ReducedMotion()end
+local function updateInspectorMotion(inspector)
+ local module,section=inspector.module,inspector.section
+ local reduced=reducedMotion()
+ if reduced then stopInspector(inspector)end
+ local animate=module=='cooldowns'or not reduced and (module=='actionBars'and section and section.id=='action_cast'
+  or module=='resources'and(inspector.scene=='cat'or inspector.scene=='manaTick'))
+ if animate then
+  inspector.play:ClearAllPoints();inspector.play:SetPoint('TOPLEFT',inspector,'TOPLEFT',inspector.scenes and 164 or 0,0)
+  inspector.play:SetText(reduced and'Next state'or inspector.playing and'Stop'or'Play')
+  inspector.play:Show()
+ else inspector.play:Hide()end
+ if inspector.scenes or animate or inspector.snapshot then inspector:Show()else inspector:Hide()end
+end
+function E.RefreshConfigPreviewMotion()
+ for inspector in pairs(inspectors)do
+  local wasPlaying=inspector.playing
+  if inspector.section and (wasPlaying or inspector.sample:IsVisible())then
+   updateInspectorMotion(inspector)
+   if wasPlaying and not inspector.playing then inspectorRender(inspector)end
+  end
+ end
+end
 local function inspectorTick(inspector,elapsed)
  inspector.elapsed=inspector.elapsed+elapsed
  inspector.untilPaint=inspector.untilPaint-elapsed
@@ -3629,13 +3874,14 @@ function E.AttachConfigPreviewControls(sample)
   inspectorRender(inspector)
  end)
  inspector.compare:SetPoint('TOPRIGHT',inspector,'TOPRIGHT',0,0)
- inspector.play=U.Button(inspector,'Play',72,function()
+ inspector.play=U.Button(inspector,'Play',90,function()
   if inspector.playing then stopInspector(inspector);inspectorRender(inspector);return end
   if inspector.module=='cooldowns'then
    local index=inspector.nextCooldownScene
    inspector.scene=cooldownScenes[index]
    inspector.nextCooldownScene=index%#cooldownScenes+1
   end
+  if reducedMotion()then inspectorRender(inspector);return end
   inspector.playing=true;inspector.elapsed=0;inspector.untilPaint=0
   inspector.play:SetText('Stop');inspector:SetScript('OnUpdate',inspectorTick)
   inspectorRender(inspector)
@@ -3662,15 +3908,9 @@ function E.DisplayConfigInspector(inspector,module,section,snapshot)
   for _,choice in ipairs(choices)do if choice.value==inspector.scene then inspector.selector:SetText(choice.label);break end end
   inspector.selector:Show()
  else inspector.selector:Hide()end
- local animate=module=='cooldowns'or module=='actionBars'and section and section.id=='action_cast'
-  or module=='resources'and(inspector.scene=='cat'or inspector.scene=='manaTick')
- if animate then
-  inspector.play:ClearAllPoints();inspector.play:SetPoint('TOPLEFT',inspector,'TOPLEFT',choices and 164 or 0,0)
-  inspector.play:Show()
- else inspector.play:Hide()end
  if snapshot then inspector.compare:Show()else inspector.compare:Hide()end
  inspector:SetWidth(inspector.sample:GetWidth())
- if choices or animate or snapshot then inspector:Show()else inspector:Hide()end
+ updateInspectorMotion(inspector)
  inspectorRender(inspector)
 end
 local beforeProfileChange=E.BeforeProfileChange
@@ -3689,12 +3929,12 @@ end
 do
 local E=EpochModsStormscion
 local U=E.ResourceConfigUI
+local controls=E.UIControls
 local white=[[Interface\Buttons\WHITE8X8]]
 local icons=[[Interface\Icons\]]
 local defaultIconCoords={.08,.92,.08,.92}
 local WIDTH,ROW,DETAIL=216,26,230
 local BADGE_WIDTH,BADGE_INSET=42,4
-local bold=[[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-SemiBold.ttf]]
 local shortTitles={['Equipment quality borders']='Quality borders',['Low resource and potion cooldown']='Low resource alert',
  ['Blizzard cast bar']='Blizzard cast bar styling'}
 local prefixColors={['Global:']='|cffacd1ff',['Buff:']='|cff9cdda9',['Debuff:']='|cfff2a79c',
@@ -3748,14 +3988,10 @@ local sectionSwitches={
  actionBars={action_layout='actionLayout.enabled',action_cast='actionCast.enabled'},
  tooltips={tooltipStyle='tooltipStyle.enabled'},minimapControls={minimapLayout='minimapLayout.enabled'},
 }
-local function fill(frame,layer,color)
- local t=frame:CreateTexture(nil,layer)
- t:SetTexture(white);t:SetVertexColor(unpack(color));t:SetAllPoints(frame)
- return t
-end
 function E.CreateFocusChoice(parent,width,height,withIcon)
  local b=CreateFrame('Button',nil,parent);b:SetSize(width,height)
- b.selected=fill(b,'BACKGROUND',{.18,.28,.35,.77});b.selected:Hide()
+ b.selected=b:CreateTexture(nil,'BACKGROUND');b.selected:SetTexture(white);b.selected:SetAllPoints(b);b.selected:Hide()
+ controls.ThemeColor(b.selected,'SetVertexColor',{.18,.28,.35,.77},{.12,.22,.31,1})
  b.edge=b:CreateTexture(nil,'ARTWORK')
  b.edge:SetTexture(white);b.edge:SetVertexColor(.64,.8,.94,1)
  b.edge:SetPoint('TOPLEFT',b,'TOPLEFT',0,-2);b.edge:SetPoint('BOTTOMLEFT',b,'BOTTOMLEFT',0,2);b.edge:SetWidth(2);b.edge:Hide()
@@ -3767,7 +4003,7 @@ function E.CreateFocusChoice(parent,width,height,withIcon)
  b.title:SetHeight(height>27 and 19 or height);b.title:SetJustifyV('MIDDLE')
  if height<=27 then b.title:SetPoint('TOPLEFT',b,'TOPLEFT',b.labelX,0)end
  if b.art then b.art:SetPoint('RIGHT',b.title,'LEFT',-5,0)end
- if height>27 then b.summary=U.Text(b,'',b.labelX,-16,9,width-b.labelX-7);b.summary:SetHeight(12);b.summary:SetTextColor(.68,.71,.73)end
+ if height>27 then b.summary=U.Text(b,'',b.labelX,-16,9,width-b.labelX-7);b.summary:SetHeight(13);controls.TextTone(b.summary,'muted',{.68,.71,.73})end
  if b.SetHighlightTexture and b.GetHighlightTexture then
   b:SetHighlightTexture(white);b:GetHighlightTexture():SetVertexColor(.7,.82,.96,.12)
  end
@@ -3780,8 +4016,8 @@ function E.SetFocusChoice(button,title,icon,detail,active,coords)
   button.art:SetTexCoord(unpack(coords or defaultIconCoords))
  end
  if button.summary then button.summary:SetText(detail or'')end
- if active then button.selected:Show();button.edge:Show();button.title:SetTextColor(.95,.83,.56)
- else button.selected:Hide();button.edge:Hide();button.title:SetTextColor(.89,.9,.92)end
+ if active then button.selected:Show();button.edge:Show();controls.TextTone(button.title,'accent',{.95,.83,.56})
+ else button.selected:Hide();button.edge:Hide();controls.TextTone(button.title,'ink',{.89,.9,.92})end
 end
 local function fieldValue(module,field)
  if not field.key then return end
@@ -3857,13 +4093,7 @@ local function build(page)
  end
  return f
 end
-local function buildRow(page,rail,index)
- local row=E.CreateFocusChoice(rail,WIDTH,ROW-1,page.module=='automation')
- if row.title.SetWordWrap then row.title:SetWordWrap(false)end
- U.Divider(row,'BOTTOM',0,5,.33)
- row:SetScript('OnClick',function(self)
-  if self.block~=rail.selected then rail.selected=self.block;refresh(page)end
- end)
+function E.CreateFocusToggle(rail,row)
  local badge=CreateFrame('Button',nil,rail)
  badge:SetSize(BADGE_WIDTH,20);badge:SetPoint('RIGHT',row,'RIGHT',-BADGE_INSET,0)
  badge:SetFrameLevel(row:GetFrameLevel()+1)
@@ -3871,10 +4101,27 @@ local function buildRow(page,rail,index)
  if badge.RegisterForClicks then badge:RegisterForClicks('LeftButtonUp')end
  badge:SetBackdrop({bgFile=white,edgeFile=white,edgeSize=1})
  badge.label=U.Text(badge,'',0,0,10,BADGE_WIDTH);badge.label:SetAllPoints(badge);badge.label:SetJustifyH('CENTER')
- badge.label:SetJustifyV('MIDDLE');badge.label:SetFont(bold,10,'OUTLINE')
+ badge.label:SetJustifyV('MIDDLE');U.Font(badge.label,10,'OUTLINE')
  if badge.SetHighlightTexture and badge.GetHighlightTexture then
   badge:SetHighlightTexture(white);badge:GetHighlightTexture():SetVertexColor(.7,.82,.96,.16)
  end
+ return badge
+end
+function E.SetFocusToggle(badge,on)
+  badge:SetBackdropColor(on and .13 or .15,on and .25 or .13,on and .16 or .13,1)
+  controls.ThemeColor(badge,'SetBackdropBorderColor',on and {.39,.67,.45,1}or{.51,.49,.48,1},
+   on and {.68,.94,.71,1}or{.81,.76,.74,1})
+  badge.label:SetText(on and'On'or'Off')
+  controls.TextTone(badge.label,'ink',on and {.72,.97,.74,1}or{.92,.84,.82,1})
+end
+local function buildRow(page,rail,index)
+ local row=E.CreateFocusChoice(rail,WIDTH,ROW-1,page.module=='automation')
+ if row.title.SetWordWrap then row.title:SetWordWrap(false)end
+ U.Divider(row,'BOTTOM',0,5,.33)
+ row:SetScript('OnClick',function(self)
+  if self.block~=rail.selected then rail.selected=self.block;refresh(page)end
+ end)
+ local badge=E.CreateFocusToggle(rail,row)
  badge:SetScript('OnClick',function(self)
   local field=self.field
   if not field then return end
@@ -3924,10 +4171,7 @@ local function layoutRow(page,rail,index,block,offset,x)
  U.Tip(row,'Open '..label..' settings'..(detail and((overrides and '\n\n'or '\n')..detail)or''))
  if field then
   local on=fieldValue(page.module,field)
-  row.badge:SetBackdropColor(on and .13 or .15,on and .25 or .13,on and .16 or .13,1)
-  row.badge:SetBackdropBorderColor(on and .39 or .51,on and .67 or .49,on and .45 or .48,1)
-  row.badge.label:SetText(on and'On'or'Off')
-  row.badge.label:SetTextColor(on and .72 or .92,on and .97 or .84,on and .74 or .82,1)
+  E.SetFocusToggle(row.badge,on)
   row.badge:Show()
  else row.badge:Hide()end
  row:Show()
@@ -3989,9 +4233,10 @@ function E.LayoutConfigFocus(page,y,active)
  if not selectedAvailable then f.selected=blocks[1] end
  local stacked=E.ConfigStacked and E.ConfigStacked()
  local columns=stacked and 3 or 1
- local railHeight=math.ceil(#blocks/columns)*ROW
+ local rowStep=E.ConfigCompact and E.ConfigCompact() and ROW-1 or ROW
+ local railHeight=math.ceil(#blocks/columns)*rowStep
  for i,block in ipairs(blocks)do
-  layoutRow(page,f,i,block,math.floor((i-1)/columns)*ROW,((i-1)%columns)*(WIDTH+10))
+  layoutRow(page,f,i,block,math.floor((i-1)/columns)*rowStep,((i-1)%columns)*(WIDTH+10))
  end
  for i=#blocks+1,#f.rows do hideRow(f.rows[i])end
  -- The Resources editor provides the interactive sample while enabled.
@@ -4039,7 +4284,6 @@ end
 
 -- Account controls keep their original handlers and anchors. The General
 -- switcher arranges the selected group beneath one compact row.
-local groupTitles={['Window and minimap']='Window and minimap',['Configuration scale']='Panel scale'}
 local function remember(page,group)
  local top=-math.huge
  for _,control in ipairs(group.controls)do
@@ -4080,6 +4324,7 @@ function E.LayoutGeneralFocus(page,searching)
  end
  rail.searching=false;rail:Show()
  local count=#page.searchGroups
+ local topInset=E.ConfigCompact and E.ConfigCompact() and 42 or 49
  local width=math.floor((704-(count-1)*5)/count)
  for i,group in ipairs(page.searchGroups)do
   local button=rail.buttons[i]
@@ -4091,10 +4336,10 @@ function E.LayoutGeneralFocus(page,searching)
   end
   button:SetWidth(width);button:ClearAllPoints();button:SetPoint('TOPLEFT',rail,'TOPLEFT',(i-1)*(width+5),0)
   button.title:SetWidth(width-button.labelX-5)
-  E.SetFocusChoice(button,groupTitles[group.title]or group.title,nil,nil,i==rail.selected)
+  E.SetFocusChoice(button,group.title,nil,nil,i==rail.selected)
   group.focusAnchors=group.focusAnchors or{}
   local top=remember(page,group)
-  putGeneral(page,group,top==-math.huge and 0 or -49-top,i==rail.selected)
+  putGeneral(page,group,top==-math.huge and 0 or -topInset-top,i==rail.selected)
  end
 end
 end
@@ -13337,6 +13582,14 @@ function D.StopAll()
 end
 function D.Report()
  local lines={'Storm UI '..tostring(E.version),'Samples: '..#D.samples..(D.sampling and' (collecting)'or' (stopped)')}
+ local client=E.Client
+ if client and client.capabilities then
+  local caps=client.capabilities
+  lines[#lines+1]=string.format('Client %s (%s)   ·   Spell lookup %s   ·   Addon metadata %s',
+   client.kind or 'unknown',client.interface or '?',caps.GetSpellInfo or 'unavailable',caps.GetAddOnMetadata or 'unavailable')
+  lines[#lines+1]=string.format('Bag slots %s   ·   Bag items %s   ·   Item info %s',
+   caps.GetContainerNumSlots or 'unavailable',caps.GetContainerItem or 'unavailable',caps.GetItemInfo or 'unavailable')
+ end
  for _,row in ipairs(D.samples)do lines[#lines+1]=string.format('%.0fs  %s  %.1f MiB%s',row.time,row.label,row.memoryKB/1024,row.cpuMS and string.format('  CPU %.1f ms',row.cpuMS)or'')end
  return table.concat(lines,'\n')
 end
@@ -13450,6 +13703,11 @@ function E.BuildProfileControls(page)
  end)
  action('recovery','Setup recovery',132,392,-78,recover,true)
  action('undoProfile','Undo',72,532,-78,function()status(P.Undo())end)
+ action('shareLayout','Share layout',92,612,-78,function()
+  if P.draft then return end
+  if E.OpenLayoutSharing then E.OpenLayoutSharing()
+  else E.Print('Layout sharing is unavailable.')end
+ end)
  page.profileStatus=W.text(page,'',8,-108,11,688);page.profileStatus:SetHeight(18)
  W.tip(edit,'Enter a profile name to create or rename it. Press Enter to create a new profile from the current module settings.')
  W.tip(page.profile,'Selects the active module profile for this character or its shared assignment. Font, minimap button and configuration-window preferences remain account-wide.')
@@ -13461,6 +13719,7 @@ function E.BuildProfileControls(page)
  W.tip(page.saveSetup,'Save the current profile settings to this character’s Custom setup checkpoint.')
  W.tip(page.customSetup,'Restore this character’s last saved Custom setup. Storm UI also saves edits when you close settings or lock a layout.')
  W.tip(page.undoProfile,'Restores the module profile state saved before the most recent profile operation.')
+ W.tip(page.shareLayout,'Copy or import a layout code.')
 end
 function E.RefreshProfileControls()
  local f=E.configWindow;local page=f and f.pages[1];if not page or not page.profile then return end
@@ -13474,7 +13733,7 @@ function E.RefreshProfileControls()
  page.profileStatus:SetText(drafting and'Finish or cancel setup to manage profiles.'
   or P.pending and'Profile change queued until combat ends.'
   or stamp and ('Setup last saved '..stamp) or 'No saved setup for this character.')
- for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile','recovery'})do
+ for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile','recovery','shareLayout'})do
   if drafting then page[key]:Disable()else page[key]:Enable()end
  end
  page.profileName:EnableMouse(not drafting);page.profileName:SetAlpha(drafting and .55 or 1)
@@ -13577,7 +13836,12 @@ local function build()
  D.Refresh=function()
   for kind,b in pairs(f.checks)do b:SetChecked(D.previews[kind]~=nil)end
   f.sampling:SetChecked(D.sampling==true);f.animate:SetChecked(D.simulating==true)
-  report:SetText(D.Report());report:SetHeight(math.max(108,(#D.samples+2)*14+12))
+  local content=D.Report()
+  local _,breaks=content:gsub('\n','')
+  report:SetText(content)
+  report:SetHeight(math.max(108,(breaks+1)*math.max(14,(select(2,report:GetFont())or 11)+3)+12))
+  f.reportOffset=math.min(f.reportOffset or 0,report:GetHeight()-108)
+  scroll:SetVerticalScroll(f.reportOffset)
  end
  f:SetScript('OnHide',function(self)report:ClearFocus();self:StopMovingOrSizing();D.StopAll()end)
  f:SetScript('OnShow',function()f:SetScale(E.GetConfigScale());D.Refresh()end)
@@ -13688,7 +13952,7 @@ local E=EpochModsStormscion
 local I=E.Interface
 local N={};E.NativeLayout=N
 local original={}
-local previews,resolved={},{}
+local previews,absolutePreviews,resolved={},{},{}
 local hooked=setmetatable({},{__mode='k'})
 local inputRoots=setmetatable({},{__mode='k'})
 local suppressedInput,inputTargets={},{}
@@ -13705,18 +13969,123 @@ for i=1,4 do
  local member='PartyMemberFrame'..i
  attached[member..'PetFrame']=member
 end
-function N.AttachedTo(name)return attached[name]end
+-- These native movers use a single screen anchor that we can safely replace.
+local attachable={PlayerFrame=true,TargetFrame=true,FocusFrame=true,CastingBarFrame=true,
+ ChatFrame1=true,UIErrorsFrame=true}
+for i=1,4 do attachable['PartyMemberFrame'..i]=true end
+local ruleFrames={DurabilityFrame=true,QuestTimerFrame=true}
+for i=1,3 do ruleFrames['MirrorTimer'..i]=true end
+for name in pairs(attachable)do ruleFrames[name]=true end
+
+local visibilityChoices={
+ {value=false,label='Default visibility'},
+ {value='combat',label='During combat'}, {value='peace',label='Outside combat'},
+ {value='target',label='With a target'}, {value='noTarget',label='Without a target'},
+ {value='group',label='In a group'}, {value='solo',label='While solo'},
+}
+local function flag(value)return value==true or value==1 end
+local function protected(frame)return frame.IsProtected and flag(frame:IsProtected())end
+local function combatVisibilitySafe(frame)
+ if protected(frame)then return false end
+ if frame.GetChildren then
+  for _,child in ipairs({frame:GetChildren()})do if not combatVisibilitySafe(child)then return false end end
+ end
+ return true
+end
+function N.CanAttachFrame(name)
+ return attachable[name] and _G[name] and not N.LegacyOwns(name)
+end
+local function canSetRule(name)
+ return ruleFrames[name] and _G[name] and not N.LegacyOwns(name)
+end
+function N.VisibilityChoices(name)
+ if not canSetRule(name)then return end
+ local safe=combatVisibilitySafe(_G[name])
+ local choices={}
+ for _,choice in ipairs(visibilityChoices)do
+  if safe or (choice.value~='combat'and choice.value~='peace')then choices[#choices+1]=choice end
+ end
+ return choices
+end
+function N.VisibilityLabel(rule)
+ for _,choice in ipairs(visibilityChoices)do if choice.value==rule then return choice.label end end
+ return visibilityChoices[1].label
+end
 function N.IsVehicleExit(name)
  return name==vehicleExit or name==standaloneExit
 end
 local function settings()
  local s=E.Settings('interface')
- return s.nativeLayout
+ return s and type(s.nativeLayout)=='table'and s.nativeLayout or nil
 end
 function N.Get(name)
  local layouts=settings()
  if name==standaloneExit then name=vehicleExit end
  return layouts and layouts[name]
+end
+local function currentValue(name)
+ return previews[name] or N.Get(name)
+end
+function N.UnmaskedAlpha(name)
+ local state=original[name]
+ if state and state.frame==_G[name]then return state.ruleAlpha end
+end
+function N.AttachedTo(name)
+ local value=currentValue(name)
+ local link=type(value)=='table'and value.attachment
+ return attached[name] or (type(link)=='table'and link.target)
+end
+local function validOffset(value)
+ return type(value)=='number'and math.abs(value)<=100000
+end
+local function attachmentTarget(name,value)
+ local link=type(value)=='table'and value.attachment
+ if type(link)=='table'and type(link.target)=='string'and validOffset(link.x)and validOffset(link.y)
+  and N.CanAttachFrame(name)and N.CanAttachFrame(link.target)then return _G[link.target]end
+end
+local function proposedAnchors(layouts,edges)
+ for name in pairs(attachable)do
+  local value
+  if layouts then value=layouts[name]else value=currentValue(name)end
+  local target=attachmentTarget(name,value)
+  if target then edges[_G[name]]=target end
+ end
+end
+-- Follow both the saved graph and the client's parent and anchor dependencies.
+-- When replacing a managed point, inspect the stock points it can fall back to.
+local function dependsOn(frame,child,edges,seen)
+ if not frame then return false end
+ if frame==child then return true end
+ if seen[frame]then return false end
+ seen[frame]=true
+ local parent=frame.GetParent and frame:GetParent()
+ local name=frame.GetName and frame:GetName()
+ local fixed=attached[name]
+ if dependsOn(parent,child,edges,seen)or fixed and dependsOn(_G[fixed],child,edges,seen)then return true end
+ if edges and dependsOn(edges[frame],child,edges,seen)then return true end
+ local state=edges and original[name]
+ if state and state.frame==frame and state.customAnchor then
+  for _,point in ipairs(state.points)do
+   local anchor=point[2]or parent
+   if type(anchor)=='string'then anchor=_G[anchor]end
+   if dependsOn(anchor,child,edges,seen)then return true end
+  end
+ elseif frame.GetNumPoints then
+  for i=1,frame:GetNumPoints()do
+   local _,anchor=frame:GetPoint(i)
+   anchor=anchor or parent
+   if type(anchor)=='string'then anchor=_G[anchor]end
+   if dependsOn(anchor,child,edges,seen)then return true end
+  end
+ end
+ return false
+end
+function N.CanAttach(name,target)
+ if not(N.CanAttachFrame(name)and N.CanAttachFrame(target))then return false end
+ local edges={};proposedAnchors(nil,edges)
+ local child,parent=_G[name],_G[target]
+ edges[child]=parent
+ return not dependsOn(parent,child,edges,{})
 end
 function N.AttachPosition(name,value)
  local parent=attached[name]and _G[attached[name]]
@@ -13732,6 +14101,20 @@ function N.AttachPosition(name,value)
    return true
   end
  end
+end
+function N.UpdateAttachment(value)
+ local link=value.attachment
+ if type(link)~='table'or type(link.target)~='string'then return end
+ local parent=_G[link.target]
+ if not(parent and validOffset(value.x)and validOffset(value.y))then return end
+ local x,y=parent:GetCenter()
+ local px,py=UIParent:GetCenter()
+ if not(x and y and px and py)then return end
+ local scale=parent:GetEffectiveScale()/UIParent:GetEffectiveScale()
+ x,y=(value.x+px)/scale-x,(value.y+py)/scale-y
+ if not(validOffset(x)and validOffset(y))then return end
+ link.x,link.y=x,y
+ return true
 end
 function N.BackpackAnchor()
  if not (ContainerFrame1 and updateContainerFrameAnchors)then return end
@@ -13795,16 +14178,17 @@ end
 
 function N.Set(name,value,moved)
  local s=E.Settings('interface')
- if not s.nativeLayout then s.nativeLayout={}end
+ if type(s.nativeLayout)~='table'then s.nativeLayout={}end
  if moved then N.AttachPosition(name,value)end
  s.nativeLayout[name==standaloneExit and vehicleExit or name]=value
 end
-function N.SetPreview(name,value)
- previews[name==standaloneExit and vehicleExit or name]=value
+function N.SetPreview(name,value,absolute)
+ if name==standaloneExit then name=vehicleExit end
+ previews[name],absolutePreviews[name]=value,absolute
 end
 function N.ClearPreviews()
  if not next(previews)then return end
- for name in pairs(previews)do previews[name]=nil end
+ for name in pairs(previews)do previews[name],absolutePreviews[name]=nil,nil end
  N.Apply()
 end
 function N.LegacyOwns(name)
@@ -13853,15 +14237,14 @@ local function collectInputTargets(frame)
   for _,child in ipairs({frame:GetChildren()})do collectInputTargets(child)end
  end
 end
-local function refreshInput()
- if InCombatLockdown()then return end
+local function refreshInput(combat)
  for name,state in pairs(original)do
   if state.inputHidden and name~='WatchFrame'then collectInputTargets(state.frame)end
  end
  -- A child can belong to more than one managed layout. Restore it only
  -- after it leaves the union of hidden frames.
  for frame,state in pairs(suppressedInput)do
-  if not inputTargets[frame]then
+  if not inputTargets[frame]and (not combat or not protected(frame))then
    if state.mouse then frame:EnableMouse(true)end
    if state.wheel then frame:EnableMouseWheel(true)end
    suppressedInput[frame]=nil
@@ -13870,7 +14253,7 @@ local function refreshInput()
  for frame in pairs(inputTargets)do
   local mouse=frame.IsMouseEnabled and frame:IsMouseEnabled()
   local wheel=frame.IsMouseWheelEnabled and frame:IsMouseWheelEnabled()
-  if mouse or wheel then
+  if (mouse or wheel)and (not combat or not protected(frame))then
    local state=suppressedInput[frame]or {};suppressedInput[frame]=state
    if mouse then state.mouse=true;frame:EnableMouse(false)end
    if wheel then state.wheel=true;frame:EnableMouseWheel(false)end
@@ -13878,17 +14261,31 @@ local function refreshInput()
   inputTargets[frame]=nil
  end
 end
+local function restorePoints(frame,points)
+ local x,y=frame:GetCenter()
+ frame:ClearAllPoints()
+ local restored=false
+ for _,point in ipairs(points)do
+  local relative=point[2]or frame:GetParent()
+  if type(relative)=='string'then relative=_G[relative]end
+  if not dependsOn(relative,frame,nil,{})then
+   frame:SetPoint(unpack(point,1,5));restored=true
+  end
+ end
+ if not restored and #points>0 then
+  local px,py=UIParent:GetCenter()
+  local scale=UIParent:GetEffectiveScale()/frame:GetEffectiveScale()
+  frame:SetPoint('CENTER',UIParent,'CENTER',x and px and x-px*scale or 0,y and py and y-py*scale or 0)
+ end
+end
 local function restore(frame,state,keepPoints)
  local header=state.minimapArt
  restoreMinimapArtPoints(header)
  if header and header.hidden then header.art:SetAlpha(header.alpha)end
  if state.scaled then frame:SetScale(state.scale)end
- if state.moved and not keepPoints then
-  frame:ClearAllPoints()
-  for _,point in ipairs(state.points)do frame:SetPoint(unpack(point,1,5))end
- end
+ if state.moved and not keepPoints then restorePoints(frame,state.points)end
  if state.resized then frame:SetSize(state.width,state.height)end
- if state.alphaOwned then frame:SetAlpha(state.alpha)end
+ if state.alphaOwned then frame:SetAlpha(state.ruleAlpha or state.alpha)end
  if state.watchWasShown~=nil then applyWatchVisibility(frame,state,false)end
 end
 local function sameAnchor(frame,index,point,x,y,anchor)
@@ -13946,7 +14343,7 @@ local function positionFrame(name,state,value)
  end
  -- Old saved ComboFrame positions can point at an unrelated screen location.
  -- With no relative offset, its Blizzard anchor is the reliable default.
- if value.x and value.y and (dragging or name~='ComboFrame'and not parent)then
+ if validOffset(value.x)and validOffset(value.y)and (dragging or name~='ComboFrame'and not parent)then
   local relative=frame:GetEffectiveScale()/UIParent:GetEffectiveScale()
   if name=='WatchFrame'then positionWatchFrame(frame,state,value,relative)
   else
@@ -13959,13 +14356,94 @@ local function positionFrame(name,state,value)
   state.moved=true
  elseif state.moved then
   restoreMinimapArtPoints(state.minimapArt)
-  frame:ClearAllPoints()
-  for _,point in ipairs(state.points)do frame:SetPoint(unpack(point,1,5))end
+  restorePoints(frame,state.points)
   state.moved=nil
  end
 end
+local function positionCustom(state,value,parent)
+ local frame=state.frame
+ if not parent:GetCenter()or dependsOn(parent,frame,nil,{})then return false end
+ local scale=parent:GetEffectiveScale()/frame:GetEffectiveScale()
+ local x,y=value.attachment.x*scale,value.attachment.y*scale
+ if frame:GetNumPoints()~=1 or not sameAnchor(frame,1,'CENTER',x,y,parent)then
+  frame:ClearAllPoints();frame:SetPoint('CENTER',parent,'CENTER',x,y)
+ end
+ state.moved,state.customAnchor=true,parent
+ return true
+end
+local function positionAttached(name,parents,layouts)
+ local state,parent=original[name],parents[name]
+ if not(state and parent)then return end
+ parents[name]=nil
+ positionAttached(parent:GetName(),parents,layouts)
+ if not positionCustom(state,layouts[name],parent)then
+  state.customAnchor=nil
+  positionFrame(name,state,layouts[name])
+ end
+end
+local function visibilityRule(name,value,frame)
+ local rule=value.visibilityRule
+ if not rule or not canSetRule(name)then return end
+ if rule=='combat'or rule=='peace'then
+  if combatVisibilitySafe(frame)then return rule end
+ elseif rule=='target'or rule=='noTarget'or rule=='group'or rule=='solo'then return rule end
+end
+local function ruleHides(rule,combat)
+ if rule=='combat'then return not combat end
+ if rule=='peace'then return combat end
+ if rule=='target'or rule=='noTarget'then
+  if UnitExists then return flag(UnitExists('target'))~=(rule=='target')end
+ elseif rule=='group'or rule=='solo'then
+  if GetNumRaidMembers and GetNumPartyMembers then
+   local grouped=GetNumRaidMembers()>0 or GetNumPartyMembers()>0
+   return grouped~=(rule=='group')
+  end
+ end
+end
+local function applyVisibility(name,state,value,rule,combat)
+ local frame=state.frame
+ local hiddenByRule=ruleHides(rule,combat)
+ local managed=value.hidden~=nil or value.alpha~=nil
+ if hiddenByRule and not state.alphaOwned then state.ruleAlpha=frame:GetAlpha()end
+ state.hidden,state.opacity=value.hidden or hiddenByRule,value.alpha
+ if managed or hiddenByRule then
+  local alpha=state.hidden and 0 or value.alpha or state.ruleAlpha or state.alpha
+  if frame:GetAlpha()~=alpha then frame:SetAlpha(alpha)end
+  state.alphaOwned=true
+ elseif state.alphaOwned then
+  frame:SetAlpha(state.ruleAlpha or state.alpha);state.alphaOwned=nil
+ end
+ if not hiddenByRule then state.ruleAlpha=nil end
+ state.inputHidden,state.rule=value.hidden or value.alpha==0 or hiddenByRule,rule
+ if (managed or rule)and not hooked[frame]and hooksecurefunc and not combat then
+  hooked[frame]=true
+  hooksecurefunc(frame,'SetAlpha',function(self,alpha)
+   local record=original[name]
+   if record and record.frame==self then
+    local limit=record.hidden and 0 or record.opacity
+    if limit and alpha>limit and (not InCombatLockdown()or not protected(self))then self:SetAlpha(limit)end
+   end
+  end)
+ end
+end
+local hasRules
 local function applyLayouts(layouts)
  local fullMap=not N.WorldMapWindowed()
+ local edges,parents={},{}
+ proposedAnchors(layouts,edges)
+ for name in pairs(attachable)do
+  local frame=_G[name]
+  local parent=frame and edges[frame]
+  if parent and not absolutePreviews[name] and not dependsOn(parent,frame,edges,{})then parents[name]=parent end
+ end
+ for name,state in pairs(original)do
+  if state.customAnchor and parents[name]~=state.customAnchor and not N.LegacyOwns(name)then
+   local frame=state.frame
+   local _,parent=frame:GetPoint(1)
+   if parent==state.customAnchor then frame:ClearAllPoints()end
+   state.customAnchor=nil
+  end
+ end
  for name,state in pairs(original)do
   local frame=_G[name]
   local fullscreen=fullMap and name=='WorldMapFrame'
@@ -14014,12 +14492,14 @@ local function applyLayouts(layouts)
  end
  -- Convert old screen positions after the owner has reached its saved position.
  for name,state in pairs(original)do
-  if not attached[name]then positionFrame(name,state,layouts[name])end
+  if not attached[name]and not parents[name]then positionFrame(name,state,layouts[name])end
  end
+ for name in pairs(parents)do positionAttached(name,parents,layouts)end
  for name in pairs(attached)do
   local state=original[name]
   if state then positionFrame(name,state,layouts[name])end
  end
+ hasRules=false
  for name,state in pairs(original)do
    local frame,value=state.frame,layouts[name]
    if value.width or value.height then
@@ -14028,26 +14508,11 @@ local function applyLayouts(layouts)
     state.resized=true
    elseif state.resized then frame:SetSize(state.width,state.height);state.resized=nil
    end
-   state.hidden,state.opacity=value.hidden,value.alpha
-   if value.hidden~=nil or value.alpha~=nil then
-    local alpha=value.hidden and 0 or value.alpha or state.alpha
-    if frame:GetAlpha()~=alpha then frame:SetAlpha(alpha)end
-    state.alphaOwned=true
-    if not hooked[frame]and hooksecurefunc then
-     hooked[frame]=true
-     hooksecurefunc(frame,'SetAlpha',function(self,alpha)
-      local record=original[name]
-      if record and record.frame==self then
-       local limit=record.hidden and 0 or record.opacity
-       if limit and alpha>limit then self:SetAlpha(limit)end
-      end
-     end)
-    end
-   elseif state.alphaOwned then frame:SetAlpha(state.alpha);state.alphaOwned=nil
-   end
-   state.inputHidden=value.hidden or value.alpha==0
+   local rule=visibilityRule(name,value,frame)
+   hasRules=hasRules or rule~=nil
+   applyVisibility(name,state,value,rule,false)
    if name=='WatchFrame'then applyWatchVisibility(frame,state,state.inputHidden)end
-   if (state.inputHidden or name=='DurabilityFrame'and state.moved)and frame.HookScript and not inputRoots[frame]then
+   if (rule or state.inputHidden or name=='DurabilityFrame'and state.moved)and frame.HookScript and not inputRoots[frame]then
     inputRoots[frame]=true
     frame:HookScript('OnShow',function(self)
      local record=original[name]
@@ -14063,8 +14528,34 @@ local function applyLayouts(layouts)
 end
 local empty={}
 local pending,applying,lastError
+local function finishApply(ok,err)
+ applying=nil
+ if not ok and err~=lastError then E.Print('Native layout: '..tostring(err))end
+ lastError=not ok and err or nil
+end
+local function applyRules(combat)
+ local changed
+ for name,state in pairs(original)do
+  local value=currentValue(name)
+  value=type(value)=='table'and value or empty
+  local frame=state.frame
+  if (state.rule or value.visibilityRule)and frame==_G[name]and not N.LegacyOwns(name)
+   and (not combat or combatVisibilitySafe(frame))then
+   local rule=visibilityRule(name,value,frame)
+   applyVisibility(name,state,value,rule,combat)
+   changed=true
+  end
+ end
+ if changed then refreshInput(combat)end
+end
+local function refreshRules()
+ if applying or not hasRules then return end
+ applying=true
+ finishApply(pcall(applyRules,InCombatLockdown()))
+end
 function N.Apply()
  if applying then return end
+ if InCombatLockdown()then pending=true;refreshRules();return end
  local layouts=settings()
  if next(previews)or layouts and layouts[vehicleExit]then
   for name in pairs(resolved)do resolved[name]=nil end
@@ -14074,7 +14565,6 @@ function N.Apply()
   layouts=resolved
  end
  if not layouts and not next(original)then return end
- if InCombatLockdown()then pending=true;return end
  pending=nil
  applying=true
  if layouts and layouts[backpackAnchor]then N.BackpackAnchor()end
@@ -14087,9 +14577,7 @@ function N.Apply()
    ok,err=pcall(updateContainerFrameAnchors)
   end
  end
- applying=nil
- if not ok and err~=lastError then E.Print('Native layout: '..tostring(err))end
- lastError=not ok and err or nil
+ finishApply(ok,err)
 end
 function N.RefreshVehicleExit()
  if original[vehicleExit] or original[standaloneExit] or previews[vehicleExit] or N.Get(vehicleExit)then N.Apply()end
@@ -14124,16 +14612,23 @@ if hooksecurefunc then
  if WorldMapFrame and WorldMapFrame.HookScript then WorldMapFrame:HookScript('OnShow',applyWorldMap)end
 end
 driver:RegisterEvent('PLAYER_ENTERING_WORLD')
+driver:RegisterEvent('PLAYER_REGEN_DISABLED')
 driver:RegisterEvent('PLAYER_REGEN_ENABLED')
+driver:RegisterEvent('PLAYER_TARGET_CHANGED')
+driver:RegisterEvent('PARTY_MEMBERS_CHANGED')
+driver:RegisterEvent('RAID_ROSTER_UPDATE')
 driver:RegisterEvent('UI_SCALE_CHANGED')
 driver:RegisterEvent('DISPLAY_SIZE_CHANGED')
 driver:SetScript('OnEvent',function(_,event)
- if event=='PLAYER_REGEN_ENABLED'then if pending then N.Apply()end
+ if event=='PLAYER_REGEN_ENABLED'then if pending then N.Apply()else refreshRules()end
+ elseif event=='PLAYER_REGEN_DISABLED'or event=='PLAYER_TARGET_CHANGED'or event=='PARTY_MEMBERS_CHANGED'or event=='RAID_ROSTER_UPDATE'then
+  refreshRules()
  elseif event=='PLAYER_ENTERING_WORLD'then driver:RegisterEvent('ADDON_LOADED');N.Apply()
  elseif settings()or next(previews)then N.Apply()end
 end)
 end
 
+;(function()
 -- Temporary drag/scale handles over existing complete module previews.
 -- Temporary controls above the live frames. Changes stay in the setup draft.
 do
@@ -14201,8 +14696,8 @@ function S.StageNative(name,dx,dy,factor)
    m.x,m.y,m.scale=sx*uiScale(),sy*uiScale(),scale
   end
   S.moves[name]=m
- elseif N and not m.ma and m.previewValue and m.previewValue.parentOffsetX and not m.previewValue.x
-   and (dx or 0)==0 and (dy or 0)==0 and f:GetCenter()then
+ elseif N and not m.ma and m.previewValue and not m.previewAbsolute and f:GetCenter()
+   and (m.previewValue.attachment or m.previewValue.parentOffsetX and not m.previewValue.x)then
   local px,py=UIParent:GetCenter()
   if px and py then
    local x,y=nativeOffset(name,f,px,py)
@@ -14276,26 +14771,28 @@ end
 function S.RestoreNativePreviews()
  if N then N.ClearPreviews()end
  restoreLegacyPreviews()
- for _,m in pairs(S.moves)do m.liveGeometry=nil end
+ for _,m in pairs(S.moves)do m.liveGeometry,m.previewAbsolute,m.needsReplay=nil,nil,nil end
 end
-local function nativeValues(name,m,dx,dy,factor)
+local function nativeValues(name,m,dx,dy,factor,dragging)
  local value=m.previewValue
+ if dragging and value then value=clone(value)end
  if not value then
-  value=clone(N.Get(name)or{});m.previewValue=value
+  value=clone(N.Get(name)or{})
   if name=='ComboFrame'then value.x,value.y=nil,nil end
  end
- if dx~=0 or dy~=0 or factor~=1 or m.hasGeometry then
+ local geometry=dx~=0 or dy~=0 or factor~=1 or m.hasGeometry
+ if geometry then
   value.x,value.y=(m.x+dx)/uiScale(),(m.y+dy)/uiScale()
   value.scale=m.scale*factor
-  m.hasGeometry=true
  end
  if m.hidden~=nil then value.hidden=m.hidden end
  if m.alpha~=nil then value.alpha=m.alpha end
  if m.width~=nil then value.width=m.width end
  if m.height~=nil then value.height=m.height end
- return value
+ if not dragging then m.previewValue,m.hasGeometry=value,geometry end
+ return value,geometry
 end
-local function previewNative(name,dx,dy,factor)
+local function previewNative(name,dx,dy,factor,dragging)
  local m=S.moves[name]
  if not m or InCombatLockdown()then return end
  if m.ma then
@@ -14310,18 +14807,43 @@ local function previewNative(name,dx,dy,factor)
   if m.alpha~=nil then previewLegacyOpacity(m)end
   legacyPreviews[name]=m
  elseif N then
-  N.SetPreview(name,nativeValues(name,m,dx,dy,factor))
+  local value,geometry=nativeValues(name,m,dx,dy,factor,dragging)
+  m.previewAbsolute=geometry and (dragging or value.attachment~=nil)or nil
+  N.SetPreview(name,value,value.attachment and m.previewAbsolute)
  end
  m.liveGeometry=true
 end
 local function settleNativePreview(name)
  local m=S.moves[name]
- return N and N.AttachPosition and m and not m.ma and N.AttachPosition(name,m.previewValue)
+ local value=m and not m.ma and m.previewValue
+ if not value or not N then return end
+ if value.attachment then
+  if not m.previewAbsolute then return end
+  N.UpdateAttachment(value)
+  m.previewAbsolute=nil
+  N.SetPreview(name,value)
+  return true
+ end
+ return N.AttachPosition and N.AttachPosition(name,value)
+end
+local function replayNative(name,m)
+ if m.ma then previewNative(name,m.dx,m.dy,m.factor)
+ elseif N and m.previewValue then N.SetPreview(name,m.previewValue);m.liveGeometry=true
+ elseif N then
+  N.SetPreview(name,nil)
+  if m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil then
+   previewNative(name,m.dx,m.dy,m.factor);settleNativePreview(name)
+  end
+ end
+ m.previewAbsolute,m.needsReplay=nil,nil
 end
 function S.CommitMoves()
  if InCombatLockdown()then return false,'Apply native layout outside combat.'end
  for name,m in pairs(S.moves)do
   if m.frame~=_G[name]or(m.ma and(not maReady()or m.ma~=MovAny or m.options~=MovAny.frameOptions))then
+   return false,'The native frame provider changed during arrangement. Reopen Arrange Frames.'
+  end
+  if (m.attachmentChanged or m.visibilityChanged)and N.LegacyOwns(name)then
    return false,'The native frame provider changed during arrangement. Reopen Arrange Frames.'
   end
  end
@@ -14386,9 +14908,17 @@ function S.CommitMoves()
      end
      value.scale=m.scale*m.factor
     end
+    if m.attachmentChanged or value.attachment and m.hasGeometry then
+     local preview=m.previewValue
+     value.attachment=clone(preview.attachment)
+     value.x,value.y=preview.x,preview.y
+    elseif value.attachment and (m.dx~=0 or m.dy~=0)then
+     N.UpdateAttachment(value)
+    end
+    if m.visibilityChanged then value.visibilityRule=m.previewValue.visibilityRule end
     if m.hidden~=nil then value.hidden=m.hidden end
     for _,key in ipairs({'alpha','width','height'})do if m[key]~=nil then value[key]=m[key]end end
-    if next(value)then N.Set(name,value,m.dx~=0 or m.dy~=0)end
+    if next(value)or m.visibilityChanged then N.Set(name,next(value)and value or nil,m.dx~=0 or m.dy~=0)end
    end
   end
  end
@@ -14412,6 +14942,7 @@ local function nudge(h,dx,dy)
  S.previewMoved=true
  if h.apply then h.apply()end
  if E.QueueLayoutMoverOrder then E.QueueLayoutMoverOrder()end
+ return true
 end
 local function finishDrag(h)
  local d=h.drag;if not d then return end
@@ -14539,6 +15070,11 @@ function S.ClearHandles()
   if h.session then
    if h.drag then
     h.drag=nil;h:SetScript('OnUpdate',nil);h.target.stormLayoutDragging=nil
+    local move=h.nativeName and S.moves[h.nativeName]
+    if move then move.needsReplay=true end
+    for _,name in ipairs(h.nativeDragNames or {})do
+     if S.moves[name]then S.moves[name].needsReplay=true end
+    end
    end
    if h:IsShown()then h:Hide()end
    if not combat then
@@ -14611,7 +15147,13 @@ end
 local function refreshAttachedGuides(owner)
  if not (N and N.AttachedTo)then return end
  for name,guide in pairs(nativeGuides)do
-  if guide:IsShown() and N.AttachedTo(name)==owner then placeGuide(name,nativeFrame(name),nil,nil,1)end
+  if guide:IsShown()and name~=owner then
+   local parent,visited=N.AttachedTo(name),{}
+   while type(parent)=='string'and not visited[parent]do
+    if parent==owner then placeGuide(name,nativeFrame(name),nil,nil,1);break end
+    visited[parent]=true;parent=N.AttachedTo(parent)
+   end
+  end
  end
 end
 local function paintVisibility(h,hidden)
@@ -14962,6 +15504,8 @@ local function attachNativeGuide(name,label)
    if module=='party'and S.layoutOverview then attachPartyGroup()end
   end,name==backpackAnchor and .5 or .25,name==backpackAnchor and 1.5 or 2,
   name==backpackAnchor or not nativeCanScale(name),module)
+ h.nativeName=name
+ h.layoutFrame=not usesMapSample(name)and name~=backpackAnchor and frame or nil
  if name==minimapHeader then h:SetFrameLevel(guide:GetFrameLevel()+100)end
  local destination=nativeSettings[name]
  h.settingsModule=destination and destination[1]
@@ -14970,7 +15514,7 @@ local function attachNativeGuide(name,label)
  h.cornerScale=true
  h.liveDrag=function(dx,dy,factor)
   local m=S.moves[name]
-  previewNative(name,m.dx+dx,m.dy+dy,m.factor*factor)
+  previewNative(name,m.dx+dx,m.dy+dy,m.factor*factor,true)
   if N then N.Apply()end
   refreshAttachedGuides(name)
  end
@@ -14994,7 +15538,8 @@ local function attachNativeGuide(name,label)
   local m=S.moves[name]or{}
   if key=='scale'and nativeCanScale(name)then return currentScale()*100 end
   if key=='alpha'and not(legacy and MovAny.NoAlpha and MovAny.NoAlpha[name])then
-   return (m.alpha or current and current.alpha or frame:GetAlpha())*100
+   local alpha=not legacy and N.UnmaskedAlpha and N.UnmaskedAlpha(name)
+   return (m.alpha or current and current.alpha or alpha or frame:GetAlpha())*100
   end
   if not h.nativeResize or (key~='width'and key~='height')then return end
   return m[key]or(key=='width'and frame:GetWidth()or frame:GetHeight())
@@ -15070,8 +15615,10 @@ attachPartyGroup=function()
    if attachedChanged then N.Apply()end
   end
   for _,entry in ipairs(partyFrames)do attachNativeGuide(entry[1],entry[2])end
+  for _,name in ipairs(names)do refreshAttachedGuides(name)end
   attachPartyGroup()
  end,nil,nil,true,'party')
+ h.nativeDragNames=names
  h.visibilitySubject='group'
  h.getOption=function(key)if key=='scale'and scaleName then return scale()*100 end end
  h.setOption=function(key,value)
@@ -15089,11 +15636,12 @@ attachPartyGroup=function()
   return true
  end
  h.liveDrag=function(dx,dy)
-  for _,name in ipairs(names)do local m=S.moves[name];if m then previewNative(name,m.dx+dx,m.dy+dy,m.factor)end end
+  for _,name in ipairs(names)do local m=S.moves[name];if m then previewNative(name,m.dx+dx,m.dy+dy,m.factor,true)end end
   if N then N.Apply()end
   for _,entry in ipairs(partyFrames)do
    if nativeGuides[entry[1]] then placeGuide(entry[1],_G[entry[1]],nil,nil,1)end
   end
+  for _,name in ipairs(names)do refreshAttachedGuides(name)end
  end
  return true
 end
@@ -15445,7 +15993,10 @@ local function attachCombatTimers()
    local h=add(timers.frames[key],timers.labels[key],function()return g.scale end,function(dx,dy,factor)
     g.x,g.y=g.x+dx/uiScale(),g.y+dy/uiScale()
     g.scale=math.max(.5,math.min(2,g.scale*factor))
-   end,refresh,.5,2,nil,'auras')
+   end,refresh,.5,2,nil,'auras',true)
+   -- Keep the entire scale and all lanes clickable above the sample and HUD.
+   if h.SetHitRectInsets then h:SetHitRectInsets(0,0,-15,0)end
+   h:SetFrameLevel(math.max(100,timers.frames[key]:GetFrameLevel()+80))
    h.timerGroup=true
    h.settingsModule,h.settingsSection='auraTrackers','tracker_combatTimers'
    local limits={scale={50,200},limit={1,16}}
@@ -15474,12 +16025,65 @@ local function attachCombatTimers()
 end
 local focusButton,bindingOwner,arrowsBound
 local arrows={{'UP',0,1},{'DOWN',0,-1},{'LEFT',-1,0},{'RIGHT',1,0}}
-local function nudgeTarget()
+function S.ArrangementMover()
  if not S.active or not S.layoutEditing or S.bindingLayout or InCombatLockdown()then return end
+ local h=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
+ if h and not h.drag and not h.dragging then return h end
+end
+function S.AlignMover(h,reference,axis)
+ if not h or h~=S.ArrangementMover()or not h.nudge or reference and not reference:IsVisible()then return false end
+ local dx,dy=E.LayoutAlignOffset(h,reference or UIParent,axis)
+ if not dx then return false,'Frame geometry is unavailable.'end
+ if dx~=0 or dy~=0 then return h:nudge(dx,dy)end
+ return true
+end
+function S.MoverLayoutValue(h)
+ local name=h.nativeName
+ local move=name and S.moves[name]
+ local value=name and N and (move and move.previewValue or N.Get(name))
+ return type(value)=='table'and value or {}
+end
+function S.SetMoverAttachment(h,target)
+ local name=h.nativeName
+ if h~=S.ArrangementMover()or not (N and N.CanAttachFrame(name))then return false end
+ if target and not N.CanAttach(name,target)then return false,'This attachment would create an anchor cycle or use an unavailable frame.'end
+ local ok,message=S.StageNative(name,0,0,1)
+ if not ok then return false,message end
+ local m=S.moves[name]
+ local px,py=UIParent:GetCenter()
+ if not(px and py and m.frame:GetCenter())then return false,'Frame geometry is unavailable.'end
+ local x,y=nativeOffset(name,m.frame,px,py)
+ local value=clone(S.MoverLayoutValue(h))
+ value.x,value.y=x,y
+ value.attachment=target and {target=target}or nil
+ if target and not N.UpdateAttachment(value)then return false,'The attachment target has no usable position.'end
+ m.x,m.y=x*uiScale()-m.dx,y*uiScale()-m.dy
+ m.previewValue,m.attachmentChanged=value,true
+ S.previewMoved=true;h.apply()
+ return true
+end
+function S.SetMoverVisibilityRule(h,rule)
+ if h~=S.ArrangementMover()or not(N and N.VisibilityChoices)then return false end
+ local name=h.nativeName
+ for _,choice in ipairs(N.VisibilityChoices(name)or{})do
+  if choice.value==rule then
+   local ok,message=S.StageNative(name,0,0,1)
+   if not ok then return false,message end
+   local m=S.moves[name]
+   local value=clone(S.MoverLayoutValue(h))
+   value.visibilityRule=rule or nil
+   m.previewValue,m.visibilityChanged=value,true
+   S.previewMoved=true;h.apply()
+   return true
+  end
+ end
+ return false,'This visibility rule is unavailable for the frame.'
+end
+local function nudgeTarget()
  if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()then return end
  if ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()then return end
- local h=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
- if h and h.nudge and not h.drag and not h.dragging then return h end
+ local h=S.ArrangementMover()
+ if h and h.nudge then return h end
 end
 local function clearArrowBindings()
  if not arrowsBound then return end
@@ -15531,6 +16135,7 @@ function S.RefreshFocus()
    if right then right:ClearAllPoints();right:SetPoint('LEFT',f.back,'RIGHT',4,0)end
   else f.focusName:Hide()end
  end
+ if S.RefreshLayoutTools then S.RefreshLayoutTools()end
 end
 function S.LeaveFocus()
  if not S.focused then return false end
@@ -15553,6 +16158,7 @@ local function showArrangeTools()
  if not (toolbar and W and E.SetLayoutMoverFocus)then return end
  if not focusButton then
   focusButton=W.button(toolbar,'Focus',76,S.ToggleFocus)
+  toolbar.focusButton=focusButton
   focusButton:SetPoint('BOTTOMRIGHT',toolbar,'BOTTOMRIGHT',-6,5)
   focusButton:SetScript('OnUpdate',updateArrowBindings)
   focusButton:HookScript('OnHide',function()
@@ -15578,8 +16184,9 @@ function S.Arrange(feature)
  local native=feature=='playerframe'or not feature and scope=='native'
  if native then
   for name,m in pairs(S.moves)do
-   if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height)then
-    previewNative(name,m.dx,m.dy,m.factor)
+   if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height
+    or m.attachmentChanged or m.visibilityChanged)then
+    replayNative(name,m)
    end
   end
   if N then N.Apply()end
@@ -15672,6 +16279,15 @@ function S.EndLayout(keepArrangement)
   S.arrangementScope,S.legacyLayoutFrames=nil,nil
   S.groupArrangeContext,S.groupPreview=nil,nil
   S.RestoreNativePreviews()
+ elseif not InCombatLockdown()then
+  local replayed
+  for name,m in pairs(S.moves)do
+   if m.needsReplay then
+    replayNative(name,m)
+    replayed=true
+   end
+  end
+  if replayed and N then N.Apply()end
  end
  if E.HideChoiceMenu then E.HideChoiceMenu()end
  if I and S.editingXP and I.SetSetupXPMover then I.SetSetupXPMover(false)end
@@ -15959,6 +16575,8 @@ function S.AttachPreview(kind)
 end
 end
 
+end)()
+;(function()
 -- Compact first-run chooser. Configuration pages share the reversible draft.
 do
 local E=EpochModsStormscion;local S,W=E.Setup,E.ConfigWidgets
@@ -15970,7 +16588,8 @@ local moduleIcons={
  nameplates='Ability_Hunter_MarkedForDeath',auras='Spell_Holy_PowerWordShield',auraRows='Spell_Nature_HealingWay',resources='INV_Potion_76',
  healing='Spell_Holy_FlashHeal',alerts='Ability_Gouge',cooldowns='Spell_Nature_TimeStop',
  displays='INV_Misc_Coin_01',combatText='Ability_Warrior_BattleShout',actionbars='INV_Sword_04',experience='INV_Misc_Book_11',
- minimapControls='INV_Misc_Map_01',dungeonLoot='INV_Misc_TreasureChest_01',rings='INV_Jewelry_Ring_03',
+ minimapControls='INV_Misc_Map_01',dungeonLoot='INV_Box_01',rings='INV_Jewelry_Ring_03',
+ questing='INV_Letter_15',groupFrames='INV_Misc_GroupLooking',itemrack='INV_Chest_Plate04',combatMeter='Ability_Warrior_SavageBlow',
  automation='INV_Staff_08',characterStats='INV_Misc_Book_11',mouseover='Spell_Nature_FarSight',
 }
 local function result(ok,message)if ok==false and message then E.Print(message)end;if S.Refresh then S.Refresh()end;return ok end
@@ -16077,7 +16696,7 @@ local function build()
  else
   f:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=20})
  end
- local title=W.text(f,'Storm UI setup',20,-16,20,784);title:SetTextColor(.94,.81,.49)
+ local title=W.text(f,'Storm UI setup',20,-16,20,600);title:SetTextColor(.94,.81,.49)
  f.scope=W.checkbox(f,'Use as shared account profile',-52,false,function(value)S.shared=value;S.Refresh()end);f.scope.label:SetWidth(350)
  f.scope:ClearAllPoints();f.scope:SetPoint('TOPLEFT',f,'TOPLEFT',20,-52)
  f.scope.label:ClearAllPoints();f.scope.label:SetPoint('TOPLEFT',f,'TOPLEFT',44,-55)
@@ -16118,16 +16737,18 @@ local function build()
   if id~='automation'then
    local row=CreateFrame('Frame',nil,content);row:SetSize(328,25);row:SetPoint('TOPLEFT',content,'TOPLEFT',0,-y)
    y=y+26
-   row.check=W.checkbox(row,itemLabel(item),0,false,function(value)f.selectedItem=item;result(S.SetEnabled(id,value))end)
-   row.check:ClearAllPoints();row.check:SetPoint('TOPLEFT',row,'TOPLEFT',0,0)
-   row.check.label:ClearAllPoints();row.check.label:SetPoint('TOPLEFT',row,'TOPLEFT',26,-4);row.check.label:SetWidth(270);row.check.label:SetHeight(18)
-   if E.CreateFocusChoice then
-    row.check.label:Hide()
-    if row.check.SetHitRectInsets then row.check:SetHitRectInsets(0,0,0,0)end
-    local choose=E.CreateFocusChoice(row,300,24,true);row.focus=choose;choose:SetPoint('TOPLEFT',row,'TOPLEFT',22,0)
-    choose:SetScript('OnClick',function()f.selectedItem=item;S.Refresh()end)
-    tooltip(choose,item.note)
-   end
+   local choose=E.CreateFocusChoice(row,326,24,true)
+   row.focus=choose;choose:SetPoint('TOPLEFT',row,'TOPLEFT',0,0)
+   choose.title:SetWidth(248)
+   if choose.title.SetWordWrap then choose.title:SetWordWrap(false)end
+   if choose.SetHitRectInsets then choose:SetHitRectInsets(0,46,0,0)end
+   choose:SetScript('OnClick',function()f.selectedItem=item;S.Refresh()end)
+   tooltip(choose,item.note)
+   row.check=E.CreateFocusToggle(row,choose)
+   row.check:SetScript('OnClick',function()
+    f.selectedItem=item
+    result(S.SetEnabled(id,not S.Enabled(id)))
+   end)
    f.rows[id]=row
   end
  end
@@ -16148,7 +16769,7 @@ local function build()
  f.inspectorTitle:SetWidth(395)
  f.inspectorNote=W.text(f,'',380,-182,11,420);f.inspectorNote:SetHeight(38)
  if E.CreateConfigSample then
-  f.sample=E.CreateConfigSample(f,420,117);f.sample:SetPoint('TOPLEFT',f,'TOPLEFT',380,-224)
+  f.sample=E.CreateConfigSample(f,420,117);f.sample.setupPreview=true;f.sample:SetPoint('TOPLEFT',f,'TOPLEFT',380,-224)
   if E.AttachConfigPreviewControls then f.inspector=E.AttachConfigPreviewControls(f.sample)end
  end
  f.inspectorState=W.text(f,'',380,-377,10,420);f.inspectorState:SetHeight(31)
@@ -16156,7 +16777,7 @@ local function build()
  f.cancel=W.button(f,'Cancel',nil,function()S.Cancel(true)end);f.cancel:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',20,16)
  f.configure=W.button(f,'Back to configuration',nil,function()E.OpenConfig()end);f.configure:SetPoint('BOTTOM',f,'BOTTOM',0,16)
  f.arrange=arrangeButton(f,144,'Show enabled frames together. Drag the outlined frames, compact XP, action bars and unified backpack before saving.')
- f.arrange:SetPoint('RIGHT',f.configure,'LEFT',-12,0)
+ f.arrange:SetPoint('TOPRIGHT',f,'TOPRIGHT',-20,-14)
  f.finish=W.button(f,'Finish',nil,function()result(S.Finish())end);f.finish:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-20,16)
  f:SetScript('OnHide',function()
   -- UIParent/cinematics may hide a still-shown child. This is not dismissal.
@@ -16181,8 +16802,8 @@ function S.Refresh()
   local row=f.rows[item.id]
   if row then
    local ok,message=S.Available(item.id)
-   row.check:SetChecked(S.Enabled(item.id));enable(row.check,(ok or S.Enabled(item.id))and not InCombatLockdown())
-   tooltip(row.check,ok and item.note or message)
+   E.SetFocusToggle(row.check,S.Enabled(item.id));enable(row.check,(ok or S.Enabled(item.id))and not InCombatLockdown())
+   tooltip(row.check,ok and ((S.Enabled(item.id)and 'Disable 'or'Enable ')..itemLabel(item)..' in this draft.')or message)
    if row.focus then E.SetFocusChoice(row.focus,itemLabel(item),moduleIcons[item.id],nil,f.selectedItem==item)end
   end
  end
@@ -16200,7 +16821,8 @@ function S.Refresh()
  f.inspectorState:SetText(available and(S.Enabled(selected.id)and'Enabled in this draft.'or'Off in this draft.')or'Unavailable')
  if f.sample then
   local id,section=selected.id
-  if id=='actionbars'then section={id='action_layout'};id='actionBars'
+  if id=='general'or id=='dungeonLoot'or id=='itemrack'or id=='nearby'or id=='rings'or id=='mouseover'then section={id='setupExample',title=itemLabel(selected)}
+  elseif id=='actionbars'then section={id='action_layout'};id='actionBars'
   elseif id=='experience'or id=='characterStats'then
    section={id=id=='experience'and'experience'or'characterSheet'};id='interface'
   elseif id=='auraRows'then section={title='Setup aura rows'};id='auras'
@@ -16256,6 +16878,124 @@ local function bindFromLayout()
  end
  if not I.StartQuickBind(closed)then closed(true)end
 end
+local alignmentChoices={
+ {value='left',label='Align left edges'}, {value='centerX',label='Center horizontally'},
+ {value='right',label='Align right edges'}, {value='top',label='Align top edges'},
+ {value='centerY',label='Center vertically'}, {value='bottom',label='Align bottom edges'},
+}
+local function attachmentName(link)
+ return type(link)=='table'and type(link.target)=='string'and link.target or false
+end
+local function openLayoutTools(anchor)
+ local h=S.ArrangementMover()
+ if not h or not E.ResourceChoiceMenu then return end
+ local panel=S.layoutTools
+ if panel and panel:IsShown()then panel:Hide();return end
+ local function current()return panel:IsShown()and panel.owner==S.ArrangementMover()and panel.owner end
+ if not panel then
+  panel=CreateFrame('Frame',nil,UIParent);S.layoutTools=panel
+  panel:SetWidth(222);panel:SetFrameStrata('FULLSCREEN_DIALOG');panel:SetClampedToScreen(true)
+  E.CPA.SetArrangementPanelAppearance(panel)
+  E.CPA.ConfigureArrangementPanel(panel)
+  panel.title=W.text(panel,'Layout options',12,-10,11,178)
+  panel.referenceChoice=W.dropdown(panel,'Align to screen',198,function(self)
+   local owner=current();if not owner then return end
+   local choices={{value=false,label='Screen'}}
+   for _,entry in ipairs(E.LayoutMoverChoices())do
+    if entry.value~=owner and E.LayoutMoverRect(entry.value)then choices[#choices+1]=entry end
+   end
+   E.ResourceChoiceMenu(self,choices,panel.reference,function(frame)
+    if current()~=owner then return end
+    panel.reference=frame
+    for _,entry in ipairs(choices)do if entry.value==frame then self:SetText('Align to '..entry.label);break end end
+   end)
+  end)
+  panel.align=W.dropdown(panel,'Align edges or centers',198,function(self)
+   local owner=current();if not owner then return end
+   E.ResourceChoiceMenu(self,alignmentChoices,nil,function(axis)
+    if current()==owner then result(S.AlignMover(owner,panel.reference,axis))end
+   end)
+  end)
+  panel.attach=W.dropdown(panel,'Attach to frame',198,function(self)
+   local owner=current();if not owner then return end
+   local N=E.NativeLayout
+   local target=attachmentName(S.MoverLayoutValue(owner).attachment)
+   local choices={{value=false,label='Free position'}}
+   for _,entry in ipairs(E.LayoutMoverChoices())do
+    local name=entry.value.nativeName
+    if name and N.CanAttach(owner.nativeName,name)and E.LayoutMoverRect(entry.value)then
+     choices[#choices+1]={value=name,label=entry.label}
+    end
+   end
+   E.ResourceChoiceMenu(self,choices,target,function(value)
+    if current()~=owner then return end
+    local ok,message=S.SetMoverAttachment(owner,value)
+    if result(ok,message)then
+     for _,entry in ipairs(choices)do
+      if entry.value==value then self:SetText(value and 'Attached to '..entry.label or 'Attach to frame');break end
+     end
+    end
+   end)
+  end)
+  panel.visibility=W.dropdown(panel,'Default visibility',198,function(self)
+   local owner=current();if not owner then return end
+   local N=E.NativeLayout
+   E.ResourceChoiceMenu(self,N.VisibilityChoices(owner.nativeName)or{},S.MoverLayoutValue(owner).visibilityRule or false,function(rule)
+    if current()~=owner then return end
+    if result(S.SetMoverVisibilityRule(owner,rule))then self:SetText(N.VisibilityLabel(rule))end
+   end)
+  end)
+  W.tip(panel.attach,'Keep the current spacing and follow the chosen Blizzard frame. Choose Free position to detach.')
+  W.tip(panel.visibility,'Show this frame only under the selected condition. The frame still follows its normal availability and manual Hide setting.')
+  panel:HookScript('OnHide',function()panel.owner,panel.reference=nil,nil end)
+ end
+ panel.owner=h
+ panel.title:SetText(E.LayoutMoverTitle());panel.referenceChoice:SetText('Align to screen')
+ local N=E.NativeLayout
+ local canAttach=N and N.CanAttachFrame and N.CanAttachFrame(h.nativeName)
+ local canSetVisibility=N and N.VisibilityChoices and N.VisibilityChoices(h.nativeName)
+ local y=-32
+ local function row(button,visible)
+  if not visible then button:Hide();return end
+  button:ClearAllPoints();button:SetPoint('TOP',panel,'TOP',0,y);button:Show()
+  y=y-button:GetHeight()-5
+ end
+ row(panel.referenceChoice,h.nudge);row(panel.align,h.nudge)
+ if canAttach or canSetVisibility then
+  local value=S.MoverLayoutValue(h)
+  local target=attachmentName(value.attachment)
+  local targetLabel=target
+  if target then
+   for _,entry in ipairs(E.LayoutMoverChoices())do
+    if entry.value.nativeName==target then targetLabel=entry.label;break end
+   end
+  end
+  panel.attach:SetText(target and 'Attached to '..targetLabel or 'Attach to frame')
+  panel.visibility:SetText(N.VisibilityLabel(value.visibilityRule))
+ end
+ row(panel.attach,canAttach);row(panel.visibility,canSetVisibility)
+ panel:SetHeight(-y+7);panel:SetScale(E.GetConfigScale())
+ if not panel.userPlaced then panel:ClearAllPoints();panel:SetPoint('TOPRIGHT',anchor,'BOTTOMRIGHT',0,-5)end
+ E.CPA.ShowArrangementPanel(panel,h)
+end
+function S.RefreshLayoutTools()
+ local f=S.previewBack
+ if not f or not f.layoutOptions then return end
+ local h=S.ArrangementMover()
+ local N=E.NativeLayout
+ local show=h and (h.nudge or N and N.VisibilityChoices and N.VisibilityChoices(h.nativeName))
+ if show then
+  f.layoutSelection:SetText(E.LayoutMoverTitle())
+  if S.focused then f.layoutSelection:Hide()else f.layoutSelection:Show()end
+  f.layoutOptions:Show()
+ else f.layoutSelection:Hide();f.layoutOptions:Hide()end
+ f:SetHeight(show and 84 or S.layoutEditing and 57 or 32)
+ local offset=show and 32 or 5
+ if f.focusButton then
+  f.focusButton:ClearAllPoints();f.focusButton:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-6,offset)
+ end
+ f.focusName:ClearAllPoints();f.focusName:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',9,offset)
+end
 function S.ShowPreviewBack(id)
  if S.bindingLayout then return end
  hideChooser()
@@ -16303,6 +17043,10 @@ function S.ShowPreviewBack(id)
   W.tip(f.focusName,'Switch frames without leaving focus. Use arrows to move, or Shift and arrows for ten pixels.')
   f.moveHint=W.text(f,'Alt-click to focus   ·   Arrows to move',12,-34,11,278)
   f.moveHint:Hide()
+  f.layoutSelection=W.text(f,'',12,-65,11,224)
+  if f.layoutSelection.SetWordWrap then f.layoutSelection:SetWordWrap(false)end
+  f.layoutOptions=W.button(f,'Layout options',116,openLayoutTools)
+  f.layoutOptions:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-6,5)
   f.filters={}
   for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Groups'},{'combatText','Combat text'},{'native','Blizzard'}})do
    local tab=CreateFrame('Button',nil,f)
@@ -16334,7 +17078,6 @@ function S.ShowPreviewBack(id)
  place(toolbar.cancel,right==toolbar.cancel)
  place(toolbar.settings,right==toolbar.settings)
  toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-5)
- toolbar:SetHeight(S.layoutEditing and 57 or 32)
  local count=0
  for _,tab in ipairs(toolbar.filters)do
   local available=(tab.scope~='groupFrames'or E.GroupFramesLoader and E.GroupFramesLoader.Available())
@@ -16357,7 +17100,8 @@ function S.ShowPreviewBack(id)
  else toolbar.moveHint:Hide()end
  toolbar.focusName:Hide()
  if S.focused and S.RefreshFocus then S.RefreshFocus()end
- W.tip(toolbar.help,S.layoutEditing and 'Alt-click to focus. Arrows move one pixel, Shift moves ten. Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
+ S.RefreshLayoutTools()
+ W.tip(toolbar.help,S.layoutEditing and 'Select a frame for layout options. Alt-click to focus. Arrows move one pixel, Shift moves ten. Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
   or id=='healing'and'Healing and absorb overlays use your draft colors.'
   or id=='bags'and'Drag to move. Scroll to scale. Drag the corner to change columns.'
   or id=='characterStats'and'The live stats panel docks to your character sheet.'
@@ -16390,9 +17134,9 @@ E.OpenConfig=function(...)
   page.searchCapture=capture
  end
  if f and not f.setupReturn then
-  f.setupReturn=W.button(f,'Back to setup',100,function()E.OpenSetup()end);f.setupReturn:SetPoint('TOPLEFT',f,'TOPLEFT',574,-12);W.font(f.setupReturn:GetFontString(),10)
+  f.setupReturn=W.button(f,'Back to setup',100,function()E.OpenSetup()end);f.setupReturn:SetPoint('TOPLEFT',f,'TOPLEFT',178,-12);W.font(f.setupReturn:GetFontString(),10)
   f.arrange=arrangeButton(f,132,'Unlocks enabled layouts and shows placement samples. Lock layout saves changes. Cancel restores the previous layout.')
-  f.arrange:SetPoint('TOPLEFT',f,'TOPLEFT',178,-12)
+  f.arrange:SetPoint('RIGHT',f.reload,'LEFT',-8,0)
   if InCombatLockdown()then f.arrange:Disable()end
   local previous=f:GetScript('OnHide')
   f:SetScript('OnHide',function(...)
@@ -16408,11 +17152,13 @@ E.OpenConfig=function(...)
 end
 end
 
+end)()
 -- Shared search over configuration descriptors.
 -- no timers, saved filter state, profile writes or permanent section expansion.
 do
 local E=EpochModsStormscion;local U=E.ResourceConfigUI
 if not U then return end
+local controls=E.UIControls
 local S={query=''};E.ConfigSearch=S
 local function normalize(value)
  return tostring(value or''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):lower():gsub('[^%w]+',' '):gsub('^%s+',''):gsub('%s+$','')
@@ -16441,13 +17187,21 @@ local function favoriteID(group,entry)
 end
 local function favorite(group,entry)
  local db=EpochModsStormscionDB
- return db and db.favoriteSettings and db.favoriteSettings[favoriteID(group,entry)]
+ local saved=db and db.favoriteSettings
+ if not saved then return end
+ if saved[favoriteID(group,entry)]then return true end
+ if entry.previousFavorites then
+  for _,id in ipairs(entry.previousFavorites)do if saved[id]then return true end end
+ end
 end
 function S.ToggleFavorite(group,entry)
  local db=EpochModsStormscionDB
  if not db or not entry then return end
  db.favoriteSettings=db.favoriteSettings or {}
  db.favoriteSettings[favoriteID(group,entry)]=not favorite(group,entry)or nil
+ if entry.previousFavorites then
+  for _,id in ipairs(entry.previousFavorites)do db.favoriteSettings[id]=nil end
+ end
  S.RefreshResults()
 end
 local aliases={dots={'debuffs'},aggro={'threat'},oom={'mana'},ah={'auction'},hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
@@ -16540,7 +17294,8 @@ local function buildIndex(f)
       if type(label)=='string'then words[#words+1]=label end
       if type(control.tooltipText)=='string'then words[#words+1]=control.tooltipText end
      end
-     group.entries[#group.entries+1]={label=section.title,detail='General',section=section.title,search=normalize(table.concat(words,' '))}
+     group.entries[#group.entries+1]={label=section.title,detail='General',section=section.title,
+      previousFavorites=section.previousFavorites,search=normalize(table.concat(words,' '))}
     end
    else
     local indexed={}
@@ -16614,7 +17369,7 @@ local function activate(group,entry)
    page.pendingInspector=openInspector
    if not page.searchPrerequisite then
     page.searchPrerequisite=U.Text(page,'',8,-24,9,690)
-    page.searchPrerequisite:SetTextColor(.86,.72,.45)
+    controls.TextTone(page.searchPrerequisite,'accent',{.86,.72,.45})
    end
    pendingInspectorPage=page
    page.searchPrerequisite:SetText('Enable Resources to open '..(entry.detail or entry.label)..'.');page.searchPrerequisite:Show()
@@ -16646,7 +17401,7 @@ local function resultRow(panel)
  row:SetSize(width,height)
  local background=row:CreateTexture(nil,'BACKGROUND')
  background:SetAllPoints(row);background:SetTexture(white)
- background:SetVertexColor(.12,.17,.21,.52)
+ controls.ThemeColor(background,'SetVertexColor',{.12,.17,.21,.52},{.06,.10,.14,1})
  if row.SetHighlightTexture then
   local hover=row:CreateTexture(nil,'HIGHLIGHT')
   hover:SetAllPoints(row);hover:SetTexture(white)
@@ -16673,7 +17428,7 @@ local function render(f)
   panel.rows={}
   panel.empty=U.Text(panel,'No matching settings.',12,-12,12,690)
   panel.more=U.Text(panel,'More settings match. Use a more specific search.',12,0,11,690)
-  panel.more:SetTextColor(1,.83,.5)
+  controls.TextTone(panel.more,'accent',{1,.83,.5})
   f.searchResults=panel
  end
  local words=tokens(S.query)
@@ -16709,6 +17464,7 @@ local function render(f)
   if a.score~=b.score then return a.score>b.score end
   return a.order<b.order
  end)
+ local step=E.ConfigCompact and E.ConfigCompact() and 26 or 28
  local y=-6;local count=0;local truncated=false
  for _,result in ipairs(matches)do
   local group,entry=result.group,result.entry
@@ -16730,16 +17486,16 @@ local function render(f)
    local state=(entry.destination or off)and status
    row.group,row.entry=group,entry
    row.label:SetText((favorite(group,entry)and '|cffffcc44*|r 'or '')..entry.label)
-   if entry.destination then row.label:SetTextColor(.95,.86,.66)
-   else row.label:SetTextColor(.90,.91,.92)end
+   if entry.destination then controls.TextTone(row.label,'accent',{.95,.86,.66})
+   else controls.TextTone(row.label,'ink',{.90,.91,.92})end
    E.PaintConfigModuleIcon(row.moduleMark,entry.destination and status)
    row.section:SetText(breadcrumb..(state and ' · '..state or ''))
-   row.section:SetTextColor(off and .80 or .66,off and .68 or .72,off and .51 or .79)
+   controls.TextTone(row.section,off and 'accent'or'muted',off and {.80,.68,.51}or{.66,.72,.79})
    local help=entry.label..'\n'..breadcrumb
    if state then help=help..' · '..state end
    U.Tip(row,help..'\nRight-click to '..(favorite(group,entry)and 'remove from'or 'add to')..' favorites.')
    row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y);row:Show()
-   y=y-28
+   y=y-step
   end
  end
  for i=count+1,#panel.rows do local row=panel.rows[i];row.entry=nil;row.group=nil;row:Hide()end
@@ -16781,6 +17537,7 @@ local function attach()
  edit:SetTextInsets(6,24,0,0);if edit.SetMaxLetters then edit:SetMaxLetters(80)end
  local placeholder=U.Text(edit,'',6,0,10,158)
  placeholder:ClearAllPoints();placeholder:SetPoint('LEFT',edit,'LEFT',6,0);placeholder:SetHeight(20);placeholder:SetJustifyV('MIDDLE')
+ controls.TextTone(placeholder,'muted')
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
@@ -16811,3 +17568,938 @@ end
 local open=E.OpenConfig
 E.OpenConfig=function(...)local a,b=open(...);attach();return a,b end
 end
+
+;(function()
+-- Version 1 shares only the leaves declared below. Keep wire IDs and ranges
+-- stable. New fields, types or semantics require a new format version.
+do
+local E=EpochModsStormscion
+local P=E.Profiles
+local S={}
+E.LayoutSharing=S
+
+local prefix='SUIL1:'
+local maxCode=65536
+local groups,groupByID,fields,fieldByID={},{},{},{}
+local group
+local function section(id,label)
+ group={id=id,label=label,fields={}}
+ groups[#groups+1]=group
+ groupByID[id]=group
+end
+local function path(id)
+ local keys={}
+ for key in id:gmatch('[^.]+')do keys[#keys+1]=key end
+ return keys
+end
+local function field(id,kind,minimum,maximum,optional)
+ assert(not fieldByID[id],id)
+ local entry={id=id,group=group,path=path(id),kind=kind,min=minimum,max=maximum,optional=optional}
+ group.fields[#group.fields+1]=entry
+ fields[#fields+1]=entry
+ fieldByID[id]=entry
+ return entry
+end
+local function add(base,kind,names,minimum,maximum,optional)
+ for name in names:gmatch('%S+')do field(base..'.'..name,kind,minimum,maximum,optional)end
+end
+local function flags(base,names,optional)add(base,'bool',names,nil,nil,optional)end
+local function numbers(base,names,minimum,maximum,optional)add(base,'number',names,minimum,maximum,optional)end
+local function integers(base,names,minimum,maximum,optional)add(base,'integer',names,minimum,maximum,optional)end
+local function colors(base,names,kind)add(base,kind or 'rgb',names)end
+local function choices(base,names,values,optional)
+ local allowed={}
+ for value in values:gmatch('%S+')do allowed[value]=true end
+ add(base,'choice',names,allowed,nil,optional)
+end
+local anchorPoints='TOPLEFT TOP TOPRIGHT LEFT CENTER RIGHT BOTTOMLEFT BOTTOM BOTTOMRIGHT'
+local function position(base,x,y,units,optional)
+ local value=field(base..'.'..(x or 'x'),'position',units,nil,optional)
+ value.second=path(base..'.'..(y or 'y'))
+end
+
+section('playerframe','Unit Frames')
+flags('playerframe','enabled playerSmoothBars playerCombatGlow expandedHealth targetRange')
+flags('playerframe','playerLowHealthPulse playerFadeOutOfCombat targetFadeOutOfCombat targetRangeHideUnknown')
+flags('playerframe','portraitEffects playerClassPortrait targetClassPortrait playerEliteDragon priestPortrait priestPortraitTimer')
+flags('playerframe','priestPlayerValues priestTargetValues priestAbsorbPlayer priestAbsorbTarget priestAbsorbTargetTarget priestAbsorbFocus priestAbsorbSchoolColor priestRangeTint priestManaTint')
+integers('playerframe','animatedPortraits',1,4)
+integers('playerframe','playerEliteDragonStyle',1,2)
+integers('playerframe','unitBarTexture',1,5)
+numbers('playerframe','unitFadeOpacity',10,100)
+numbers('playerframe','priestAbsorbOpacity priestRangeStrength',0,100)
+numbers('playerframe','priestRangeSize',1,100)
+numbers('playerframe','priestValueFontSize',6,24)
+numbers('playerframe','priestPlayerValueX priestTargetValueX',-100,100)
+numbers('playerframe','priestPlayerValueY priestTargetValueY',-50,50)
+numbers('playerframe','priestPortraitSize',8,32)
+numbers('playerframe','priestPortraitX priestPortraitY',-30,30)
+numbers('playerframe','targetRangeSize',20,44)
+numbers('playerframe','targetRangeX',-100,100)
+numbers('playerframe','targetRangeY',-50,50)
+colors('playerframe','targetRangeColor priestAbsorbColor','named')
+flags('playerframe.nativeAppearance','enabled player target hideHits')
+flags('playerframe.nativeHealPrediction','enabled player target targettarget focus direct hots sharedStyle matchResources')
+numbers('playerframe.nativeHealPrediction','opacity',0,100)
+colors('playerframe.nativeHealPrediction','directColor hotColor')
+local function native(name,attached)
+ -- Arrange checks live anchor dependencies and protected visibility. These
+ -- codes carry static geometry and leave attachment/visibilityRule local.
+ local base='interface.nativeLayout.'..name
+ position(base,nil,nil,'center',true)
+ if attached then
+  position(base,'parentOffsetX','parentOffsetY','local',true)
+  position(base,'targetOffsetX','targetOffsetY','local',true)
+ end
+ numbers(base,'scale',.25,2,true)
+ numbers(base,'alpha',0,1,true)
+ numbers(base,'width height',1,2048,true)
+ flags(base,'hidden',true)
+end
+for name in ('PlayerFrame TargetFrame FocusFrame CastingBarFrame WatchFrame ChatFrame1 WorldMapFrame DurabilityFrame UIErrorsFrame BankFrame QuestTimerFrame VehicleSeatIndicator VehicleMenuBar VehicleMenuBarLeaveButton'):gmatch('%S+')do native(name)end
+for name in ('TargetFrameToT FocusFrameToT PetFrame ComboFrame TotemFrame RuneFrame PlayerFrameAlternateManaBar'):gmatch('%S+')do native(name,true)end
+for i=1,4 do
+ native('PartyMemberFrame'..i)
+ native('PartyMemberFrame'..i..'PetFrame',true)
+ native('GroupLootFrame'..i)
+ if i<=3 then native('MirrorTimer'..i)end
+end
+
+section('groupFrames','Party & Raid')
+flags('groupFrames','enabled showHeals showShields fadeOutOfRange showHots showDefensives showDispels colorDebuffIcons showMissing showPreparation showRoles showLeader showLootMaster showThreat threatBar fitNames')
+integers('groupFrames','role',1,5)
+integers('groupFrames','textOutline power',1,3)
+integers('groupFrames','nameLimit',0,24)
+numbers('groupFrames','rangeOpacity',5,100)
+for _,groupName in ipairs({'party','raid'})do
+ local base='groupFrames.'..groupName
+ position(base,nil,nil,'edge')
+ flags(base,'native showSelf hidePortrait horizontal')
+ numbers(base,'width',36,320)
+ numbers(base,'height',12,100)
+ numbers(base,'gap',0,40)
+ numbers(base,'scale',40,200)
+ integers(base,'barTexture',1,6)
+ integers(base,'nameVisibility healthText',1,3)
+ numbers(base,'nameSize healthSize',6,14)
+ colors(base,'nameColor healthColor')
+end
+flags('groupFrames.party','pets tooltipsAtFrame')
+numbers('groupFrames.party','powerHeight',0,20)
+flags('groupFrames.raid','groupsVertical tanks keepTanks')
+numbers('groupFrames.raid','groupGap',0,40)
+integers('groupFrames.raid','layoutMode',1,3)
+flags('groupFrames.raid.tile','horizontal groupsVertical showSelf')
+numbers('groupFrames.raid.tile','width height',36,76)
+numbers('groupFrames.raid.tile','gap groupGap',0,40)
+integers('groupFrames.raid.tile','nameAnchor healthAnchor',1,3)
+integers('groupFrames.raid.tile','hotAnchor defensiveAnchor debuffAnchor prepAnchor badgeAnchor markAnchor',1,4)
+integers('groupFrames.raid.tile','powerEdge hotEdge threatEdge',1,5)
+position('groupFrames.tanks',nil,nil,'edge')
+flags('groupFrames.tanks','horizontal')
+
+section('nameplates','Nameplates')
+flags('nameplates','enabled npAlwaysHealth npHoverHealth npFitCollision npOpaque npAggroGlow npCompactClassification npNameHoverFull npNameHoverColorEnabled npDots npDebuffs npBuffs npComboPoints npLowerAuraIcons npHoverIconGrow')
+numbers('nameplates','npScalePercent',20,150)
+numbers('nameplates','npNameSizePercent',25,100)
+numbers('nameplates','npXOffset npYOffset npBuffXOffset npBuffYOffset',-200,200)
+numbers('nameplates','npIconSize',8,60)
+numbers('nameplates','npHoverIconGrowth',0,100)
+integers('nameplates','npDebuffAnchor npBuffAnchor',1,4)
+integers('nameplates','npMaxIcons',1,20)
+integers('nameplates','npTankThreat',1,3)
+field('nameplates.npNameHoverColor','hex')
+
+section('auras','Player Auras & Spell Tracking')
+flags('auras','enabled thickTextOutline showCPABuffs showCPADebuffs showWeaponEnchants hideBlizzardBuffs hideBlizzardDebuffs hideBlizzardWeaponEnchants hideBuffStacks hideDebuffStacks priestDebuffBackground flashBuffs flashDebuffs hideBuffSwipe hideDebuffSwipe')
+integers('auras','countdownDisplay',1,5)
+numbers('auras','debuffBackgroundOpacity',0,100)
+numbers('auras','debuffPulseSeconds',.5,3)
+for _,kind in ipairs({'buff','debuff'})do
+ integers('auras',kind..'Limit',1,64)
+ integers('auras',kind..'IconsPerRow',1,16)
+ numbers('auras',kind..'IconSize',12,48)
+ numbers('auras',kind..'Scale',.25,2)
+ numbers('auras',kind..'StackSize '..kind..'TimerSize',6,24)
+ integers('auras',kind..'Growth',1,4)
+ integers('auras',kind..'Wrap',1,2)
+ integers('auras',kind..'Align',1,3)
+ numbers('auras',kind..'Gap '..kind..'RowGap',0,24)
+end
+colors('auras.debuffColors','magic disease curse poison other','named')
+for _,row in ipairs({'Buffs','Debuffs'})do
+ local base='auras.'..row
+ position(base,nil,nil,'edge',true)
+ choices(base,'point',anchorPoints,true)
+ flags(base,'flowOrigin',true)
+end
+for _,kind in ipairs({'dots','buffs','cooldowns'})do
+ local base='auras.combatTimers.'..kind
+ position(base,nil,nil,'center')
+ integers(base,'mode',1,4)
+ integers(base,'limit',1,16)
+ numbers(base,'width',110,420)
+ numbers(base,'height',14,32)
+ numbers(base,'size',22,64)
+ numbers(base,'timelineWidth',200,640)
+ numbers(base,'scale',.5,2)
+end
+flags('auras.combatTimers','icons time timelineBackground')
+integers('auras.combatTimers','horizon',1,6)
+integers('auras.combatTimers','names',1,3)
+integers('auras.combatTimers','texture',1,5)
+for _,kind in ipairs({'missing','procs','cooldowns','priorityDebuffs','triggers'})do
+ local base='auras.trackers.'..kind
+ position(base,nil,nil,'center')
+ flags(base,'enabled hidden showDuration')
+ numbers(base,'opacity',0,100)
+ numbers(base,'size',12,72)
+ numbers(base,'gap',0,30)
+ numbers(base,'scale',.25,2)
+ integers(base,'limit perLine',1,32)
+ integers(base,'align growth',1,4)
+end
+
+section('resources','Resources & Cast Bars')
+flags('resources','enabled continuousMeters parallelHorizontal parallelSwapped segmentAnimation segmentTint statusIcons statusIconSquares healPrediction healPredictionSharedStyle castSpark')
+flags('resources','layoutHidden',true)
+position('resources','parallelX','parallelY','center')
+integers('resources','parallelDirection',1,2)
+integers('resources','segmentCount',10,32)
+numbers('resources','parallelCurvature',0,4)
+numbers('resources','parallelScale',.4,2.5)
+numbers('resources','parallelDistance',4,600)
+numbers('resources','parallelSpacing',4,24)
+numbers('resources','segmentGapPixels',0,20)
+numbers('resources','healPredictionOpacity',0,100)
+for _,kind in ipairs({'health','mana','shield'})do
+ local base='resources.'..kind
+ flags(base,'enabled reverse oocFade')
+ numbers(base,'width',8,60)
+ numbers(base,'height',3,24)
+ numbers(base,'textX textY',-300,300)
+ numbers(base,'opacity oocOpacity',0,100)
+ colors(base,'background textColor','rgba')
+ if kind~='shield'then
+  flags(base,'textEnabled textInherit lowHealthOpacity')
+  integers(base,'style outline',1,3)
+  integers(base,'textMode visibility',1,4)
+  numbers(base,'fontSize',6,48)
+  numbers(base,'textScale',25,250)
+  colors(base,'color lowColor','rgba')
+ end
+end
+flags('resources.shield','stackedReadout outside hideText flashExpiringShield')
+integers('resources.shield','displayMode attach',1,2)
+numbers('resources.shield','gap shellThickness',0,100)
+numbers('resources.shield','textFontSize',6,48)
+choices('resources.shield','segmentStyle','rounded chevron curved')
+choices('resources.shield','textOutline','none outline thick')
+colors('resources.shield','meterColor','rgba')
+flags('resources.lanes','enabled emptyBackdrop compact timingGuides separateChannelColor comboNative comboCompact durationIcons')
+numbers('resources.lanes','width swingWidth',1,20)
+numbers('resources.lanes','castWidth',3,20)
+numbers('resources.lanes','gap',2,20)
+numbers('resources.lanes','comboSize',6,32)
+integers('resources.lanes','comboStyle',1,2)
+numbers('resources.lanes','opacity backdropOpacity',0,100)
+colors('resources.lanes','backdropColor hotColor castColor channelColor swingColor powerColor debuffColor fiveSecondColor comboColor comboEmptyColor')
+for _,kind in ipairs({'otherOutside','otherInside','anchorFree','shared','shieldFree'})do
+ flags('resources.lanes',kind..'Custom '..kind..'OocFade')
+ numbers('resources.lanes',kind..'OocOpacity',0,100)
+ colors('resources.lanes',kind..'Color')
+end
+numbers('resources.horizontalTimers','castWidth swingWidth',0,460,true)
+numbers('resources.horizontalTimers','castHeight swingHeight',0,38,true)
+for _,kind in ipairs({'cast','playerSwing','targetSwing'})do
+ local base='resources.horizontalTimers.layouts.'..kind
+ position(base,nil,nil,'center',true)
+ numbers(base,'scale',.5,2,true)
+ numbers(base,'width',70,460,true)
+ numbers(base,'height',8,38,true)
+ flags(base,'hidden borderless',true)
+end
+
+section('actionBars','Action Bars')
+flags('actionBars','enabled')
+flags('interface.actionLayout','enabled snap hideArt hideStacks showEmpty showPager')
+numbers('interface.actionLayout','gap',0,18)
+flags('interface.actionLabels','hotkeys macros')
+for _,spec in ipairs({{'main',12},{'bottomLeft',12},{'bottomRight',12},{'right',12},{'right2',12},{'pet',10},{'stance',10},
+ {'possess',2,true},{'vehicle',nil,true},{'menu',10},{'bags',6},{'paging',3},{'xp'},{'reputation'},
+ {'page2',12},{'page3',12},{'page4',12},{'page5',12},{'page6',12}})do
+ local base='interface.actionLayout.'..spec[1]
+ position(base..'.position',nil,nil,'center',true)
+ flags(base,'custom backdrop',true)
+ if not spec[3]then flags(base,'hidden',true)end
+ numbers(base,'scale',45,160,true)
+ numbers(base,'opacity',20,100,true)
+ if spec[2]then
+  integers(base,'direction',1,4,true)
+  integers(base,'columns',1,spec[2],true)
+  if not spec[3]then integers(base,'count',1,spec[2],true)end
+ end
+ if spec[2]==12 then integers(base,'emptySlots',1,3,true)end
+end
+flags('interface.actionLayout.menu','compact',true)
+numbers('interface.actionLayout.menu','gap',0,18,true)
+numbers('interface.actionLayout.bags','gap',0,18,true)
+section('experience','Experience & Reputation')
+integers('interface.experience','mode',1,3)
+choices('interface.experience','anchor','actionBars screen',true)
+flags('interface.experience','hidden levelCircle',true)
+position('interface.experience.position',nil,nil,'center',true)
+position('interface.experience.readoutPosition',nil,nil,'local',true)
+colors('interface.experience','color restedColor reputationColor')
+numbers('interface.experience','width',70,2048,true)
+numbers('interface.experience','height',3,24,true)
+numbers('interface.experience','scale',50,160,true)
+numbers('interface.experience','opacity',25,100,true)
+
+section('minimapControls','Minimap & World Map')
+flags('minimapControls','enabled')
+flags('interface.minimapLayout','enabled hidden')
+flags('interface.minimapButtons','zoom calendar map')
+flags('interface','worldMapCoords worldMapDrag')
+numbers('interface.minimapLayout','scale',1,4)
+numbers('interface.minimapLayout','cluster',1,2)
+position('interface.minimapLayout',nil,nil,'edge')
+choices('interface.minimapLayout','point relative',anchorPoints)
+native('MinimapCluster');native('MinimapZoneTextButton')
+integers('interface.groupMapPins','mode',1,3)
+numbers('interface.groupMapPins','scale',50,200)
+section('questing','Questing')
+flags('questing','enabled worldMap minimap nameplateIcons mapScaleOverride completionNotice')
+integers('questing','mapClustering',1,5)
+integers('questing','zoneClustering miniClustering',1,3)
+numbers('questing','iconScale worldPinScale miniPinScale',60,160)
+numbers('questing','dungeonPanelOpacity',0,100)
+position('questing.completionBannerLayout',nil,nil,'edge',true)
+numbers('questing.completionBannerLayout','width',120,640,true)
+numbers('questing.completionBannerLayout','height',44,120,true)
+numbers('questing.completionBannerLayout','scale',50,175,true)
+
+section('bags','Bags')
+flags('bags','equipmentQualityBorders excludeBagBarQualityBorders')
+numbers('bags','backgroundOpacity',0,100)
+flags('bags.unified','enabled categories splitMaterials alignedRows')
+integers('bags.unified','columns',3,18)
+numbers('bags.unified','scale',50,150)
+position('bags.unified.position',nil,nil,'edge',true)
+native('StormUIBackpackAnchor')
+section('itemrack','Gear Rack Displays')
+flags('itemrack','trinkets vertical showText fadeNearReady readyGlow')
+position('itemrack',nil,nil,'center')
+numbers('itemrack','size',16,96)
+numbers('itemrack','spacing swapSpacing',0,32)
+numbers('itemrack','scale',.5,2)
+numbers('itemrack','readySeconds',0,60)
+
+section('displays','HUD Displays')
+flags('displays.loot','enabled items money professions skills quests')
+position('displays.loot',nil,nil,'center')
+numbers('displays.loot','scale',50,175)
+numbers('displays.loot','backdrop',0,85)
+flags('displays.banners','reputation flightPaths')
+flags('displays.combat','enabled incoming outgoing outcomes icons extras ready')
+numbers('displays.combat','scale',50,175)
+for _,side in ipairs({'incoming','outgoing','ready'})do position('displays.combat',side..'X',side..'Y','center')end
+section('alerts','Alerts')
+flags('alerts','ccEnabled')
+flags('alerts.loc','showBackground showRedLines enableAnimations enablePulse showStatusText dynamicTextOn timerDecimal')
+flags('alerts.loc','layoutHidden',true)
+numbers('alerts.loc','frameScale',.25,2)
+position('alerts.loc','frameX','frameY','edge')
+choices('alerts.loc','framePoint frameRelative',anchorPoints)
+section('nearby','Nearby List')
+flags('nearby','showList')
+position('nearby',nil,nil,'center',true)
+numbers('nearby','scale',50,150,true)
+
+section('combatText','Combat Text')
+flags('combatText','enabled icons names spellNames schoolColors classColors partialEffects overheal overkill shortAmounts')
+numbers('combatText','normalSize',8,40)
+numbers('combatText','criticalSize',8,60)
+numbers('combatText','opacity',10,100)
+numbers('combatText','iconScale',25,250)
+integers('combatText','outline',1,3)
+for _,kind in ipairs({'incoming','outgoing','notices','ready'})do
+ local base='combatText.areas.'..kind
+ position(base,nil,nil,'center')
+ numbers(base,'width',65,650)
+ numbers(base,'height',12,500)
+ numbers(base,'scale',35,200)
+ numbers(base,'opacity normalOpacity criticalOpacity',0,100)
+ numbers(base,'backdrop',0,85)
+ numbers(base,'iconScale',0,250)
+ numbers(base,'duration stickyDuration',.25,8)
+ numbers(base,'fade stickyFade',0,.98)
+ numbers(base,'spacing',0,40)
+ numbers(base,'normalSize',0,60)
+ numbers(base,'criticalSize',0,75)
+ integers(base,'capacity',1,32)
+ integers(base,'outline normalOutline criticalOutline',0,3)
+ flags(base,'overrideAppearance hidden icons iconOnly damageIcons healingIcons otherIcons')
+ choices(base,'style','Straight Parabola Angled Horizontal Static Three_Lanes Three_Lane_Crit QuickFade')
+ choices(base,'stickyStyle','Pow Static Three_Lane_Crit QuickFade')
+ choices(base,'behavior','Normal CurvedLeft CurvedRight AngleUp AngleDown GrowUp GrowDown Jiggle')
+ choices(base,'direction stickyDirection','Up Down Left Right Alternate')
+ choices(base,'stickyBehavior','Normal CurvedLeft CurvedRight AngleUp AngleDown GrowUp GrowDown Jiggle')
+ choices(base,'alignment stickyAlignment','Left Center Right')
+ choices(base,'iconSide','Left Right')
+end
+
+section('combatMeter','Combat Meter')
+flags('combatMeter','enabled hidden collapsed classColors barBorders showShare headerOnHover showBackground')
+position('combatMeter',nil,nil,'center')
+colors('combatMeter','barColor barBorderColor')
+integers('combatMeter','barTexture',1,6)
+integers('combatMeter','font iconMode',1,4)
+integers('combatMeter','numberFormat',1,2)
+integers('combatMeter','readout outline',1,3)
+numbers('combatMeter','textSize',8,20)
+numbers('combatMeter','barBorderSize',0,4)
+numbers('combatMeter','scale',40,160)
+numbers('combatMeter','width',210,560)
+numbers('combatMeter','rowHeight',15,34)
+numbers('combatMeter','rowGap',0,12)
+integers('combatMeter','rows',3,16)
+numbers('combatMeter','background idleOpacity combatOpacity',0,100)
+
+section('cooldowns','Cooldowns')
+flags('cooldowns','enabled text fit decimals swipe actionReadyFlash flash colorByExpiry')
+integers('cooldowns','format',1,4)
+numbers('cooldowns','textSize',6,48)
+numbers('cooldowns','swipeOpacity',0,100)
+numbers('cooldowns','warning',1,100)
+colors('cooldowns','soonColor shortColor longColor')
+for _,kind in ipairs({'actions','equipment','trinkets','rings','nativeAuras','playerBuffs','playerDebuffs','nameplates','groupBuffs','groupFrames'})do
+ local base='cooldowns.surfaces.'..kind
+ integers(base,'swipe flash',1,3,true)
+ integers(base,'text',1,kind=='nameplates'and 4 or 3,true)
+ flags(base,'customOpacity',true)
+ numbers(base,'opacity',0,100,true)
+end
+section('chat','Chat')
+flags('chat.colors','classNames raid')
+flags('chat.layout','buttons unclamp resize')
+section('tooltips','Tooltips')
+flags('tooltips','enabled')
+flags('interface.tooltipStyle','enabled hideHealth')
+numbers('interface.tooltipStyle','scale',.5,2)
+flags('interface.tooltipAnchor','follow')
+integers('interface.tooltipAnchor','mode corner',1,4)
+numbers('interface.tooltipAnchor','followX followY cursorX cursorY',-128,128)
+position('interface.tooltipAnchor',nil,nil,'edge')
+section('interface','Interface Styling')
+flags('interface.errorLayout','enabled compact quickFade')
+flags('interface','hideGryphons stockAuraSwipes')
+numbers('interface','actionBarsFadeOpacity',0,100)
+section('healing','Healing Appearance')
+colors('healing','directColor hotColor')
+numbers('healing','opacity',0,100)
+section('rings','Radial Rings Appearance')
+numbers('rings','scale',45,135)
+flags('rings','animate')
+
+local function finite(value)
+ return type(value)=='number'and value==value and math.abs(value)<math.huge
+end
+local function numberText(value)
+ if value==0 then return '0'end
+ return (('%.10f'):format(value):gsub('0+$',''):gsub('%.$',''))
+end
+local function bounded(value,low,high,integer)
+ return finite(value)and value>=low and value<=high and (not integer or value%1==0)
+end
+local function parseNumber(token)
+ if #token<=24 and token:match('^%-?%d+%.?%d*$')then return tonumber(token)end
+end
+local function read(data,keys)
+ for _,key in ipairs(keys)do
+  if type(data)~='table'then return end
+  data=data[key]
+ end
+ return data
+end
+local function screen()
+ local width,height=UIParent:GetWidth(),UIParent:GetHeight()
+ if bounded(width,1,16384)and bounded(height,1,16384)then return width,height end
+end
+local function positionBounds(units,width,height)
+ if units=='local'then return 1,1,2048 end
+ return width,height,units=='center'and .5 or 1
+end
+local function encode(entry,value,second,width,height)
+ local kind=entry.kind
+ if value==nil and second==nil and entry.optional then return '~'end
+ if kind=='position'then
+  local sx,sy,limit=positionBounds(entry.min,width,height)
+  if not (finite(value)and finite(second))then return end
+  -- Clamp legacy off-screen anchors to the edge of the destination view.
+  local x=math.max(-limit,math.min(limit,value/sx))
+  local y=math.max(-limit,math.min(limit,second/sy))
+  return numberText(x)..','..numberText(y)
+ end
+ if kind=='bool'then
+  if type(value)=='boolean'then return value and '1'or '0'end
+ elseif kind=='number'or kind=='integer'then
+  if bounded(value,entry.min,entry.max,kind=='integer')then return numberText(value)end
+ elseif kind=='choice'and type(value)=='string'then
+  local token=value:gsub(' ','_')
+  if entry.min[token]then return token end
+ elseif kind=='hex'and type(value)=='string'and #value==6 and value:match('^%x+$')then
+  return value:upper()
+ elseif (kind=='rgb'or kind=='rgba'or kind=='named')and type(value)=='table'then
+  local values={value.r or value[1],value.g or value[2],value.b or value[3]}
+  local count=kind=='rgba'and 4 or 3
+  if count==4 then values[4]=value.a or value[4]or 1 end
+  for i=1,count do
+   if not bounded(values[i],0,1)then return end
+   values[i]=numberText(values[i])
+  end
+  return table.concat(values,',')
+ end
+end
+local function decode(entry,token,width,height)
+ if token=='~'and entry.optional then return true end
+ local kind=entry.kind
+ if kind=='position'then
+  local a,b=token:match('^([^,]+),([^,]+)$')
+  if not a then return false end
+  local x,y=parseNumber(a),parseNumber(b)
+  local sx,sy,limit=positionBounds(entry.min,width,height)
+  if bounded(x,-limit,limit)and bounded(y,-limit,limit)then return true,x*sx,y*sy end
+ elseif kind=='bool'then
+  if token=='0'or token=='1'then return true,token=='1'end
+ elseif kind=='number'or kind=='integer'then
+  local value=parseNumber(token)
+  if bounded(value,entry.min,entry.max,kind=='integer')then return true,value end
+ elseif kind=='choice'then
+  if entry.min[token]then return true,(token:gsub('_',' '))end
+ elseif kind=='hex'then
+  if #token==6 and token:match('^%x+$')then return true,token:upper()end
+ else
+  local a,b,c,d=token:match('^([^,]+),([^,]+),([^,]+),([^,]+)$')
+  if kind~='rgba'then a,b,c=token:match('^([^,]+),([^,]+),([^,]+)$')end
+  if not a then return false end
+  local r,g,bv=parseNumber(a),parseNumber(b),parseNumber(c)
+  if not (bounded(r,0,1)and bounded(g,0,1)and bounded(bv,0,1))then return false end
+  if kind=='named'then return true,{r=r,g=g,b=bv}end
+  if kind=='rgb'then return true,{r,g,bv}end
+  local alpha=parseNumber(d)
+  if bounded(alpha,0,1)then return true,{r,g,bv,alpha}end
+ end
+ return false
+end
+
+local function selected(scope)
+ return scope=='all'and fields or groupByID[scope]and groupByID[scope].fields
+end
+local function environment()
+ local context,profile=P.LayoutContext()
+ if not context then return nil,'Waiting for character settings.'end
+ local width,height=screen()
+ if not width then return nil,'The screen size is unavailable.'end
+ return {context=context,profile=profile,width=width,height=height}
+end
+local function copy(value)
+ if type(value)~='table'then return value end
+ local result={}
+ for key,child in pairs(value)do result[key]=copy(child)end
+ return result
+end
+local function equal(a,b)
+ if a==b then return true end
+ if type(a)~='table'or type(b)~='table'then return false end
+ for key,value in pairs(a)do if not equal(value,b[key])then return false end end
+ for key in pairs(b)do if a[key]==nil then return false end end
+ return true
+end
+local function valueForExport(env,entry,keys)
+ local value=read(env.profile,keys)
+ if value~=nil or entry.optional then return value end
+ local owner=keys[1]
+ local C=E.CPA
+ local baseline=env.defaults[owner]
+ if baseline==nil then
+  baseline=(E.ProfileDefaults and E.ProfileDefaults(env.profile,owner)or E.DefaultProfile(owner))or {}
+  env.defaults[owner]=baseline
+ end
+ local default=read({[owner]=baseline},keys)
+ if default~=nil then return default end
+ local fallback=read({[owner]=C and C.defaults and C.defaults[owner]},keys)
+ if fallback~=nil then return fallback end
+ return read(P.defaults,keys)
+end
+local function isBuiltinArea(entry)
+ return entry.path[1]=='combatText'and entry.path[2]=='areas'
+end
+local areaPath={'combatText','areas'}
+local areaOrderPath={'combatText','order'}
+-- Match the initial shape supplied by Combat Text when its load-on-demand
+-- runtime first runs. The initial order is also the runtime's default.
+local initialAreas={
+ incoming={name='Incoming',x=-180,y=15,style='Parabola',behavior='CurvedLeft',iconSide='Left',alignment='Right'},
+ outgoing={name='Outgoing',x=180,y=15,style='Parabola',behavior='CurvedRight',iconSide='Right',alignment='Left'},
+ notices={name='Notifications',x=0,y=140,style='Straight'},
+ ready={name='Static / Ready',x=0,y=-140,style='Static',iconScale=150},
+}
+local function builtinPresent(profile,entry)
+ return not isBuiltinArea(entry)or type(read(profile,{'combatText','areas',entry.path[3]}))=='table'
+end
+function S.Export(scope)
+ scope=scope or 'all'
+ local entries=selected(scope)
+ if not entries then return nil,'Unknown layout module.'end
+ local env,message=environment()
+ if not env then return nil,message end
+ env.defaults={}
+ local parts={prefix..scope}
+ for _,entry in ipairs(entries)do
+  if builtinPresent(env.profile,entry)then
+   local value=valueForExport(env,entry,entry.path)
+   local second=entry.second and valueForExport(env,entry,entry.second)
+   local token=encode(entry,value,second,env.width,env.height)
+   if token then parts[#parts+1]=entry.id..'='..token end
+  end
+ end
+ if #parts==1 then return nil,'This module has no shareable settings yet.'end
+ local code=table.concat(parts,';')
+ if #code>maxCode then return nil,'This layout code is too long.'end
+ return code
+end
+
+local function parse(code,width,height)
+ if type(code)~='string'or #code>maxCode then return nil,'Invalid layout code or code is too long.'end
+ local first=code:find('%S')
+ if not first then return nil,'Paste a Storm UI layout code.'end
+ local last=#code-code:reverse():find('%S')+1
+ code=code:sub(first,last)
+ if code:sub(1,5)=='SUI1:'then
+  local T=E.PlayerAuras and E.PlayerAuras.CombatTimers
+  local timerData=T and T.ParseLayout(code)
+  if not timerData then return nil,'Invalid timer layout code.'end
+  local entries={}
+  for _,entry in ipairs(groupByID.auras.fields)do
+   local values=entry.path[2]=='combatTimers'and timerData[entry.path[3]]
+   if values then
+    entries[#entries+1]={field=entry,value=values[entry.path[4]],second=entry.second and values[entry.second[4]]}
+   end
+  end
+  return entries,'timers'
+ end
+ if code:sub(1,#prefix)~=prefix then return nil,'Use a supported Storm UI layout code (SUIL1 or SUI1).'end
+ local scope,body=code:match('^SUIL1:([%a]+);(.+)$')
+ if not scope or not selected(scope)or body:sub(1,1)==';'or body:sub(-1)==';'or body:find(';;',1,true)then
+  return nil,'Malformed layout code.'
+ end
+ local entries,seen={},{}
+ for part in body:gmatch('[^;]+')do
+  local id,token=part:match('^([%w.]+)=([^=]+)$')
+  local entry=fieldByID[id]
+  if not entry or seen[entry]or (scope~='all'and entry.group.id~=scope)then
+   return nil,'The code contains an unknown, duplicate or out-of-scope setting.'
+  end
+  local valid,value,second=decode(entry,token,width,height)
+  if not valid then return nil,'Invalid value for '..entry.id..'.'end
+  seen[entry]=true
+  entries[#entries+1]={field=entry,value=value,second=second}
+ end
+ return entries,scope
+end
+
+local plans=setmetatable({},{__mode='k'})
+local undo
+local function describe(entry,value,second,width,height)
+ if value==nil and second==nil then return 'Default'end
+ if entry.kind=='bool'and type(value)=='boolean'then return value and 'On'or 'Off'end
+ local token=encode(entry,value,second,width,height)
+ if not token then return 'Local value'end
+ if entry.kind=='position'then return ('(%.1f, %.1f)'):format(value,second)end
+ if entry.kind=='choice'then return value end
+ return token
+end
+local function leaf(data,keys,value)
+ return {path=keys,before=copy(read(data,keys)),value=value}
+end
+local function matches(before,value)
+ if finite(before)and finite(value)then return math.abs(before-value)<.000001 end
+ return equal(before,value)
+end
+function S.Preview(code)
+ local env,message=environment()
+ if not env then return nil,message end
+ local entries,scope=parse(code,env.width,env.height)
+ if not entries then return nil,scope end
+ local result={scope=scope,groups={},count=0,skipped=0}
+ local plan={context=env.context,width=env.width,height=env.height,watches={},changes={}}
+ local byGroup={}
+ local freshAreas=read(env.profile,areaPath)==nil and read(env.profile,areaOrderPath)==nil
+ for _,incoming in ipairs(entries)do
+  local entry=incoming.field
+  local bootstrap=freshAreas and isBuiltinArea(entry)
+  if bootstrap or builtinPresent(env.profile,entry)then
+   local current=bootstrap and {combatText={areas=initialAreas}}or env.profile
+   local a=leaf(current,entry.path,incoming.value)
+   local b=entry.second and leaf(current,entry.second,incoming.second)
+   local row=b and {a,b}or {a}
+   if not bootstrap then plan.watches[#plan.watches+1]=row end
+   if not matches(a.before,a.value)or b and not matches(b.before,b.value)then
+    local module=byGroup[entry.group]
+    if not module then
+     module={id=entry.group.id,label=entry.group.label,changes={}}
+     byGroup[entry.group]=module
+    end
+    local before=describe(entry,a.before,b and b.before,env.width,env.height)
+    local after=describe(entry,a.value,b and b.value,env.width,env.height)
+    module.changes[#module.changes+1]={id=entry.id,before=before,after=after}
+    row.bootstrap=bootstrap
+    if bootstrap then plan.initializesAreas=true end
+    plan.changes[#plan.changes+1]=row
+    result.count=result.count+1
+   end
+  else result.skipped=result.skipped+1 end
+ end
+ for _,module in ipairs(groups)do
+  if byGroup[module]then result.groups[#result.groups+1]=byGroup[module]end
+ end
+ plans[result]=plan
+ return result
+end
+
+local function flatten(rows)
+ local edits={}
+ for _,row in ipairs(rows)do for _,edit in ipairs(row)do edits[#edits+1]=edit end end
+ return edits
+end
+local function stillMatches(profile,row,side)
+ for _,edit in ipairs(row)do if not equal(read(profile,edit.path),edit[side])then return false end end
+ return true
+end
+function S.Apply(preview)
+ local plan=plans[preview]
+ if not plan then return false,'Preview the layout code first.'end
+ local env,message=environment()
+ if not env then return false,message end
+ local ok,reason=P.LayoutEditStatus(plan.context)
+ if not ok then return false,reason end
+ if env.width~=plan.width or env.height~=plan.height then return false,'Screen size changed. Preview the code again.'end
+ for _,row in ipairs(plan.watches)do
+  if not stillMatches(env.profile,row,'before')then return false,'Layout settings changed. Preview the code again.'end
+ end
+ local edits={}
+ local newAreas
+ if plan.initializesAreas then
+  if read(env.profile,areaPath)~=nil or read(env.profile,areaOrderPath)~=nil then
+   return false,'Scroll areas changed. Preview the code again.'
+  end
+  newAreas=copy(initialAreas)
+  edits[1]={path=areaPath,value=newAreas}
+ end
+ for _,row in ipairs(plan.changes)do
+  for _,edit in ipairs(row)do
+   if row.bootstrap then newAreas[edit.path[3]][edit.path[4]]=edit.value
+   else edits[#edits+1]=edit end
+  end
+ end
+ ok,reason=P.ApplyLayoutEdits(plan.context,edits)
+ if not ok then return false,reason end
+ local rows={}
+ for _,row in ipairs(plan.changes)do
+  local restored={}
+  for _,edit in ipairs(row)do restored[#restored+1]=leaf(env.profile,edit.path,edit.before)end
+  if not stillMatches(env.profile,row,'before')then rows[#rows+1]=restored end
+ end
+ undo={context=plan.context,rows=rows}
+ plans[preview]=nil
+ return true,('%d layout settings applied.'):format(#plan.changes)
+end
+function S.CanUndo()
+ return undo~=nil and #undo.rows>0 and undo.context==P.LayoutContext()
+end
+function S.Undo()
+ if not S.CanUndo()then return false,'No layout import to undo for this profile.'end
+ local ok,message=P.LayoutEditStatus(undo.context)
+ if not ok then return false,message end
+ local _,profile=P.LayoutContext()
+ local rows,skipped={},0
+ for _,row in ipairs(undo.rows)do
+  if stillMatches(profile,row,'before')then rows[#rows+1]=row else skipped=skipped+1 end
+ end
+ if #rows>0 then
+  ok,message=P.ApplyLayoutEdits(undo.context,flatten(rows))
+  if not ok then return false,message end
+ end
+ undo=nil
+ return true,('%d layout settings restored. %d later edits kept.'):format(#rows,skipped)
+end
+
+local window
+local function buildWindow()
+ local W,C=E.ConfigWidgets,E.CPA
+ local f=CreateFrame('Frame','StormUILayoutSharing',UIParent)
+ f:Hide()
+ f:SetSize(704,472)
+ f:SetPoint('CENTER',UIParent,'CENTER')
+ f:SetFrameStrata('FULLSCREEN_DIALOG')
+ f:SetClampedToScreen(true)
+ f:EnableMouse(true)
+ C.SetPanelAppearance(f,'window')
+ W.text(f,'Share layouts',16,-14,15,644)
+ local close=CreateFrame('Button',nil,f,'UIPanelCloseButton')
+ close:SetPoint('TOPRIGHT',-4,-4)
+ close:SetScript('OnClick',function()f:Hide()end)
+ local privacy=W.text(f,'Shares visual settings only. Bindings, automation, equipment sets, history, custom lists, frame attachments and visibility rules stay local.',16,-42,11,666)
+ privacy:SetHeight(32)
+
+ local scope='all'
+ local options={{value='all',label='Full visual layout'}}
+ for _,module in ipairs(groups)do options[#options+1]={value=module.id,label=module.label}end
+ local choice=W.dropdown(f,options[1].label,270,function(self)
+  E.ResourceChoiceMenu(self,options,scope,function(value,option)
+   scope=value
+   self:SetText(option and option.label or (groupByID[value]and groupByID[value].label or options[1].label))
+  end)
+ end)
+ choice:SetPoint('TOPLEFT',f,'TOPLEFT',16,-80)
+ W.text(f,'Copy with Ctrl+C, or paste a SUIL1 or SUI1 timer code.',16,-116,11,666)
+
+ local codeScroll=CreateFrame('ScrollFrame','StormUILayoutCodeScroll',f,'UIPanelScrollFrameTemplate')
+ codeScroll:SetSize(640,72)
+ codeScroll:SetPoint('TOPLEFT',f,'TOPLEFT',16,-136)
+ local edit=W.editBox(codeScroll,640,72)
+ edit:SetAutoFocus(false)
+ edit:SetMultiLine(true)
+ -- Allow one extra character so a too-long paste cannot become valid by truncation.
+ edit:SetMaxLetters(maxCode+1)
+ codeScroll:SetScrollChild(edit)
+ edit:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
+ edit:SetScript('OnCursorChanged',function(_,_,y,_,height)
+  local top=codeScroll:GetVerticalScroll()
+  if -y<top then codeScroll:SetVerticalScroll(-y)
+  elseif -y+height>top+72 then codeScroll:SetVerticalScroll(-y+height-72)end
+ end)
+
+ local status=W.text(f,'',16,-218,11,666)
+ status:SetHeight(30)
+ local diff=CreateFrame('ScrollFrame','StormUILayoutDiffScroll',f,'UIPanelScrollFrameTemplate')
+ local diffHeight,lineHeight=171,16
+ diff:SetSize(640,diffHeight)
+ diff:SetPoint('TOPLEFT',f,'TOPLEFT',16,-253)
+ local content=CreateFrame('Frame',nil,diff)
+ content:SetSize(640,diffHeight)
+ diff:SetScrollChild(content)
+ local lines,labels={},{}
+ for i=1,math.ceil(diffHeight/lineHeight)+1 do
+  local label=W.text(content,'',2,0,11,636)
+  label:SetHeight(lineHeight)
+  if label.SetWordWrap then label:SetWordWrap(false)end
+  labels[i]=label
+ end
+ local function drawDetails()
+  local first=math.floor(diff:GetVerticalScroll()/lineHeight)
+  for index,label in ipairs(labels)do
+   label:ClearAllPoints()
+   label:SetPoint('TOPLEFT',content,'TOPLEFT',2,-(first+index-1)*lineHeight)
+   label:SetText(lines[first+index]or '')
+  end
+ end
+ diff:HookScript('OnVerticalScroll',drawDetails)
+ local preview,apply,back
+ local function showDetails(details)
+  lines=details
+  content:SetHeight(math.max(diffHeight,#lines*lineHeight))
+  diff:SetVerticalScroll(0)
+  diff:UpdateScrollChildRect()
+  drawDetails()
+ end
+ local function clearPreview()
+  preview=nil
+  if apply then apply:Disable()end
+  showDetails({})
+ end
+ local function refreshUndo()
+  if S.CanUndo()then back:Enable()else back:Disable()end
+ end
+ local function export()
+  local code,message=S.Export(scope)
+  if not code then status:SetText(message);return end
+  edit:SetText(code)
+  edit:SetFocus()
+  edit:HighlightText()
+  status:SetText('Layout code selected. Press Ctrl+C to copy.')
+ end
+ local copyButton=W.button(f,'Generate code',124,export)
+ copyButton:SetPoint('LEFT',choice,'RIGHT',8,0)
+ local paste=W.button(f,'Paste code',106,function()
+  edit:SetText('');edit:SetFocus();status:SetText('Press Ctrl+V to paste, then choose Preview changes.')
+ end)
+ paste:SetPoint('LEFT',copyButton,'RIGHT',8,0)
+ edit:SetScript('OnTextChanged',function(self)
+  clearPreview()
+  status:SetText('')
+  local code=self:GetText()
+  local _,lineBreaks=code:gsub('\n','')
+  self:SetHeight(math.max(72,(math.ceil(#code/76)+lineBreaks)*16+12))
+  codeScroll:SetVerticalScroll(0)
+  codeScroll:UpdateScrollChildRect()
+ end)
+ local check=W.button(f,'Preview changes',138,function()
+  edit:ClearFocus()
+  clearPreview()
+  local result,message=S.Preview(edit:GetText())
+  if not result then status:SetText(message);return end
+  preview=result
+  local name,shared=P.Info()
+  local target=(name or 'Active profile'):gsub('|','||')
+  local count=('%d changes in %s%s.'):format(result.count,target,shared and ' (shared profile)'or '')
+  if result.skipped>0 then count=count..' Missing built-in scroll areas were skipped.'end
+  status:SetText(count)
+  local lines={}
+  for _,module in ipairs(result.groups)do
+   if #lines>0 then lines[#lines+1]=''end
+   lines[#lines+1]='|cffffd174'..module.label..'|r'
+   for _,change in ipairs(module.changes)do
+    lines[#lines+1]=('%s   %s  →  %s'):format(change.id,change.before,change.after)
+   end
+  end
+  showDetails(lines)
+  if result.count>0 then apply:Enable()end
+ end)
+ check:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',16,14)
+ back=W.button(f,'Undo import',114,function()
+  local ok,message=S.Undo()
+  clearPreview();refreshUndo();status:SetText(message)
+ end)
+ back:SetPoint('LEFT',check,'RIGHT',8,0)
+ apply=W.button(f,'Apply changes',128,function()
+  local ok,message=S.Apply(preview)
+  if ok then clearPreview()end
+  refreshUndo();status:SetText(message)
+ end)
+ apply:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-16,14)
+ f:SetScript('OnHide',function()
+  edit:ClearFocus()
+  if E.HideChoiceMenu then E.HideChoiceMenu()end
+ end)
+ f:SetScript('OnShow',function()
+  f:SetScale(math.min(E.GetConfigScale(),UIParent:GetWidth()/724,UIParent:GetHeight()/492))
+  clearPreview();refreshUndo()
+  if edit:GetText()==''then status:SetText('Choose a module to generate a code, or paste a code to import.')
+  else status:SetText('Preview the code to compare it with your current profile.')end
+ end)
+ C.RegisterEscapeWindow(f)
+ return f
+end
+function E.OpenLayoutSharing()
+ if not E.ConfigWidgets then E.Print('Layout sharing is still loading.');return end
+ window=window or buildWindow()
+ window:Show()
+ return window
+end
+SLASH_STORMUILAYOUTSHARING1='/sslayout'
+SlashCmdList.STORMUILAYOUTSHARING=E.OpenLayoutSharing
+end
+
+end)()

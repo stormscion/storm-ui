@@ -63,7 +63,12 @@ local function build()
  D.Refresh=function()
   for kind,b in pairs(f.checks)do b:SetChecked(D.previews[kind]~=nil)end
   f.sampling:SetChecked(D.sampling==true);f.animate:SetChecked(D.simulating==true)
-  report:SetText(D.Report());report:SetHeight(math.max(108,(#D.samples+2)*14+12))
+  local content=D.Report()
+  local _,breaks=content:gsub('\n','')
+  report:SetText(content)
+  report:SetHeight(math.max(108,(breaks+1)*math.max(14,(select(2,report:GetFont())or 11)+3)+12))
+  f.reportOffset=math.min(f.reportOffset or 0,report:GetHeight()-108)
+  scroll:SetVerticalScroll(f.reportOffset)
  end
  f:SetScript('OnHide',function(self)report:ClearFocus();self:StopMovingOrSizing();D.StopAll()end)
  f:SetScript('OnShow',function()f:SetScale(E.GetConfigScale());D.Refresh()end)

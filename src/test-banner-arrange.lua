@@ -27,6 +27,7 @@ end
 
 dofile('epoch-mods-ui-controls.lua')
 dofile('epoch-mods-combat-movers.lua')
+dofile('epoch-mods-notice-policy.lua')
 dofile('epoch-mods-progress-banners.lua')
 dofile('epoch-mods-setup-preview.lua')
 local B=E.ProgressBanners
@@ -70,11 +71,15 @@ handle.grip:Fire('OnDragStop');assert(sample:GetScale()==cfg.completionBannerLay
 assertOffset(sample,100,-200)
 
 B.Show('quest','Quest complete','The Road Home')
+B.Show('quest','Quest complete','The Road Home')
 local live=StormUIProgressBanner
 assert(live:IsShown()and live.title:GetText()=='The Road Home'and live.title~=sample.title)
 assert(live:GetScale()==sample:GetScale()and live:GetWidth()==360 and live:GetHeight()==70)
 assertOffset(live,100,-200)
 B.Show('reputation','Reputation rank gained','Friendly')
+E.ReducedMotion=function()return true end
+live:Fire('OnUpdate')
+assert(live:GetAlpha()==1 and live:IsShown())
 B.Show('nearby','Rare nearby','Rare creature','rare')
 watchTop=500
 local function nextNotice()T.clock=T.clock+6;live:Fire('OnUpdate')end

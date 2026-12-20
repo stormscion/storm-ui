@@ -139,7 +139,25 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
  if sample and M.preview[feed.group]==math.huge then
   row:ClearAllPoints();row:SetPoint('TOPLEFT',feed.root,'TOPLEFT',0,-(index-1)*feed.step)
  end
- row.back:SetVertexColor(.035,.045,.06,feed.backdrop/100)
+ if feed.group=='loot'and row.back.SetGradientAlpha then
+  -- Ease into the icon, then feather out across the text. Reuse both
+  -- textures when a row is recycled and respect the backdrop slider.
+  if not row.tail then
+   row.back:ClearAllPoints()
+   row.back:SetPoint('TOPLEFT',row,'TOPLEFT',0,-1)
+   row.back:SetPoint('BOTTOMLEFT',row,'BOTTOMLEFT',0,1)
+   row.back:SetWidth(24)
+   row.tail=texture(row,'BACKGROUND')
+   row.tail:SetPoint('TOPLEFT',row.back,'TOPRIGHT',0,0)
+   row.tail:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',0,1)
+  end
+  if row.shade~=feed.backdrop then
+   local alpha=feed.backdrop/100
+   row.back:SetGradientAlpha('HORIZONTAL',.07,.065,.05,0,.035,.045,.065,alpha)
+   row.tail:SetGradientAlpha('HORIZONTAL',.035,.045,.065,alpha,.055,.065,.09,0)
+   row.shade=feed.backdrop
+  end
+ else row.back:SetVertexColor(.035,.045,.06,feed.backdrop/100)end
  local inset=(icon or reserveIconSpace) and feed.iconSize+10 or 6
  local nameWidth=feed.width-inset-(amount and 54 or 6)
  local progressWidth

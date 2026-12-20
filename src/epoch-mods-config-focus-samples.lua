@@ -32,19 +32,22 @@ local function paint(view,x,y,w,h,color,texture,crop,alpha,layer)
  place(region,view,x,y,w,h);region:Show()
  return region
 end
-local function text(view,value,x,y,width,size,color,align)
+local function text(view,value,x,y,width,size,color,align,tone)
  local index=view.labelCount+1;view.labelCount=index
  local label=view.labels[index]
  if not label then label=U.Text(view.labelsHost,'',0,0,size,width);view.labels[index]=label end
- U.Font(label,size,'OUTLINE');label:SetJustifyH(align or'LEFT');label:SetJustifyV('MIDDLE')
- label:SetTextColor(unpack(color or colors.ink));label:SetText(value or'')
- place(label,view,x,y,width,size+4);label:Show()
+ U.Font(label,size,'OUTLINE',not tone);label:SetJustifyH(align or'LEFT');label:SetJustifyV('MIDDLE')
+ if tone then E.UIControls.TextTone(label,tone,color)
+ else label:SetTextColor(unpack(color or colors.ink))end
+ label:SetText(value or'')
+ local height=tone and E.ConfigFontSize(size)or size
+ place(label,view,x,y,width,height+4);label:Show()
  return label
 end
 local function icon(view,key,x,y,size,rim,alpha)
  paint(view,x,y,size,size,rim or{.40,.36,.30},nil,nil,alpha,'BORDER')
  paint(view,x+1,y+1,size-2,size-2,colors.back,nil,nil,alpha)
- local texture=key and(key:find('\\',1,true)and key or art..key)or [[Interface\Buttons\UI-EmptySlot]]
+ local texture=type(key)=='number'and key or key and(key:find('\\',1,true)and key or art..key)or [[Interface\Buttons\UI-EmptySlot]]
  paint(view,x+2,y+2,size-4,size-4,colors.ink,texture,key,alpha,'OVERLAY')
 end
 local function bar(view,x,y,w,h,value,color,texture)
@@ -146,7 +149,15 @@ local function bags(view,section,get)
     local corner=(row==0 and'top'or'bottom')..(index==1 and'left'or index==count and'right'or'')
     key=corner==pinned and 1 or math.max(2,key)
    end
-   bagItem(view,key,14+(index-1)*(size+2)+(not unified and index>4 and 9 or 0),29+row*(size+2),size,borders)
+   local x=14+(index-1)*(size+2)+(not unified and index>4 and 9 or 0)
+   local y=29+row*(size+2)
+   local slot=row*count+index
+   if view.setupPreview and GetContainerNumSlots and GetContainerItemInfo and slot<=GetContainerNumSlots(0)then
+    local texture,stack,_,quality=GetContainerItemInfo(0,slot)
+    local tint=borders and quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+    icon(view,texture,x,y,size,tint and {tint.r,tint.g,tint.b})
+    if stack and stack>1 then text(view,tostring(stack),x,y+size-13,size-2,9,colors.ink,'RIGHT')end
+   else bagItem(view,key,x,y,size,borders)end
   end end
   foot(view,unified and(columns..' columns  /  '..get('unified.scale',100)..'% scale')or'Bag affinities apply in separate windows.')
  end
@@ -716,7 +727,14 @@ local function interface(view,section,get)
    local fade=get('actionBarFadeOpacity.'..barID,get('actionBarsFadeOpacity'))
    local alpha=get('actionBarFade.'..barID,false)and clamp(fade,10,100,35)/100 or 1
    local start,size=centeredIcons(view,#auraArt,view.featureZoom and 59 or 45,7)
-   for i,key in ipairs(auraArt)do icon(view,key,start+(i-1)*(size+7),31,size,colors.muted,alpha)end
+   for i,key in ipairs(auraArt)do
+    local button=view.setupPreview and _G['ActionButton'..i]
+    local texture=button and GetActionTexture and GetActionTexture(button.action or i)
+    local x=start+(i-1)*(size+7)
+    icon(view,texture or key,x,31,size,colors.muted,alpha)
+    local bind=button and GetBindingKey and GetBindingKey('ACTIONBUTTON'..i)
+    if bind then text(view,bind,x,32,size-3,9,colors.ink,'RIGHT')end
+   end
   end
  elseif id=='action_cast'then
   top(view,'Cast and channel')
@@ -731,7 +749,9 @@ local function interface(view,section,get)
   local mode=get('experience.mode',1)
   if mode==3 then
    local preview=not view.savedSampleProfile and E.PlayerFrame and E.PlayerFrame.PreviewUI
-   if preview then preview.RenderEmbedded(view,{id='experience',title='Experience display'})end
+   if preview and preview.RenderEmbedded then preview.RenderEmbedded(view,{id='experience',title='Experience display'});return end
+   units(view,{title='Health and power bars'},lookup('playerframe',view))
+   foot(view,'Experience on the player frame')
    return
   end
   top(view,mode==2 and'Compact experience bar'or'Blizzard experience bar')
@@ -814,31 +834,11 @@ local function general(view,section)
    text(view,option.name,x+37,32,w-45,12,active and colors.gold or colors.ink)
    text(view,option.summary,x+37,49,w-45,9,colors.muted)
   end
- elseif group=='Window and minimap'then
-  top(view,'Configuration shortcuts')
-  local hidden=EpochModsStormscionDB.minimap and EpochModsStormscionDB.minimap.hide
-  icon(view,'Trade_Engineering',17,32,30,colors.gold,hidden and .35 or 1)
-  text(view,hidden and'Minimap button hidden' or'Minimap button visible',57,34,220,12)
-  text(view,'/ss',57,52,220,10,colors.muted)
- elseif group=='Interface font'then
-  local font=E.GetUIFont()
-  for _,choice in ipairs(E.fontChoices or{})do
-   if choice.id==EpochModsStormscionDB.pendingUIFont then font=choice;break end
-  end
-  top(view,font.label)
-  local index=view.labelCount+1
-  text(view,'Aa Bb Cc  0123456789',16,32,width-32,19,colors.ink)
-  view.labels[index]:SetFont(font.path,19,'OUTLINE')
-  text(view,'Health   Mana   Experience',16,59,width-32,10,colors.muted)
-  view.labels[index+1]:SetFont(font.path,10,'OUTLINE')
- elseif group=='Configuration scale'then
-  top(view,'Window scale')
-  local scale=E.GetConfigScalePercent()
-  local w,h=216*scale/100,36*scale/100
-  paint(view,17,30,w,h,{.34,.37,.41})
-  paint(view,18,31,w-2,h-2,colors.back)
-  paint(view,18,31,w-2,math.max(4,h/4),{.30,.24,.13})
-  text(view,scale..'%',251,35,100,13,colors.ink)
+ elseif group=='Readability'then
+  E.UIControls.ThemeBackdrop(view,{.64,.64,.67,1},{.52,.56,.59,.9})
+  text(view,E.GetConfigFont().label,12,8,width-24,10,colors.gold,nil,'accent')
+  text(view,'Aa Bb Cc  0123456789',12,27,width-24,19,colors.ink,nil,'ink')
+  text(view,'Health   Mana   Experience',12,59,width-24,10,colors.muted,nil,'muted')
  end
 end
 local function questing(view,section)
@@ -854,7 +854,7 @@ local function questing(view,section)
   local mini=which=='minimap'
   local visible=on and get(mini and'minimap'or'worldMap',true)
   text(view,mini and'Minimap'or'Zone map',left,8,mapWidth,10,colors.gold)
-  local backdrop=paint(view,left,23,mapWidth,78,colors.ink,[[Interface\WorldMap\Elwynn\Elwynn6]],false,visible and .9 or .4)
+  local backdrop=paint(view,left,23,mapWidth,78,colors.ink,[[Interface\WorldMap\Elwynn\Elwynn6]],false,visible and .9 or .4,'BORDER')
   if backdrop then
    if mini then backdrop:SetTexCoord(.25,.69,.24,.66)else backdrop:SetTexCoord(.05,.82,.12,.79)end
   end
@@ -867,16 +867,16 @@ local function questing(view,section)
   if loader.MapOffers(prefs,which)then entries[#entries+1]={'start','Available',.8,55}end
   local size=loader.PinSize(14,loader.MapPinScale(prefs,which),get('iconScale',100))
   if loader.MapClustering(prefs,which)==1 then
-   paint(view,left+mapWidth*.16-size/2,23+32-size/2,size,size,colors.ink,loader.art.kill)
-   paint(view,left+mapWidth*.43-size/2,23+17-size/2,size,size,colors.ink,loader.art.kill)
+   paint(view,left+mapWidth*.16-size/2,23+32-size/2,size,size,colors.ink,loader.art.kill,nil,nil,'OVERLAY')
+   paint(view,left+mapWidth*.43-size/2,23+17-size/2,size,size,colors.ink,loader.art.kill,nil,nil,'OVERLAY')
   end
   for index,entry in ipairs(entries)do
-   paint(view,left+mapWidth*entry[3]-size/2,23+entry[4]-size/2,size,size,colors.ink,loader.art[entry[1]])
+   paint(view,left+mapWidth*entry[3]-size/2,23+entry[4]-size/2,size,size,colors.ink,loader.art[entry[1]],nil,nil,'OVERLAY')
    if legend then
     local column=(width-mapWidth-39)/2
     local x=31+mapWidth+((index-1)%2)*column
     local y=31+math.floor((index-1)/2)*21
-    paint(view,x,y,14,14,colors.ink,loader.art[entry[1]])
+    paint(view,x,y,14,14,colors.ink,loader.art[entry[1]],nil,nil,'OVERLAY')
     text(view,entry[2],x+18,y,column-19,10,colors.ink)
    end
   end
@@ -900,9 +900,9 @@ local function groupSample(view,section,get)
  local tiles=section.id=='group_raid_tiles'
  local raid=raidPreviewSection(section)
  local missing=view.sampleScene=='missing'
- if raid and E.GroupFramesLoader and
-  E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,'raid')then
-  top(view,(view.raidPreviewSize or 20)..'-player raid preview')
+ if (raid or view.setupPreview)and E.GroupFramesLoader and E.GroupFramesLoader.RenderPreview and
+  E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,raid and'raid'or'party')then
+  top(view,raid and (view.raidPreviewSize or 20)..'-player raid preview'or missing and'Missing group buff'or'Incoming party healing')
   return
  end
  top(view,raid and'Raid frames'or section.id=='group_party_text'and'Party frames'or missing and'Missing group buff'or'Incoming party healing')
@@ -932,6 +932,69 @@ local function combatMeter(view,_,get)
  sample:ClearAllPoints();sample:SetPoint('TOP',view,'TOP',0,-8/fit)
  L.PaintPreview(sample,cfg,false,lookup('playerframe',view)('unitBarTexture',1))
 end
+-- Setup examples share the inspector's region pools. Never open the real
+-- inventory, send a sighting, or make a secure action button for a sample.
+local setupExamples={}
+function setupExamples.general(view)
+ chat(view,{},lookup('chat',view))
+end
+function setupExamples.itemrack(view)
+ local get=lookup('itemrack',view)
+ top(view,'Equipped trinkets')
+ local start,size=centeredIcons(view,2,52,5)
+ for i=1,2 do
+  local texture=GetInventoryItemTexture and GetInventoryItemTexture('player',12+i)
+  local quality=texture and GetInventoryItemQuality and GetInventoryItemQuality('player',12+i)
+  local tint=quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+  local rim=tint and {tint.r,tint.g,tint.b}or colors.muted
+  local x=start+(i-1)*(size+5)
+  icon(view,texture or [[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]],x,31,size,rim)
+ end
+ foot(view,get('trinkets',true)and 'Hover a slot to choose a replacement.'or'Trinket buttons are hidden.')
+end
+function setupExamples.dungeonLoot(view)
+ top(view,'The Deadmines  /  Edwin VanCleef')
+ for i,entry in ipairs({{'INV_Sword_24','Cruel Barb','One-Hand'},{'INV_Chest_Leather_07',"Blackened Defias Armor",'Chest'}})do
+  local y=26+(i-1)*41
+  paint(view,12,y,view:GetWidth()-24,38,colors.back)
+  icon(view,entry[1],15,y+2,34,colors.blue)
+  text(view,entry[2],58,y+10,224,12,colors.blue)
+  text(view,entry[3],view:GetWidth()-117,y+10,95,10,colors.muted,'RIGHT')
+ end
+end
+function setupExamples.nearby(view)
+ local rows=E.Nearby and E.Nearby.SampleRows
+ local palette=E.ProgressBanners and E.ProgressBanners.NearbyColors
+ if not rows then top(view,'Nearby targets unavailable');return end
+ for i,entry in ipairs(rows)do
+  local y=8+(i-1)*34
+  local tint=palette and palette[entry.kind]or colors.gold
+  paint(view,12,y,view:GetWidth()-24,31,colors.back)
+  paint(view,12,y,2,31,tint)
+  icon(view,entry.icon,18,y+2,27,tint)
+  text(view,entry.name,54,y+7,184,12,tint)
+  text(view,entry.label,view:GetWidth()-164,y+8,141,10,colors.muted,'RIGHT')
+ end
+end
+function setupExamples.rings(view)
+ if E.RadialRings and E.RadialRings.RenderSetupSample then return E.RadialRings.RenderSetupSample(view)end
+ local cx,cy=math.floor(view:GetWidth()/2),math.floor(view:GetHeight()/2)
+ for i,key in ipairs({'INV_Potion_54','INV_Misc_Food_15','INV_Drink_07','INV_Misc_Bandage_08','INV_Potion_76','INV_Misc_Rune_01'})do
+  local angle=(i-1)*math.pi/3
+  icon(view,key,cx-13+math.floor(43*math.cos(angle)),cy-13+math.floor(43*math.sin(angle)),26,i==1 and colors.gold or colors.muted)
+ end
+ icon(view,'INV_Jewelry_Ring_03',cx-14,cy-14,28,colors.gold)
+end
+function setupExamples.mouseover(view)
+ local x=math.floor((view:GetWidth()-292)/2)
+ top(view,'Mouseover casting')
+ bar(view,x,40,185,27,.62,colors.green)
+ text(view,'Alyra',x+8,46,120,11,colors.ink)
+ text(view,'62%',x+126,46,51,11,colors.ink,'RIGHT')
+ paint(view,x+82,48,27,27,{1,1,1},[[Interface\Cursor\Point]],false,1,'OVERLAY')
+ icon(view,'Spell_Holy_FlashHeal',x+232,30,46,colors.gold)
+ foot(view,'Cast on the hovered unit without changing targets.')
+end
 local renderers={general=general,bags=bags,resources=resources,nameplates=nameplates,playerframe=units,auras=auras,questing=questing,
  horizontalBars=units,auraTrackers=auras,groupFrames=groupSample,
  healing=healing,cooldowns=cooldowns,alerts=alerts,displays=displays,combatText=combatText,combatMeter=combatMeter,chat=chat,interface=interface,actionBars=interface,minimapControls=interface,tooltips=interface}
@@ -943,6 +1006,7 @@ local defaults={general={title='Window and minimap'},bags={id='unified',title='B
  chat={title='Chat colors'},interface={id='experience',title='Experience display'},actionBars={id='action_layout',title='Action bar layout'},minimapControls={id='minimapLayout',title='Minimap'},tooltips={id='tooltipStyle',title='Tooltips'},questing={id='quest_pins',title='Map pins'},
  groupFrames={title='Party and Raid'},combatMeter={id='meter_display',title='Combat Meter'}}
 function E.HasConfigSample(module,section)
+ if section and section.id=='setupExample'then return setupExamples[module]~=nil end
  if not renderers[module]then return false end
  if not section then return true end
  local id=section.id or section.title
@@ -969,10 +1033,12 @@ function E.RenderConfigSample(view,module,section)
  view.textureCount=0;view.labelCount=0;view.barCount=0
  section=section or defaults[module]
  if view.unitFrameSample then view.unitFrameSample:Hide()end
+ if view.ringSample then view.ringSample:Hide()end
  if view.nameplateSample then view.nameplateSample:Hide()end
  if view.groupFrameSample then view.groupFrameSample:Hide()end
  if view.tickerSample then view.tickerSample:Hide()end
  if view.auraSample then view.auraSample:Hide()end
+ if view.setupAuras then for _,panel in ipairs(view.setupAuras)do panel:Hide()end end
  if view.timerSample then view.timerSample:Hide()end
  if view.resourceLayoutSample then view.resourceLayoutSample:Hide()end
  if view.combatMeterSample then view.combatMeterSample:Hide()end
@@ -980,21 +1046,39 @@ function E.RenderConfigSample(view,module,section)
   view.actionCastSample:Hide()
  end
  local render=renderers[module]
- local useLivePainter=not view.sampleCompare and not view.sampleScene
+ local useLivePainter=not view.savedSampleProfile and not view.sampleScene
  local units=useLivePainter and E.PlayerFrame and E.PlayerFrame.PreviewUI
  local resourceHealing=module=='healing'and section.title=='Resources healing'
  local resourceSample=resourceHealing and'healing'or(module=='resources'and (section.id=='shield'or section.id=='text')and section.id or nil)
- if section.id=='tracker_combatTimers'and E.PlayerAuras and E.PlayerAuras.CombatTimers then
+ if section.id=='setupExample'and setupExamples[module]then
+  setupExamples[module](view)
+ elseif section.id=='tracker_combatTimers'and E.PlayerAuras and E.PlayerAuras.CombatTimers then
   top(view,E.PlayerAuras.CombatTimers.Embedded(view))
  elseif module=='auras'and section.title=='Setup aura rows'then
   local get=lookup('auras',view)
   local custom=get('enabled',true)and(get('showCPABuffs',true)or get('showCPADebuffs',true))
+  local live=custom and useLivePainter and E.PlayerAuras and E.PlayerAuras.RenderEmbedded
+  if live then
+   view.setupAuras=view.setupAuras or {}
+   local width=math.floor(view:GetWidth()/2)
+   for i,title in ipairs({'Buffs','Debuffs'})do
+    local panel=view.setupAuras[i]
+    if not panel then
+     panel=CreateFrame('Frame',nil,view);panel.featureZoom=true;view.setupAuras[i]=panel
+    end
+    place(panel,view,(i-1)*width,21,width,view:GetHeight()-22)
+    text(view,title,(i-1)*width,6,width,10,colors.gold,'CENTER')
+    if live(panel,{title=title})then panel:Show()
+    else text(view,'Hidden',(i-1)*width,58,width,10,colors.muted,'CENTER')end
+   end
+  else
   top(view,custom and'Storm UI buff and debuff rows'or'Blizzard buff and debuff rows')
   for i,key in ipairs(auraArt)do
    local size=custom and clamp(get('buffIconSize'),16,33,22)or 29
    icon(view,key,16+(i-1)*(size+(custom and 2 or 7)),30,size,custom and colors.blue or colors.muted)
    local debuffSize=custom and clamp(get('debuffIconSize'),16,33,23)or 29
    if i<=3 then icon(view,auraArt[#auraArt-i+1],16+(i-1)*(debuffSize+5),73,debuffSize,colors.red)end
+  end
   end
  elseif (module=='playerframe'or section.id=='horizontal_timers')and units and units.RenderEmbedded then
   units.RenderEmbedded(view,section)
@@ -1030,6 +1114,29 @@ local function stopInspector(inspector)
  inspector:SetScript('OnUpdate',nil);inspector.playing=nil;inspector.elapsed=nil
  inspector.play:SetText('Play')
 end
+local function reducedMotion()return E.ReducedMotion and E.ReducedMotion()end
+local function updateInspectorMotion(inspector)
+ local module,section=inspector.module,inspector.section
+ local reduced=reducedMotion()
+ if reduced then stopInspector(inspector)end
+ local animate=module=='cooldowns'or not reduced and (module=='actionBars'and section and section.id=='action_cast'
+  or module=='resources'and(inspector.scene=='cat'or inspector.scene=='manaTick'))
+ if animate then
+  inspector.play:ClearAllPoints();inspector.play:SetPoint('TOPLEFT',inspector,'TOPLEFT',inspector.scenes and 164 or 0,0)
+  inspector.play:SetText(reduced and'Next state'or inspector.playing and'Stop'or'Play')
+  inspector.play:Show()
+ else inspector.play:Hide()end
+ if inspector.scenes or animate or inspector.snapshot then inspector:Show()else inspector:Hide()end
+end
+function E.RefreshConfigPreviewMotion()
+ for inspector in pairs(inspectors)do
+  local wasPlaying=inspector.playing
+  if inspector.section and (wasPlaying or inspector.sample:IsVisible())then
+   updateInspectorMotion(inspector)
+   if wasPlaying and not inspector.playing then inspectorRender(inspector)end
+  end
+ end
+end
 local function inspectorTick(inspector,elapsed)
  inspector.elapsed=inspector.elapsed+elapsed
  inspector.untilPaint=inspector.untilPaint-elapsed
@@ -1057,13 +1164,14 @@ function E.AttachConfigPreviewControls(sample)
   inspectorRender(inspector)
  end)
  inspector.compare:SetPoint('TOPRIGHT',inspector,'TOPRIGHT',0,0)
- inspector.play=U.Button(inspector,'Play',72,function()
+ inspector.play=U.Button(inspector,'Play',90,function()
   if inspector.playing then stopInspector(inspector);inspectorRender(inspector);return end
   if inspector.module=='cooldowns'then
    local index=inspector.nextCooldownScene
    inspector.scene=cooldownScenes[index]
    inspector.nextCooldownScene=index%#cooldownScenes+1
   end
+  if reducedMotion()then inspectorRender(inspector);return end
   inspector.playing=true;inspector.elapsed=0;inspector.untilPaint=0
   inspector.play:SetText('Stop');inspector:SetScript('OnUpdate',inspectorTick)
   inspectorRender(inspector)
@@ -1090,15 +1198,9 @@ function E.DisplayConfigInspector(inspector,module,section,snapshot)
   for _,choice in ipairs(choices)do if choice.value==inspector.scene then inspector.selector:SetText(choice.label);break end end
   inspector.selector:Show()
  else inspector.selector:Hide()end
- local animate=module=='cooldowns'or module=='actionBars'and section and section.id=='action_cast'
-  or module=='resources'and(inspector.scene=='cat'or inspector.scene=='manaTick')
- if animate then
-  inspector.play:ClearAllPoints();inspector.play:SetPoint('TOPLEFT',inspector,'TOPLEFT',choices and 164 or 0,0)
-  inspector.play:Show()
- else inspector.play:Hide()end
  if snapshot then inspector.compare:Show()else inspector.compare:Hide()end
  inspector:SetWidth(inspector.sample:GetWidth())
- if choices or animate or snapshot then inspector:Show()else inspector:Hide()end
+ updateInspectorMotion(inspector)
  inspectorRender(inspector)
 end
 local beforeProfileChange=E.BeforeProfileChange

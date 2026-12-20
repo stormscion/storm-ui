@@ -8,7 +8,7 @@ local function link(id,suffix)
  return ('|cff1eff00|Hitem:%d:0:0:0:0:0:%d:0:0|h[Fixture %d]|h|r'):format(id,suffix or 0,id)
 end
 
-local realm,enabled,ctrl,infoCalls,queryCalls='Wrath',false,false,0,0
+local realm,enabled,alt,infoCalls,queryCalls='Wrath',false,false,0,0
 local gear={
  [101]={2,4,24,121},
  [102]={3,2,46,236},
@@ -32,7 +32,7 @@ GetItemInfo=function(item)
   'INVTYPE_CHEST','Interface\\Icons\\Fixture',row[4]
 end
 time=function() return 100000 end
-IsControlKeyDown=function() return ctrl end
+IsAltKeyDown=function() return alt end
 
 local function nativeTooltip()
  local tip={hooks={},owner={}}
@@ -142,8 +142,8 @@ end
 local itemLink=link(101,-8)
 assert(loads==0 and E.DisenchantDataWrath==nil,'loading Storm UI does not load the reference')
 GameTooltip.link=itemLink
-ctrl=true
-modifier('LCTRL')
+alt=true
+modifier('LALT')
 tick()
 assert(loads==0 and not panel,'a disabled tooltip does not load the reference')
 enabled=true
@@ -159,8 +159,8 @@ GameTooltip.link=itemLink
 GameTooltip.hooks.OnTooltipSetItem()
 tick()
 assert(loads==1 and has('75% × 2–4'),'the first relevant tooltip loads and uses the pack')
-ctrl=false
-modifier('LCTRL')
+alt=false
+modifier('LALT')
 enabled=false
 
 local value=D.Value({link=itemLink})
@@ -247,8 +247,8 @@ assert(#materials==3 and truncated and D.QueueMaterialRefresh(items)==false and 
 D.RefreshLimit=limit
 
 GameTooltip.link=itemLink
-ctrl=true
-modifier('LCTRL')
+alt=true
+modifier('LALT')
 tick()
 assert(not panel.shown,'the feature is opt-in')
 enabled=true
@@ -268,19 +268,19 @@ quotes[203]=nil
 notice()
 tick()
 assert(has('stale quote') and has('no quote') and has('Priced materials only (AH net)'))
-ctrl=false
-modifier('RCTRL')
+alt=false
+modifier('RALT')
 assert(not panel.shown and not notice)
 local prices=E.MarketPrices
 E.MarketPrices=nil
-ctrl=true
-modifier('RCTRL')
+alt=true
+modifier('RALT')
 tick()
 assert(panel.shown and has('75% × 2–4') and has('no quote') and not has('Expected materials (AH net)'))
-ctrl=false
-modifier('LCTRL')
+alt=false
+modifier('LALT')
 E.MarketPrices=prices
-ctrl=true
+alt=true
 GameTooltip.link=nil
 ItemRefTooltip.link=link(102)
 ItemRefTooltip.hooks.OnTooltipSetItem()

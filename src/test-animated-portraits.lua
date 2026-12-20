@@ -60,9 +60,10 @@ settings.animatedPortraits=2
 class.Apply()
 local player=models[PlayerFrame]
 assert(player.edge and player.shown and player.camera==0 and not models[TargetFrame])
-local function checkViewport(model,diameter)
+local function checkViewport(model,diameter,inset)
  local diagonal=model.side*math.sqrt(2)
- assert(diagonal<=diameter-2 and diagonal+math.sqrt(2)>diameter-2)
+ local limit=diameter-(inset or 2)
+ assert(diagonal<=limit and diagonal+math.sqrt(2)>limit)
 end
 checkViewport(player,64)
 PlayerPortrait.width=48
@@ -80,7 +81,7 @@ settings.animatedPortraits=3
 class.Apply()
 local target=models[TargetFrame]
 assert(not player.shown and target.guid=='A')
-checkViewport(target,64)
+checkViewport(target,64,4)
 guid.target='B'
 events:OnEvent('PLAYER_TARGET_CHANGED')
 assert(target.guid=='B')

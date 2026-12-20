@@ -271,6 +271,7 @@ function M.Display(message,areaID,appearance,crit,icon,sample,sampleDelay)
  local fontSize,opacity,font,outline=M.TextAppearance(cfg,area,crit,appearance)
  row.width,row.height=area.width,area.height
  row.style=(crit and area.stickyStyle or area.style)or'Straight'
+ if E.ReducedMotion and E.ReducedMotion()then row.style='Static'end
  row.pow=row.style=='Pow'and appearance.pow or nil
  row.stationary=row.style=='Static'or row.style=='Pow'or row.style=='QuickFade'
  row.direction=(crit and nonzero(area.stickyDirection)or nil)or area.direction

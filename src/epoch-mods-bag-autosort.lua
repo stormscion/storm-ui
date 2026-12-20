@@ -25,8 +25,8 @@ local function visible(frame)
  return frame:IsShown()
 end
 local function requested(key,state)
- if key=='bank' then return bankOpen and state.request end
  if B.Unified and B.Unified.Categorized()then return false end
+ if key=='bank' then return bankOpen and state.request end
  if state.vendorRequest or merchantOpen and state.merchantRequest then return true end
  return visible(state.request) and state.request:GetID()==state.bagID
 end

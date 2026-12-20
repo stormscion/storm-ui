@@ -181,4 +181,29 @@ do
  update(M.driver,.05)
  assert(not aura.duration:IsShown() and not buffs.hasVisibleCountdown and aura.icon.alpha==1)
  print('PASS: aura enchant polling, countdown expiry, pulse and empty row cleanup')
+ Frame.SetReverse,Frame.SetDrawEdge,Frame.SetFont=noop,noop,noop
+ function Frame:SetScale(value)self.scale=value end
+ env.UnitClass=function()return 'Druid','DRUID'end
+ env.GetSpellInfo=function(id)return 'Spell '..id,nil,'texture'end
+ load('cpa-aura-grid.lua')
+ local view=frame();view.featureZoom=true
+ for _,size in ipairs({{462,112},{210,95},{704,130}})do
+  view:SetSize(unpack(size))
+  for _,mode in ipairs({2,1,5})do
+   for _,title in ipairs({'Both aura rows','Buffs','Debuffs','Debuff backdrop'})do
+    cfg.auras.countdownDisplay=mode
+    cfg.auras.priestDebuffBackground=title=='Debuff backdrop'
+    cfg.auras.buffTimerSize=24
+    assert(M.RenderEmbedded(view,{title=title}))
+    local h=view.auraSample.buffs
+    if not h:IsShown()then h=view.auraSample.debuffs end
+    local center=h.points[1][5]
+    local bottom=mode==2 and h.timerGap or 0
+    assert((center+h.height/2)*h.scale<=size[2]/2-7)
+    assert((h.height/2+bottom-center)*h.scale<=size[2]/2-7)
+    if title~='Debuff backdrop'then assert(center==bottom/2)end
+   end
+  end
+ end
+ print('PASS: aura countdown bounds, hidden and centered timers, zoom and backdrop')
 end

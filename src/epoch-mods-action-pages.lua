@@ -362,6 +362,8 @@ local function updateProwlHotkey(button)
     local text=key and GetBindingText and GetBindingText(key,'KEY_',1)
     if text and text~='' then
         label:SetText(text);label:SetPoint('TOPLEFT',button,'TOPLEFT',-2,-2);label:Show()
+        local actions=E.Interface and E.Interface.ActionsErrors
+        if actions and actions.FitHotkey then actions.FitHotkey(button)end
     end
 end
 local function createPage(page,prowl)

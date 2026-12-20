@@ -59,13 +59,15 @@ function L.MakeView(parent,actions,onRowCreated)
  frame.damage:SetPoint('TOPLEFT',header,'TOPLEFT',6,-5)
  frame.healing=iconButton(header,L.icons.healing,actions.healing)
  frame.healing:SetPoint('LEFT',frame.damage,'RIGHT',2,0)
+ frame.interrupts=iconButton(header,L.icons.interrupts,actions.interrupts)
+ frame.interrupts:SetPoint('LEFT',frame.healing,'RIGHT',2,0)
  frame.scope=iconButton(header,L.icons.pull,actions.scope)
- frame.scope:SetPoint('LEFT',frame.healing,'RIGHT',2,0)
+ frame.scope:SetPoint('LEFT',frame.interrupts,'RIGHT',2,0)
  frame.collapse=iconButton(header,L.icons.collapse,actions.collapse)
  frame.collapse:SetPoint('TOPRIGHT',header,'TOPRIGHT',-6,-5)
  frame.options=iconButton(header,L.icons.settings,actions.options)
  frame.options:SetPoint('RIGHT',frame.collapse,'LEFT',-2,0)
- frame.reset=L.Button(header,'Reset',42,actions.reset)
+ frame.reset=L.Button(header,'Reset',34,actions.reset)
  frame.reset:SetPoint('RIGHT',frame.options,'LEFT',-2,0)
  frame.status=L.Label(header,9);frame.status:SetJustifyH('CENTER')
  frame.status:SetPoint('LEFT',frame.scope,'RIGHT',3,0);frame.status:SetPoint('RIGHT',frame.reset,'LEFT',-3,0)
@@ -202,16 +204,17 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
  L.PaintBackground(frame,cfg)
 end
 
+local metrics={'damage','healing','interrupts'}
 function L.PaintHeader(frame,kind,scope,seconds,fighting)
  frame.scope.icon:SetTexture(L.icons[scope])
- local damageActive=kind=='damage'
- frame.damage.icon:SetAlpha(damageActive and 1 or .58)
- frame.healing.icon:SetAlpha(damageActive and .58 or 1)
- frame.damage:SetBackdropBorderColor(.86,.67,.39,damageActive and 1 or .30)
- frame.healing:SetBackdropBorderColor(.86,.67,.39,damageActive and .30 or 1)
+ for _,key in ipairs(metrics)do
+  local button=frame[key]
+  button.icon:SetAlpha(kind==key and 1 or .58)
+  button:SetBackdropBorderColor(.86,.67,.39,kind==key and 1 or .30)
+ end
  local clock=math.floor(seconds)
  frame.status:SetText(('%d:%02d'):format(math.floor(clock/60),clock%60))
- if fighting and scope~='history'then frame.status:SetTextColor(1,.80,.43,1)
+ if fighting and scope~='history'and scope~='encounter'then frame.status:SetTextColor(1,.80,.43,1)
  else frame.status:SetTextColor(.73,.78,.83,1)end
 end
 
@@ -253,7 +256,7 @@ function L.PaintRow(row,cfg,actor,kind,seconds,total,largest,role,specIcon,playe
   row.fill:SetStatusBarColor(r,g,b,.82)
  end
  setFill(row,largest>0 and actor[kind]/largest or 0,newActor)
- local amount=L.Readout(cfg,actor[kind],seconds,total)
+ local amount=L.Readout(cfg,actor[kind],seconds,total,kind)
  if row.valueText~=amount then
   L.Font(row.value,cfg,row.fontSize)
   row.value:SetText(amount);row.valueText=amount

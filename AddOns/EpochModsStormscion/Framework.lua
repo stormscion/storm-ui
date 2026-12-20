@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='7.2.0'}
+EpochModsStormscion = {version='8.0.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -8,14 +8,26 @@ if type(GetBuildInfo) == "function" then
     version, build, _, interface = GetBuildInfo()
 end
 
-local client = { kind = "unsupported", interface = interface }
+local legacyBuild = interface == 30300 and version == "3.3.5" and tonumber(build) == 12340
+    and WOW_PROJECT_ID == nil
+local eraBuild = interface == 11509 and version == "1.15.9" and WOW_PROJECT_CLASSIC
+    and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC
+local capabilities = {}
+-- Build identity is descriptive. Each query selects its own API family.
+local client = { kind = legacyBuild and "legacy" or eraBuild and "era" or "unknown",
+    interface = interface, capabilities = capabilities }
 addon.Client = client
 
-local function functionsAvailable(...)
-    for i = 1, select("#", ...) do
-        if type(select(i, ...)) ~= "function" then return false end
+local function selectQuery(legacy, modern)
+    if type(modern) == "function" and (not legacyBuild or type(legacy) ~= "function") then
+        return modern, "modern"
     end
-    return true
+    if type(legacy) == "function" then return legacy, "legacy" end
+    return nil, false
+end
+
+local function namespaceQuery(namespace, name)
+    if type(namespace) == "table" then return namespace[name] end
 end
 
 function client.GetItemIDFromLink(link)
@@ -24,50 +36,54 @@ function client.GetItemIDFromLink(link)
         or link:match("|Hitem:(%d+):") or link:match("|Hitem:(%d+)|h"))
 end
 
-local function setQueries(kind, metadata, slots, containerItem, itemInfo)
-    client.kind = kind
-    client.GetAddOnMetadata = metadata
-    client.GetContainerNumSlots = slots
-    client.GetContainerItem = containerItem
+client.GetAddOnMetadata, capabilities.GetAddOnMetadata = selectQuery(GetAddOnMetadata,
+    namespaceQuery(C_AddOns, "GetAddOnMetadata"))
+client.GetContainerNumSlots, capabilities.GetContainerNumSlots = selectQuery(GetContainerNumSlots,
+    namespaceQuery(C_Container, "GetContainerNumSlots"))
+
+local itemAt, linkAt = GetContainerItemInfo, GetContainerItemLink
+local legacyContainerItem
+if type(itemAt) == "function" and type(linkAt) == "function" then
+    function legacyContainerItem(bag, slot)
+        local texture, count, locked = itemAt(bag, slot)
+        local link = linkAt(bag, slot)
+        -- A partial or locked slot must not be mistaken for an empty slot.
+        if texture or link or locked or type(count) == "number" and count > 0 then
+            return client.GetItemIDFromLink(link), link, count, locked, true
+        end
+    end
+end
+
+local modernItemAt = namespaceQuery(C_Container, "GetContainerItemInfo")
+local modernContainerItem
+if type(modernItemAt) == "function" then
+    function modernContainerItem(bag, slot)
+        local item = modernItemAt(bag, slot)
+        if type(item) == "table" then
+            return item.itemID or client.GetItemIDFromLink(item.hyperlink), item.hyperlink, item.stackCount, item.isLocked, true
+        end
+    end
+end
+client.GetContainerItem, capabilities.GetContainerItem = selectQuery(legacyContainerItem, modernContainerItem)
+
+local itemInfo
+itemInfo, capabilities.GetItemInfo = selectQuery(GetItemInfo, namespaceQuery(C_Item, "GetItemInfo"))
+if itemInfo then
     function client.GetItemInfo(item)
         local name, link, quality = itemInfo(item)
         if name then return name, link, quality end
     end
 end
 
-if interface == 11509 and version == "1.15.9" and WOW_PROJECT_CLASSIC
-    and WOW_PROJECT_ID == WOW_PROJECT_CLASSIC then
-    local addons, bags, items = C_AddOns, C_Container, C_Item
-    if not (addons and bags and items and functionsAvailable(addons.GetAddOnMetadata,
-        bags.GetContainerNumSlots, bags.GetContainerItemInfo, items.GetItemInfo)) then
-        client.reason = "Required Classic Era APIs are missing."
-        return
+local modernSpellInfo = namespaceQuery(C_Spell, "GetSpellInfo")
+local modernSpellQuery
+if type(modernSpellInfo) == "function" then
+    function modernSpellQuery(spell)
+        local info = modernSpellInfo(spell)
+        if type(info) == "table" and info.name then return info.name, nil, info.iconID end
     end
-
-    local itemAt = bags.GetContainerItemInfo
-    setQueries("era", addons.GetAddOnMetadata, bags.GetContainerNumSlots, function(bag, slot)
-        local item = itemAt(bag, slot)
-        if item then return item.itemID, item.hyperlink, item.stackCount end
-    end, items.GetItemInfo)
-elseif interface == 30300 and version == "3.3.5" and tonumber(build) == 12340
-    and WOW_PROJECT_ID == nil then
-    if not functionsAvailable(GetAddOnMetadata, GetContainerNumSlots, GetContainerItemInfo,
-        GetContainerItemLink, GetItemInfo) then
-        client.reason = "Required legacy APIs are missing."
-        return
-    end
-
-    local itemAt, linkAt, idFromLink = GetContainerItemInfo, GetContainerItemLink, client.GetItemIDFromLink
-    setQueries("legacy", GetAddOnMetadata, GetContainerNumSlots, function(bag, slot)
-        local texture, count = itemAt(bag, slot)
-        if texture then
-            local link = linkAt(bag, slot)
-            return idFromLink(link), link, count
-        end
-    end, GetItemInfo)
-else
-    client.reason = "Unsupported client build."
 end
+client.GetSpellInfo, capabilities.GetSpellInfo = selectQuery(GetSpellInfo, modernSpellQuery)
 
 end)(nil, EpochModsStormscion)
 local E=EpochModsStormscion
@@ -842,6 +858,33 @@ SlashCmdList.EPOCHMODSSTORMSCION=function(message)
     else E.Status() end
 end
 
+-- Only use this for duplicate UI notifications, never for combat totals or loot.
+do
+local E=EpochModsStormscion
+local slots,expires,cursor,last={},{},0,0
+function E.ResetNotices()
+ slots,expires,cursor,last={},{},0,0
+end
+function E.ClaimNotice(channel,key,window)
+ local now=GetTime()
+ if now<last then E.ResetNotices()end
+ last=now
+ local id=channel..'\031'..key
+ local untilTime=expires[id]
+ if untilTime and now<untilTime then return false end
+ cursor=cursor%128+1
+ local slot=slots[cursor]
+ if not slot then slot={};slots[cursor]=slot
+ elseif expires[slot.id]==slot.untilTime then expires[slot.id]=nil end
+ slot.id,slot.untilTime=id,now+window
+ expires[id]=slot.untilTime
+ return true
+end
+local driver=CreateFrame('Frame')
+driver:RegisterEvent('PLAYER_ENTERING_WORLD')
+driver:SetScript('OnEvent',E.ResetNotices)
+end
+
 -- Materialized character settings retain their table identities for modules
 -- which cache settings. The active named profile aliases that live table;
 -- before switching it is detached as a snapshot. No polling or external WTF.
@@ -850,6 +893,7 @@ local E=EpochModsStormscion
 local P={defaults={}};E.Profiles=P
 local root,key,live,state,assignment
 local customBaseline
+local layoutContext={}
 local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'}
 local accountKeys={'configScalePercent','uiFont','pendingUIFont','window','minimap'}
 local MAX_SETUP_BACKUPS=10
@@ -950,6 +994,7 @@ function E.ResolveProfileSettings(db,who,current)
  end
  replace(current,s.profiles[selected]);s.profiles[selected]=current
  root,key,live,state,assignment=db,who,current,s,a
+ layoutContext={}
  P.activeName=selected
  return current
 end
@@ -1033,6 +1078,7 @@ local function install(name,data)
  if E.Diagnostics then E.Diagnostics.StopAll()end
  state.profiles[P.activeName]=clone(live)
  replace(live,prepare(clone(data)));state.profiles[name]=live;P.activeName=name
+ layoutContext={}
  if customBaseline then customBaseline=clone(live)end
  apply(true);changed()
  return true
@@ -1253,6 +1299,86 @@ local function readPath(path)
  end
  return value
 end
+function P.LayoutContext()
+ if ready()then return layoutContext,live end
+end
+function P.LayoutEditStatus(context)
+ if not ready()then return false,'Waiting for character settings.'end
+ if context~=layoutContext then return false,'The active profile changed. Preview the code again.'end
+ if P.draft or E.Setup and E.Setup.active then return false,'Finish or cancel setup first.'end
+ if P.pending then return false,'Wait for the pending profile change.'end
+ if InCombatLockdown and InCombatLockdown()then return false,'Apply or undo layouts after combat.'end
+ return true
+end
+-- Sharing supplies validated leaf edits. Keep cached module tables and the
+-- profile undo record intact, and refresh only affected owners.
+function P.ApplyLayoutEdits(context,edits)
+ local ok,message=P.LayoutEditStatus(context)
+ if not ok then return false,message end
+ if #edits==0 then return false,'No layout changes to apply.'end
+ local owners={}
+ for _,edit in ipairs(edits)do
+  local parent=live
+  for i=1,#edit.path-1 do
+   parent=parent[edit.path[i]]
+   if parent==nil then break end
+   if type(parent)~='table'then return false,'A saved layout section has an invalid structure.'end
+  end
+  if not equal(readPath(edit.path),edit.before)then return false,'Layout settings changed. Preview the code again.'end
+  owners[edit.path[1]]=true
+  if edit.path[1]=='interface'then
+   local field=edit.path[2]
+   if field:match('^action')then owners.actionBars=true
+   elseif field:match('^minimap')then owners.minimapControls=true
+   elseif field:match('^tooltip')then owners.tooltips=true end
+  end
+  if edit.path[1]=='displays'and edit.path[2]=='banners'then owners.questing=true end
+ end
+ local function write(path,value)
+  editPath(path,value)
+  if value~=nil then return end
+  local parents={live}
+  for i=1,#path-1 do
+   local child=parents[i][path[i]]
+   if type(child)~='table'then return end
+   parents[i+1]=child
+  end
+  for i=#path-1,2,-1 do
+   if next(parents[i+1])then break end
+   parents[i][path[i]]=nil
+  end
+ end
+ local function refresh()
+  local success=true
+  local C=E.CPA
+  if owners.resources and E.Resources and E.Resources.RebindProfile then E.Resources.RebindProfile()end
+  if owners.combatText and E.CombatText then E.CombatText.RebindProfile()end
+  if C then
+   for _,module in ipairs(modules)do
+    if owners[module] or owners.healing and (module=='playerframe'or module=='groupFrames'or module=='resources')then
+     if C.ApplyNow(module)==false then success=false end
+    end
+   end
+   if owners.resources then
+    if E.RefreshResourceDetails then E.RefreshResourceDetails()end
+    if E.RefreshResourceEditor then E.RefreshResourceEditor()end
+   end
+  end
+  if E.OnProfileApplied then E.OnProfileApplied()end
+  changed()
+  return success
+ end
+ if E.BeforeProfileChange then E.BeforeProfileChange()end
+ for _,edit in ipairs(edits)do write(edit.path,edit.value)end
+ local ran,applied=pcall(refresh)
+ if not ran or not applied then
+  for i=#edits,1,-1 do local edit=edits[i];write(edit.path,edit.before)end
+  local restored,refreshed=pcall(refresh)
+  if not restored or not refreshed then return false,'Layout settings were restored. Reload to refresh the display.'end
+  return false,'A module could not apply the layout. Your previous settings were restored.'
+ end
+ return true
+end
 function P.ApplySetupPreset(plan,selection,mode,specialization)
  local d=P.draft
  if not d then return false,'No setup draft.'end
@@ -1317,6 +1443,7 @@ function P.CommitSetup(shared,layoutOnly)
  assignment.shared=not not shared;P.draft=nil;state.setupRecovery=nil
  state.undo=d
  replace(live,prepare(data));state.profiles[destination]=live;P.activeName=destination
+ layoutContext={}
  saveCustom(d.data)
  apply(true);changed();return true
 end
@@ -1384,6 +1511,9 @@ E.fontChoices={
  {id='friz',label='Friz Quadrata',path=[[Fonts\FRIZQT__.TTF]]},
  {id='arial',label='Arial Narrow',path=[[Fonts\ARIALN.TTF]]},
 }
+local function fontChoice(id)
+ for _,choice in ipairs(E.fontChoices)do if choice.id==id then return choice end end
+end
 local function initialFont(db)
  -- Unconfigured accounts start with the standard Blizzard face. Older
  -- profiles without an explicit font keep their previous Iosevka default.
@@ -1396,14 +1526,11 @@ end
 function E.GetUIFont()
  local db=EpochModsStormscionDB
  if db and db.pendingUIFont then
-  local valid=false
-  for _,choice in ipairs(E.fontChoices)do if choice.id==db.pendingUIFont then valid=true;break end end
-  if not valid then db.pendingUIFont=nil end
- end
- if acceptPending and db and db.pendingUIFont then
-  for _,choice in ipairs(E.fontChoices)do if choice.id==db.pendingUIFont then
-   db.uiFont=choice.id;db.pendingUIFont=nil;break
-  end end
+  local pending=fontChoice(db.pendingUIFont)
+  if not pending or acceptPending then
+   if pending then db.uiFont=pending.id end
+   db.pendingUIFont=nil
+  end
  end
  local id=EpochModsStormscionDB and EpochModsStormscionDB.uiFont
  if id==nil then
@@ -1412,17 +1539,22 @@ function E.GetUIFont()
   -- Finishing setup must not turn a new account into a legacy-font profile.
   if db and E.setupSavedVariablesReady then db.uiFont=id end
  end
- for _,choice in ipairs(E.fontChoices)do if choice.id==id then return choice end end
- return E.fontChoices[1]
+ return fontChoice(id)or E.fontChoices[1]
 end
 function E.GetUIFontPath()return E.GetUIFont().path end
-local ellipsis='…'
+function E.GetConfigFont()
+ local active=E.GetUIFont()
+ local db=EpochModsStormscionDB
+ return db and db.pendingUIFont and fontChoice(db.pendingUIFont)or active
+end
 local nameMeasure
 function E.FitUnitName(label,name,width)
- if not name or name=='' or not label.GetFont then return name end
+ if not name or name=='' then return name end
+ if width<=0 then return '' end
+ name=name:gsub('%s*%.%.%.$',''):gsub('%s*…$','')
+ if not label.GetFont then return name end
  local path,size,flags=label:GetFont()
- if not path or not size or width<=0 then return name end
- name=name:gsub('%s*%.%.%.$',ellipsis)
+ if not path or not size then return name end
  if not nameMeasure then
   nameMeasure=UIParent:CreateFontString(nil,'OVERLAY')
   nameMeasure:Hide()
@@ -1449,13 +1581,11 @@ function E.FitUnitName(label,name,width)
   offset=skip or offset+1
  end
  local resetColor=name:find('|c',1,true)and'|r'or''
- nameMeasure:SetText(ellipsis)
- if nameMeasure:GetStringWidth()>width then return '' end
- local low,high,best=1,#starts,ellipsis
+ local low,high,best=2,#starts,''
  while low<=high do
   local middle=math.floor((low+high)/2)
   local prefix=name:sub(1,starts[middle]-1):gsub('%s+$','')
-  local value=prefix..ellipsis..resetColor
+  local value=prefix..resetColor
   nameMeasure:SetText(value)
   if nameMeasure:GetStringWidth()<=width then best=value;low=middle+1
   else high=middle-1 end
@@ -1463,14 +1593,57 @@ function E.FitUnitName(label,name,width)
  return best
 end
 function E.SetUIFont(id)
- for _,choice in ipairs(E.fontChoices)do if choice.id==id then
-  acceptPending=false
-  EpochModsStormscionDB=EpochModsStormscionDB or{}
-  EpochModsStormscionDB.pendingUIFont=id~=E.GetUIFont().id and id or nil
-  if E.RefreshConfigFonts then E.RefreshConfigFonts()end
-  return true
- end end
- return false
+ if not fontChoice(id)then return false end
+ acceptPending=false
+ EpochModsStormscionDB=EpochModsStormscionDB or{}
+ EpochModsStormscionDB.pendingUIFont=id~=E.GetUIFont().id and id or nil
+ if E.RefreshConfigFonts then E.RefreshConfigFonts()end
+ return true
+end
+
+-- These account preferences are read at use time, including before settings opens.
+E.configTextScaleChoices={{value=100,label='100%'},{value=110,label='110%'},{value=120,label='120%'}}
+local textScales={}
+for _,choice in ipairs(E.configTextScaleChoices)do textScales[choice.value]=true end
+function E.GetConfigTextScalePercent()
+ local value=tonumber(EpochModsStormscionDB and EpochModsStormscionDB.configTextScalePercent)
+ return value and textScales[value] and value or 100
+end
+function E.SetConfigTextScalePercent(value)
+ value=tonumber(value)
+ if not value or not textScales[value]then return false end
+ EpochModsStormscionDB=EpochModsStormscionDB or{}
+ EpochModsStormscionDB.configTextScalePercent=value~=100 and value or nil
+ if E.RefreshConfigFonts then E.RefreshConfigFonts()end
+ return true
+end
+function E.ConfigFontSize(size)
+ return math.floor(size*E.GetConfigTextScalePercent()/100+.5)
+end
+function E.HigherContrast()
+ return EpochModsStormscionDB~=nil and EpochModsStormscionDB.higherContrast==true
+end
+function E.ReducedMotion()
+ return EpochModsStormscionDB~=nil and EpochModsStormscionDB.reducedMotion==true
+end
+function E.ConfigCompact()
+ return EpochModsStormscionDB~=nil and EpochModsStormscionDB.configCompact==true
+end
+local function setPreference(key,value,refresh)
+ if type(value)~='boolean'then return false end
+ EpochModsStormscionDB=EpochModsStormscionDB or{}
+ EpochModsStormscionDB[key]=value or nil
+ if refresh then refresh()end
+ return true
+end
+function E.SetHigherContrast(value)
+ return setPreference('higherContrast',value,E.RefreshConfigContrast)
+end
+function E.SetReducedMotion(value)
+ return setPreference('reducedMotion',value,E.RefreshConfigMotion)
+end
+function E.SetConfigCompact(value)
+ return setPreference('configCompact',value,E.RefreshConfigDensity)
 end
 end
 

@@ -3,6 +3,7 @@
 do
 local E=EpochModsStormscion;local U=E.ResourceConfigUI
 if not U then return end
+local controls=E.UIControls
 local S={query=''};E.ConfigSearch=S
 local function normalize(value)
  return tostring(value or''):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):lower():gsub('[^%w]+',' '):gsub('^%s+',''):gsub('%s+$','')
@@ -31,13 +32,21 @@ local function favoriteID(group,entry)
 end
 local function favorite(group,entry)
  local db=EpochModsStormscionDB
- return db and db.favoriteSettings and db.favoriteSettings[favoriteID(group,entry)]
+ local saved=db and db.favoriteSettings
+ if not saved then return end
+ if saved[favoriteID(group,entry)]then return true end
+ if entry.previousFavorites then
+  for _,id in ipairs(entry.previousFavorites)do if saved[id]then return true end end
+ end
 end
 function S.ToggleFavorite(group,entry)
  local db=EpochModsStormscionDB
  if not db or not entry then return end
  db.favoriteSettings=db.favoriteSettings or {}
  db.favoriteSettings[favoriteID(group,entry)]=not favorite(group,entry)or nil
+ if entry.previousFavorites then
+  for _,id in ipairs(entry.previousFavorites)do db.favoriteSettings[id]=nil end
+ end
  S.RefreshResults()
 end
 local aliases={dots={'debuffs'},aggro={'threat'},oom={'mana'},ah={'auction'},hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
@@ -130,7 +139,8 @@ local function buildIndex(f)
       if type(label)=='string'then words[#words+1]=label end
       if type(control.tooltipText)=='string'then words[#words+1]=control.tooltipText end
      end
-     group.entries[#group.entries+1]={label=section.title,detail='General',section=section.title,search=normalize(table.concat(words,' '))}
+     group.entries[#group.entries+1]={label=section.title,detail='General',section=section.title,
+      previousFavorites=section.previousFavorites,search=normalize(table.concat(words,' '))}
     end
    else
     local indexed={}
@@ -204,7 +214,7 @@ local function activate(group,entry)
    page.pendingInspector=openInspector
    if not page.searchPrerequisite then
     page.searchPrerequisite=U.Text(page,'',8,-24,9,690)
-    page.searchPrerequisite:SetTextColor(.86,.72,.45)
+    controls.TextTone(page.searchPrerequisite,'accent',{.86,.72,.45})
    end
    pendingInspectorPage=page
    page.searchPrerequisite:SetText('Enable Resources to open '..(entry.detail or entry.label)..'.');page.searchPrerequisite:Show()
@@ -236,7 +246,7 @@ local function resultRow(panel)
  row:SetSize(width,height)
  local background=row:CreateTexture(nil,'BACKGROUND')
  background:SetAllPoints(row);background:SetTexture(white)
- background:SetVertexColor(.12,.17,.21,.52)
+ controls.ThemeColor(background,'SetVertexColor',{.12,.17,.21,.52},{.06,.10,.14,1})
  if row.SetHighlightTexture then
   local hover=row:CreateTexture(nil,'HIGHLIGHT')
   hover:SetAllPoints(row);hover:SetTexture(white)
@@ -263,7 +273,7 @@ local function render(f)
   panel.rows={}
   panel.empty=U.Text(panel,'No matching settings.',12,-12,12,690)
   panel.more=U.Text(panel,'More settings match. Use a more specific search.',12,0,11,690)
-  panel.more:SetTextColor(1,.83,.5)
+  controls.TextTone(panel.more,'accent',{1,.83,.5})
   f.searchResults=panel
  end
  local words=tokens(S.query)
@@ -299,6 +309,7 @@ local function render(f)
   if a.score~=b.score then return a.score>b.score end
   return a.order<b.order
  end)
+ local step=E.ConfigCompact and E.ConfigCompact() and 26 or 28
  local y=-6;local count=0;local truncated=false
  for _,result in ipairs(matches)do
   local group,entry=result.group,result.entry
@@ -320,16 +331,16 @@ local function render(f)
    local state=(entry.destination or off)and status
    row.group,row.entry=group,entry
    row.label:SetText((favorite(group,entry)and '|cffffcc44*|r 'or '')..entry.label)
-   if entry.destination then row.label:SetTextColor(.95,.86,.66)
-   else row.label:SetTextColor(.90,.91,.92)end
+   if entry.destination then controls.TextTone(row.label,'accent',{.95,.86,.66})
+   else controls.TextTone(row.label,'ink',{.90,.91,.92})end
    E.PaintConfigModuleIcon(row.moduleMark,entry.destination and status)
    row.section:SetText(breadcrumb..(state and ' · '..state or ''))
-   row.section:SetTextColor(off and .80 or .66,off and .68 or .72,off and .51 or .79)
+   controls.TextTone(row.section,off and 'accent'or'muted',off and {.80,.68,.51}or{.66,.72,.79})
    local help=entry.label..'\n'..breadcrumb
    if state then help=help..' · '..state end
    U.Tip(row,help..'\nRight-click to '..(favorite(group,entry)and 'remove from'or 'add to')..' favorites.')
    row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y);row:Show()
-   y=y-28
+   y=y-step
   end
  end
  for i=count+1,#panel.rows do local row=panel.rows[i];row.entry=nil;row.group=nil;row:Hide()end
@@ -371,6 +382,7 @@ local function attach()
  edit:SetTextInsets(6,24,0,0);if edit.SetMaxLetters then edit:SetMaxLetters(80)end
  local placeholder=U.Text(edit,'',6,0,10,158)
  placeholder:ClearAllPoints();placeholder:SetPoint('LEFT',edit,'LEFT',6,0);placeholder:SetHeight(20);placeholder:SetJustifyV('MIDDLE')
+ controls.TextTone(placeholder,'muted')
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear

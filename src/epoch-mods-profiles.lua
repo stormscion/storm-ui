@@ -6,6 +6,7 @@ local E=EpochModsStormscion
 local P={defaults={}};E.Profiles=P
 local root,key,live,state,assignment
 local customBaseline
+local layoutContext={}
 local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'}
 local accountKeys={'configScalePercent','uiFont','pendingUIFont','window','minimap'}
 local MAX_SETUP_BACKUPS=10
@@ -106,6 +107,7 @@ function E.ResolveProfileSettings(db,who,current)
  end
  replace(current,s.profiles[selected]);s.profiles[selected]=current
  root,key,live,state,assignment=db,who,current,s,a
+ layoutContext={}
  P.activeName=selected
  return current
 end
@@ -189,6 +191,7 @@ local function install(name,data)
  if E.Diagnostics then E.Diagnostics.StopAll()end
  state.profiles[P.activeName]=clone(live)
  replace(live,prepare(clone(data)));state.profiles[name]=live;P.activeName=name
+ layoutContext={}
  if customBaseline then customBaseline=clone(live)end
  apply(true);changed()
  return true
@@ -409,6 +412,86 @@ local function readPath(path)
  end
  return value
 end
+function P.LayoutContext()
+ if ready()then return layoutContext,live end
+end
+function P.LayoutEditStatus(context)
+ if not ready()then return false,'Waiting for character settings.'end
+ if context~=layoutContext then return false,'The active profile changed. Preview the code again.'end
+ if P.draft or E.Setup and E.Setup.active then return false,'Finish or cancel setup first.'end
+ if P.pending then return false,'Wait for the pending profile change.'end
+ if InCombatLockdown and InCombatLockdown()then return false,'Apply or undo layouts after combat.'end
+ return true
+end
+-- Sharing supplies validated leaf edits. Keep cached module tables and the
+-- profile undo record intact, and refresh only affected owners.
+function P.ApplyLayoutEdits(context,edits)
+ local ok,message=P.LayoutEditStatus(context)
+ if not ok then return false,message end
+ if #edits==0 then return false,'No layout changes to apply.'end
+ local owners={}
+ for _,edit in ipairs(edits)do
+  local parent=live
+  for i=1,#edit.path-1 do
+   parent=parent[edit.path[i]]
+   if parent==nil then break end
+   if type(parent)~='table'then return false,'A saved layout section has an invalid structure.'end
+  end
+  if not equal(readPath(edit.path),edit.before)then return false,'Layout settings changed. Preview the code again.'end
+  owners[edit.path[1]]=true
+  if edit.path[1]=='interface'then
+   local field=edit.path[2]
+   if field:match('^action')then owners.actionBars=true
+   elseif field:match('^minimap')then owners.minimapControls=true
+   elseif field:match('^tooltip')then owners.tooltips=true end
+  end
+  if edit.path[1]=='displays'and edit.path[2]=='banners'then owners.questing=true end
+ end
+ local function write(path,value)
+  editPath(path,value)
+  if value~=nil then return end
+  local parents={live}
+  for i=1,#path-1 do
+   local child=parents[i][path[i]]
+   if type(child)~='table'then return end
+   parents[i+1]=child
+  end
+  for i=#path-1,2,-1 do
+   if next(parents[i+1])then break end
+   parents[i][path[i]]=nil
+  end
+ end
+ local function refresh()
+  local success=true
+  local C=E.CPA
+  if owners.resources and E.Resources and E.Resources.RebindProfile then E.Resources.RebindProfile()end
+  if owners.combatText and E.CombatText then E.CombatText.RebindProfile()end
+  if C then
+   for _,module in ipairs(modules)do
+    if owners[module] or owners.healing and (module=='playerframe'or module=='groupFrames'or module=='resources')then
+     if C.ApplyNow(module)==false then success=false end
+    end
+   end
+   if owners.resources then
+    if E.RefreshResourceDetails then E.RefreshResourceDetails()end
+    if E.RefreshResourceEditor then E.RefreshResourceEditor()end
+   end
+  end
+  if E.OnProfileApplied then E.OnProfileApplied()end
+  changed()
+  return success
+ end
+ if E.BeforeProfileChange then E.BeforeProfileChange()end
+ for _,edit in ipairs(edits)do write(edit.path,edit.value)end
+ local ran,applied=pcall(refresh)
+ if not ran or not applied then
+  for i=#edits,1,-1 do local edit=edits[i];write(edit.path,edit.before)end
+  local restored,refreshed=pcall(refresh)
+  if not restored or not refreshed then return false,'Layout settings were restored. Reload to refresh the display.'end
+  return false,'A module could not apply the layout. Your previous settings were restored.'
+ end
+ return true
+end
 function P.ApplySetupPreset(plan,selection,mode,specialization)
  local d=P.draft
  if not d then return false,'No setup draft.'end
@@ -473,6 +556,7 @@ function P.CommitSetup(shared,layoutOnly)
  assignment.shared=not not shared;P.draft=nil;state.setupRecovery=nil
  state.undo=d
  replace(live,prepare(data));state.profiles[destination]=live;P.activeName=destination
+ layoutContext={}
  saveCustom(d.data)
  apply(true);changed();return true
 end

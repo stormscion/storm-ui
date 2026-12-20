@@ -3,12 +3,12 @@
 do
 local E=EpochModsStormscion
 local U=E.ResourceConfigUI
+local controls=E.UIControls
 local white=[[Interface\Buttons\WHITE8X8]]
 local icons=[[Interface\Icons\]]
 local defaultIconCoords={.08,.92,.08,.92}
 local WIDTH,ROW,DETAIL=216,26,230
 local BADGE_WIDTH,BADGE_INSET=42,4
-local bold=[[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-SemiBold.ttf]]
 local shortTitles={['Equipment quality borders']='Quality borders',['Low resource and potion cooldown']='Low resource alert',
  ['Blizzard cast bar']='Blizzard cast bar styling'}
 local prefixColors={['Global:']='|cffacd1ff',['Buff:']='|cff9cdda9',['Debuff:']='|cfff2a79c',
@@ -62,14 +62,10 @@ local sectionSwitches={
  actionBars={action_layout='actionLayout.enabled',action_cast='actionCast.enabled'},
  tooltips={tooltipStyle='tooltipStyle.enabled'},minimapControls={minimapLayout='minimapLayout.enabled'},
 }
-local function fill(frame,layer,color)
- local t=frame:CreateTexture(nil,layer)
- t:SetTexture(white);t:SetVertexColor(unpack(color));t:SetAllPoints(frame)
- return t
-end
 function E.CreateFocusChoice(parent,width,height,withIcon)
  local b=CreateFrame('Button',nil,parent);b:SetSize(width,height)
- b.selected=fill(b,'BACKGROUND',{.18,.28,.35,.77});b.selected:Hide()
+ b.selected=b:CreateTexture(nil,'BACKGROUND');b.selected:SetTexture(white);b.selected:SetAllPoints(b);b.selected:Hide()
+ controls.ThemeColor(b.selected,'SetVertexColor',{.18,.28,.35,.77},{.12,.22,.31,1})
  b.edge=b:CreateTexture(nil,'ARTWORK')
  b.edge:SetTexture(white);b.edge:SetVertexColor(.64,.8,.94,1)
  b.edge:SetPoint('TOPLEFT',b,'TOPLEFT',0,-2);b.edge:SetPoint('BOTTOMLEFT',b,'BOTTOMLEFT',0,2);b.edge:SetWidth(2);b.edge:Hide()
@@ -81,7 +77,7 @@ function E.CreateFocusChoice(parent,width,height,withIcon)
  b.title:SetHeight(height>27 and 19 or height);b.title:SetJustifyV('MIDDLE')
  if height<=27 then b.title:SetPoint('TOPLEFT',b,'TOPLEFT',b.labelX,0)end
  if b.art then b.art:SetPoint('RIGHT',b.title,'LEFT',-5,0)end
- if height>27 then b.summary=U.Text(b,'',b.labelX,-16,9,width-b.labelX-7);b.summary:SetHeight(12);b.summary:SetTextColor(.68,.71,.73)end
+ if height>27 then b.summary=U.Text(b,'',b.labelX,-16,9,width-b.labelX-7);b.summary:SetHeight(13);controls.TextTone(b.summary,'muted',{.68,.71,.73})end
  if b.SetHighlightTexture and b.GetHighlightTexture then
   b:SetHighlightTexture(white);b:GetHighlightTexture():SetVertexColor(.7,.82,.96,.12)
  end
@@ -94,8 +90,8 @@ function E.SetFocusChoice(button,title,icon,detail,active,coords)
   button.art:SetTexCoord(unpack(coords or defaultIconCoords))
  end
  if button.summary then button.summary:SetText(detail or'')end
- if active then button.selected:Show();button.edge:Show();button.title:SetTextColor(.95,.83,.56)
- else button.selected:Hide();button.edge:Hide();button.title:SetTextColor(.89,.9,.92)end
+ if active then button.selected:Show();button.edge:Show();controls.TextTone(button.title,'accent',{.95,.83,.56})
+ else button.selected:Hide();button.edge:Hide();controls.TextTone(button.title,'ink',{.89,.9,.92})end
 end
 local function fieldValue(module,field)
  if not field.key then return end
@@ -171,13 +167,7 @@ local function build(page)
  end
  return f
 end
-local function buildRow(page,rail,index)
- local row=E.CreateFocusChoice(rail,WIDTH,ROW-1,page.module=='automation')
- if row.title.SetWordWrap then row.title:SetWordWrap(false)end
- U.Divider(row,'BOTTOM',0,5,.33)
- row:SetScript('OnClick',function(self)
-  if self.block~=rail.selected then rail.selected=self.block;refresh(page)end
- end)
+function E.CreateFocusToggle(rail,row)
  local badge=CreateFrame('Button',nil,rail)
  badge:SetSize(BADGE_WIDTH,20);badge:SetPoint('RIGHT',row,'RIGHT',-BADGE_INSET,0)
  badge:SetFrameLevel(row:GetFrameLevel()+1)
@@ -185,10 +175,27 @@ local function buildRow(page,rail,index)
  if badge.RegisterForClicks then badge:RegisterForClicks('LeftButtonUp')end
  badge:SetBackdrop({bgFile=white,edgeFile=white,edgeSize=1})
  badge.label=U.Text(badge,'',0,0,10,BADGE_WIDTH);badge.label:SetAllPoints(badge);badge.label:SetJustifyH('CENTER')
- badge.label:SetJustifyV('MIDDLE');badge.label:SetFont(bold,10,'OUTLINE')
+ badge.label:SetJustifyV('MIDDLE');U.Font(badge.label,10,'OUTLINE')
  if badge.SetHighlightTexture and badge.GetHighlightTexture then
   badge:SetHighlightTexture(white);badge:GetHighlightTexture():SetVertexColor(.7,.82,.96,.16)
  end
+ return badge
+end
+function E.SetFocusToggle(badge,on)
+  badge:SetBackdropColor(on and .13 or .15,on and .25 or .13,on and .16 or .13,1)
+  controls.ThemeColor(badge,'SetBackdropBorderColor',on and {.39,.67,.45,1}or{.51,.49,.48,1},
+   on and {.68,.94,.71,1}or{.81,.76,.74,1})
+  badge.label:SetText(on and'On'or'Off')
+  controls.TextTone(badge.label,'ink',on and {.72,.97,.74,1}or{.92,.84,.82,1})
+end
+local function buildRow(page,rail,index)
+ local row=E.CreateFocusChoice(rail,WIDTH,ROW-1,page.module=='automation')
+ if row.title.SetWordWrap then row.title:SetWordWrap(false)end
+ U.Divider(row,'BOTTOM',0,5,.33)
+ row:SetScript('OnClick',function(self)
+  if self.block~=rail.selected then rail.selected=self.block;refresh(page)end
+ end)
+ local badge=E.CreateFocusToggle(rail,row)
  badge:SetScript('OnClick',function(self)
   local field=self.field
   if not field then return end
@@ -238,10 +245,7 @@ local function layoutRow(page,rail,index,block,offset,x)
  U.Tip(row,'Open '..label..' settings'..(detail and((overrides and '\n\n'or '\n')..detail)or''))
  if field then
   local on=fieldValue(page.module,field)
-  row.badge:SetBackdropColor(on and .13 or .15,on and .25 or .13,on and .16 or .13,1)
-  row.badge:SetBackdropBorderColor(on and .39 or .51,on and .67 or .49,on and .45 or .48,1)
-  row.badge.label:SetText(on and'On'or'Off')
-  row.badge.label:SetTextColor(on and .72 or .92,on and .97 or .84,on and .74 or .82,1)
+  E.SetFocusToggle(row.badge,on)
   row.badge:Show()
  else row.badge:Hide()end
  row:Show()
@@ -303,9 +307,10 @@ function E.LayoutConfigFocus(page,y,active)
  if not selectedAvailable then f.selected=blocks[1] end
  local stacked=E.ConfigStacked and E.ConfigStacked()
  local columns=stacked and 3 or 1
- local railHeight=math.ceil(#blocks/columns)*ROW
+ local rowStep=E.ConfigCompact and E.ConfigCompact() and ROW-1 or ROW
+ local railHeight=math.ceil(#blocks/columns)*rowStep
  for i,block in ipairs(blocks)do
-  layoutRow(page,f,i,block,math.floor((i-1)/columns)*ROW,((i-1)%columns)*(WIDTH+10))
+  layoutRow(page,f,i,block,math.floor((i-1)/columns)*rowStep,((i-1)%columns)*(WIDTH+10))
  end
  for i=#blocks+1,#f.rows do hideRow(f.rows[i])end
  -- The Resources editor provides the interactive sample while enabled.
@@ -353,7 +358,6 @@ end
 
 -- Account controls keep their original handlers and anchors. The General
 -- switcher arranges the selected group beneath one compact row.
-local groupTitles={['Window and minimap']='Window and minimap',['Configuration scale']='Panel scale'}
 local function remember(page,group)
  local top=-math.huge
  for _,control in ipairs(group.controls)do
@@ -394,6 +398,7 @@ function E.LayoutGeneralFocus(page,searching)
  end
  rail.searching=false;rail:Show()
  local count=#page.searchGroups
+ local topInset=E.ConfigCompact and E.ConfigCompact() and 42 or 49
  local width=math.floor((704-(count-1)*5)/count)
  for i,group in ipairs(page.searchGroups)do
   local button=rail.buttons[i]
@@ -405,10 +410,10 @@ function E.LayoutGeneralFocus(page,searching)
   end
   button:SetWidth(width);button:ClearAllPoints();button:SetPoint('TOPLEFT',rail,'TOPLEFT',(i-1)*(width+5),0)
   button.title:SetWidth(width-button.labelX-5)
-  E.SetFocusChoice(button,groupTitles[group.title]or group.title,nil,nil,i==rail.selected)
+  E.SetFocusChoice(button,group.title,nil,nil,i==rail.selected)
   group.focusAnchors=group.focusAnchors or{}
   local top=remember(page,group)
-  putGeneral(page,group,top==-math.huge and 0 or -49-top,i==rail.selected)
+  putGeneral(page,group,top==-math.huge and 0 or -topInset-top,i==rail.selected)
  end
 end
 end

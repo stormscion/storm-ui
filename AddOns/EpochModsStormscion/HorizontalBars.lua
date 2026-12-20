@@ -243,7 +243,7 @@ local function make(id)
  bar.zone=roundedLayer(surface,'OVERLAY',1,1,1,.16)
  local foreground=CreateFrame('Frame',nil,surface)
  foreground:SetAllPoints(bar);foreground:SetFrameLevel(bar:GetFrameLevel()+2);foreground:EnableMouse(false)
- local time=label(foreground,'RIGHT','RIGHT',-5);time:SetWidth(45);bar.time=time
+ local time=label(foreground,'RIGHT','RIGHT',-5);bar.time=time
  bar.name=label(foreground,'LEFT','LEFT',5);bar.name:SetPoint('RIGHT',time,'LEFT',-3,0)
  bar.spark=foreground:CreateTexture(nil,'OVERLAY')
  bar.spark:SetTexture([[Interface\CastingBar\UI-CastingBar-Spark]]);bar.spark:SetBlendMode('ADD')
@@ -282,12 +282,35 @@ local function layout(bar,id)
  elseif not cast and anchor then bar:SetPoint('TOP',anchor,'BOTTOM',0,-6)
  else bar:SetPoint('CENTER',UIParent,'BOTTOM',0,id=='targetSwing'and 159 or id=='playerSwing'and 143 or 90)end
  local size=math.max(7,math.min(15,height-2))
+ bar.labelSize,bar.lastSpell,bar.timerSpace=size,nil,nil
  C.Font(bar.name,size,'OUTLINE');C.Font(bar.time,size,'OUTLINE');bar.spark:SetSize(9,height+5)
 end
 local function write(text,value)if text:GetText()~=value then text:SetText(value)end end
 local function readout(remaining)
  if remaining<1 then return string.format('%.1f',math.floor(math.max(0,remaining)*10)/10)end
  return tostring(math.ceil(remaining))
+end
+function H.WriteLabels(bar,spell,ready,remaining)
+ local clock=ready and ''or readout(remaining)
+ write(bar.time,clock)
+ -- Reserve the decimal countdown throughout the cast so the name stays still.
+ local space=math.ceil(math.max(3,#clock)*bar.labelSize*.56)+3
+ spell=spell or ''
+ if bar.lastSpell~=spell or bar.timerSpace~=space then
+  bar.lastSpell,bar.timerSpace=spell,space
+  bar.time:SetWidth(space)
+  local available=bar.shapeVersion.width-space-15
+  local size=bar.labelSize
+  local value=spell
+  if E.FitUnitName and spell~=''then
+   repeat
+    C.Font(bar.name,size,'OUTLINE')
+    value=E.FitUnitName(bar.name,spell,available)
+    size=size-1
+   until value==spell or size<math.max(9,bar.labelSize-2)
+  end
+  write(bar.name,value)
+ end
 end
 local function paint(bar,value,remaining,duration,spell,channel,ready,color)
  value=math.max(0,math.min(1,value))
@@ -299,7 +322,7 @@ local function paint(bar,value,remaining,duration,spell,channel,ready,color)
   shadeFill(bar.fill,r,g,b,a)
   bar.r,bar.g,bar.b,bar.a=r,g,b,a
  end
- write(bar.name,spell or '');write(bar.time,ready and ''or readout(remaining))
+ H.WriteLabels(bar,spell,ready,remaining)
  if bar.visibleBar and lanes.timingGuides==true and not ready then
   local inner,edge=bar.zone.width,bar.inset
   local guide=inner*math.min(1,.3/duration)

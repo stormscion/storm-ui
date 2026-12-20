@@ -8,6 +8,25 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## What's new in 8.0
+
+- **Read the fight.** Smart grouping keeps your target and focus separate
+  and combines repeated debuffs on other enemies. Hover a grouped spell to
+  see individual timers. The meter adds encounter history, interrupts and
+  death recaps. Group frames support click casting.
+- **Organize inventory.** One Bag gives bank storage its own categorized
+  window. Compact headers and thin outlines separate categories. Selling
+  leaves gaps so the next item stays under your cursor.
+- **Learn and quest.** The spellbook combines bundled Reborn data with
+  offers seen at class trainers. Ready hand-ins take priority in map
+  clusters. Recipe tooltips use recorded inventory across characters.
+- **Customize and share.** Adjust contrast, density and motion. Align and
+  attach frames in Arrange mode. Use `/sslayout` to preview, import and
+  undo visual layouts without sharing bindings or inventory.
+
+See the [in-game review checklist](docs/overhaul-review.md). The supported
+client remains Project Epoch Reborn on WoW 3.3.5a.
+
 ## What's new in 7.2
 
 - **Arrange without the clutter.** Alt-click a frame or choose **Focus**.

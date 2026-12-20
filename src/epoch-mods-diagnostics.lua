@@ -113,6 +113,14 @@ function D.StopAll()
 end
 function D.Report()
  local lines={'Storm UI '..tostring(E.version),'Samples: '..#D.samples..(D.sampling and' (collecting)'or' (stopped)')}
+ local client=E.Client
+ if client and client.capabilities then
+  local caps=client.capabilities
+  lines[#lines+1]=string.format('Client %s (%s)   ·   Spell lookup %s   ·   Addon metadata %s',
+   client.kind or 'unknown',client.interface or '?',caps.GetSpellInfo or 'unavailable',caps.GetAddOnMetadata or 'unavailable')
+  lines[#lines+1]=string.format('Bag slots %s   ·   Bag items %s   ·   Item info %s',
+   caps.GetContainerNumSlots or 'unavailable',caps.GetContainerItem or 'unavailable',caps.GetItemInfo or 'unavailable')
+ end
  for _,row in ipairs(D.samples)do lines[#lines+1]=string.format('%.0fs  %s  %.1f MiB%s',row.time,row.label,row.memoryKB/1024,row.cpuMS and string.format('  CPU %.1f ms',row.cpuMS)or'')end
  return table.concat(lines,'\n')
 end

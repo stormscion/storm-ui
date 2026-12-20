@@ -78,7 +78,10 @@ local function rebuildRoster()
   for i=1,party do addUnit('party'..i,'partypet'..i)end
  end
  for guid,owner in pairs(M.roster)do
-  if owner.rosterRevision~=rosterRevision then M.roster[guid]=nil end
+  if owner.rosterRevision~=rosterRevision then
+   M.roster[guid]=nil
+   if M.recent then M.recent[guid]=nil end
+  end
  end
  M.Changed()
 end
@@ -86,10 +89,9 @@ end
 local function selectSession()
  local name,kind,difficulty=GetInstanceInfo()
  if kind=='party'or kind=='raid'then
-  M.instanceName=name or 'Instance'
-  M.SelectSession(kind..':'..M.instanceName..':'..tostring(difficulty or 0),M.instanceName,M.cfg.autoSession,GetTime())
+  name=name or 'Instance'
+  M.SelectSession(kind..':'..name..':'..tostring(difficulty or 0),name,M.cfg.autoSession,GetTime())
  else
-  M.instanceName=nil
   M.SelectSession(nil,nil,M.cfg.autoSession,GetTime())
  end
 end
@@ -113,6 +115,9 @@ local function tick(_,elapsed)
  if M.fighting and now>=nextCheck then
   nextCheck=now+.5
   if groupFighting()then M.combatSeen=now
+  elseif M.pull.encounterID then
+   -- A client or server may omit ENCOUNTER_END on a wipe or disconnect.
+   if now-math.max(M.lastHostile,M.lastAction,M.combatSeen or 0)>=30 then M.EndPull(now)end
   elseif now-M.lastHostile>=2.5 then M.EndPull(now)end
  end
  if canShow()and M.view then
@@ -154,6 +159,7 @@ function M.SaveHistory()
  M.Archive(M.session==M.outdoor and M.instance or M.outdoor)
  M.Archive(M.session)
  M.session,M.pull,M.instance,M.outdoor,M.instanceKey=nil,nil,nil,nil,nil
+ M.instanceName=nil
  M.aggregate=nil
 end
 
@@ -163,10 +169,13 @@ function M.ApplySettings(eligible,cfg,event)
   local starting=not active
   if starting then
    active=true
-   M.history=type(StormUICombatMeterHistory)=='table'and StormUICombatMeterHistory or {}
-   for i=#M.history,L.historyLimit+1,-1 do M.history[i]=nil end
-   StormUICombatMeterHistory=M.history
+   StormUICombatMeterHistory=M.LoadHistory(StormUICombatMeterHistory)
    for _,name in ipairs(events)do driver:RegisterEvent(name)end
+   local startOK,result=pcall(driver.RegisterEvent,driver,'ENCOUNTER_START')
+   if startOK and result~=false then
+    local endOK,registered=pcall(driver.RegisterEvent,driver,'ENCOUNTER_END')
+    if not endOK or registered==false then driver:UnregisterEvent('ENCOUNTER_START')end
+   end
   end
   if starting or not event or event=='PLAYER_ENTERING_WORLD'then M.playerCombat=UnitAffectingCombat('player')end
   if starting or not event or event=='RAID_ROSTER_UPDATE'or event=='PARTY_MEMBERS_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
@@ -193,6 +202,10 @@ end
 
 driver:SetScript('OnEvent',function(_,event,...)
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then M.CombatLog(...)
+ elseif event=='ENCOUNTER_START'then M.StartEncounter(GetTime(),...)
+ elseif event=='ENCOUNTER_END'then
+  local id,_,_,_,success=...
+  M.FinishEncounter(GetTime(),id,success)
  elseif event=='UNIT_PET'then
   local unit=...
   local owner=unit and M.roster[UnitGUID(unit)]

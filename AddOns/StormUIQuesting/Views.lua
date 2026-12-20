@@ -18,10 +18,11 @@ local ranked={}
 local miniQuestCoverage={}
 local indoor={300,240,180,120,80,50}
 local outdoor={466.67,400,333.33,266.33,200,133.33}
-local layers={tracking=0,pending=1,start=2,objective=3,handoff=4,turnin=5,trackedStart=6,trackedTurnIn=7}
+local layers={tracking=0,pending=1,start=2,objective=3,handoff=4,trackedStart=5,trackedTurnIn=6,turnin=7}
 local trackedStartTexture=[[Interface\RAIDFRAME\ReadyCheck-NotReady]]
 local trackedTurnInTexture=[[Interface\AddOns\StormUIQuesting\Media\turn_in_x.tga]]
 local function trackedEndpoint(style)return style=='trackedStart'or style=='trackedTurnIn'end
+local function priorityEndpoint(style)return style=='turnin'or trackedEndpoint(style)end
 local offerPriority={trivial=1,upcoming=2,native=2,available=3,active=3}
 local iconMargins={start={8/32,9/32},turnin={7/32,7/32},pending={7/32,7/32},collect={10/64,12/64},
  kill={2/64,2/64},interact={2/64,2/64},explore={2/32,1/32}}
@@ -741,7 +742,7 @@ pinTooltip=function(pin,nativeEntry,dot)
    end
   end
   if canClick then tip:AddLine('Click to expand',.65,.79,1,true)end
-  if canClick and trackedEndpoint(entry.style)then tip:AddLine('Right-click to clear tracking',.65,.79,1,true)end
+  if canClick and entry.trackedStyle then tip:AddLine('Right-click to clear tracking',.65,.79,1,true)end
   tip:Show();return
  end
  if entry.zone then tip:SetText(entry.zone)end
@@ -799,7 +800,7 @@ pinTooltip=function(pin,nativeEntry,dot)
   if canClick and (entry.overview or showObjectives)and not (shifted and canIgnore)then
    tip:AddLine(entry.overview and 'Click to open zone map'or 'Click to focus',.65,.79,1,true)
   end
-  if canClick and trackedEndpoint(entry.style)then tip:AddLine('Right-click to clear tracking',.65,.79,1,true)end
+  if canClick and (entry.trackedStyle or trackedEndpoint(entry.style))then tip:AddLine('Right-click to clear tracking',.65,.79,1,true)end
  end
  if chain then
   Chains.Append(tip,firstQuest.id,chain,chainData,alternateChains,shifted)
@@ -817,7 +818,12 @@ local function showStackRows(stack)
     overview=stack.source.overview,mapToken=stack.source.mapToken}
    row.icon:SetTexture(art[M.Symbol(detail)])
    row.icon:SetVertexColor(detail.r or 1,detail.g or 1,detail.b or 1)
-   row.name:SetText(questTitle(detail))
+   local ready=detail.style=='turnin'
+   local title=M.TitleWithLevel(detail.quest,false)
+   local width=ready and 210 or 264
+   row.name:SetWidth(width)
+   row.name:SetText(E.FitUnitName and E.FitUnitName(row.name,title,width)or title)
+   if ready then row.ready:Show()else row.ready:Hide()end
    local r,g,b=M.TitleColor(detail.quest);row.name:SetTextColor(r,g,b)
    row:Show()
   else row.entry=nil;row:Hide()end
@@ -832,7 +838,7 @@ local function toggleStack(pin)
  if not stack then
   stack=CreateFrame('Frame',nil,world)
   stack:SetFrameStrata('DIALOG');stack:SetClampedToScreen(true);stack:EnableMouse(true)
-  stack:SetWidth(260)
+  stack:SetWidth(310)
   stack:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
    insets={left=3,right=3,top=3,bottom=3}})
   stack:SetBackdropColor(.07,.06,.06,1)
@@ -843,13 +849,15 @@ local function toggleStack(pin)
   stack.rows={}
   for i=1,8 do
    local row=CreateFrame('Button',nil,stack)
-   row:SetSize(240,23);row:SetPoint('TOPLEFT',stack,'TOPLEFT',10,-29-(i-1)*23)
+   row:SetSize(290,23);row:SetPoint('TOPLEFT',stack,'TOPLEFT',10,-29-(i-1)*23)
    row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestLogTitleHighlight]],'ADD')
    row.worldPin,row.questView=true,world
    row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetWidth(17);row.icon:SetHeight(17)
    row.icon:SetPoint('LEFT',row,'LEFT',1,0)
    row.name=row:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
-   row.name:SetPoint('LEFT',row.icon,'RIGHT',5,0);row.name:SetWidth(214);row.name:SetJustifyH('LEFT')
+   row.name:SetPoint('LEFT',row.icon,'RIGHT',5,0);row.name:SetJustifyH('LEFT');row.name:SetWordWrap(false)
+   row.ready=row:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
+   row.ready:SetPoint('RIGHT',row,'RIGHT',-4,0);row.ready:SetText('Ready');row.ready:SetTextColor(1,.83,.15)
    row:SetScript('OnEnter',function(self)pinTooltip(self)end)
    row:SetScript('OnLeave',function(self)if tipOwner==self then dismiss(world)end end)
    row:SetScript('OnClick',function(self)
@@ -1520,7 +1528,7 @@ end
 local function setEntry(widget,entry,dotColor,dotPixel)
  widget.entry=entry
  if widget.worldPin then
-  local tracked=trackedEndpoint(entry.style)
+  local tracked=entry.trackedStyle~=nil or trackedEndpoint(entry.style)
   if widget.trackedClicks~=tracked then
    if tracked then widget:RegisterForClicks('LeftButtonUp','RightButtonUp')
    else widget:RegisterForClicks('LeftButtonUp')end
@@ -1528,6 +1536,18 @@ local function setEntry(widget,entry,dotColor,dotPixel)
   end
  end
  dimUnrelatedPin(widget)
+ -- Keep completed hand-ins legible over neighbouring starters and map art.
+ if entry.style=='turnin'then
+  if not widget.readyDisk then
+   local disk=widget:CreateTexture(nil,'BACKGROUND')
+   disk:SetTexture(spawnDot);disk:SetAllPoints(widget);disk:SetVertexColor(.09,.055,.015,.87)
+   local rim=widget:CreateTexture(nil,'BORDER')
+   rim:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\Ring.tga]])
+   rim:SetAllPoints(widget);rim:SetVertexColor(1,.78,.17,.95)
+   widget.readyDisk,widget.readyRim=disk,rim
+  end
+  widget.readyDisk:Show();widget.readyRim:Show()
+ elseif widget.readyDisk then widget.readyDisk:Hide();widget.readyRim:Hide()end
  local texture=dotColor and spawnDot or entry.style=='trackedTurnIn'and trackedTurnInTexture
   or entry.style=='trackedStart'and trackedStartTexture or art[entry.symbol]
  if widget.texture~=texture then widget.icon:SetTexture(texture);widget.texture=texture end
@@ -1606,6 +1626,11 @@ local function limitZonePins(entries,limit,yield)
    for id in pairs(entry.members)do represented[id]=true end
   else represented[entry.firstQuest.quest.id]=true end
  end
+ -- The coordinate-sorted map can hit its pin budget before reaching a town.
+ for index,entry in ipairs(entries)do
+  if used==limit then break end
+  if entry.style=='turnin'then keep(index)end
+ end
  for _,group in ipairs(ordered)do
   if used==limit then break end
   if not represented[group.key]then keep(group.indices[math.floor((group.representatives+1)/2)])end
@@ -1670,6 +1695,7 @@ local function paintWorld(entries,focus,watched,yield,percent,clustering,hidden,
  local visibleCount=#prepared.pins
  view.limit:SetText(prepared.message)
  local size,pixel=pixelSize(view,E.QuestingLoader.PinSize(17,percent))
+ local readySize=pixelSize(view,E.QuestingLoader.PinSize(20,percent))
  local objectiveSize=pixelSize(view,E.QuestingLoader.PinSize(12.75,percent))
  local trackingSize=pixelSize(view,E.QuestingLoader.PinSize(8.5,percent))
  local leftEdge=view.GetLeft and view:GetLeft()or 0
@@ -1682,7 +1708,7 @@ local function paintWorld(entries,focus,watched,yield,percent,clustering,hidden,
   local entry=prepared.pins[i]
   local widget=view.pins[i]
   if not widget then widget=pin(host,true,view);view.pins[i]=widget end
-  local pinSize=entry.tracking and trackingSize or entry.style=='objective'and objectiveSize or size
+  local pinSize=entry.style=='turnin'and readySize or entry.tracking and trackingSize or entry.style=='objective'and objectiveSize or size
   setSize(widget,pinSize)
   setEntry(widget,entry)
   local level=hostLevel+layers[entry.style]+1
@@ -1698,7 +1724,7 @@ local function paintWorld(entries,focus,watched,yield,percent,clustering,hidden,
   local glyphInset=widget.offerInset or 0
   local glyphSize=pinSize-2*glyphInset
   local left,right=0,0
-  if margins and not entry.overview then
+  if margins and not entry.overview and entry.style~='turnin'then
    left=math.max(0,glyphInset+margins[1]*glyphSize-pixel)
    right=math.max(0,glyphInset+margins[2]*glyphSize-pixel)
   end
@@ -1715,7 +1741,7 @@ local function paintWorld(entries,focus,watched,yield,percent,clustering,hidden,
      widget.countSize=height
     end
    end
-   local inset=math.max(0,glyphInset+(margins and margins[2]or 0)*glyphSize-2)
+   local inset=entry.style=='turnin'and 0 or math.max(0,glyphInset+(margins and margins[2]or 0)*glyphSize-2)
    if widget.countInset~=inset then
     widget.count:ClearAllPoints()
     widget.count:SetPoint('TOPRIGHT',widget,'TOPRIGHT',-inset,0)
@@ -1934,6 +1960,11 @@ function V.Collect(buckets,x,y,detail,source,overview,zone,clustering,zoneMap,fi
  end
  local priorX,priorY=entry.x,entry.y
  local priority=layers[detail.style]
+ if trackedEndpoint(detail.style)then
+  if not entry.trackedStyle or priority>layers[entry.trackedStyle]then entry.trackedStyle=detail.style end
+  entry.trackedDetails=entry.trackedDetails or {}
+  entry.trackedDetails[detail.quest.id]=detail
+ end
  if priority>layers[entry.style]then
   entry.style=detail.style;entry.symbol=symbol;entry.pinQuest=nil
   entry.x,entry.y=x,y
@@ -2023,7 +2054,7 @@ local function trackMiniMarkerClick(canvas)
   mini.markerPress=nil
   local best
   for _,pin in pairs(mini.byKey)do
-   if pin.entry and trackedEndpoint(pin.entry.style)and mini.wanted[pin.entry.key]
+   if pin.entry and pin.entry.trackedStyle and mini.wanted[pin.entry.key]
       and shown(pin)and MouseIsOver(pin)
       and (not best or layers[pin.entry.style]>layers[best.entry.style])then best=pin end
   end
@@ -2579,7 +2610,7 @@ local function coveredEndpoint(ref,detail,pins,preferNative)
  return preferNative and detail.style~='handoff'and not (detail.quest.lowLevel and detail.style=='turnin')
 end
 local function visibleMiniEntry(entry,pins,preferNative)
- if trackedEndpoint(entry.style)then return entry end
+ if entry.trackedStyle or trackedEndpoint(entry.style)then return entry end
  if not pins and not preferNative then return entry end
  if entry.nativeEndpoint and not entry.miniLocations then
   if not coveredEndpoint(entry.nativeEndpoint,entry.firstQuest,pins,preferNative)then return entry end
@@ -2703,8 +2734,9 @@ function V.PaintMini(entries,token,percent,clustering)
  end
  for i=count+1,#ranked do ranked[i]=nil end
  table.sort(ranked,function(a,b)
-  local astarter,bstarter=trackedEndpoint(a.entry.style),trackedEndpoint(b.entry.style)
+  local astarter,bstarter=priorityEndpoint(a.entry.style),priorityEndpoint(b.entry.style)
   if astarter~=bstarter then return astarter end
+  if astarter and a.entry.style~=b.entry.style then return layers[a.entry.style]>layers[b.entry.style]end
   if (a.entry.exactSpawn==true)~=(b.entry.exactSpawn==true)then return a.entry.exactSpawn==true end
   if a.entry.tracking~=b.entry.tracking then return not a.entry.tracking end
   return a.distance<b.distance
@@ -2715,7 +2747,7 @@ function V.PaintMini(entries,token,percent,clustering)
  local used,objectiveCount=0,0
  local index=1
  -- Keep explicit pickup and turn-in tracking ahead of background quest pins.
- while used<limit and index<=count and trackedEndpoint(ranked[index].entry.style)do
+ while used<limit and index<=count and priorityEndpoint(ranked[index].entry.style)do
   wanted[ranked[index].entry.key]=true
   used=used+1;index=index+1
  end

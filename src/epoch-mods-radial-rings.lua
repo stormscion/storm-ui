@@ -524,6 +524,53 @@ local function sizeIcon(button,size)
  button.icon:SetPoint('CENTER',button,'CENTER')
  button.icon:SetWidth(iconSize);button.icon:SetHeight(iconSize)
 end
+-- A non-secure sample. Only the artwork and hit testing are shared with live rings.
+function R.RenderSetupSample(view)
+ local wheel=view.ringSample
+ if not wheel then
+  wheel=CreateFrame('Frame',nil,view);view.ringSample=wheel
+  wheel:SetPoint('CENTER');wheel:EnableMouse(true)
+  local icons={'INV_Potion_54','INV_Misc_Food_15','INV_Drink_07','INV_Misc_Bandage_08','INV_Potion_76','INV_Misc_Rune_01'}
+  local actions={}
+  wheel.tiles={}
+  for i,key in ipairs(icons)do
+   actions[i]={kind='item'}
+   local tile=CreateFrame('Frame',nil,wheel);wheel.tiles[i]=tile
+   decorate(tile);tile.icon:SetTexture([[Interface\Icons\]]..key)
+  end
+  paintWedges(wheel,actions,0)
+  local center=wheel:CreateTexture(nil,'OVERLAY')
+  center:SetPoint('CENTER');center:SetTexCoord(.08,.92,.08,.92)
+  wheel.centerIcon=center
+  local function selectSlice(index)
+   if wheel.selected==index then return end
+   highlight(wheel,index)
+   if index then center:SetTexture(wheel.tiles[index].icon:GetTexture());center:Show()
+   else center:Hide()end
+  end
+  local function hover()
+   local x,y=cursorIn(wheel)
+   if x then selectSlice(sliceAt(x,y,wheel.dead,wheel.edge,wheel.wedgeCount,0))end
+  end
+  local function idle()
+   wheel:SetScript('OnUpdate',nil);selectSlice(1)
+  end
+  wheel:SetScript('OnEnter',function()wheel:SetScript('OnUpdate',hover);hover()end)
+  wheel.resetSample=idle
+  wheel:SetScript('OnLeave',idle)
+  wheel:SetScript('OnHide',idle)
+ end
+ local edge=math.min(view:GetHeight(),view:GetWidth())/2-4
+ wheel.edge,wheel.dead=edge,edge*DEAD_ZONE
+ wheel:SetSize(edge*2,edge*2);wheel.centerIcon:SetSize(edge*.36,edge*.36)
+ highlight(wheel,nil)
+ for i,tile in ipairs(wheel.tiles)do
+  local x,y=position(i,#wheel.tiles,0,edge*.68)
+  sizeIcon(tile,edge*.48);tile:ClearAllPoints();tile:SetPoint('CENTER',wheel,'CENTER',x,y)
+ end
+ wheel:Show()
+ wheel.resetSample()
+end
 local function itemID(link)
  if type(link)=='string'then return tonumber(link:match('item:(%d+)'))end
 end
@@ -1351,7 +1398,8 @@ function R.BuildEditor(parent)
    end
    local label=s.rings[i].name
    tab.ringName=label
-   tab:SetText(#label>8 and label:sub(1,7)..'…'or label)
+   local caption=tab.GetFontString and tab:GetFontString()
+   tab:SetText(caption and E.FitUnitName and E.FitUnitName(caption,label,51)or label)
    if f.selected==i then tab:LockHighlight()else tab:UnlockHighlight()end
    tab:Show()
   end

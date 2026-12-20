@@ -459,13 +459,6 @@ local function expandedPlayerName()
   return name
  end
 end
-function I.CenterXPDigits(text,circle)
- -- Compensate for the outlined digits' side bearing and baseline without
- -- shifting the progress fill or the native level text.
- text:ClearAllPoints()
- text:SetJustifyH('CENTER');text:SetJustifyV('MIDDLE')
- text:SetPoint('CENTER',circle,'CENTER',.75,-.25)
-end
 local function placeReadout(inCircle,name,nameOffset)
  local pos=get('readoutPosition',{})
  local timers=E.PlayerTimers
@@ -475,7 +468,7 @@ local function placeReadout(inCircle,name,nameOffset)
  readout:ClearAllPoints()
  readout.text:SetWordWrap(false)
  if inCircle then
-  I.CenterXPDigits(readout.text,readout)
+  C.CenterLevelDigits(readout.text,readout)
  else
   readout.text:ClearAllPoints();readout.text:SetAllPoints(readout)
   readout.text:SetJustifyV('MIDDLE');readout.text:SetJustifyH(name and'LEFT'or'CENTER')

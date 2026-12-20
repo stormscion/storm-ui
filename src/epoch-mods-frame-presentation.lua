@@ -29,7 +29,7 @@ end
 local function drawEffect(f,elapsed)
  f.elapsed=f.elapsed+elapsed
  local p=f.elapsed/f.duration
- if p>=1 then finishEffect(f);return end
+ if p>=1 or E.ReducedMotion and E.ReducedMotion()then finishEffect(f);return end
  local intensity=math.sin(math.pi*p)
  local radius=f.diameter*.415
  if f.warning then
@@ -47,6 +47,7 @@ local function drawEffect(f,elapsed)
  f:SetAlpha(intensity)
 end
 local function flash(tint,priority,inward)
+ if E.ReducedMotion and E.ReducedMotion()then return end
  local record=models.player
  if not record or not record.texture or not record.model:IsVisible()then return end
  local f=record.fx
@@ -183,6 +184,7 @@ local function showModel(key,parent,texture,unit,force)
   -- the viewport perimeter into the round stock portrait's black backing.
   local edge=CreateFrame('Frame',nil,model)
   edge:SetAllPoints(model);edge:EnableMouse(false)
+  if edge.SetFrameLevel then edge:SetFrameLevel(model:GetFrameLevel()+3)end
   local shade=edge:CreateTexture(nil,'OVERLAY')
   shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
   record={model=model,window=window};models[key]=record
@@ -211,9 +213,10 @@ local function showModel(key,parent,texture,unit,force)
   end
  end
  -- The edge overlay darkens pixels, it cannot clip the rectangular model.
- -- Inscribe the entire viewport with a pixel of clearance for rounding.
+ -- Leave an extra pixel inside the target's thicker portrait rim.
  local diameter=math.min(texture:GetWidth(),texture:GetHeight())
- local side=math.max(1,math.floor((diameter-2)/squareDiagonal))
+ local inset=unit=='target'and 4 or 2
+ local side=math.max(1,math.floor((diameter-inset)/squareDiagonal))
  if record.side~=side then
   if not record.window then record.model:SetSize(side,side)end
   record.side=side

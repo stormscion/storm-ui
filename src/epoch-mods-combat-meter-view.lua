@@ -6,15 +6,19 @@ local UNKNOWN_ICON=[[Interface\Icons\INV_Misc_QuestionMark]]
 local max,min=math.max,math.min
 local label,button=L.Label,L.Button
 local metric='damage'
+local metrics={'damage','healing','interrupts'}
 local historySelection
 local scope='pull'
 local offset=0
 local sorted,shown,spellRows,reportRows={},{},{},{}
 local paintTooltip,openDetails,paintDetails,closeDetails
+local openRecap,paintRecap
 local segmentSeconds
-local default={damage='Damage',healing='Healing'}
+local default={damage='Damage',healing='Healing',interrupts='Interrupts'}
+local rateUnit={damage='DPS',healing='HPS'}
+local function value(data,kind)return data and data[kind]or 0 end
 local function ranked(a,b)
- local x,y=a[metric],b[metric]
+ local x,y=value(a,metric),value(b,metric)
  return x>y or x==y and a.guid<b.guid
 end
 
@@ -50,17 +54,25 @@ local function switch(value)
  offset=0
  M.Changed()
 end
+local function retained(selection)
+ local history=selection.encounter and M.encounters or M.history
+ for _,entry in ipairs(history)do if entry==selection then return true end end
+end
 local function segmentFor(selection)
- if type(selection)=='table'then return selection end
+ if type(selection)=='table'then return retained(selection)and selection or nil end
  if selection=='total'then return M.GetTotal()end
  if selection=='session'then return M.session end
  return M.pull
 end
 local function currentSegment()
- return segmentFor(scope=='history'and historySelection or scope)
+ if historySelection and not retained(historySelection)then
+  scope,historySelection,offset='pull',nil,0
+ end
+ return segmentFor(historySelection or scope)
 end
 local function chooseScope(value)
- if type(value)=='table'then scope,historySelection='history',value
+ if value=='recap'then openRecap();return end
+ if type(value)=='table'then scope,historySelection=value.encounter and 'encounter'or 'history',value
  else scope,historySelection=value,nil end
  offset=0
  M.Changed()
@@ -72,13 +84,22 @@ local function showMenu(anchor,entries,value,choose)
  frame.menuAnchor=frame.menu and anchor or nil
  M.Wake()
 end
-local function scopeEntries()
+local function segmentName(data)
+ if data.encounter and not data.encounterID then return 'Pull  •  '..data.name end
+ return data.name..(data.result and '  •  '..data.result or '')
+end
+local function scopeEntries(includeRecap)
  local name=M.session and M.session.name
  local entries={{value='pull',label='Pull',icon=L.icons.pull},
   {value='session',label=name and 'Session  •  '..name or 'Session',icon=L.icons.session},
   {value='total',label='Total',icon=L.icons.total}}
+ if includeRecap then entries[#entries+1]={value='recap',label='Death recap for selected view',icon=L.icons.recap}end
  if M.instanceName then
   table.insert(entries,1,{label='Current instance  •  '..M.instanceName,heading=true})
+ end
+ if #M.encounters>0 then entries[#entries+1]={label='Recent encounters and pulls',heading=true,separator=true}end
+ for _,encounter in ipairs(M.encounters)do
+  entries[#entries+1]={value=encounter,label=segmentName(encounter)..'  '..encounter.date:sub(6),icon=L.icons.encounter}
  end
  if #M.history>0 then entries[#entries+1]={label='Recent sessions',heading=true,separator=true}end
  for _,session in ipairs(M.history)do
@@ -87,7 +108,7 @@ local function scopeEntries()
  return entries
 end
 local function openScope(button)
- showMenu(button,scopeEntries(),scope=='history'and historySelection or scope,chooseScope)
+ showMenu(button,scopeEntries(true),historySelection or scope,chooseScope)
 end
 function M.RefreshAppearance()
  if M.view and M.view:IsShown()then M.ShowView();M.Changed()end
@@ -96,6 +117,7 @@ local function openAppearance()
  local frame=M.view
  if frame.menu and frame.menu.anchor==frame.menuAnchor then E.HideChoiceMenu()end
  closeDetails()
+ if M.recap then M.recap:Hide()end
  L.ToggleAppearance(frame,M.cfg,M.RefreshAppearance,function(visible)
   frame.appearanceOpen=visible
   M.Wake()
@@ -111,17 +133,18 @@ local function report(frame)
   if not data or not SendChatMessage then return end
   wipe(reportRows)
   for _,actor in pairs(data.actors)do
-   if actor[metric]>0 then reportRows[#reportRows+1]=actor end
+   if value(actor,metric)>0 then reportRows[#reportRows+1]=actor end
   end
   table.sort(reportRows,ranked)
   local seconds=max(1,segmentSeconds(data,GetTime()))
   local fmt=M.cfg.numberFormat==2 and L.FullNumber or C.Number
-  local unit=metric=='damage'and 'DPS'or 'HPS'
-  local title=default[metric]..' ('..(scope=='pull'and 'Pull'or data.name)..')'
+  local unit=rateUnit[metric]
+  local title=default[metric]..' ('..segmentName(data)..')'
   for i=1,min(5,#reportRows)do
    local actor=reportRows[i]
    local prefix=i==1 and 'Storm UI '..title..' - 'or ''
-   local line=('%s%d. %s - %s (%s %s)'):format(prefix,i,actor.name,fmt(actor[metric]),fmt(actor[metric]/seconds),unit)
+   local line=('%s%d. %s - %s'):format(prefix,i,actor.name,fmt(actor[metric]))
+   if unit then line=line..(' (%s %s)'):format(fmt(actor[metric]/seconds),unit)end
    SendChatMessage(line,channel)
   end
   wipe(reportRows)
@@ -131,10 +154,12 @@ local function openContext(frame)
  local data=currentSegment()
  local options={{value='arrange',label='Arrange frames',disabled=InCombatLockdown()},
   {value='appearance',label='Open options',icon=L.icons.settings},
-  {value='report',label='Report top 5',disabled=not data or data[metric]<=0}}
+  {value='report',label='Report top 5',disabled=value(data,metric)<=0},
+  {value='recap',label='Death recap',icon=L.icons.recap}}
  showMenu(frame,options,nil,function(value)
   if value=='appearance'then openAppearance()
   elseif value=='report'then report(frame)
+  elseif value=='recap'then openRecap()
   elseif E.Setup and not InCombatLockdown()then
    local ok,message=E.Setup.StartArrangement('combatMeter')
    if not ok and message then E.Print(message)end
@@ -181,6 +206,7 @@ end
 local function createView()
  local frame=L.MakeView(UIParent,{
   damage=function()switch('damage')end,healing=function()switch('healing')end,
+  interrupts=function()switch('interrupts')end,
   scope=openScope,collapse=collapse,options=openAppearance,reset=reset,
  },bindRow)
  frame:SetFrameStrata('MEDIUM');frame:SetClampedToScreen(true);frame:EnableMouse(true)
@@ -192,8 +218,10 @@ local function createView()
  addHover(frame,frame)
  tip(frame.damage,frame,'Damage')
  tip(frame.healing,frame,'Healing')
+ tip(frame.interrupts,frame,'Interrupts')
  tip(frame.scope,frame,function()
-  local caption=scope=='pull'and 'Pull'or scope=='session'and 'Session'or scope=='total'and 'Total'or 'Recent session'
+  local caption=historySelection and segmentName(historySelection)
+   or scope=='pull'and 'Pull'or scope=='session'and 'Session'or 'Total'
   return caption..' • choose view'
  end)
  tip(frame.reset,frame,'Start a new session')
@@ -225,24 +253,25 @@ function M.HideView()
  local frame=M.view
  M.CancelInspections()
  clearTooltip(frame)
- for _,button in ipairs({frame.damage,frame.healing,frame.scope,frame.reset,frame.options,frame.collapse})do
+ for _,button in ipairs({frame.damage,frame.healing,frame.interrupts,frame.scope,frame.reset,frame.options,frame.collapse})do
   if GameTooltip:IsOwned(button)then GameTooltip:Hide();break end
  end
  if frame.menu and frame.menu.anchor==frame.menuAnchor then E.HideChoiceMenu()end
  L.CloseAppearance(frame)
  closeDetails()
+ if M.recap then M.recap:Hide()end
  frame.hovered,frame.menu,frame.menuAnchor=nil,nil,nil
  frame:Hide()
 end
 
 function M.ClearView()
  wipe(sorted);wipe(shown)
+ offset=0
+ scope,historySelection='pull',nil
  local frame=M.view
  if not frame then return end
  for _,row in ipairs(frame.rows)do row.actor=nil end
  frame.data=nil
- offset=0
- scope,historySelection='pull',nil
 end
 
 function M.Fade(elapsed)
@@ -269,9 +298,18 @@ end
 
 local function spellText(spell)
  if spell.id==0 then return MELEE,'Melee' end
+ if not spell.id then return UNKNOWN_ICON,spell.name or 'Unknown ability' end
  if spell.id<0 then return UNKNOWN_ICON,'Other spells' end
  local name,_,icon=GetSpellInfo(spell.id)
  return icon or UNKNOWN_ICON,name or spell.name or tostring(spell.id)
+end
+local function detailSpell(spell)
+ local icon,name=spellText(spell)
+ if spell.stoppedID or spell.stoppedName then
+  local _,cast=spellText({id=spell.stoppedID,name=spell.stoppedName})
+  name=name..' → '..cast
+ end
+ return icon,name
 end
 segmentSeconds=function(data,now)
  if not data then return 0 end
@@ -330,7 +368,7 @@ local function createDetails()
  panel.title:SetTextColor(1,.91,.68,1)
  panel.identityText=label(header,10)
  panel.identityText:SetTextColor(.83,.87,.90,1)
- panel.scope=button(panel,'Pull',155,function(self)
+ panel.scope=button(panel,'Pull',136,function(self)
   panel.menu=E.ResourceChoiceMenu(self,scopeEntries(),panel.selection,function(value)
    if not panel:IsShown()then return end
    panel.selection,panel.offset,panel.revision=value,0,nil
@@ -338,10 +376,11 @@ local function createDetails()
   end)
  end)
  panel.scope:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-70)
- panel.damage=button(panel,'Damage',64,function()detailMetric(panel,'damage')end)
- panel.damage:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-82,-70)
- panel.healing=button(panel,'Healing',64,function()detailMetric(panel,'healing')end)
- panel.healing:SetPoint('LEFT',panel.damage,'RIGHT',3,0)
+ for i,kind in ipairs(metrics)do
+  local tab=button(panel,default[kind],64,function()detailMetric(panel,kind)end)
+  tab:SetPoint('TOPLEFT',panel,'TOPRIGHT',-210+(i-1)*67,-70)
+  panel[kind]=tab
+ end
  panel.summary=label(panel,10);panel.summary:SetJustifyH('RIGHT')
  panel.summary:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-99)
  panel.context=label(panel,9);panel.context:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-100)
@@ -403,6 +442,10 @@ paintDetails=function(now)
  local panel=M.details
  if not panel or not panel:IsShown()or not panel.identity then return end
  local data=segmentFor(panel.selection)
+ if not data and type(panel.selection)=='table'then
+  panel.selection,panel.offset='pull',0
+  data=M.pull
+ end
  local changedData=panel.data~=data
  local actor=data and data.actors[panel.guid]
  panel.data=data
@@ -415,18 +458,25 @@ paintDetails=function(now)
   if actor then M.RankSpells(actor,kind,panel.spells,true)else wipe(panel.spells)end
   panel.revision=M.revision
  end
- local amount=actor and actor[kind]or 0
+ local amount=value(actor,kind)
  local seconds=segmentSeconds(data,now)
- local unit=kind=='damage'and ' DPS'or ' HPS'
- panel.summary:SetText(L.FullNumber(amount)..'  /  '..L.FullNumber(amount/max(1,seconds))..unit)
+ local unit=rateUnit[kind]
+ local summary=L.FullNumber(amount)
+ if unit then summary=summary..'  /  '..L.FullNumber(amount/max(1,seconds))..' '..unit
+ else summary=summary..(amount==1 and ' interrupt'or ' interrupts')end
+ panel.summary:SetText(summary)
  if not redraw and panel.offset==panel.paintedOffset then return end
- panel.damage.text:SetTextColor(kind=='damage'and 1 or .70,kind=='damage'and .82 or .74,.55)
- panel.healing.text:SetTextColor(kind=='healing'and 1 or .70,kind=='healing'and .82 or .74,.55)
+ for _,key in ipairs(metrics)do
+  panel[key].text:SetTextColor(kind==key and 1 or .70,kind==key and .82 or .74,.55)
+ end
  local selected=panel.selection
- local caption=selected=='pull'and 'Pull'or selected=='session'and (data and data.name or 'Session')or selected=='total'and 'Total'or 'Recent session'
+ local caption=selected=='pull'and 'Pull'or selected=='session'and 'Session'or selected=='total'and 'Total'or segmentName(data)
  if E.FitUnitName then caption=E.FitUnitName(panel.scope.text,caption,panel.scope:GetWidth()-22)end
  panel.scope.text:SetText(caption..' ▾')
- panel.context:SetText(data and data.name or '')
+ local context=data and segmentName(data)or ''
+ panel.context:SetText(E.FitUnitName and E.FitUnitName(panel.context,context,168)or context)
+ panel.columns:SetText(kind=='interrupts'and 'Interrupt → stopped cast'or 'Spell')
+ panel.totals:SetText(kind=='interrupts'and 'Count    Share'or 'Amount    Share')
  local peak=actor and (kind=='damage'and actor.peakDamage or kind=='healing'and actor.peakHealing)
  if peak then
   local art,name=spellText(peak)
@@ -440,7 +490,7 @@ paintDetails=function(now)
  for i,row in ipairs(panel.rows)do
   local spell=panel.spells[i+panel.offset]
   if spell then
-   local icon,name=spellText(spell)
+   local icon,name=detailSpell(spell)
    row.icon:SetTexture(icon)
    row.name:SetText(E.FitUnitName and E.FitUnitName(row.name,name,180)or name)
    row.amount:SetText(L.FullNumber(spell.total))
@@ -449,7 +499,7 @@ paintDetails=function(now)
   else row:Hide()end
  end
  local extra=actor and (kind=='damage'and actor.overkill or actor.overheal)or 0
- local pet=actor and (kind=='damage'and actor.petDamage or actor.petHealing)or 0
+ local pet=value(actor,kind=='damage'and 'petDamage'or kind=='healing'and 'petHealing'or 'petInterrupts')
  local footer=extra>0 and (kind=='damage'and 'Overkill  'or 'Overhealing  ')..L.FullNumber(extra)or ''
  if pet>0 then footer=footer..(footer~=''and '  •  'or '')..'Pets  '..L.FullNumber(pet)end
  if count==0 and footer==''then footer='No '..default[kind]:lower()..' recorded'end
@@ -465,9 +515,10 @@ openDetails=function(actor)
  if not data then return end
  clearTooltip(M.view)
  L.CloseAppearance(M.view)
+ if M.recap then M.recap:Hide()end
  local panel=M.details or createDetails();M.details=panel
  panel.data,panel.guid,panel.metric,panel.offset,panel.revision=data,actor.guid,metric,0,nil
- panel.identity,panel.selection=actor,scope=='history'and historySelection or scope
+ panel.identity,panel.selection=actor,historySelection or scope
  panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
  if not panel.moved then L.PlaceBeside(panel,M.view,nil,8)end
  panel:Show()
@@ -481,18 +532,21 @@ paintTooltip=function(row,acquire)
  if acquire then GameTooltip:SetOwner(row,'ANCHOR_NONE')end
  GameTooltip:ClearLines()
  GameTooltip:AddDoubleLine(actor.name,L.FullNumber(actor[metric])..' '..default[metric]:lower(),1,.82,.44,.96,.95,.93)
- local rate=L.FullNumber(actor[metric]/max(1,frame.seconds or 0))
  local duration=math.floor(frame.seconds or 0)
- GameTooltip:AddDoubleLine(('%d:%02d'):format(math.floor(duration/60),duration%60),rate..(metric=='damage'and ' DPS'or ' HPS'),
-  .73,.78,.83,.80,.90,1)
+ local clock=('%d:%02d'):format(math.floor(duration/60),duration%60)
+ local unit=rateUnit[metric]
+ if unit then
+  local rate=L.FullNumber(actor[metric]/max(1,frame.seconds or 0))
+  GameTooltip:AddDoubleLine(clock,rate..' '..unit,.73,.78,.83,.80,.90,1)
+ else GameTooltip:AddLine(clock,.73,.78,.83) end
  for i,spell in ipairs(M.RankSpells(actor,metric,spellRows))do
   if i==1 then GameTooltip:AddLine(' ')end
-  local icon,name=spellText(spell)
+  local icon,name=detailSpell(spell)
   local share=actor[metric]>0 and math.floor(spell.total/actor[metric]*100+.5)or 0
   GameTooltip:AddDoubleLine('|T'..icon..':13:13:0:0:64:64:5:59:5:59|t  '..name,
    L.FullNumber(spell.total)..('  %d%%'):format(share),.94,.94,.94,.94,.94,.94)
  end
- local pet=metric=='damage'and actor.petDamage or actor.petHealing
+ local pet=value(actor,metric=='damage'and 'petDamage'or metric=='healing'and 'petHealing'or 'petInterrupts')
  if pet>0 then GameTooltip:AddDoubleLine('Pet contribution',L.FullNumber(pet),.72,.78,.83,1,.82,.50)end
  if metric=='damage'and actor.overkill>0 then
   GameTooltip:AddDoubleLine('Raw damage',L.FullNumber(actor.damage+actor.overkill),.72,.78,.83,.87,.88,.89)
@@ -504,6 +558,133 @@ paintTooltip=function(row,acquire)
  L.PlaceBeside(GameTooltip,frame,row,8)
 end
 
+local noDeaths={}
+local function deathCaption(death)
+ return death.name..'  •  '..date('%H:%M:%S',death.when)
+end
+
+local function createRecap()
+ local panel=CreateFrame('Frame','StormUICombatMeterRecap',UIParent)
+ panel:SetSize(430,416);panel:SetClampedToScreen(true);panel:SetFrameStrata('DIALOG')
+ panel:EnableMouse(true);panel:EnableMouseWheel(true)
+ C.SetPanelAppearance(panel,'window')
+ local title=label(panel,14);title:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-10);title:SetText('Death recap')
+ local close=CreateFrame('Button',nil,panel,'UIPanelCloseButton')
+ close:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-2,-2)
+ close:SetScript('OnClick',function()panel:Hide()end)
+ panel.picker=button(panel,'Deaths',220,function(self)
+  local entries={}
+  for _,death in ipairs(panel.deaths)do entries[#entries+1]={value=death,label=deathCaption(death)}end
+  panel.menu=E.ResourceChoiceMenu(self,entries,panel.selected,function(death)
+   if not panel:IsShown()then return end
+   panel.selected,panel.offset,panel.revision,panel.paintedOffset=death,0,nil,nil
+   paintRecap(currentSegment())
+  end)
+ end)
+ panel.picker:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
+ panel.context=label(panel,10);panel.context:SetWidth(178)
+ panel.context:SetJustifyH('RIGHT');panel.context:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-39)
+ panel.summary=label(panel,10);panel.summary:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-66)
+ panel.summary:SetTextColor(.83,.88,.93)
+ panel.page=label(panel,9);panel.page:SetPoint('BOTTOMRIGHT',panel,'BOTTOMRIGHT',-12,10)
+ panel.page:SetTextColor(.72,.80,.87)
+ panel.rows={}
+ for i=1,10 do
+  local row=CreateFrame('Frame',nil,panel)
+  row:SetSize(406,31);row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-85-(i-1)*31)
+  local stripe=row:CreateTexture(nil,'BACKGROUND')
+  stripe:SetAllPoints(row);stripe:SetTexture(WHITE);stripe:SetVertexColor(.21,.28,.34,i%2==0 and .30 or .14)
+  row.icon=row:CreateTexture(nil,'ARTWORK')
+  row.icon:SetSize(19,19);row.icon:SetPoint('LEFT',row,'LEFT',5,0)
+  row.name=label(row,10);row.name:SetPoint('TOPLEFT',row,'TOPLEFT',29,-3);row.name:SetWidth(314)
+  row.note=label(row,9);row.note:SetPoint('BOTTOMLEFT',row,'BOTTOMLEFT',29,4);row.note:SetWidth(370)
+  row.note:SetTextColor(.72,.80,.87)
+  row.amount=label(row,10);row.amount:SetPoint('TOPRIGHT',row,'TOPRIGHT',-5,-3)
+  panel.rows[i]=row
+ end
+ panel:SetScript('OnMouseWheel',function(self,delta)
+  local count=self.selected and #self.selected.events or 0
+  local offset=max(0,min(count-#self.rows,self.offset-delta))
+  if offset==self.offset then return end
+  self.offset,self.revision=offset,nil
+  paintRecap(currentSegment())
+ end)
+ panel:SetScript('OnHide',function(self)
+  if self.menu and self.menu.anchor==self.picker then E.HideChoiceMenu()end
+  self.menu,self.data,self.deaths,self.selected,self.revision=nil,nil,nil,nil,nil
+  self.paintedOffset=nil
+ end)
+ panel:Hide()
+ C.RegisterEscapeWindow(panel)
+ return panel
+end
+
+local function fit(label,text,width)
+ label:SetText(E.FitUnitName and E.FitUnitName(label,text,width)or text)
+end
+local function paintRecapRow(row,event)
+ local icon,name=spellText(event)
+ row.icon:SetTexture(icon)
+ local stamp=event.ago>=.05 and ('−%.1fs'):format(event.ago)or '0.0s'
+ fit(row.name,stamp..'  '..name,314)
+ local note=event.source or (event.id and 'Unknown source'or 'Environment')
+ if event.periodic then note=note..'  •  Periodic' end
+ if event.critical then note=note..'  •  Critical' end
+ if event.extra>0 then note=note..'  •  '..L.FullNumber(event.extra)..(event.kind=='heal'and ' overheal'or ' overkill')end
+ if event.absorbed>0 then note=note..'  •  '..L.FullNumber(event.absorbed)..' absorbed' end
+ fit(row.note,note,370)
+ local amount=L.FullNumber(event.amount)
+ if event.kind=='heal'then
+  row.amount:SetText('+'..amount);row.amount:SetTextColor(.52,.91,.62)
+ elseif event.kind=='absorb'then
+  row.amount:SetText(event.amount>0 and amount..' absorb'or 'Absorbed');row.amount:SetTextColor(.65,.83,1)
+ else
+  row.amount:SetText(event.kind=='instant'and 'Instant kill'or '−'..amount);row.amount:SetTextColor(1,.62,.51)
+ end
+ row:Show()
+end
+
+paintRecap=function(data)
+ local panel=M.recap
+ if not panel or not panel:IsShown()or panel.revision==M.revision and panel.data==data then return end
+ local changedData=panel.data~=data
+ local deaths=data and data.deaths or noDeaths
+ local selected
+ if not changedData then
+  for _,death in ipairs(deaths)do if panel.selected==death then selected=death;break end end
+ end
+ selected=selected or deaths[1]
+ local changedDeath=selected~=panel.selected
+ if changedDeath then panel.offset=0 end
+ panel.selected,panel.deaths,panel.data,panel.revision=selected,deaths,data,M.revision
+ if not changedData and not changedDeath and panel.paintedOffset==panel.offset then return end
+ panel.paintedOffset=panel.offset
+ fit(panel.context,data and segmentName(data)or '',178)
+ fit(panel.picker.text,selected and deathCaption(selected)..'  ▾'or 'No deaths recorded',206)
+ if selected then panel.picker:Enable()else panel.picker:Disable()end
+ local events=selected and selected.events or noDeaths
+ local elapsed=selected and math.floor(selected.elapsed)or 0
+ panel.summary:SetText(not selected and ''or #events==0 and 'No recent damage or healing was logged.'
+  or ('%d:%02d into pull  •  Recent damage and healing'):format(math.floor(elapsed/60),elapsed%60))
+ for i,row in ipairs(panel.rows)do
+  local event=events[i+panel.offset]
+  if event then paintRecapRow(row,event)else row:Hide()end
+ end
+ panel.page:SetText(#events>#panel.rows and ('%d–%d of %d  •  Scroll'):format(panel.offset+1,panel.offset+#panel.rows,#events)or '')
+end
+
+openRecap=function()
+ closeDetails()
+ clearTooltip(M.view)
+ L.CloseAppearance(M.view)
+ local panel=M.recap or createRecap();M.recap=panel
+ panel.offset,panel.revision=0,nil
+ panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
+ L.PlaceBeside(panel,M.view,nil,8)
+ panel:Show()
+ paintRecap(currentSegment())
+end
+
 function M.Paint(now,second)
  local frame,cfg=M.view,M.cfg
  local data=currentSegment()
@@ -511,25 +692,26 @@ function M.Paint(now,second)
  local dirty=frame.revision~=M.revision
  frame.seconds=seconds
  frame.revision,frame.second=M.revision,second
- L.PaintHeader(frame,metric,scope,seconds,M.fighting)
+ L.PaintHeader(frame,metric,scope,seconds,M.fighting and (data==M.pull or data==M.session or data==M.aggregate))
  paintDetails(now)
+ paintRecap(data)
  if cfg.collapsed then return end
  local _,_,limit=L.Geometry(cfg)
- local total=data and data[metric]or 0
+ local total=value(data,metric)
  local largest=frame.largest or 0
  local stable=frame.hoverRow and frame.data==data and frame.metric==metric and frame.offset==offset
  if dirty and stable then
   -- Keep the hovered row in place while scaling to the current leader.
   largest=0
   if data then
-   for _,actor in pairs(data.actors)do largest=max(largest,actor[metric])end
+   for _,actor in pairs(data.actors)do largest=max(largest,value(actor,metric))end
   end
  elseif dirty then
   clearTooltip(frame)
   wipe(sorted);wipe(shown)
   if data then
    for _,actor in pairs(data.actors)do
-    if actor[metric]>0 then sorted[#sorted+1]=actor end
+    if value(actor,metric)>0 then sorted[#sorted+1]=actor end
    end
    table.sort(sorted,ranked)
   end
@@ -560,7 +742,7 @@ function M.Paint(now,second)
  for i,row in ipairs(frame.rows)do
   local actor=i<=limit and shown[i]
   if actor then
-   local current=scope~='history'and M.roster[actor.guid]
+   local current=not historySelection and M.roster[actor.guid]
    local role=actor.role
    if current then role=current.role end
    local specIcon=actor.specIcon
@@ -569,6 +751,9 @@ function M.Paint(now,second)
   else row.actor=nil;row:Hide()end
  end
  if #shown>0 then frame.empty:Hide()
- else frame.empty:SetText(M.fighting and 'Waiting for '..default[metric]:lower()or 'Waiting for combat');frame.empty:Show()end
+ else
+  frame.empty:SetText(data and 'No '..default[metric]:lower()..' recorded'or 'Waiting for combat')
+  frame.empty:Show()
+ end
  if frame.hoverRow then paintTooltip(frame.hoverRow,false)end
 end

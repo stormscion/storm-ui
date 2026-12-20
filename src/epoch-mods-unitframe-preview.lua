@@ -147,7 +147,10 @@ local function paintSample(f,settings,now,section,casting,ticker)
  shown(f.threat,hasThreat)
  if hasThreat then f.name:ClearAllPoints();f.name:SetPoint('BOTTOM',f.threat,'TOP',0,3)end
  if not expanded then f.name:ClearAllPoints();f.name:SetPoint('CENTER',f,'TOPLEFT',mini and 80 or player and 165 or 66,mini and-10 or-30)end
- f.name:SetSize(mini and 66 or 119,14);f.name:SetText(UnitName(unit)or(mini and'Target of target'or player and'Player'or'Target'));f.name:SetTextColor(1,.82,0,1);shown(f.name,not(player and expanded and settings.hideExpandedPlayerName))
+ local nameWidth=mini and 66 or 119
+ local name=UnitName(unit)or(mini and'Target of target'or player and'Player'or'Target')
+ f.name:SetSize(nameWidth,14);f.name:SetText(E.FitUnitName and E.FitUnitName(f.name,name,nameWidth)or name)
+ f.name:SetTextColor(1,.82,0,1);shown(f.name,not(player and expanded and settings.hideExpandedPlayerName))
  local level=UnitLevel and UnitLevel(unit)or 0;level=tonumber(level)or 0
  f.level:ClearAllPoints();f.level:SetPoint('CENTER',f,'TOPLEFT',player and 53 or 179,-66);f.level:SetText(tostring(level>0 and level or 60));f.level:SetTextColor(1,.82,0,1);shown(f.level,not mini)
  valueText(f.hpText,f.hp,pct*6000,unit,settings);valueText(f.powerText,f.power,power==0 and 3400 or 68,unit,settings,true)
@@ -288,7 +291,7 @@ function V.RenderEmbedded(view,section)
      fill:SetSize(22,22);fill:SetFrameLevel(player.labels:GetFrameLevel())
      fill:SetPoint('CENTER',player,'TOPLEFT',53,-66)
     end
-    I.CenterXPDigits(player.level,panel.xpFill)
+    C.CenterLevelDigits(player.level,panel.xpFill)
     C.PaintLevelFill(panel.xpFill,progress,r*.76,g*.76,b*.76)
     panel.xpFill:Show()
    end

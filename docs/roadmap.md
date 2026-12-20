@@ -1,6 +1,6 @@
 # Storm UI release plan
 
-The production baseline is 7.2.0 on Project Epoch Reborn, WoW 3.3.5a. Each milestone below has a first implementation and a separate release gate. A milestone is ready to tag only after its gate passes.
+Version 8.0.0 combines the milestones below for Project Epoch Reborn, WoW 3.3.5a. The [combined review checklist](overhaul-review.md) tracks in-game checks. Additional clients remain experimental.
 
 | Release | First implementation | Remaining work and release gate |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ The production baseline is 7.2.0 on Project Epoch Reborn, WoW 3.3.5a. Each miles
 
 ## In-game review
 
-The first changes from later milestones are included in 7.2. Their broader goals remain on the roadmap.
+These checks cover the original 7.2 baseline and complement the combined review above.
 
 | Release | What to check in game |
 | --- | --- |

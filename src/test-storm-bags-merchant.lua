@@ -119,3 +119,55 @@ function IsShiftKeyDown()return true end
 MerchantFrame:Show();Q.repairFrame:OnEvent('MERCHANT_SHOW')
 assert(not Q.IsMerchantBusy()and #uses==5,'Shift bypass also skips destruction marks')
 print('Storm UI bag sorting and merchant sale tests passed')
+
+-- Failed fast loot can arrive immediately or after the cursor has moved.
+UIParent=CreateFrame();LootFrame=CreateFrame();UISpecialFrames={}
+local cursorX,cursorY,underMouse=900,80,'0'
+function GetCursorPosition()return cursorX,cursorY end
+function GetCVar()return underMouse end
+function GetNumLootItems()return 2 end
+function GetLootSlotInfo()return 1,'Skull',1,0,false end
+function IsModifiedClick()return false end
+function LootSlot()end
+function Frame:GetEffectiveScale()return 1 end
+function Frame:GetWidth()return self==UIParent and 960 or 256 end
+function Frame:GetHeight()return self==UIParent and 600 or self==LootFrame and 256 or 36 end
+function Frame:GetNumPoints()return 0 end
+function Frame:GetAttribute(key)return self[key]end
+function Frame:SetAttribute(key,value)self[key]=value end
+function Frame:HookScript(key,fn)self[key]=fn end
+function Frame:GetParent()return LootFrame end
+function Frame:GetLeft()return self.x end
+function Frame:GetTop()return self.y end
+function Frame:GetCenter()return self.x,self.y end
+function Frame:ClearAllPoints()self.x,self.y=nil,nil end
+function Frame:Raise()end
+function Frame:SetPoint(_,parent,point,x,y)
+ self.x,self.y=(parent.x or 0)+x,(parent.y or 0)+y
+ if point=='BOTTOM'then self.y=self.y-parent:GetHeight()end
+end
+LootButton1,LootButton2=CreateFrame(),CreateFrame()
+function LootFrame_Show(frame)
+ assert(frame.x==704 and frame.y==256,'position must settle before showing loot')
+ frame:Show()
+ if underMouse=='1'then frame.x,frame.y=100,500 end
+ LootButton1.x,LootButton1.y=810,120
+ LootButton2.x,LootButton2.y=810,80
+ LootButton2:Show()
+end
+ERR_INV_FULL='Full'
+for _,mode in ipairs({'0','1'})do
+ underMouse=mode;cursorX,cursorY=900,80
+ local driver=Q.autoLoot
+ driver:OnEvent('LOOT_OPENED',1)
+ cursorX,cursorY=140,405
+ if mode=='0'then driver:OnEvent('UI_ERROR_MESSAGE',ERR_INV_FULL)
+ else now=now+1;driver:OnUpdate()end
+ assert(LootFrame:IsShown()and LootFrame.x==704 and LootFrame.y==256)
+ driver:OnUpdate()
+ assert(not driver.OnUpdate and LootButton1.x==728 and LootButton1.y==176)
+ assert(LootButton2.x==728 and LootButton2.y==136)
+ driver:OnEvent('LOOT_CLOSED');LootFrame:Hide();LootFrame:OnHide()
+ assert(#UISpecialFrames==0 and not LootFrame['UIPanelLayout-defined'])
+end
+print('PASS: full bags and delayed loot restore native row anchors and cursor placement')

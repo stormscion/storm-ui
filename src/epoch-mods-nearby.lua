@@ -21,6 +21,8 @@ end
 local labels={player='Hostile player',stealth='Stealth detected',rare='Rare creature',quest='Quest target',watch='Watch list'}
 local icons={player='Ability_DualWield',stealth='Ability_Stealth',rare='Ability_Hunter_EagleEye',quest='INV_Misc_Book_09',watch='Ability_Hunter_SniperShot'}
 local sample={{name='Nightwind',kind='stealth',class='ROGUE'},{name='Broken Tooth',kind='rare',level=37},{name='Mor’Ladim',kind='quest',level=35}}
+for _,entry in ipairs(sample)do entry.icon,entry.label=icons[entry.kind],labels[entry.kind]end
+N.SampleRows=sample
 local function parse(text)
  local out={}
  for name in (text or ''):gmatch('[^,;]+')do
@@ -109,7 +111,7 @@ local width,step,iconSize=244,30,21
 local function animate(row,dt)
  local entry=row.entry
  local now=GetTime()
- local elapsed=now-entry.alert
+ local elapsed=E.ReducedMotion and E.ReducedMotion()and 1 or now-entry.alert
  local stale=now-entry.time
  local intro=math.min(1,elapsed/.20)
  local alpha=math.min(intro,math.max(0,(30-stale)/5))
@@ -182,7 +184,7 @@ paint=function()
     row.flash:SetVertexColor(unpack(accent))
     row.icon:SetTexture('Interface\\Icons\\'..icons[v.kind])
     E.TextDisplays.PaintFeedBorder(row,iconSize,width,1,false,accent)
-    row.name:SetText(v.name)
+    row.name:SetText(E.FitUnitName and E.FitUnitName(row.name,v.name,width-iconSize-55)or v.name)
     local c=v.class and RAID_CLASS_COLORS[v.class]or v.level and v.level>0 and GetQuestDifficultyColor(v.level)
     if c then row.name:SetTextColor(c.r,c.g,c.b)else row.name:SetTextColor(unpack(accent))end
     row:EnableMouse(not preview);row:Show()
@@ -453,7 +455,7 @@ local function makeMenu()
    local name=list[offset+i];row.name=name;show(row,name)
    if name then
     local key=name:lower()
-    row.label:SetText(name);show(row.active,not auto)
+    row.label:SetText(E.FitUnitName and E.FitUnitName(row.label,name,177)or name);show(row.active,not auto)
     row.active:SetText(cfg.nearbyPaused and cfg.nearbyPaused[key]and 'Off'or 'On')
     row.remove:SetText(auto and (ignore[key]and 'Unignore'or 'Ignore')or 'Remove')
    end

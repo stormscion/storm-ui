@@ -1,4 +1,4 @@
-"""Derive conservative class rank chains from Epoch's installed Spell and SkillLineAbility tables."""
+"""Export spellbook entries from Epoch client tables and verified Reborn trainer data."""
 from collections import defaultdict
 import json
 from pathlib import Path
@@ -33,6 +33,49 @@ NON_SPELLBOOK_NAMES = {
 }
 # Spells with more than one client record carrying the same name and rank.
 PREFERRED_IDS = {'Crusader Strike': 150078, 'Execute': 5308, 'Hurricane': 16914, 'Reincarnation': 20608}
+# The class pages at https://project-epoch.org/classes/<class> identify trainer
+# spells and their starting levels. Resolve each to the player spell in the
+# installed DBC. Client levels, flags, family and class masks can differ from the
+# trainer, and some skill lines include both the cast and its triggered effects.
+# Rows contain spell ID, trainer level, required form, race mask and excluded races.
+TRAINER_SPELLS = {
+    256: [(34428, 10, 0, 0, 0)],  # Fury: Victory Rush
+    257: [(3411, 60, 0, 0, 0), (23920, 54, 0, 0, 0), (12678, 20, 0, 0, 0)],  # Intervene, Spell Reflection, Stance Mastery
+    267: [(25895, 60, 0, 0, 0), (25898, 60, 0, 0, 0), (25899, 60, 0, 0, 0)],  # Greater Blessings
+    50: [(6197, 14, 0, 0, 0), (13161, 30, 0, 0, 0), (34026, 56, 0, 0, 0)],  # Eagle Eye, Aspect of the Beast, Kill Command
+    51: [  # Survival: Feign Death and Tracking
+        (1494, 1, 0, 0, 0), (5384, 30, 0, 0, 0), (19878, 32, 0, 0, 0), (19879, 50, 0, 0, 0),
+        (19880, 26, 0, 0, 0), (19882, 40, 0, 0, 0), (19884, 18, 0, 0, 0), (19885, 24, 0, 0, 0),
+    ],
+    163: [(1510, 40, 0, 0, 0)],  # Marksmanship: Volley
+    6: [(10, 20, 0, 0, 0)],  # Frost: Blizzard
+    8: [(30482, 52, 0, 0, 0)],  # Fire: Molten Armor
+    237: [  # Arcane: spell utilities, faction-specific portals and Arcane Barrage
+        (66, 36, 0, 0, 0), (12051, 20, 0, 0, 0), (30449, 44, 0, 0, 0), (84660, 22, 0, 0, 0),
+        (10059, 40, 0, 1101, 0), (11416, 40, 0, 1101, 0), (11417, 40, 0, 690, 0),
+        (11418, 40, 0, 690, 0), (11419, 50, 0, 1101, 0), (11420, 50, 0, 690, 0),
+    ],
+    373: [(556, 30, 0, 0, 0), (6196, 26, 0, 0, 0)],  # Enhancement: Astral Recall, Far Sight
+    374: [(526, 16, 0, 0, 0), (25908, 50, 0, 0, 0), (52129, 28, 0, 0, 0)],  # Cure Poison, Tranquil Air Totem, Water Shield
+    375: [(66842, 30, 0, 0, 0), (66843, 40, 0, 0, 0), (66844, 50, 0, 0, 0)],  # Elemental: Call of the Elements/Ancestors/Spirits
+    354: [  # Demonology: Eye of Kilrogg, Detect Invisibility, Ritual of Summoning, Sense Demons,
+            # Unending Breath, Shadow Ward and Soul Pact
+        (126, 22, 0, 0, 0), (132, 26, 0, 0, 0), (698, 20, 0, 0, 0), (5500, 24, 0, 0, 0),
+        (5697, 16, 0, 0, 0), (6229, 32, 0, 0, 0), (84704, 58, 0, 0, 0),
+    ],
+    355: [(27243, 60, 0, 0, 0)],  # Affliction: Seed of Corruption
+    593: [(5740, 20, 0, 0, 0)],  # Destruction: Rain of Fire
+    134: [(1850, 26, 1, 0, 0), (8998, 28, 1, 0, 0)],  # Feral Combat: Dash, Cower
+    573: [(50769, 12, 0, 0, 0)],  # Restoration: Revive
+    574: [(33786, 46, 0, 0, 0)],  # Balance: Cyclone
+}
+TRAINER_RANK_CHAINS = (
+    ((10, 20), (6141, 28), (8427, 36), (10185, 44), (10186, 52), (10187, 60)),  # Blizzard
+    ((1510, 40), (14294, 50), (14295, 58)),  # Volley
+    ((5740, 20), (6219, 34), (11677, 46), (11678, 58)),  # Rain of Fire
+    ((52129, 28), (52131, 34), (52134, 41), (52136, 48), (52138, 55)),  # Water Shield
+    ((84660, 22), (84661, 34), (84662, 46), (84663, 58)),  # Arcane Barrage
+)
 PASSIVE = 0x40
 HIDDEN = 0x180
 
@@ -100,8 +143,12 @@ def class_spells(archive, spells, text, abilities):
         lines.append(f' {class_name} = {{')
         for skill in class_tabs:
             name, icon = tabs[skill]
+            trainer_rows = [entry for entry in TRAINER_SPELLS.get(skill, ()) if entry[0] in spells]
+            trainer_names = {text(spells[spell][136]) for spell, *_ in trainer_rows}
+            entries = {entry for entry in by_tab[mask, skill] if text(spells[entry[0]][136]) not in trainer_names}
+            entries.update(trainer_rows)
             lines.append(f'  {{{json.dumps(name)},{json.dumps(icon)},{{')
-            lines.extend('   ' + ','.join(map(str, entry)) + ',' for entry in sorted(by_tab[mask, skill]))
+            lines.extend('   ' + ','.join(map(str, entry)) + ',' for entry in sorted(entries))
             lines.append('  }},')
         lines.append(' },')
     lines.extend(['}', ''])
@@ -109,7 +156,17 @@ def class_spells(archive, spells, text, abilities):
 
 
 def main(path):
-    archive = MPQArchive(path / 'patch-C.MPQ', listfile=False)
+    if path.is_dir():
+        for patch in sorted(path.glob('patch-[A-Z].MPQ'), reverse=True):
+            archive = MPQArchive(patch, listfile=False)
+            if all(archive.get_hash_table_entry('DBFilesClient\\' + name + '.dbc')
+                   for name in ('Spell', 'SpellIcon', 'SkillLine', 'SkillLineAbility', 'Talent')):
+                path = patch
+                break
+        else:
+            raise ValueError('No Epoch patch contains the spellbook DBC tables')
+    else:
+        archive = MPQArchive(path, listfile=False)
     spells, text = read(archive, 'Spell', 234)
     skills, _ = read(archive, 'SkillLine', 56)
     class_skills = {row[0] for row in skills if row[1] == 7}
@@ -141,10 +198,14 @@ def main(path):
             chain.append((spell, level))
         if len(chain) > 1:
             chains.append(tuple(chain))
-    chains = sorted(set(chains))
+    verified_chains = [chain for chain in TRAINER_RANK_CHAINS if all(spell in spells for spell, _ in chain)]
+    verified_names = {(text(spells[spell][136]), spells[spell][208]) for chain in verified_chains for spell, _ in chain}
+    chains = [chain for chain in chains
+              if (text(spells[chain[0][0]][136]), spells[chain[0][0]][208]) not in verified_names]
+    chains = sorted(set(chains).union(verified_chains))
     assert any((17, 6) in chain and (592, 12) in chain for chain in chains)
     assert any((139, 8) in chain and (25315, 60) in chain for chain in chains)
-    lines = ['-- Generated from the installed Epoch patch-C Spell, SkillLine and SkillLineAbility DBCs.',
+    lines = [f'-- Generated from {path.name} spellbook DBCs and verified Reborn trainer spell data.',
              'EpochModsStormscion.FutureRankChains = {']
     lines += [' {' + ','.join(str(value) for pair in chain for value in pair) + '},' for chain in chains]
     lines.extend(['}', ''])

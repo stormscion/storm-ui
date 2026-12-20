@@ -755,7 +755,11 @@ function B.PlanEmptyBag(slots,bag,keys)
     end
     local remaining=0
     for _,source in ipairs(sources) do if source.item then remaining=remaining+1 end end
-    return {actions=actions,target=key,remaining=remaining,plannedMoves=#actions,baselineMoves=#actions}
+    local destination
+    for _,slot in ipairs(targets) do
+        if not slot.item and slot.family==0 then destination=slot;break end
+    end
+    return {actions=actions,target=key,remaining=remaining,plannedMoves=#actions,baselineMoves=#actions,bagDestination=destination}
 end
 
 local function snapshot(s,bank,keys,verifyOnly,unified)
@@ -924,8 +928,11 @@ function B.Organize(bank,automatic,emptyBag)
     return true
 end
 function B.OrganizeBank() B.Organize(true) end
-function B.EmptyBag(bag)
-    if type(bag)=='number'and bag==math.floor(bag)then return B.Organize(false,false,bag)end
+function B.EmptyBag(bag,remove)
+    if type(bag)=='number'and bag==math.floor(bag)and B.Organize(false,false,bag)then
+        if remove then job.removeBag=GetInventoryItemLink('player',ContainerIDToInventoryID(bag))end
+        return true
+    end
 end
 
 local function beginPlan(slots,s,signature)
@@ -953,6 +960,9 @@ local function advancePlan()
     if not ok or not plan then
         stop('Bag sorting stopped: '..tostring(ok and reason or plan))
         return false
+    end
+    if job.removeBag and (plan.remaining>0 or not plan.bagDestination)then
+        stop('Make room in the other bags for the contents and the bag itself.');return false
     end
     job.plan,job.index,job.planSignature=plan,1,task.signature
     return true
@@ -1032,6 +1042,12 @@ driver:SetScript('OnUpdate',function(_,dt)
         if finalLayout~=layout then stop('Bags changed. Click Organize again.');return end
         if finalSignature~=sig then invalidatePlan();return end
         if job.emptyBag then
+            if job.removeBag then
+                local bag,link,dest=job.emptyBag,job.removeBag,job.plan.bagDestination
+                stop(nil,true)
+                B.Unified.RemoveEmptyBag(bag,link,dest.bag,dest.slot)
+                return
+            end
             local left=job.plan.remaining
             stop(left==0 and 'Bag is empty.' or (left..' stack(s) remain. No compatible space in the other carried bags.'),true)
             return
@@ -1193,12 +1209,13 @@ refreshFrames=function()
             end
             if frame.epochBagAffinity then
                 setShown(frame.epochBagAffinity,show and affinities and id>=0 and id<=4)
-                setShown(frame.epochBagOrganize,show and (id==0 or id==-1))
+                setShown(frame.epochBagOrganize,show and (id==0 or id==-1 and not (B.Unified and B.Unified.Categorized())))
                 if job or InCombatLockdown() then frame.epochBagOrganize:Disable() else frame.epochBagOrganize:Enable() end
             end
         end
     end
 end
+B.RefreshBagControls=refreshFrames
 driver:RegisterEvent('PLAYER_LOGIN');driver:RegisterEvent('PLAYER_REGEN_DISABLED');driver:RegisterEvent('PLAYER_REGEN_ENABLED')
 driver:RegisterEvent('BANKFRAME_OPENED');driver:RegisterEvent('BANKFRAME_CLOSED')
 driver:SetScript('OnEvent',function(_,event)

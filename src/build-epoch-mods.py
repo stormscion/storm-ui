@@ -52,6 +52,7 @@ if not (args.baseline or portable_build):
         literal=preset.read_text(encoding='utf-8').strip()
         assert literal.startswith('return ')
         framework=framework.replace('-- BUNDLED_DEFAULT_PROFILE','E.bundledDefaults='+literal[7:])
+framework+='\n'+(root/'epoch-mods-notice-policy.lua').read_text(encoding='utf-8')
 framework+='\n'+(root/'epoch-mods-profiles.lua').read_text(encoding='utf-8')
 framework+='\n'+(root/'epoch-mods-grid-dispels.lua').read_text(encoding='utf-8')
 framework+='\n'+(root/'epoch-mods-fonts.lua').read_text(encoding='utf-8')
@@ -68,12 +69,19 @@ if not portable_build:
 framework+='\n'+(root/'epoch-mods-quality-style.lua').read_text()+'\n'+(root/'epoch-mods-equipment-borders.lua').read_text()
 framework+='\n'+(root/'epoch-mods-ltp-foundation.lua').read_text(encoding='utf-8')
 (out/'Framework.lua').write_text(framework,encoding='utf-8')
-(out/'Config.lua').write_text('\n'.join((root/name).read_text(encoding='utf-8')for name in [
+def config_source(name):
+    source = (root/name).read_text(encoding='utf-8')
+    # Large independent editors need their own Lua 5.1 local-variable budget.
+    if name in {'epoch-mods-setup-preview.lua', 'epoch-mods-setup-ui.lua', 'epoch-mods-layout-sharing.lua'}:
+        return ';(function()\n' + source + '\nend)()'
+    return source
+
+(out/'Config.lua').write_text('\n'.join(config_source(name)for name in [
     'epoch-mods-ui-controls.lua','epoch-mods-config.lua','epoch-mods-action-editor.lua','epoch-mods-trinket-editor.lua','epoch-mods-config-focus-samples.lua','epoch-mods-config-focus.lua',
     'epoch-mods-resource-editor.lua','epoch-mods-spell-catalogue.lua','epoch-mods-spell-search.lua',
     'epoch-mods-spell-picker.lua','epoch-mods-spell-effects.lua','epoch-mods-diagnostics.lua','epoch-mods-general-ui.lua',
     'epoch-mods-diagnostics-ui.lua','epoch-mods-tracker-ui.lua','epoch-mods-native-layout.lua','epoch-mods-setup-preview.lua',
-    'epoch-mods-setup-ui.lua','epoch-mods-config-search.lua']
+    'epoch-mods-setup-ui.lua','epoch-mods-config-search.lua','epoch-mods-layout-sharing.lua']
     if name!='epoch-mods-spell-catalogue.lua' or local_input(name)),encoding='utf-8')
 (out/'Bags.lua').write_text('\n'.join((root/name).read_text(encoding='utf-8')for name in [
     'epoch-mods-bags.lua','epoch-mods-bag-autosort.lua','epoch-mods-bag-junk.lua','epoch-mods-bag-qol.lua',
@@ -88,7 +96,7 @@ with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
     for name in ['epoch-mods-combat-text-loader.lua','epoch-mods-bag-destroy.lua','epoch-mods-unified-bags.lua','epoch-mods-display-core.lua','epoch-mods-loot-progress.lua','epoch-mods-bag-money.lua','epoch-mods-combat-text.lua','epoch-mods-progress-banners.lua','epoch-mods-nearby.lua','epoch-mods-display-config.lua']:
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')
     stream.write('\n'+alerts+'\n')
-    for name in ['epoch-mods-alerts-engine-owned.lua','epoch-mods-alerts-ownership.lua','epoch-mods-alerts-outgoing.lua','epoch-mods-alerts-casts.lua','epoch-mods-alerts-runtime.lua','epoch-mods-alerts-config.lua']:
+    for name in ['epoch-mods-control-auras.lua','epoch-mods-alerts-engine-owned.lua','epoch-mods-alerts-ownership.lua','epoch-mods-alerts-outgoing.lua','epoch-mods-alerts-casts.lua','epoch-mods-alerts-runtime.lua','epoch-mods-alerts-config.lua']:
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')
     for name in ['epoch-mods-cooldowns.lua','epoch-mods-cooldowns-runtime.lua','epoch-mods-cooldowns-config.lua']:
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')

@@ -12,22 +12,24 @@ function C.SetShown(region,shown)
 end
 
 function C.DisableTextureSnapping(texture)
- if texture.SetSnapToPixelGrid then texture:SetSnapToPixelGrid(false)end
- if texture.SetTexelSnappingBias then texture:SetTexelSnappingBias(0)end
+ if type(texture.SetSnapToPixelGrid)=='function'then texture:SetSnapToPixelGrid(false)end
+ if type(texture.SetTexelSnappingBias)=='function'then texture:SetTexelSnappingBias(0)end
 end
 
 function C.PixelToUIUnitFactor()
- local index=GetCurrentResolution and GetCurrentResolution()
- local height
- if index and index>0 and GetScreenResolutions then
-  local resolution=select(index,GetScreenResolutions())
-  height=resolution and tonumber(resolution:match('%d+%D+(%d+)'))
+ if type(GetCurrentResolution)=='function'and type(GetScreenResolutions)=='function'then
+  local index=GetCurrentResolution()
+  if type(index)=='number'and index>=1 then
+   local resolution=select(index,GetScreenResolutions())
+   local height=type(resolution)=='string'and tonumber(resolution:match('%d+%D+(%d+)'))
+   if height and height>0 then return 768/height end
+  end
  end
- if not height and GetPhysicalScreenSize then
-  local _,physicalHeight=GetPhysicalScreenSize()
-  height=physicalHeight
+ if type(GetPhysicalScreenSize)=='function'then
+  local _,height=GetPhysicalScreenSize()
+  if type(height)=='number'and height>0 then return 768/height end
  end
- return height and height>0 and 768/height or 1
+ return 1
 end
 
 -- The client advances the animation. Lua runs only on completion.

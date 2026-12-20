@@ -1315,7 +1315,7 @@ function R.IsDungeonStartTracked(id)return starterIDs[id]==true end
 function R.IsDungeonTurnInTracked(id)return turnInIDs[id]==true end
 function R.ClearDungeonMarker(entry)
  if not active or not entry then return end
- local style=entry.style
+ local style=entry.trackedStyle or entry.style
  local turnIn=style=='trackedTurnIn'
  if not turnIn and style~='trackedStart'then return end
  local ids,records=starterIDs,starts
@@ -1327,7 +1327,8 @@ function R.ClearDungeonMarker(entry)
   ids[id],records[id]=nil,nil
   title,count=detail.quest.title,count+1
  end
- if entry.members then for _,detail in pairs(entry.members)do clear(detail)end
+ if entry.trackedDetails then for _,detail in pairs(entry.trackedDetails)do clear(detail)end
+ elseif entry.members then for _,detail in pairs(entry.members)do clear(detail)end
  else clear(entry.firstQuest)end
  if count==0 then return end
  if not turnIn then overviewOffers=nil end

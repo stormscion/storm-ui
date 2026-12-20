@@ -3,6 +3,15 @@ local E=T.E
 local C=E.CPA
 dofile('test-arrange-controls-fixture.lua')
 local F=getmetatable(UIParent).__index
+do
+ local ring=CreateFrame('Frame',nil,UIParent)
+ local digits=ring:CreateFontString()
+ for _,value in ipairs({'4','99','1'})do
+  digits:SetText(value);C.CenterLevelDigits(digits,ring)
+  local point,parent,relative,x,y=digits:GetPoint()
+  assert(point=='CENTER'and parent==ring and relative=='CENTER'and x==.75 and y==-.25)
+ end
+end
 local axes={CENTER={0,0},TOPLEFT={-.5,.5},BOTTOMLEFT={-.5,-.5}}
 function F:GetCenter()
  local point,anchor,relative,x,y=self:GetPoint()

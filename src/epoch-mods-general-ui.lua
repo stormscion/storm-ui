@@ -106,6 +106,11 @@ function E.BuildProfileControls(page)
  end)
  action('recovery','Setup recovery',132,392,-78,recover,true)
  action('undoProfile','Undo',72,532,-78,function()status(P.Undo())end)
+ action('shareLayout','Share layout',92,612,-78,function()
+  if P.draft then return end
+  if E.OpenLayoutSharing then E.OpenLayoutSharing()
+  else E.Print('Layout sharing is unavailable.')end
+ end)
  page.profileStatus=W.text(page,'',8,-108,11,688);page.profileStatus:SetHeight(18)
  W.tip(edit,'Enter a profile name to create or rename it. Press Enter to create a new profile from the current module settings.')
  W.tip(page.profile,'Selects the active module profile for this character or its shared assignment. Font, minimap button and configuration-window preferences remain account-wide.')
@@ -117,6 +122,7 @@ function E.BuildProfileControls(page)
  W.tip(page.saveSetup,'Save the current profile settings to this character’s Custom setup checkpoint.')
  W.tip(page.customSetup,'Restore this character’s last saved Custom setup. Storm UI also saves edits when you close settings or lock a layout.')
  W.tip(page.undoProfile,'Restores the module profile state saved before the most recent profile operation.')
+ W.tip(page.shareLayout,'Copy or import a layout code.')
 end
 function E.RefreshProfileControls()
  local f=E.configWindow;local page=f and f.pages[1];if not page or not page.profile then return end
@@ -130,7 +136,7 @@ function E.RefreshProfileControls()
  page.profileStatus:SetText(drafting and'Finish or cancel setup to manage profiles.'
   or P.pending and'Profile change queued until combat ends.'
   or stamp and ('Setup last saved '..stamp) or 'No saved setup for this character.')
- for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile','recovery'})do
+ for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile','recovery','shareLayout'})do
   if drafting then page[key]:Disable()else page[key]:Enable()end
  end
  page.profileName:EnableMouse(not drafting);page.profileName:SetAlpha(drafting and .55 or 1)

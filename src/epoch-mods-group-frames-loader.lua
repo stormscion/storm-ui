@@ -35,7 +35,13 @@ function L.RaidUsesTiles(layout,role)
  return mode==3 or (mode~=2 and role==2)
 end
 function L.RaidLayout(raid,role)
- if not L.RaidUsesTiles(raid,role)then return raid end
+ -- Groups always stack perpendicular to their five members, including older profiles.
+ if not L.RaidUsesTiles(raid,role)then
+  if raid and (not raid.horizontal)~=(not raid.groupsVertical)then
+   return setmetatable({horizontal=not not raid.groupsVertical},{__index=raid})
+  end
+  return raid
+ end
  local saved=raid.tile or defaults.raid.tile
  local effective={vertical=true,tile=saved}
  for _,key in ipairs({'width','height','gap','groupGap','horizontal','groupsVertical','showSelf'})do
@@ -43,6 +49,7 @@ function L.RaidLayout(raid,role)
   if value==nil then value=defaults.raid.tile[key] end
   effective[key]=value
  end
+ effective.horizontal=effective.groupsVertical
  local minSize,maxSize=L.RaidTileMinSize,L.RaidTileMaxSize
  effective.width=math.max(minSize,math.min(maxSize,tonumber(effective.width)or defaults.raid.tile.width))
  effective.height=math.max(minSize,math.min(maxSize,tonumber(effective.height)or defaults.raid.tile.height))

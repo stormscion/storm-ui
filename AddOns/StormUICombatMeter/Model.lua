@@ -5,6 +5,7 @@ local M={roster={},pets={},guardians={},units={},revision=0}
 E.CombatMeter=M
 local max, min=math.max,math.min
 local MAX_ACTORS,MAX_SPELLS,MAX_SUMMONS=80,96,96
+local DEATH_LIMIT,EVENT_LIMIT,RECAP_SECONDS=8,20,12
 local OTHER=-1
 local damageEvents={SWING_DAMAGE=true,RANGE_DAMAGE=true,SPELL_DAMAGE=true,
  SPELL_PERIODIC_DAMAGE=true,DAMAGE_SHIELD=true}
@@ -17,7 +18,17 @@ local band=bit and bit.band
 local function has(flags,mask)return band and type(flags)=='number'and band(flags,mask)~=0 end
 
 local function segment(name)
- return {name=name,actors={},damage=0,healing=0,duration=0,count=0}
+ return {name=name,actors={},damage=0,healing=0,interrupts=0,deaths={},duration=0,count=0}
+end
+
+function M.LoadHistory(saved)
+ local history=type(saved)=='table'and saved or {}
+ local encounters=type(history.encounters)=='table'and history.encounters or {}
+ for i=#history,L.historyLimit+1,-1 do history[i]=nil end
+ for i=#encounters,L.encounterLimit+1,-1 do encounters[i]=nil end
+ history.encounters=encounters
+ M.history,M.encounters=history,encounters
+ return history
 end
 
 function M.Changed()
@@ -51,17 +62,24 @@ local function higherPeak(peak,amount,critical)
  return not peak or amount>peak.total or amount==peak.total and critical and not peak.critical
 end
 
-local function add(seg,owner,kind,spell,name,value,extra,isPet,critical)
- seg[kind]=seg[kind]+value
+local function actorFor(seg,owner)
  local guid=owner.guid
  local actor=seg.actors[guid]
  if not actor then
   if seg.count>=MAX_ACTORS then return end
   seg.count=seg.count+1
   actor={guid=guid,name=owner.name,class=owner.class,className=owner.className,role=owner.role,damage=0,healing=0,
+   interrupts=0,petInterrupts=0,interruptSpells={},interruptCount=0,
    overkill=0,overheal=0,petDamage=0,petHealing=0,damageSpells={},healingSpells={},damageCount=0,healCount=0}
   seg.actors[guid]=actor
  end
+ return actor
+end
+
+local function add(seg,owner,kind,spell,name,value,extra,isPet,critical)
+ seg[kind]=seg[kind]+value
+ local actor=actorFor(seg,owner)
+ if not actor then return end
  actor[kind]=actor[kind]+value
  local spells,count
  if kind=='damage'then
@@ -92,33 +110,81 @@ local function add(seg,owner,kind,spell,name,value,extra,isPet,critical)
  row.total=row.total+value
 end
 
+local function addInterrupt(seg,owner,isPet,id,name,stoppedID,stoppedName)
+ seg.interrupts=seg.interrupts+1
+ local actor=actorFor(seg,owner)
+ if not actor then return end
+ actor.interrupts=actor.interrupts+1
+ if isPet then actor.petInterrupts=actor.petInterrupts+1 end
+ local spells=actor.interruptSpells
+ local key=id..':'..(stoppedID or 0)
+ local row=spells[key]
+ if not row then
+  if actor.interruptCount>=MAX_SPELLS then key,id,name,stoppedID,stoppedName=OTHER,OTHER,nil,nil,nil
+  else actor.interruptCount=actor.interruptCount+1 end
+  row=spells[key]or {id=id,name=name,stoppedID=stoppedID,stoppedName=stoppedName,total=0}
+  spells[key]=row
+ end
+ row.total=row.total+1
+end
+
 function M.FightTime(now)
  if not M.pull then return 0 end
  if M.fighting then return max(0,now-M.started)end
  return M.pull.duration
 end
 
-function M.EndPull(now)
+local snapshot
+function M.EndPull(now,result)
  if not M.fighting then return end
- local duration=max(0,min(now,max(M.lastHostile,M.lastAction,M.combatSeen or 0))-M.started)
- M.pull.duration=max(1,duration)
- M.session.duration=M.session.duration+M.pull.duration
+ local pull=M.pull
+ local finish=result and now or min(now,max(M.lastHostile,M.lastAction,M.combatSeen or 0))
+ pull.duration=max(1,finish-M.started)
+ M.session.duration=M.session.duration+pull.duration
  M.fighting=false
+ M.recent=nil
+ if pull.encounterID then pull.result=result or 'Incomplete' end
+ local saved=snapshot(pull,12)
+ saved.encounter=true
+ table.insert(M.encounters,1,saved)
+ M.encounters[L.encounterLimit+1]=nil
  M.Changed()
 end
 
-local function start(now)
- local pull=segment(M.session.name)
+local function start(now,id,name)
+ local location=M.instanceName or M.session.name
+ local pull=segment(name or location)
+ pull.encounterID,pull.instance=id,location
  M.pull=pull
  M.session.pull=pull
+ M.recent={}
  M.started,M.lastHostile,M.lastAction=now,now,now
  M.combatSeen=nil
  M.fighting=true
  M.Changed()
 end
 
+function M.StartEncounter(now,id,name)
+ if not M.session or type(id)~='number'or type(name)~='string'or name==''then return end
+ if M.fighting and M.pull.encounterID==id then return end
+ M.EndPull(now)
+ start(now,id,name)
+end
+
+function M.FinishEncounter(now,id,success)
+ if not M.fighting or M.pull.encounterID~=id or not M.pull.encounterID then return end
+ local result
+ if success==1 or success==true then result='Defeated'
+ elseif success==0 or success==false then result='Wipe'
+ else result='Incomplete' end
+ M.EndPull(now,result)
+end
+
+local spellKeys={damage='damageSpells',healing='healingSpells',interrupts='interruptSpells'}
 local function higherSpell(a,b)
- return a.total>b.total or a.total==b.total and a.id<b.id
+ if a.total~=b.total then return a.total>b.total end
+ if a.id~=b.id then return a.id<b.id end
+ return (a.stoppedID or 0)<(b.stoppedID or 0)
 end
 local combinedSpellCache=setmetatable({},{__mode='k'})
 local function spellInputs(actor,key,out)
@@ -128,14 +194,15 @@ local function spellInputs(actor,key,out)
  wipe(cache.byID)
  local count=0
  for _,part in ipairs(actor.parts)do
-  for _,spell in pairs(part[key]or {})do
-   local sum=cache.byID[spell.id]
+  for id,spell in pairs(part[key]or {})do
+   local sum=cache.byID[id]
    if not sum then
     count=count+1
     sum=cache.pool[count]or {}
     cache.pool[count]=sum
     sum.id,sum.name,sum.total=spell.id,spell.name,0
-    cache.byID[spell.id]=sum
+    sum.stoppedID,sum.stoppedName=spell.stoppedID,spell.stoppedName
+    cache.byID[id]=sum
    end
    sum.total=sum.total+spell.total
   end
@@ -146,7 +213,7 @@ end
 function M.RankSpells(actor,kind,out,all)
  out=out or {}
  for i=#out,1,-1 do out[i]=nil end
- local spells=spellInputs(actor,kind=='damage'and 'damageSpells'or 'healingSpells',out)
+ local spells=spellInputs(actor,spellKeys[kind],out)
  for _,spell in pairs(spells or {})do
   if all then out[#out+1]=spell
   else
@@ -162,36 +229,58 @@ function M.RankSpells(actor,kind,out,all)
  return out
 end
 
-local function compactSpells(actor,kind)
+local function compactSpells(actor,kind,limit)
  local result={}
- for _,spell in ipairs(M.RankSpells(actor,kind))do
-  result[spell.id]={id=spell.id,name=spell.name,total=spell.total}
+ for i,spell in ipairs(M.RankSpells(actor,kind,nil,limit>5))do
+  if i>limit then break end
+  local key=spell.id
+  if kind=='interrupts'and key~=OTHER then key=key..':'..(spell.stoppedID or 0)end
+  result[key]={id=spell.id,name=spell.name,total=spell.total,stoppedID=spell.stoppedID,stoppedName=spell.stoppedName}
  end
  return result
 end
 
-function M.Archive(session)
- if not session or session.damage<=0 and session.healing<=0 then return end
- local history=M.history
- local snapshot=segment(session.name)
- snapshot.date=date('%Y-%m-%d %H:%M')
- snapshot.damage,snapshot.healing,snapshot.duration=session.damage,session.healing,session.duration
+snapshot=function(session,limit)
+ local saved=segment(session.name)
+ saved.date=date('%Y-%m-%d %H:%M')
+ saved.encounterID,saved.instance,saved.result=session.encounterID,session.instance,session.result
+ saved.damage,saved.healing,saved.interrupts,saved.duration=session.damage,session.healing,session.interrupts,session.duration
+ -- Recaps and peak records from finalized segments are immutable.
+ for i,death in ipairs(session.deaths)do saved.deaths[i]=death end
  for guid,actor in pairs(session.actors)do
-  snapshot.actors[guid]={guid=guid,name=actor.name,class=actor.class,className=actor.className,role=actor.role,damage=actor.damage,
+  saved.actors[guid]={guid=guid,name=actor.name,class=actor.class,className=actor.className,role=actor.role,damage=actor.damage,
    healing=actor.healing,overkill=actor.overkill,overheal=actor.overheal,petDamage=actor.petDamage,
+   interrupts=actor.interrupts,petInterrupts=actor.petInterrupts,interruptSpells=compactSpells(actor,'interrupts',limit),
    peakDamage=actor.peakDamage,peakHealing=actor.peakHealing,specName=actor.specName,specIcon=actor.specIcon,
-   petHealing=actor.petHealing,damageSpells=compactSpells(actor,'damage'),healingSpells=compactSpells(actor,'healing')}
+   petHealing=actor.petHealing,damageSpells=compactSpells(actor,'damage',limit),healingSpells=compactSpells(actor,'healing',limit)}
  end
- table.insert(history,1,snapshot)
- history[L.historyLimit+1]=nil
+ return saved
 end
 
-local metrics={'damage','healing','overkill','overheal','petDamage','petHealing'}
+function M.Archive(session)
+ if not session or session.damage<=0 and session.healing<=0 and session.interrupts<=0 and #session.deaths==0 then return end
+ local saved=snapshot(session,5)
+ table.insert(M.history,1,saved)
+ M.history[L.historyLimit+1]=nil
+end
+
+local function addDeath(list,death)
+ local i=#list
+ while i>0 and list[i].when<=death.when do i=i-1 end
+ if i>=DEATH_LIMIT then return end
+ table.insert(list,i+1,death)
+ list[DEATH_LIMIT+1]=nil
+end
+
+local metrics={'damage','healing','interrupts','overkill','overheal','petDamage','petHealing','petInterrupts'}
 local function mergeSession(total,source)
  if not source then return end
  total.damage=total.damage+source.damage
  total.healing=total.healing+source.healing
+ total.interrupts=total.interrupts+(source.interrupts or 0)
  total.duration=total.duration+source.duration
+ local deaths=source.deaths
+ if deaths then for i=#deaths,1,-1 do addDeath(total.deaths,deaths[i])end end
  for guid,actor in pairs(source.actors)do
   local entry=total.actors[guid]or {guid=guid,parts={}}
   total.actors[guid]=entry
@@ -216,7 +305,8 @@ function M.GetTotal()
  local total=M.aggregate or segment('All sessions')
  M.aggregate=total
  if total.revision==M.revision then return total end
- total.damage,total.healing,total.duration=0,0,0
+ total.damage,total.healing,total.interrupts,total.duration=0,0,0,0
+ wipe(total.deaths)
  for i=#M.history,1,-1 do mergeSession(total,M.history[i])end
  mergeSession(total,M.outdoor)
  mergeSession(total,M.instance)
@@ -237,7 +327,9 @@ function M.SelectSession(instanceKey,instanceName,autoSession,now)
    M.Archive(M.instance)
    M.instance=segment(instanceName)
   elseif M.instanceKey~=instanceKey then
+   if M.session==M.instance then M.EndPull(now)end
    M.instance.name='Instances'
+   M.Changed()
   end
   M.instanceKey=instanceKey
   target=M.instance
@@ -245,6 +337,7 @@ function M.SelectSession(instanceKey,instanceName,autoSession,now)
   M.outdoor=M.outdoor or segment('Open world')
   target=M.outdoor
  end
+ M.instanceName=instanceName
  if target==M.session then return end
  M.EndPull(now)
  M.session,M.pull=target,target.pull
@@ -261,49 +354,113 @@ function M.Reset(now)
  M.Changed()
 end
 
+local function remember(member,now,source,id,name,kind,amount,extra,absorbed,critical,periodic)
+ local ring=M.recent[member.guid]
+ if not ring then ring={next=1};M.recent[member.guid]=ring end
+ local row=ring[ring.next]or {}
+ ring[ring.next]=row
+ ring.next=ring.next%EVENT_LIMIT+1
+ row.at,row.source,row.id,row.name,row.kind=now,source,id,name,kind
+ row.amount,row.extra,row.absorbed,row.critical,row.periodic=amount,extra,absorbed,critical,periodic
+end
+
+local function death(member,now)
+ if not member or member.lastDeath and now-member.lastDeath<1 then return end
+ member.lastDeath=now
+ if not M.fighting then start(now)end
+ local recap={name=member.name,when=time(),elapsed=now-M.started,events={}}
+ local ring=M.recent[member.guid]
+ if ring then
+  for i=1,#ring do
+   local row=ring[(ring.next-i-1)%#ring+1]
+   if now-row.at>RECAP_SECONDS then break end
+   recap.events[i]={ago=now-row.at,source=row.source,id=row.id,name=row.name,kind=row.kind,amount=row.amount,
+    extra=row.extra,absorbed=row.absorbed,critical=row.critical,periodic=row.periodic}
+  end
+  M.recent[member.guid]=nil
+ end
+ addDeath(M.pull.deaths,recap)
+ addDeath(M.session.deaths,recap)
+ M.lastAction=now
+ M.Changed()
+end
+
+local environmentNames={DROWNING='Drowning',FALLING='Falling',FATIGUE='Fatigue',FIRE='Fire',LAVA='Lava',SLIME='Slime'}
+local function positive(value)return type(value)=='number'and value>0 and value or 0 end
 function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFlags,...)
  local damage,heal=damageEvents[event],healEvents[event]
  local missed=missEvents[event]
+ local interrupt=event=='SPELL_INTERRUPT'
+ local environmental=event=='ENVIRONMENTAL_DAMAGE'
+ local instant=event=='SPELL_INSTAKILL'
+ local split=event=='DAMAGE_SPLIT'
  local hostile=damage or missed
- if not hostile and not heal and event~='SPELL_SUMMON'then return end
- if not source or not dest then return end
+ if not M.session or not dest then return end
+ local member=M.roster[dest]
+ if event=='UNIT_DIED'then death(member,GetTime());return end
+ if not hostile and not heal and not interrupt and not environmental and not instant and not split
+  and event~='SPELL_SUMMON'then return end
  local owner=M.Resolve(source)
  if event=='SPELL_SUMMON'then
   if owner and has(destFlags,petFlags)then summon(dest,owner.guid,GetTime())end
   return
  end
- if not M.session then return end
  local target=M.Resolve(dest)
- if hostile then
-  if owner then
-   if target or has(destFlags,friendlyFlag)then return end
-  elseif not target or has(sourceFlags,friendlyFlag)then return end
- elseif not owner or not M.fighting then return end
-
- local spell,name,amount,extra
- if not missed then
-  if event=='SWING_DAMAGE'then
-   spell=0;amount,extra=...
-  else
-   local _
-   spell,name,_,amount,extra=...
-  end
-  if type(amount)~='number'or amount<=0 then return end
+ local outgoing=owner and source~=dest and not target and not has(destFlags,friendlyFlag)
+ if interrupt then
+  if not outgoing then return end
+  local id,name,_,stoppedID,stoppedName=...
+  if type(id)~='number'or id<=0 then return end
+  if type(stoppedID)~='number'or stoppedID<=0 then stoppedID=nil end
+  local now=GetTime()
+  if not M.fighting then start(now)end
+  M.lastHostile,M.lastAction=now,now
+  addInterrupt(M.pull,owner,source~=owner.guid,id,name,stoppedID,stoppedName)
+  addInterrupt(M.session,owner,source~=owner.guid,id,name,stoppedID,stoppedName)
+  M.Changed()
+  return
  end
+ local hostileAction=hostile and (outgoing or source and not owner and target and not has(sourceFlags,friendlyFlag))
+ if not hostileAction and not (member and (M.fighting or environmental or instant))and not (heal and owner and M.fighting)then return end
+ local sourceLabel=sourceName or (owner and owner.name)
+ local spell,name,offset
+ if event=='SWING_DAMAGE'or event=='SWING_MISSED'then spell,offset=0,1
+ elseif environmental then name=environmentNames[(...)]or (...)or 'Environment';offset=2
+ else spell,name=...;offset=4 end
  local now=GetTime()
- if hostile then
+ if instant then
+  if not M.fighting then start(now)end
+  remember(member,now,sourceLabel,spell,name,'instant',0,0,0)
+  return
+ end
+ if missed then
+  if hostileAction then
+   if not M.fighting then start(now)end
+   M.lastHostile=now
+  end
+  local miss,first,second=select(offset,...)
+  if member and M.fighting and miss=='ABSORB'then
+   remember(member,now,sourceLabel,spell,name,'absorb',positive(first)>0 and first or positive(second),0,0)
+  end
+  return
+ end
+ local amount,extra=select(offset,...)
+ if positive(amount)==0 then return end
+ if hostileAction or environmental then
   if not M.fighting then start(now)end
   M.lastHostile=now
  end
- if not owner or missed then return end
- M.lastAction=now
- extra=min(amount,max(0,tonumber(extra)or 0))
- local kind=damage and 'damage'or 'healing'
- local critical
- if damage then
-  local flag=select(event=='SWING_DAMAGE'and 7 or 10,...)
-  if flag==true or flag==1 then critical=true end
+ extra=min(amount,positive(tonumber(extra)))
+ local auxiliary=select(offset+(heal and 2 or 5),...)
+ local flag=select(offset+(heal and 3 or 6),...)
+ local critical=flag==true or flag==1
+ if member then
+  local periodic=event=='SPELL_PERIODIC_DAMAGE'or event=='SPELL_PERIODIC_HEAL'
+  remember(member,now,sourceLabel,spell,name,heal and 'heal'or 'damage',amount-extra,extra,positive(auxiliary),critical,periodic)
  end
+ if not (damage and outgoing or heal and owner)then return end
+ M.lastAction=now
+ local kind=damage and 'damage'or 'healing'
  add(M.pull,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid,critical)
  add(M.session,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid,critical)
  M.Changed()

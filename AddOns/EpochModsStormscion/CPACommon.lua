@@ -151,6 +151,12 @@ function C.StyleActionButton(button,size,flags)
  if caption then C.Font(caption,size or 11,flags or '')end
 end
 function C.FontLevelCircle(fs)C.Font(fs,9,'THICKOUTLINE')end
+function C.CenterLevelDigits(text,circle)
+ -- Center the outlined glyphs within the medallion without moving its fill.
+ text:ClearAllPoints()
+ text:SetJustifyH('CENTER');text:SetJustifyV('MIDDLE')
+ text:SetPoint('CENTER',circle,'CENTER',.75,-.25)
+end
 local manaCycleClass
 function C.HasManaCycle()
  if not manaCycleClass and UnitClass then manaCycleClass=select(2,UnitClass('player'))end
@@ -871,7 +877,13 @@ function L.RaidUsesTiles(layout,role)
  return mode==3 or (mode~=2 and role==2)
 end
 function L.RaidLayout(raid,role)
- if not L.RaidUsesTiles(raid,role)then return raid end
+ -- Groups always stack perpendicular to their five members, including older profiles.
+ if not L.RaidUsesTiles(raid,role)then
+  if raid and (not raid.horizontal)~=(not raid.groupsVertical)then
+   return setmetatable({horizontal=not not raid.groupsVertical},{__index=raid})
+  end
+  return raid
+ end
  local saved=raid.tile or defaults.raid.tile
  local effective={vertical=true,tile=saved}
  for _,key in ipairs({'width','height','gap','groupGap','horizontal','groupsVertical','showSelf'})do
@@ -879,6 +891,7 @@ function L.RaidLayout(raid,role)
   if value==nil then value=defaults.raid.tile[key] end
   effective[key]=value
  end
+ effective.horizontal=effective.groupsVertical
  local minSize,maxSize=L.RaidTileMinSize,L.RaidTileMaxSize
  effective.width=math.max(minSize,math.min(maxSize,tonumber(effective.width)or defaults.raid.tile.width))
  effective.height=math.max(minSize,math.min(maxSize,tonumber(effective.height)or defaults.raid.tile.height))
@@ -1075,13 +1088,14 @@ end
 do
 local E,C=EpochModsStormscion,EpochModsStormscion.CPA
 local id,addon='combatMeter','StormUICombatMeter'
-local L={header=30,padding=8,defaultScale=60,minScale=40,maxScale=160,historyLimit=8}
+local L={header=30,padding=8,defaultScale=60,minScale=40,maxScale=160,historyLimit=8,encounterLimit=12}
 E.CombatMeterLoader=L
 L.icons={
  damage=[[Interface\Icons\INV_Sword_04]],healing=[[Interface\Icons\Spell_Holy_Heal]],
+ interrupts=[[Interface\Icons\Ability_Kick]],recap=[[Interface\Icons\Ability_Rogue_FeignDeath]],
  pull=[[Interface\Icons\INV_Misc_PocketWatch_01]],session=[[Interface\Icons\INV_Misc_Book_09]],
  history=[[Interface\Icons\INV_Misc_Note_01]],total=[[Interface\Icons\INV_Misc_Book_09]],
- settings=[[Interface\Icons\INV_Misc_Gear_01]],
+ settings=[[Interface\Icons\INV_Misc_Gear_01]],encounter=[[Interface\Icons\INV_Misc_Note_01]],
  collapse=[[Interface\Buttons\UI-MinusButton-Up]],expand=[[Interface\Buttons\UI-PlusButton-Up]],
 }
 
@@ -1189,11 +1203,13 @@ function L.FullNumber(value)
  if not first then return text end
  return first:reverse():gsub('(%d%d%d)','%1,'):reverse():gsub('^,','')..','..rest
 end
-function L.Readout(cfg,amount,seconds,total)
+function L.Readout(cfg,amount,seconds,total,kind)
  local format=cfg.numberFormat==2 and L.FullNumber or C.Number
- local rate=format(amount/math.max(1,seconds))
- local mode=cfg.readout or 1
- local value=mode==2 and format(amount)or mode==3 and rate or format(amount)..' / '..rate
+ local value=format(amount)
+ if kind~='interrupts'and cfg.readout~=2 then
+  local rate=format(amount/math.max(1,seconds))
+  value=cfg.readout==3 and rate or value..' / '..rate
+ end
  if cfg.showShare then value=value..string.format('  %d%%',math.floor(total>0 and amount/total*100+.5 or 0))end
  return value
 end
@@ -1234,7 +1250,7 @@ local function field(key,label,kind,default,options,min,max,step,tooltip)
 end
 local schema={
  title='Combat Meter',focusSections=true,hidePreview=true,
- description='Damage and effective healing for your group. The meter loads when you join a party or raid.',
+ description='Damage, effective healing, interrupts, and death recaps for your group. The meter loads when you join a party or raid.',
  actions={{label='Arrange frames',method='Unlock'}},
  sections={
   {id='meter_sessions',title='Sessions',fields={
@@ -1575,13 +1591,15 @@ function L.MakeView(parent,actions,onRowCreated)
  frame.damage:SetPoint('TOPLEFT',header,'TOPLEFT',6,-5)
  frame.healing=iconButton(header,L.icons.healing,actions.healing)
  frame.healing:SetPoint('LEFT',frame.damage,'RIGHT',2,0)
+ frame.interrupts=iconButton(header,L.icons.interrupts,actions.interrupts)
+ frame.interrupts:SetPoint('LEFT',frame.healing,'RIGHT',2,0)
  frame.scope=iconButton(header,L.icons.pull,actions.scope)
- frame.scope:SetPoint('LEFT',frame.healing,'RIGHT',2,0)
+ frame.scope:SetPoint('LEFT',frame.interrupts,'RIGHT',2,0)
  frame.collapse=iconButton(header,L.icons.collapse,actions.collapse)
  frame.collapse:SetPoint('TOPRIGHT',header,'TOPRIGHT',-6,-5)
  frame.options=iconButton(header,L.icons.settings,actions.options)
  frame.options:SetPoint('RIGHT',frame.collapse,'LEFT',-2,0)
- frame.reset=L.Button(header,'Reset',42,actions.reset)
+ frame.reset=L.Button(header,'Reset',34,actions.reset)
  frame.reset:SetPoint('RIGHT',frame.options,'LEFT',-2,0)
  frame.status=L.Label(header,9);frame.status:SetJustifyH('CENTER')
  frame.status:SetPoint('LEFT',frame.scope,'RIGHT',3,0);frame.status:SetPoint('RIGHT',frame.reset,'LEFT',-3,0)
@@ -1718,16 +1736,17 @@ function L.LayoutView(frame,cfg,expanded,unitTexture)
  L.PaintBackground(frame,cfg)
 end
 
+local metrics={'damage','healing','interrupts'}
 function L.PaintHeader(frame,kind,scope,seconds,fighting)
  frame.scope.icon:SetTexture(L.icons[scope])
- local damageActive=kind=='damage'
- frame.damage.icon:SetAlpha(damageActive and 1 or .58)
- frame.healing.icon:SetAlpha(damageActive and .58 or 1)
- frame.damage:SetBackdropBorderColor(.86,.67,.39,damageActive and 1 or .30)
- frame.healing:SetBackdropBorderColor(.86,.67,.39,damageActive and .30 or 1)
+ for _,key in ipairs(metrics)do
+  local button=frame[key]
+  button.icon:SetAlpha(kind==key and 1 or .58)
+  button:SetBackdropBorderColor(.86,.67,.39,kind==key and 1 or .30)
+ end
  local clock=math.floor(seconds)
  frame.status:SetText(('%d:%02d'):format(math.floor(clock/60),clock%60))
- if fighting and scope~='history'then frame.status:SetTextColor(1,.80,.43,1)
+ if fighting and scope~='history'and scope~='encounter'then frame.status:SetTextColor(1,.80,.43,1)
  else frame.status:SetTextColor(.73,.78,.83,1)end
 end
 
@@ -1769,7 +1788,7 @@ function L.PaintRow(row,cfg,actor,kind,seconds,total,largest,role,specIcon,playe
   row.fill:SetStatusBarColor(r,g,b,.82)
  end
  setFill(row,largest>0 and actor[kind]/largest or 0,newActor)
- local amount=L.Readout(cfg,actor[kind],seconds,total)
+ local amount=L.Readout(cfg,actor[kind],seconds,total,kind)
  if row.valueText~=amount then
   L.Font(row.value,cfg,row.fontSize)
   row.value:SetText(amount);row.valueText=amount

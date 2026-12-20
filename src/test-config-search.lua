@@ -12,6 +12,7 @@ EpochModsStormscion={
  configWindow={pages={widget},selectedTab=1,searchResults=panel,content=widget,
   scroll=widget,UpdateScrollRange=noop,ScrollTo=noop},
 }
+dofile('epoch-mods-ui-controls.lua')
 dofile('epoch-mods-config-search.lua')
 local S=EpochModsStormscion.ConfigSearch
 assert(S.Match('fsr','Five-second rule'))

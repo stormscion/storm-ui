@@ -75,8 +75,8 @@ for _,method in ipairs({
  'SetAutoFocus','SetMaxLetters','SetFontObject','SetNormalFontObject','SetTextInsets','ClearFocus','LockHighlight','UnlockHighlight',
  'UpdateScrollChildRect','SetClampedToScreen',
 })do Frame[method]=noop end
-function CreateFrame(kind,name,parent)
- local frame=setmetatable({kind=kind,name=name,parent=parent,shown=true,width=296,height=240,
+function CreateFrame(kind,name,parent,template)
+ local frame=setmetatable({kind=kind,name=name,parent=parent,template=template,shown=true,width=296,height=240,
   scripts={},events={},lines={}},Frame)
  frames[#frames+1]=frame
  if name then _G[name]=frame end
@@ -396,6 +396,11 @@ click(button(craft,'Unlearned recipes'))
 ClassTrainerFrame.selectedService=1
 trainer:Show()
 tick()
+local trainingSearch
+for _,frame in ipairs(frames)do
+ if frame.parent==trainer and frame.kind=='EditBox'and frame.search then trainingSearch=frame end
+end
+assert(trainingSearch and trainingSearch.template=='InputBoxTemplate' and trainingSearch.height==20)
 visibleText(trainer,'Est. profit 570c')
 visibleText(trainer,'Yield 2 · 10.0% AH cut · Configured fee')
 fee=nil

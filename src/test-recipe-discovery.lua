@@ -72,14 +72,17 @@ function hooksecurefunc(target,method,callback)
  target[method]=function(...)original(...);callback(...)end
 end
 
-local function fire(event,...)
+local function send(event,...)
  for _,frame in ipairs(frames)do
   if frame.events[event]then frame.scripts.OnEvent(frame,event,...)end
  end
+end
+local function tick()
  for _,frame in ipairs(frames)do
   if frame:IsVisible()and frame.scripts.OnUpdate then frame.scripts.OnUpdate(frame)end
  end
 end
+local function fire(event,...)send(event,...);tick()end
 local function control(kind,text)
  for _,frame in ipairs(frames)do
   if frame.kind==kind and frame:IsVisible()and (not text or frame.text==text)then return frame end
@@ -95,7 +98,10 @@ local stock={401,402,403,404,405,406,407,408,409,410,411,500}
 local uncached={[408]=true}
 local known={[101]=true}
 local owned={[402]=1}
-local bagSlot=403
+local bagSlot=402
+local realm,player='Epoch','Alice'
+local bankAccessible,bankReads=false,0
+local containers={[-1]={},[5]={},[1]={}}
 local skills={{'Professions',1,1},{'Blacksmithing',nil,nil,100}}
 local function link(id)return id and ('|Hitem:%d:0|h[%s]|h'):format(id,names[id])end
 local function itemID(value)return type(value)=='number'and value or tonumber(value:match('item:(%d+)'))end
@@ -114,7 +120,31 @@ function GetMerchantItemInfo(index)
  local id=stock[index]
  return id and names[id],nil,25,1,id==409 and 0 or -1
 end
-function GetContainerItemLink()return link(bagSlot)end
+local function containerSlot(bag,slot)
+ if bag==0 and slot==1 and bagSlot then return {id=bagSlot,count=1}end
+ return containers[bag]and containers[bag][slot]
+end
+function GetRealmName()return realm end
+function UnitName(unit)assert(unit=='player');return player end
+function GetContainerNumSlots(bag)
+ if bag<0 or bag>4 then
+  bankReads=bankReads+1
+  if not bankAccessible then return 0 end
+ end
+ return (bag==0 or containers[bag])and 4 or 0
+end
+function GetContainerItemInfo(bag,slot)
+ local item=containerSlot(bag,slot)
+ if item then return 'texture',item.count,item.locked end
+end
+function GetContainerItemLink(bag,slot)
+ local item=containerSlot(bag,slot)
+ return item and not item.pending and link(item.id)or nil
+end
+function GetAuctionItemLink(kind,index)
+ assert(kind=='list'or kind=='bidder'or kind=='owner')
+ return link(stock[index])
+end
 function GetNumSkillLines()return #skills end
 function GetSkillLineInfo(index)return unpack(skills[index],1,4)end
 function GetSpellInfo(id)
@@ -129,6 +159,8 @@ ITEM_SPELL_KNOWN='Already known'
 UIParent=CreateFrame('Frame')
 MerchantFrame=CreateFrame('Frame',nil,UIParent);MerchantFrame:Hide()
 GameTooltip=CreateFrame('GameTooltip','GameTooltip')
+local alt=false
+function IsAltKeyDown()return alt end
 local nativeKnows
 function Frame:SetHyperlink(item)
  self:ClearLines();self.link=item
@@ -142,6 +174,10 @@ function Frame:SetHyperlink(item)
 end
 function Frame:SetBagItem(bag,slot)self:SetHyperlink(GetContainerItemLink(bag,slot))end
 function Frame:SetMerchantItem(index)self:SetHyperlink(GetMerchantItemLink(index))end
+function Frame:SetAuctionItem(kind,index)self:SetHyperlink(GetAuctionItemLink(kind,index))end
+function Frame:SetAuctionSellItem()self:SetHyperlink(link(403))end
+function BankButtonIDToInvSlotID(index)return 39+index end
+function Frame:SetInventoryItem(_,slot)self:SetHyperlink(GetContainerItemLink(-1,slot-39))end
 
 local function plan(spell,skill,rank,item)
  return {spell,skill,rank,500,5,0,item,0,0}
@@ -151,9 +187,14 @@ local recipes={
   plan(106,164,0,406),plan(109,164,50,409),plan(110,164,50,411)},
  [197]={plan(105,197,75,405),plan(111,197,75,411)},
 }
-local settings={professionPricing=false}
+local settings={professionPricing=false,inventoryHistory=false}
 local loadable,loads,now=false,0,1
 function GetTime()return now end
+function time()return now end
+function date(format,seen)
+ assert(format=='%Y-%m-%d %H:%M')
+ return ('T%d'):format(seen)
+end
 function LoadAddOn(name)
  assert(name=='StormUIProfessionData');loads=loads+1
  if loadable then EpochModsStormscion.ProfessionRecipes=recipes;return true end
@@ -165,6 +206,8 @@ EpochModsStormscion={
  CPA={SetPanelAppearance=noop,RegisterEscapeWindow=noop},
  UISearch={Attach=function(frame,options)frame.search=options end},
 }
+EpochModsStormscionDB={}
+assert(loadfile('epoch-mods-client.lua'))(nil,EpochModsStormscion)
 dofile('epoch-mods-profession-browser.lua')
 local B=EpochModsStormscion.Interface.Professions.Browser
 
@@ -183,11 +226,23 @@ local function merchantRow(label,mark)
  assert(not mark,'Missing row for '..label)
 end
 
+GameTooltip:SetMerchantItem(3)
+assert(#GameTooltip.lines==1 and loads==0)
+alt=true;fire('MODIFIER_STATE_CHANGED','LALT')
+assert(#GameTooltip.lines==2)
+alt=false;fire('MODIFIER_STATE_CHANGED','LALT')
+assert(#GameTooltip.lines==1)
+alt=true
 merchantStatus(3,'[?] Status unknown')
 merchantStatus(3,'[?] Status unknown')
 assert(loads==1,'Optional pack failure is throttled')
 now=now+16
 loadable=true
+fire('PLAYER_ENTERING_WORLD')
+merchantStatus(3,'[?] Status unknown')
+assert(bankReads==0,'Login should never scan a closed bank')
+bankAccessible=true;fire('BANKFRAME_OPENED')
+bankAccessible=false;fire('BANKFRAME_CLOSED')
 merchantStatus(3,'[M] Missing · Blacksmithing (100)')
 merchantStatus(1,'[L] Learned')
 merchantStatus(2,'[O] Already owned')
@@ -202,6 +257,7 @@ nativeKnows=true
 merchantStatus(3,'[L] Learned')
 nativeKnows=false
 fire('SPELLS_CHANGED')
+bagSlot=403
 GameTooltip:SetBagItem(0,1)
 assert(#GameTooltip.lines==2 and GameTooltip.lines[2]:find('[O] Already owned',1,true))
 GameTooltip:SetBagItem(0,1)
@@ -247,4 +303,142 @@ fire('MERCHANT_CLOSED');merchantRow('Unknown Rank Plans')
 settings.professionRecipes=false;B.Apply()
 GameTooltip:SetMerchantItem(1);assert(#GameTooltip.lines==1)
 assert(not open:IsShown())
-print('Recipe discovery and tooltip regressions passed')
+
+local function tooltipHas(expected)
+ for _,line in ipairs(GameTooltip.lines)do
+  if line:find(expected,1,true)then return true end
+ end
+end
+
+stock={403,404,401,410,407}
+known[103]=nil;owned[403]=nil
+bagSlot=410;containers[1][1]={id=410,count=3}
+settings.professionRecipes=true;settings.inventoryHistory=true;B.Apply();fire('SPELLS_CHANGED')
+local records=EpochModsStormscionDB.inventoryHistory.Epoch
+local alice=records.Alice
+assert(alice.bags.items[410]==4 and alice.bags.seen==now and not alice.bank)
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Alice · Bags 4 · Bank unknown')and not tooltipHas('(T17)'))
+alt=false;fire('MODIFIER_STATE_CHANGED','RALT')
+assert(#GameTooltip.lines==1)
+alt=true;fire('MODIFIER_STATE_CHANGED','RALT')
+assert(tooltipHas('Alice · Bags 4 · Bank unknown'))
+assert(not tooltipHas('Status unknown'),'Ordinary auction items should only show inventory')
+
+now=now+1
+containers[-1]={{id=410,count=4},{id=403,count=1}}
+containers[5]={{id=410,count=2},{id=404,count=1}}
+bankAccessible=true;fire('BANKFRAME_OPENED')
+assert(alice.bank.items[410]==6 and alice.bank.seen==18)
+GameTooltip:SetAuctionItem('list',1)
+assert(tooltipHas('[O] Already owned')and tooltipHas('Alice · Bags 0 · Bank 1'))
+GameTooltip:SetAuctionItem('bidder',3);assert(tooltipHas('[L] Learned'))
+GameTooltip:SetAuctionItem('owner',5);assert(tooltipHas('[?] Status unknown'))
+GameTooltip:SetAuctionSellItem();assert(tooltipHas('[O] Already owned'))
+
+local bankButton=CreateFrame('Button','BankFrameItem2',UIParent)
+GameTooltip:SetOwner(bankButton);GameTooltip:SetInventoryItem('player',BankButtonIDToInvSlotID(2))
+assert(tooltipHas('[O] Already owned')and tooltipHas('Bank 1'))
+GameTooltip:SetOwner(UIParent);GameTooltip:SetInventoryItem('player',BankButtonIDToInvSlotID(2))
+assert(#GameTooltip.lines==1,'An equipment tooltip must not be treated as a bank tooltip')
+GameTooltip:SetBagItem(5,2)
+assert(tooltipHas('[O] Already owned')and tooltipHas('Bank 1'))
+GameTooltip:SetBagItem(5,2);assert(#GameTooltip.lines==4,'Status and history each appear once')
+
+local market=CreateFrame('Frame',nil,UIParent)
+local lot=CreateFrame('Button',nil,market);lot.lot={link=link(403)}
+EpochModsStormscion.AuctionHouse={market=market}
+GameTooltip:SetOwner(lot);GameTooltip:SetHyperlink(lot.lot.link)
+assert(tooltipHas('[O] Already owned')and tooltipHas('Bank 1'))
+GameTooltip:SetOwner(UIParent);GameTooltip:SetHyperlink(lot.lot.link)
+assert(#GameTooltip.lines==1,'Ordinary hyperlinks remain outside recipe discovery')
+
+now=now+1
+local before=bankReads
+local lastBank=alice.bank
+containers[-1][1]=nil
+containers[5][1].pending=true
+send('BAG_UPDATE',5);send('PLAYERBANKSLOTS_CHANGED',1);tick()
+assert(bankReads-before==2,'Bank events in a frame should coalesce into one scan')
+assert(alice.bank==lastBank,'An unresolved stack must preserve the preceding snapshot')
+GameTooltip:SetAuctionItem('list',1)
+assert(tooltipHas('[?] Status unknown')and tooltipHas('Bank 1'))
+containers[5][1]=nil
+fire('GET_ITEM_INFO_RECEIVED',410,true)
+assert(alice.bank.items[410]==nil and alice.bank.seen==19)
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Alice · Bags 4 · Bank 0'))
+
+-- A bank that closes before a queued update keeps its last completed observation.
+lastBank=alice.bank;before=bankReads
+send('PLAYERBANKBAGSLOTS_CHANGED');bankAccessible=false;fire('BANKFRAME_CLOSED')
+fire('BAG_UPDATE',-1);tick()
+assert(bankReads==before and alice.bank==lastBank)
+settings.inventoryHistory=false;B.Apply()
+local lastBags=alice.bags
+now=now+1;bagSlot=402;fire('BAG_UPDATE',0)
+GameTooltip:SetAuctionItem('list',4)
+assert(#GameTooltip.lines==1 and alice.bags==lastBags,'Disabling history stops recording and hides old observations')
+
+-- Reload the module around the same account-level SavedVariables.
+settings.inventoryHistory=true
+frames={};GameTooltip=CreateFrame('GameTooltip','GameTooltip')
+EpochModsStormscion.Interface.Professions.ApplySettings=noop
+dofile('epoch-mods-profession-browser.lua')
+fire('PLAYER_ENTERING_WORLD')
+GameTooltip:SetAuctionItem('list',1)
+assert(tooltipHas('[?] Status unknown')and tooltipHas('Bank 1'),'Old bank data is dated evidence only')
+assert(bankReads==before,'Reload never attempts to populate the closed bank')
+
+player='Bob';now=now+1;bagSlot=410;containers[1][1]=nil
+fire('PLAYER_ENTERING_WORLD')
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Bob · Bags 1 · Bank unknown'))
+assert(tooltipHas('Alice · Bags 3 · Bank 0'))
+
+realm='Other Epoch';player='Alice';bagSlot=nil;now=now+1
+fire('PLAYER_ENTERING_WORLD')
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Alice · Bags 0 · Bank unknown')and #GameTooltip.lines==3)
+assert(records.Alice~=EpochModsStormscionDB.inventoryHistory[realm].Alice,'Same names on different realms are independent')
+
+player='Carol';now=now+1;containers[1]=nil
+function ContainerIDToInventoryID(bag)return 19+bag end
+function GetInventoryItemTexture(_,slot)return slot==20 and 'equipped bag'or nil end
+fire('PLAYER_ENTERING_WORLD')
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Carol · Bags unknown · Bank unknown'),'An equipped bag reporting zero slots is unavailable')
+containers[1]={{id=410,count=2,locked=true}}
+fire('BAG_UPDATE',1)
+assert(not EpochModsStormscionDB.inventoryHistory[realm].Carol)
+containers[1][1].locked=nil;fire('ITEM_LOCK_CHANGED',1,1)
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Carol · Bags 2 · Bank unknown'))
+
+realm=nil;fire('PLAYER_ENTERING_WORLD')
+GameTooltip:SetAuctionItem('list',4)
+assert(#GameTooltip.lines==1 and not EpochModsStormscionDB.inventoryHistory[''])
+
+
+-- Run the same inventory code with namespaced containers and no item link yet.
+realm='Modern';player='Dana';frames={};GameTooltip=CreateFrame('GameTooltip','GameTooltip')
+GetContainerItemInfo,GetContainerItemLink,GetContainerNumSlots=nil,nil,nil
+ContainerIDToInventoryID=nil
+C_Container={GetContainerNumSlots=function(bag)return bag==0 and 1 or 0 end,
+ GetContainerItemInfo=function()return {itemID=410,stackCount=7}end}
+assert(loadfile('epoch-mods-client.lua'))(nil,EpochModsStormscion)
+EpochModsStormscion.Interface.Professions.ApplySettings=noop
+dofile('epoch-mods-profession-browser.lua')
+fire('PLAYER_ENTERING_WORLD')
+assert(EpochModsStormscionDB.inventoryHistory.Modern.Dana.bags.items[410]==7)
+
+local modern=EpochModsStormscionDB.inventoryHistory.Modern
+for i=1,5 do modern['Alt'..i]={bags={items={},seen=1}}end
+modern.Zoe={bank={items={[410]=1},seen=2}}
+function IsShiftKeyDown()return nil end
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Zoe')and tooltipHas('Alt+Shift for 3 more characters')and not tooltipHas('Alt5'))
+function IsShiftKeyDown()return 1 end
+GameTooltip:SetAuctionItem('list',4)
+assert(tooltipHas('Alt5')and not tooltipHas('Shift-hover'))
+print('Recipe discovery, bank and auction tooltips, and inventory history regressions passed')

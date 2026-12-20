@@ -199,6 +199,32 @@ function E.LayoutMoverTitle()
  local entry=active and movers[active]
  return entry and entry.label and entry.label.GetText and entry.label:GetText()or 'Selected frame'
 end
+function E.LayoutMoverRect(frame)
+ if frame==UIParent then
+  local x,y=frame:GetCenter()
+  if not(x and y)then return end
+  local w,h=frame:GetWidth()/2,frame:GetHeight()/2
+  return x-w,x+w,y-h,y+h
+ end
+ if E.FrameRectInUI then return E.FrameRectInUI(frame.layoutFrame or frame)end
+end
+local alignEdges={left=1,right=2,bottom=3,top=4}
+function E.LayoutAlignOffset(frame,reference,axis)
+ if frame==reference then return end
+ local source={E.LayoutMoverRect(frame)}
+ local target={E.LayoutMoverRect(reference)}
+ if not(source[1]and target[1])then return end
+ local edge=alignEdges[axis]
+ local dx,dy=0,0
+ if edge then
+  local delta=target[edge]-source[edge]
+  if edge<=2 then dx=delta else dy=delta end
+ elseif axis=='centerX'then dx=(target[1]+target[2]-source[1]-source[2])/2
+ elseif axis=='centerY'then dy=(target[3]+target[4]-source[3]-source[4])/2
+ else return end
+ local scale=UIParent:GetEffectiveScale()
+ return dx*scale,dy*scale
+end
 function E.SetLayoutMoverFocus(enabled)
  focusSelected=enabled
  updateWireframes()
@@ -290,7 +316,10 @@ function E.TrackLayoutMover(frame,label,module)
    E.CPA.CloseArrangementPanel(self)
    if active==self then
     restoreFocus();active=nil;setDragOwner(nil)
-    if focusSelected and E.Setup and E.Setup.LeaveFocus then E.Setup.LeaveFocus()end
+    if E.Setup then
+     if focusSelected and E.Setup.LeaveFocus then E.Setup.LeaveFocus()
+     elseif E.Setup.RefreshFocus then E.Setup.RefreshFocus()end
+    end
     updateWireframes()
    else updateWireframe(self,entry)end
    repaint(self)

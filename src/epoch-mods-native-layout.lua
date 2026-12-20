@@ -3,7 +3,7 @@ local E=EpochModsStormscion
 local I=E.Interface
 local N={};E.NativeLayout=N
 local original={}
-local previews,resolved={},{}
+local previews,absolutePreviews,resolved={},{},{}
 local hooked=setmetatable({},{__mode='k'})
 local inputRoots=setmetatable({},{__mode='k'})
 local suppressedInput,inputTargets={},{}
@@ -20,18 +20,123 @@ for i=1,4 do
  local member='PartyMemberFrame'..i
  attached[member..'PetFrame']=member
 end
-function N.AttachedTo(name)return attached[name]end
+-- These native movers use a single screen anchor that we can safely replace.
+local attachable={PlayerFrame=true,TargetFrame=true,FocusFrame=true,CastingBarFrame=true,
+ ChatFrame1=true,UIErrorsFrame=true}
+for i=1,4 do attachable['PartyMemberFrame'..i]=true end
+local ruleFrames={DurabilityFrame=true,QuestTimerFrame=true}
+for i=1,3 do ruleFrames['MirrorTimer'..i]=true end
+for name in pairs(attachable)do ruleFrames[name]=true end
+
+local visibilityChoices={
+ {value=false,label='Default visibility'},
+ {value='combat',label='During combat'}, {value='peace',label='Outside combat'},
+ {value='target',label='With a target'}, {value='noTarget',label='Without a target'},
+ {value='group',label='In a group'}, {value='solo',label='While solo'},
+}
+local function flag(value)return value==true or value==1 end
+local function protected(frame)return frame.IsProtected and flag(frame:IsProtected())end
+local function combatVisibilitySafe(frame)
+ if protected(frame)then return false end
+ if frame.GetChildren then
+  for _,child in ipairs({frame:GetChildren()})do if not combatVisibilitySafe(child)then return false end end
+ end
+ return true
+end
+function N.CanAttachFrame(name)
+ return attachable[name] and _G[name] and not N.LegacyOwns(name)
+end
+local function canSetRule(name)
+ return ruleFrames[name] and _G[name] and not N.LegacyOwns(name)
+end
+function N.VisibilityChoices(name)
+ if not canSetRule(name)then return end
+ local safe=combatVisibilitySafe(_G[name])
+ local choices={}
+ for _,choice in ipairs(visibilityChoices)do
+  if safe or (choice.value~='combat'and choice.value~='peace')then choices[#choices+1]=choice end
+ end
+ return choices
+end
+function N.VisibilityLabel(rule)
+ for _,choice in ipairs(visibilityChoices)do if choice.value==rule then return choice.label end end
+ return visibilityChoices[1].label
+end
 function N.IsVehicleExit(name)
  return name==vehicleExit or name==standaloneExit
 end
 local function settings()
  local s=E.Settings('interface')
- return s.nativeLayout
+ return s and type(s.nativeLayout)=='table'and s.nativeLayout or nil
 end
 function N.Get(name)
  local layouts=settings()
  if name==standaloneExit then name=vehicleExit end
  return layouts and layouts[name]
+end
+local function currentValue(name)
+ return previews[name] or N.Get(name)
+end
+function N.UnmaskedAlpha(name)
+ local state=original[name]
+ if state and state.frame==_G[name]then return state.ruleAlpha end
+end
+function N.AttachedTo(name)
+ local value=currentValue(name)
+ local link=type(value)=='table'and value.attachment
+ return attached[name] or (type(link)=='table'and link.target)
+end
+local function validOffset(value)
+ return type(value)=='number'and math.abs(value)<=100000
+end
+local function attachmentTarget(name,value)
+ local link=type(value)=='table'and value.attachment
+ if type(link)=='table'and type(link.target)=='string'and validOffset(link.x)and validOffset(link.y)
+  and N.CanAttachFrame(name)and N.CanAttachFrame(link.target)then return _G[link.target]end
+end
+local function proposedAnchors(layouts,edges)
+ for name in pairs(attachable)do
+  local value
+  if layouts then value=layouts[name]else value=currentValue(name)end
+  local target=attachmentTarget(name,value)
+  if target then edges[_G[name]]=target end
+ end
+end
+-- Follow both the saved graph and the client's parent and anchor dependencies.
+-- When replacing a managed point, inspect the stock points it can fall back to.
+local function dependsOn(frame,child,edges,seen)
+ if not frame then return false end
+ if frame==child then return true end
+ if seen[frame]then return false end
+ seen[frame]=true
+ local parent=frame.GetParent and frame:GetParent()
+ local name=frame.GetName and frame:GetName()
+ local fixed=attached[name]
+ if dependsOn(parent,child,edges,seen)or fixed and dependsOn(_G[fixed],child,edges,seen)then return true end
+ if edges and dependsOn(edges[frame],child,edges,seen)then return true end
+ local state=edges and original[name]
+ if state and state.frame==frame and state.customAnchor then
+  for _,point in ipairs(state.points)do
+   local anchor=point[2]or parent
+   if type(anchor)=='string'then anchor=_G[anchor]end
+   if dependsOn(anchor,child,edges,seen)then return true end
+  end
+ elseif frame.GetNumPoints then
+  for i=1,frame:GetNumPoints()do
+   local _,anchor=frame:GetPoint(i)
+   anchor=anchor or parent
+   if type(anchor)=='string'then anchor=_G[anchor]end
+   if dependsOn(anchor,child,edges,seen)then return true end
+  end
+ end
+ return false
+end
+function N.CanAttach(name,target)
+ if not(N.CanAttachFrame(name)and N.CanAttachFrame(target))then return false end
+ local edges={};proposedAnchors(nil,edges)
+ local child,parent=_G[name],_G[target]
+ edges[child]=parent
+ return not dependsOn(parent,child,edges,{})
 end
 function N.AttachPosition(name,value)
  local parent=attached[name]and _G[attached[name]]
@@ -47,6 +152,20 @@ function N.AttachPosition(name,value)
    return true
   end
  end
+end
+function N.UpdateAttachment(value)
+ local link=value.attachment
+ if type(link)~='table'or type(link.target)~='string'then return end
+ local parent=_G[link.target]
+ if not(parent and validOffset(value.x)and validOffset(value.y))then return end
+ local x,y=parent:GetCenter()
+ local px,py=UIParent:GetCenter()
+ if not(x and y and px and py)then return end
+ local scale=parent:GetEffectiveScale()/UIParent:GetEffectiveScale()
+ x,y=(value.x+px)/scale-x,(value.y+py)/scale-y
+ if not(validOffset(x)and validOffset(y))then return end
+ link.x,link.y=x,y
+ return true
 end
 function N.BackpackAnchor()
  if not (ContainerFrame1 and updateContainerFrameAnchors)then return end
@@ -110,16 +229,17 @@ end
 
 function N.Set(name,value,moved)
  local s=E.Settings('interface')
- if not s.nativeLayout then s.nativeLayout={}end
+ if type(s.nativeLayout)~='table'then s.nativeLayout={}end
  if moved then N.AttachPosition(name,value)end
  s.nativeLayout[name==standaloneExit and vehicleExit or name]=value
 end
-function N.SetPreview(name,value)
- previews[name==standaloneExit and vehicleExit or name]=value
+function N.SetPreview(name,value,absolute)
+ if name==standaloneExit then name=vehicleExit end
+ previews[name],absolutePreviews[name]=value,absolute
 end
 function N.ClearPreviews()
  if not next(previews)then return end
- for name in pairs(previews)do previews[name]=nil end
+ for name in pairs(previews)do previews[name],absolutePreviews[name]=nil,nil end
  N.Apply()
 end
 function N.LegacyOwns(name)
@@ -168,15 +288,14 @@ local function collectInputTargets(frame)
   for _,child in ipairs({frame:GetChildren()})do collectInputTargets(child)end
  end
 end
-local function refreshInput()
- if InCombatLockdown()then return end
+local function refreshInput(combat)
  for name,state in pairs(original)do
   if state.inputHidden and name~='WatchFrame'then collectInputTargets(state.frame)end
  end
  -- A child can belong to more than one managed layout. Restore it only
  -- after it leaves the union of hidden frames.
  for frame,state in pairs(suppressedInput)do
-  if not inputTargets[frame]then
+  if not inputTargets[frame]and (not combat or not protected(frame))then
    if state.mouse then frame:EnableMouse(true)end
    if state.wheel then frame:EnableMouseWheel(true)end
    suppressedInput[frame]=nil
@@ -185,7 +304,7 @@ local function refreshInput()
  for frame in pairs(inputTargets)do
   local mouse=frame.IsMouseEnabled and frame:IsMouseEnabled()
   local wheel=frame.IsMouseWheelEnabled and frame:IsMouseWheelEnabled()
-  if mouse or wheel then
+  if (mouse or wheel)and (not combat or not protected(frame))then
    local state=suppressedInput[frame]or {};suppressedInput[frame]=state
    if mouse then state.mouse=true;frame:EnableMouse(false)end
    if wheel then state.wheel=true;frame:EnableMouseWheel(false)end
@@ -193,17 +312,31 @@ local function refreshInput()
   inputTargets[frame]=nil
  end
 end
+local function restorePoints(frame,points)
+ local x,y=frame:GetCenter()
+ frame:ClearAllPoints()
+ local restored=false
+ for _,point in ipairs(points)do
+  local relative=point[2]or frame:GetParent()
+  if type(relative)=='string'then relative=_G[relative]end
+  if not dependsOn(relative,frame,nil,{})then
+   frame:SetPoint(unpack(point,1,5));restored=true
+  end
+ end
+ if not restored and #points>0 then
+  local px,py=UIParent:GetCenter()
+  local scale=UIParent:GetEffectiveScale()/frame:GetEffectiveScale()
+  frame:SetPoint('CENTER',UIParent,'CENTER',x and px and x-px*scale or 0,y and py and y-py*scale or 0)
+ end
+end
 local function restore(frame,state,keepPoints)
  local header=state.minimapArt
  restoreMinimapArtPoints(header)
  if header and header.hidden then header.art:SetAlpha(header.alpha)end
  if state.scaled then frame:SetScale(state.scale)end
- if state.moved and not keepPoints then
-  frame:ClearAllPoints()
-  for _,point in ipairs(state.points)do frame:SetPoint(unpack(point,1,5))end
- end
+ if state.moved and not keepPoints then restorePoints(frame,state.points)end
  if state.resized then frame:SetSize(state.width,state.height)end
- if state.alphaOwned then frame:SetAlpha(state.alpha)end
+ if state.alphaOwned then frame:SetAlpha(state.ruleAlpha or state.alpha)end
  if state.watchWasShown~=nil then applyWatchVisibility(frame,state,false)end
 end
 local function sameAnchor(frame,index,point,x,y,anchor)
@@ -261,7 +394,7 @@ local function positionFrame(name,state,value)
  end
  -- Old saved ComboFrame positions can point at an unrelated screen location.
  -- With no relative offset, its Blizzard anchor is the reliable default.
- if value.x and value.y and (dragging or name~='ComboFrame'and not parent)then
+ if validOffset(value.x)and validOffset(value.y)and (dragging or name~='ComboFrame'and not parent)then
   local relative=frame:GetEffectiveScale()/UIParent:GetEffectiveScale()
   if name=='WatchFrame'then positionWatchFrame(frame,state,value,relative)
   else
@@ -274,13 +407,94 @@ local function positionFrame(name,state,value)
   state.moved=true
  elseif state.moved then
   restoreMinimapArtPoints(state.minimapArt)
-  frame:ClearAllPoints()
-  for _,point in ipairs(state.points)do frame:SetPoint(unpack(point,1,5))end
+  restorePoints(frame,state.points)
   state.moved=nil
  end
 end
+local function positionCustom(state,value,parent)
+ local frame=state.frame
+ if not parent:GetCenter()or dependsOn(parent,frame,nil,{})then return false end
+ local scale=parent:GetEffectiveScale()/frame:GetEffectiveScale()
+ local x,y=value.attachment.x*scale,value.attachment.y*scale
+ if frame:GetNumPoints()~=1 or not sameAnchor(frame,1,'CENTER',x,y,parent)then
+  frame:ClearAllPoints();frame:SetPoint('CENTER',parent,'CENTER',x,y)
+ end
+ state.moved,state.customAnchor=true,parent
+ return true
+end
+local function positionAttached(name,parents,layouts)
+ local state,parent=original[name],parents[name]
+ if not(state and parent)then return end
+ parents[name]=nil
+ positionAttached(parent:GetName(),parents,layouts)
+ if not positionCustom(state,layouts[name],parent)then
+  state.customAnchor=nil
+  positionFrame(name,state,layouts[name])
+ end
+end
+local function visibilityRule(name,value,frame)
+ local rule=value.visibilityRule
+ if not rule or not canSetRule(name)then return end
+ if rule=='combat'or rule=='peace'then
+  if combatVisibilitySafe(frame)then return rule end
+ elseif rule=='target'or rule=='noTarget'or rule=='group'or rule=='solo'then return rule end
+end
+local function ruleHides(rule,combat)
+ if rule=='combat'then return not combat end
+ if rule=='peace'then return combat end
+ if rule=='target'or rule=='noTarget'then
+  if UnitExists then return flag(UnitExists('target'))~=(rule=='target')end
+ elseif rule=='group'or rule=='solo'then
+  if GetNumRaidMembers and GetNumPartyMembers then
+   local grouped=GetNumRaidMembers()>0 or GetNumPartyMembers()>0
+   return grouped~=(rule=='group')
+  end
+ end
+end
+local function applyVisibility(name,state,value,rule,combat)
+ local frame=state.frame
+ local hiddenByRule=ruleHides(rule,combat)
+ local managed=value.hidden~=nil or value.alpha~=nil
+ if hiddenByRule and not state.alphaOwned then state.ruleAlpha=frame:GetAlpha()end
+ state.hidden,state.opacity=value.hidden or hiddenByRule,value.alpha
+ if managed or hiddenByRule then
+  local alpha=state.hidden and 0 or value.alpha or state.ruleAlpha or state.alpha
+  if frame:GetAlpha()~=alpha then frame:SetAlpha(alpha)end
+  state.alphaOwned=true
+ elseif state.alphaOwned then
+  frame:SetAlpha(state.ruleAlpha or state.alpha);state.alphaOwned=nil
+ end
+ if not hiddenByRule then state.ruleAlpha=nil end
+ state.inputHidden,state.rule=value.hidden or value.alpha==0 or hiddenByRule,rule
+ if (managed or rule)and not hooked[frame]and hooksecurefunc and not combat then
+  hooked[frame]=true
+  hooksecurefunc(frame,'SetAlpha',function(self,alpha)
+   local record=original[name]
+   if record and record.frame==self then
+    local limit=record.hidden and 0 or record.opacity
+    if limit and alpha>limit and (not InCombatLockdown()or not protected(self))then self:SetAlpha(limit)end
+   end
+  end)
+ end
+end
+local hasRules
 local function applyLayouts(layouts)
  local fullMap=not N.WorldMapWindowed()
+ local edges,parents={},{}
+ proposedAnchors(layouts,edges)
+ for name in pairs(attachable)do
+  local frame=_G[name]
+  local parent=frame and edges[frame]
+  if parent and not absolutePreviews[name] and not dependsOn(parent,frame,edges,{})then parents[name]=parent end
+ end
+ for name,state in pairs(original)do
+  if state.customAnchor and parents[name]~=state.customAnchor and not N.LegacyOwns(name)then
+   local frame=state.frame
+   local _,parent=frame:GetPoint(1)
+   if parent==state.customAnchor then frame:ClearAllPoints()end
+   state.customAnchor=nil
+  end
+ end
  for name,state in pairs(original)do
   local frame=_G[name]
   local fullscreen=fullMap and name=='WorldMapFrame'
@@ -329,12 +543,14 @@ local function applyLayouts(layouts)
  end
  -- Convert old screen positions after the owner has reached its saved position.
  for name,state in pairs(original)do
-  if not attached[name]then positionFrame(name,state,layouts[name])end
+  if not attached[name]and not parents[name]then positionFrame(name,state,layouts[name])end
  end
+ for name in pairs(parents)do positionAttached(name,parents,layouts)end
  for name in pairs(attached)do
   local state=original[name]
   if state then positionFrame(name,state,layouts[name])end
  end
+ hasRules=false
  for name,state in pairs(original)do
    local frame,value=state.frame,layouts[name]
    if value.width or value.height then
@@ -343,26 +559,11 @@ local function applyLayouts(layouts)
     state.resized=true
    elseif state.resized then frame:SetSize(state.width,state.height);state.resized=nil
    end
-   state.hidden,state.opacity=value.hidden,value.alpha
-   if value.hidden~=nil or value.alpha~=nil then
-    local alpha=value.hidden and 0 or value.alpha or state.alpha
-    if frame:GetAlpha()~=alpha then frame:SetAlpha(alpha)end
-    state.alphaOwned=true
-    if not hooked[frame]and hooksecurefunc then
-     hooked[frame]=true
-     hooksecurefunc(frame,'SetAlpha',function(self,alpha)
-      local record=original[name]
-      if record and record.frame==self then
-       local limit=record.hidden and 0 or record.opacity
-       if limit and alpha>limit then self:SetAlpha(limit)end
-      end
-     end)
-    end
-   elseif state.alphaOwned then frame:SetAlpha(state.alpha);state.alphaOwned=nil
-   end
-   state.inputHidden=value.hidden or value.alpha==0
+   local rule=visibilityRule(name,value,frame)
+   hasRules=hasRules or rule~=nil
+   applyVisibility(name,state,value,rule,false)
    if name=='WatchFrame'then applyWatchVisibility(frame,state,state.inputHidden)end
-   if (state.inputHidden or name=='DurabilityFrame'and state.moved)and frame.HookScript and not inputRoots[frame]then
+   if (rule or state.inputHidden or name=='DurabilityFrame'and state.moved)and frame.HookScript and not inputRoots[frame]then
     inputRoots[frame]=true
     frame:HookScript('OnShow',function(self)
      local record=original[name]
@@ -378,8 +579,34 @@ local function applyLayouts(layouts)
 end
 local empty={}
 local pending,applying,lastError
+local function finishApply(ok,err)
+ applying=nil
+ if not ok and err~=lastError then E.Print('Native layout: '..tostring(err))end
+ lastError=not ok and err or nil
+end
+local function applyRules(combat)
+ local changed
+ for name,state in pairs(original)do
+  local value=currentValue(name)
+  value=type(value)=='table'and value or empty
+  local frame=state.frame
+  if (state.rule or value.visibilityRule)and frame==_G[name]and not N.LegacyOwns(name)
+   and (not combat or combatVisibilitySafe(frame))then
+   local rule=visibilityRule(name,value,frame)
+   applyVisibility(name,state,value,rule,combat)
+   changed=true
+  end
+ end
+ if changed then refreshInput(combat)end
+end
+local function refreshRules()
+ if applying or not hasRules then return end
+ applying=true
+ finishApply(pcall(applyRules,InCombatLockdown()))
+end
 function N.Apply()
  if applying then return end
+ if InCombatLockdown()then pending=true;refreshRules();return end
  local layouts=settings()
  if next(previews)or layouts and layouts[vehicleExit]then
   for name in pairs(resolved)do resolved[name]=nil end
@@ -389,7 +616,6 @@ function N.Apply()
   layouts=resolved
  end
  if not layouts and not next(original)then return end
- if InCombatLockdown()then pending=true;return end
  pending=nil
  applying=true
  if layouts and layouts[backpackAnchor]then N.BackpackAnchor()end
@@ -402,9 +628,7 @@ function N.Apply()
    ok,err=pcall(updateContainerFrameAnchors)
   end
  end
- applying=nil
- if not ok and err~=lastError then E.Print('Native layout: '..tostring(err))end
- lastError=not ok and err or nil
+ finishApply(ok,err)
 end
 function N.RefreshVehicleExit()
  if original[vehicleExit] or original[standaloneExit] or previews[vehicleExit] or N.Get(vehicleExit)then N.Apply()end
@@ -439,11 +663,17 @@ if hooksecurefunc then
  if WorldMapFrame and WorldMapFrame.HookScript then WorldMapFrame:HookScript('OnShow',applyWorldMap)end
 end
 driver:RegisterEvent('PLAYER_ENTERING_WORLD')
+driver:RegisterEvent('PLAYER_REGEN_DISABLED')
 driver:RegisterEvent('PLAYER_REGEN_ENABLED')
+driver:RegisterEvent('PLAYER_TARGET_CHANGED')
+driver:RegisterEvent('PARTY_MEMBERS_CHANGED')
+driver:RegisterEvent('RAID_ROSTER_UPDATE')
 driver:RegisterEvent('UI_SCALE_CHANGED')
 driver:RegisterEvent('DISPLAY_SIZE_CHANGED')
 driver:SetScript('OnEvent',function(_,event)
- if event=='PLAYER_REGEN_ENABLED'then if pending then N.Apply()end
+ if event=='PLAYER_REGEN_ENABLED'then if pending then N.Apply()else refreshRules()end
+ elseif event=='PLAYER_REGEN_DISABLED'or event=='PLAYER_TARGET_CHANGED'or event=='PARTY_MEMBERS_CHANGED'or event=='RAID_ROSTER_UPDATE'then
+  refreshRules()
  elseif event=='PLAYER_ENTERING_WORLD'then driver:RegisterEvent('ADDON_LOADED');N.Apply()
  elseif settings()or next(previews)then N.Apply()end
 end)

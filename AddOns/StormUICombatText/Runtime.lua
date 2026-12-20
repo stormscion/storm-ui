@@ -487,7 +487,7 @@ driver:SetScript('OnEvent',function(_,event,...)
  elseif event=='SPELL_UPDATE_COOLDOWN'then M.ScanCooldowns(true)
  elseif event=='UNIT_COMBO_POINTS'and unit=='player'then
   updateComboPoints(true)
- elseif event=='CHAT_MSG_MONSTER_EMOTE'or event=='CHAT_MSG_RAID_BOSS_EMOTE'then M.Notify('NOTIFICATION_MONSTER_EMOTE',nil,unit)
+ elseif event=='CHAT_MSG_MONSTER_EMOTE'or event=='CHAT_MSG_RAID_BOSS_EMOTE'then M.Notify('NOTIFICATION_MONSTER_EMOTE',nil,unit,nil,spell)
  elseif chatFormats[event]then showNotice(event,unit)
  elseif event:find('^UNIT_')then
   M.UnitTrigger(event,unit)

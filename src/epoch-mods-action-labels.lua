@@ -25,17 +25,66 @@ local function hideLabels(saved,suffix)
   for index=1,12 do hide(saved,_G[prefix..index..suffix])end
  end
 end
+local fitted=setmetatable({},{__mode='k'})
+local function resetFit(label)
+ local previous=fitted[label]
+ if not previous then return end
+ if previous.compact and label:GetText()==previous.compact then label:SetText(previous.text)end
+ local font,size,flags=label:GetFont()
+ if font==previous.font and size==previous.used then label:SetFont(font,previous.size,flags)end
+ fitted[label]=nil
+end
+function A.FitHotkey(button)
+ local name=button and button:GetName()
+ local label=name and _G[name..'HotKey']
+ if not label or not label.GetFont or not E.FitUnitName then return end
+ resetFit(label)
+ if not owns('actionBars')then return end
+ local text=label:GetText()
+ if not text or text==''or text==RANGE_INDICATOR then return end
+ local width=math.min(label:GetWidth(),button:GetWidth())-2
+ local font,size,flags=label:GetFont()
+ if not font or not size or width<8 or E.FitUnitName(label,text,width)==text then return end
+ -- Preserve the actual key. Compact modifiers first, then shrink only long bindings.
+ local compact=text:gsub('SHIFT%-','s-'):gsub('ALT%-','a-'):gsub('CTRL%-','c-')
+  :gsub('([sacSAC])%-','%1')
+  :gsub('Num Pad ','N'):gsub('Mouse Button ','M'):gsub('Mouse Wheel Up','WU'):gsub('Mouse Wheel Down','WD')
+  :gsub('MWheelUp','WU'):gsub('MWheelDown','WD'):gsub('MOUSEWHEELUP','WU'):gsub('MOUSEWHEELDOWN','WD')
+  :gsub('SPACEBAR','Sp'):gsub('Spacebar','Sp'):gsub('Space','Sp'):gsub('BUTTON(%d+)','M%1')
+ local used=size
+ while used>8 and E.FitUnitName(label,compact,width)~=compact do
+  used=used-1;label:SetFont(font,used,flags)
+ end
+ if E.FitUnitName(label,compact,width)~=compact then
+  local suffix=compact:match('%d+$')or ''
+  local short=E.FitUnitName(label,compact,width)
+  if #suffix>0 and #short>#suffix and not short:find('[\128-\255]')then short=short:sub(1,-1-#suffix)..suffix end
+  compact=short
+ end
+ fitted[label]={text=text,compact=compact,font=font,size=size,used=used}
+ label:SetText(compact)
+end
 local function labels()
  local enabled=owns('actionBars')
  local s=enabled and M.Group('interface','actionLabels')
  if enabled and s.hotkeys then hideLabels(hotkeyAlpha,'HotKey')else restore(hotkeyAlpha)end
  if enabled and s.macros then hideLabels(macroAlpha,'Name')else restore(macroAlpha)end
+ if enabled and not s.hotkeys then
+  for _,prefix in ipairs(actionBars)do
+   for index=1,12 do
+    local button=_G[prefix..index]
+    if button then A.FitHotkey(button)end
+   end
+  end
+ else for label in pairs(fitted)do resetFit(label)end end
 end
 A.RefreshLabels=labels
 if hooksecurefunc and ActionButton_UpdateHotkeys then
  hooksecurefunc('ActionButton_UpdateHotkeys',function(button)
   local name=button and button.GetName and button:GetName()
-  if name and (button.stormProwlIndex or name:match('^BonusActionButton%d+$'))and owns('actionBars')and M.Group('interface','actionLabels').hotkeys then
+  if name and owns('actionBars')and not M.Group('interface','actionLabels').hotkeys then
+   A.FitHotkey(button)
+  elseif name and (button.stormProwlIndex or name:match('^BonusActionButton%d+$'))and owns('actionBars')and M.Group('interface','actionLabels').hotkeys then
    hide(hotkeyAlpha,_G[name..'HotKey'])
   end
  end)

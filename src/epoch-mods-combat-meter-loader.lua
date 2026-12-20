@@ -2,13 +2,14 @@
 do
 local E,C=EpochModsStormscion,EpochModsStormscion.CPA
 local id,addon='combatMeter','StormUICombatMeter'
-local L={header=30,padding=8,defaultScale=60,minScale=40,maxScale=160,historyLimit=8}
+local L={header=30,padding=8,defaultScale=60,minScale=40,maxScale=160,historyLimit=8,encounterLimit=12}
 E.CombatMeterLoader=L
 L.icons={
  damage=[[Interface\Icons\INV_Sword_04]],healing=[[Interface\Icons\Spell_Holy_Heal]],
+ interrupts=[[Interface\Icons\Ability_Kick]],recap=[[Interface\Icons\Ability_Rogue_FeignDeath]],
  pull=[[Interface\Icons\INV_Misc_PocketWatch_01]],session=[[Interface\Icons\INV_Misc_Book_09]],
  history=[[Interface\Icons\INV_Misc_Note_01]],total=[[Interface\Icons\INV_Misc_Book_09]],
- settings=[[Interface\Icons\INV_Misc_Gear_01]],
+ settings=[[Interface\Icons\INV_Misc_Gear_01]],encounter=[[Interface\Icons\INV_Misc_Note_01]],
  collapse=[[Interface\Buttons\UI-MinusButton-Up]],expand=[[Interface\Buttons\UI-PlusButton-Up]],
 }
 
@@ -116,11 +117,13 @@ function L.FullNumber(value)
  if not first then return text end
  return first:reverse():gsub('(%d%d%d)','%1,'):reverse():gsub('^,','')..','..rest
 end
-function L.Readout(cfg,amount,seconds,total)
+function L.Readout(cfg,amount,seconds,total,kind)
  local format=cfg.numberFormat==2 and L.FullNumber or C.Number
- local rate=format(amount/math.max(1,seconds))
- local mode=cfg.readout or 1
- local value=mode==2 and format(amount)or mode==3 and rate or format(amount)..' / '..rate
+ local value=format(amount)
+ if kind~='interrupts'and cfg.readout~=2 then
+  local rate=format(amount/math.max(1,seconds))
+  value=cfg.readout==3 and rate or value..' / '..rate
+ end
  if cfg.showShare then value=value..string.format('  %d%%',math.floor(total>0 and amount/total*100+.5 or 0))end
  return value
 end
@@ -161,7 +164,7 @@ local function field(key,label,kind,default,options,min,max,step,tooltip)
 end
 local schema={
  title='Combat Meter',focusSections=true,hidePreview=true,
- description='Damage and effective healing for your group. The meter loads when you join a party or raid.',
+ description='Damage, effective healing, interrupts, and death recaps for your group. The meter loads when you join a party or raid.',
  actions={{label='Arrange frames',method='Unlock'}},
  sections={
   {id='meter_sessions',title='Sessions',fields={

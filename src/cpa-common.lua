@@ -151,6 +151,12 @@ function C.StyleActionButton(button,size,flags)
  if caption then C.Font(caption,size or 11,flags or '')end
 end
 function C.FontLevelCircle(fs)C.Font(fs,9,'THICKOUTLINE')end
+function C.CenterLevelDigits(text,circle)
+ -- Center the outlined glyphs within the medallion without moving its fill.
+ text:ClearAllPoints()
+ text:SetJustifyH('CENTER');text:SetJustifyV('MIDDLE')
+ text:SetPoint('CENTER',circle,'CENTER',.75,-.25)
+end
 local manaCycleClass
 function C.HasManaCycle()
  if not manaCycleClass and UnitClass then manaCycleClass=select(2,UnitClass('player'))end

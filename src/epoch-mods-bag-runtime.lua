@@ -482,7 +482,40 @@ local function useCursorPlacement(frame)
  return true
 end
 local function stopLootReveal()
- if revealAt then revealAt=nil;lootDriver:SetScript('OnUpdate',nil)end
+ revealAt=nil;lootDriver:SetScript('OnUpdate',nil)
+end
+local function placeLootFrame(frame)
+ local scale=frame:GetEffectiveScale()
+ local x,y=lootX/scale-40,lootY/scale+95
+ local width,height=UIParent:GetWidth()*UIParent:GetEffectiveScale()/scale,UIParent:GetHeight()*UIParent:GetEffectiveScale()/scale
+ x=math.max(0,math.min(x,width-frame:GetWidth()))
+ y=math.min(height,math.max(y,frame:GetHeight()))
+ frame:ClearAllPoints()
+ frame:SetPoint('TOPLEFT',UIParent,'BOTTOMLEFT',x,y)
+ frame:GetCenter() -- Resolve the clamped position before the loot rows are laid out.
+end
+local function checkLootRows()
+ lootDriver:SetScript('OnUpdate',nil)
+ local frame=LootFrame
+ if not openLoot or not cursorLoot or not frame:IsShown()then return end
+ local left,top=frame:GetLeft(),frame:GetTop()
+ if not left or not top then return end
+ -- Wrath's LootButtonTemplate chains each row to the preceding slot, even
+ -- when a successful partial loot has already hidden that slot.
+ local previous
+ for i=1,LOOTFRAME_NUMBUTTONS or 4 do
+  local button=_G['LootButton'..i]
+  if not button or button:GetParent()~=frame then break end
+  local x,y=button:GetLeft(),button:GetTop()
+  if not x or not y or math.abs(x-left-24)>1 or math.abs(y-top+80)>1 then
+   button:ClearAllPoints()
+   if previous then button:SetPoint('TOP',previous,'BOTTOM',0,-4)
+   else button:SetPoint('TOPLEFT',frame,'TOPLEFT',24,-80)end
+   button:GetCenter()
+  end
+  top=top-button:GetHeight()-4
+  previous=button
+ end
 end
 local function showNativeLoot(atCursor)
  if not openLoot or showingLoot then return end
@@ -490,6 +523,7 @@ local function showNativeLoot(atCursor)
  showingLoot=true
  local frame=LootFrame
  local floating=lootX and (atCursor or GetCVar('lootUnderMouse')=='1')and useCursorPlacement(frame)
+ if floating then placeLootFrame(frame)end
  frame.page=1
  if LootFrame_Show then LootFrame_Show(frame)
  elseif ShowUIPanel then ShowUIPanel(frame)
@@ -498,10 +532,10 @@ local function showNativeLoot(atCursor)
   showingLoot=nil
   if floating then restoreLootPlacement(frame)end
  elseif floating and cursorLoot and openLoot then
-  local scale=frame:GetEffectiveScale()
-  frame:ClearAllPoints()
-  frame:SetPoint('TOPLEFT',UIParent,'BOTTOMLEFT',lootX/scale-40,lootY/scale+95)
+  -- LootFrame_Show may have moved to the current cursor during delayed loot.
+  if GetCVar('lootUnderMouse')=='1'then placeLootFrame(frame)end
   frame:Raise()
+  lootDriver:SetScript('OnUpdate',checkLootRows)
  end
 end
 local function checkRemainingLoot()

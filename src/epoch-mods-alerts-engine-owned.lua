@@ -16,12 +16,12 @@ local auraFamilies={
  HORROR={6789,64058},
  CYCLONE={33786}, BANISH={710}, POLYMORPH={118,28271,28272,61305,61721,61780}, SAP={6770},
  CHARM={605,6358}, DISORIENT={2094,31661}, FREEZE={3355,60210},
- SHACKLE={9484}, SLEEP={2637,19386}, ROOT={122,339,19185,4167,33395,64695,45524},
+ SHACKLE={9484}, SLEEP={2637,19386}, ROOT={122,339,19185,4167,33395,64695},
  DISARM={676,51722,64044,50541,53359},
 }
 local priorities={}
 for index,kind in ipairs(A.Kinds)do priorities[kind]=#A.Kinds-index+1 end
-local auraIds={}
+local auraIds=A.ControlAuraIDs or {}
 for _,kind in ipairs(A.Kinds)do
  for _,id in ipairs(auraFamilies[kind]or{})do auraIds[id]=kind end
 end
@@ -48,6 +48,37 @@ local lockouts={
  [1766]=5,[2139]=8,[6552]=4,[72]=6,[19647]=6,[47528]=4,[57994]=2,
  [8042]=2,[34490]=3,[15487]=5,[31935]=3,
 }
+-- Match status statements only. Proc chances, immunity and slows aren't control.
+local statuses={petrified='STUN',sleeping='SLEEP',['unable to move']='ROOT',
+ ['frozen in place']='ROOT',['cannot move']='ROOT',['fleeing in fear']='FEAR',
+ ['cannot cast spells']='SILENCE',['unable to cast spells']='SILENCE',
+ ['under mind control']='CHARM',['unable to act']='INCAP',['confused']='DISORIENT'}
+for kind,status in pairs(A.StatusNames)do
+ if kind~='SCHOOL_INTERRUPT'then statuses[status]=kind end
+end
+local scanner
+local function scan(index)
+ scanner=scanner or CreateFrame('GameTooltip','StormUIControlAuraScanner',UIParent,'GameTooltipTemplate')
+ scanner:SetOwner(UIParent,'ANCHOR_NONE')
+ scanner:ClearLines()
+ if scanner.SetUnitDebuff then scanner:SetUnitDebuff('player',index)
+ else scanner:SetUnitAura('player',index,'HARMFUL')end
+ local result
+ for i=2,scanner:NumLines()do
+  local line=_G['StormUIControlAuraScannerTextLeft'..i]
+  local text=line and line:GetText()
+  if text and text~=''then
+   result=false
+   text=text:lower():gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')
+   for part in text:gmatch('[^.!;\n\r]+')do
+    local status=part:match('^%s*(.-)%s*$'):gsub('^you are ',''):gsub('^you have been ','')
+    status=status:gsub(' for %d+ seconds?$','')
+    if statuses[status]then return statuses[status]end
+   end
+  end
+ end
+ return result
+end
 local function spell(id)
  local name,_,icon=GetSpellInfo(id)
  return name,icon
@@ -139,6 +170,7 @@ function A.CreateEngine()
  end
 
  local tracker={activeSpells={},trackedExpires={},trackedTypes={}}
+ local scanned,pass={},0
  engine.Modules.LossOfControlTracker=tracker
  function tracker:Init()
   self.frame=CreateFrame('Frame')
@@ -152,10 +184,23 @@ function A.CreateEngine()
   if not self.db.enabled then return end
   for id in pairs(self.activeSpells)do self.activeSpells[id]=nil end
   local now=GetTime()
+  pass=pass+1
   for index=1,40 do
-   local name,_,icon,_,_,duration,expires,_,_,_,id=engine.Compat:GetUnitDebuff('player',index)
+   local name,_,icon,count,_,duration,expires,_,_,_,id=engine.Compat:GetUnitDebuff('player',index)
    if not name then break end
    local kind=self.db.customAuras[id]or auraIds[id]or names[name]
+   if not kind and id and id>0 then
+    local hit=scanned[id]
+    if not hit or hit.expires~=expires or hit.count~=count or hit.name~=name then
+     local ok,value=pcall(scan,index)
+     if scanner and scanner.Hide then scanner:Hide()end
+     if ok and value~=nil then
+      hit={kind=value,expires=expires,count=count,name=name}
+      scanned[id]=hit
+     else hit=nil end
+    end
+    if hit then hit.pass=pass;kind=hit.kind end
+   end
    local mode=kind and(self.db.displayTypeByKind[kind]or 2)
    if kind and id and mode~=0 and (not expires or expires<=0 or expires>now)then
     self.activeSpells[id]=true
@@ -167,6 +212,7 @@ function A.CreateEngine()
     end
    end
   end
+  for id,hit in pairs(scanned)do if hit.pass~=pass then scanned[id]=nil end end
   for id in pairs(self.trackedTypes)do
    if not self.activeSpells[id]then
     self.trackedTypes[id],self.trackedExpires[id]=nil,nil
@@ -315,14 +361,17 @@ function A.CreateEngine()
   end
   local remaining=chosen.duration>0 and chosen.expirationTime and chosen.displayType==2 and chosen.expirationTime-now or nil
   self:SetTimeLeft(remaining)
+  local reduced=E.ReducedMotion and E.ReducedMotion()
+  local pulse=not reduced and self.db.enablePulse and #entries>1
+  if reduced then self.animationsAt=nil end
   if self.animationsAt then
    local speed=min(1,(now-self.animationsAt)/.18)
    f:SetAlpha(.55+.45*speed)
    if speed>=1 then self.animationsAt=nil end
-  elseif self.db.enablePulse and #entries>1 then f:SetAlpha(.8+.2*math.cos(now*10))
+  elseif pulse then f:SetAlpha(.8+.2*math.cos(now*10))
   else f:SetAlpha(1)end
   visible(f,true)
-  if chosen.expirationTime or chosen.displayType==1 or self.animationsAt or self.db.enablePulse and #entries>1 then
+  if chosen.expirationTime or chosen.displayType==1 or self.animationsAt or pulse then
    self:EnableUpdate()
   else
    f.isUpdating=false;f:SetScript('OnUpdate',nil)

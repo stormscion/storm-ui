@@ -65,8 +65,8 @@ function S.StageNative(name,dx,dy,factor)
    m.x,m.y,m.scale=sx*uiScale(),sy*uiScale(),scale
   end
   S.moves[name]=m
- elseif N and not m.ma and m.previewValue and m.previewValue.parentOffsetX and not m.previewValue.x
-   and (dx or 0)==0 and (dy or 0)==0 and f:GetCenter()then
+ elseif N and not m.ma and m.previewValue and not m.previewAbsolute and f:GetCenter()
+   and (m.previewValue.attachment or m.previewValue.parentOffsetX and not m.previewValue.x)then
   local px,py=UIParent:GetCenter()
   if px and py then
    local x,y=nativeOffset(name,f,px,py)
@@ -140,26 +140,28 @@ end
 function S.RestoreNativePreviews()
  if N then N.ClearPreviews()end
  restoreLegacyPreviews()
- for _,m in pairs(S.moves)do m.liveGeometry=nil end
+ for _,m in pairs(S.moves)do m.liveGeometry,m.previewAbsolute,m.needsReplay=nil,nil,nil end
 end
-local function nativeValues(name,m,dx,dy,factor)
+local function nativeValues(name,m,dx,dy,factor,dragging)
  local value=m.previewValue
+ if dragging and value then value=clone(value)end
  if not value then
-  value=clone(N.Get(name)or{});m.previewValue=value
+  value=clone(N.Get(name)or{})
   if name=='ComboFrame'then value.x,value.y=nil,nil end
  end
- if dx~=0 or dy~=0 or factor~=1 or m.hasGeometry then
+ local geometry=dx~=0 or dy~=0 or factor~=1 or m.hasGeometry
+ if geometry then
   value.x,value.y=(m.x+dx)/uiScale(),(m.y+dy)/uiScale()
   value.scale=m.scale*factor
-  m.hasGeometry=true
  end
  if m.hidden~=nil then value.hidden=m.hidden end
  if m.alpha~=nil then value.alpha=m.alpha end
  if m.width~=nil then value.width=m.width end
  if m.height~=nil then value.height=m.height end
- return value
+ if not dragging then m.previewValue,m.hasGeometry=value,geometry end
+ return value,geometry
 end
-local function previewNative(name,dx,dy,factor)
+local function previewNative(name,dx,dy,factor,dragging)
  local m=S.moves[name]
  if not m or InCombatLockdown()then return end
  if m.ma then
@@ -174,18 +176,43 @@ local function previewNative(name,dx,dy,factor)
   if m.alpha~=nil then previewLegacyOpacity(m)end
   legacyPreviews[name]=m
  elseif N then
-  N.SetPreview(name,nativeValues(name,m,dx,dy,factor))
+  local value,geometry=nativeValues(name,m,dx,dy,factor,dragging)
+  m.previewAbsolute=geometry and (dragging or value.attachment~=nil)or nil
+  N.SetPreview(name,value,value.attachment and m.previewAbsolute)
  end
  m.liveGeometry=true
 end
 local function settleNativePreview(name)
  local m=S.moves[name]
- return N and N.AttachPosition and m and not m.ma and N.AttachPosition(name,m.previewValue)
+ local value=m and not m.ma and m.previewValue
+ if not value or not N then return end
+ if value.attachment then
+  if not m.previewAbsolute then return end
+  N.UpdateAttachment(value)
+  m.previewAbsolute=nil
+  N.SetPreview(name,value)
+  return true
+ end
+ return N.AttachPosition and N.AttachPosition(name,value)
+end
+local function replayNative(name,m)
+ if m.ma then previewNative(name,m.dx,m.dy,m.factor)
+ elseif N and m.previewValue then N.SetPreview(name,m.previewValue);m.liveGeometry=true
+ elseif N then
+  N.SetPreview(name,nil)
+  if m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil then
+   previewNative(name,m.dx,m.dy,m.factor);settleNativePreview(name)
+  end
+ end
+ m.previewAbsolute,m.needsReplay=nil,nil
 end
 function S.CommitMoves()
  if InCombatLockdown()then return false,'Apply native layout outside combat.'end
  for name,m in pairs(S.moves)do
   if m.frame~=_G[name]or(m.ma and(not maReady()or m.ma~=MovAny or m.options~=MovAny.frameOptions))then
+   return false,'The native frame provider changed during arrangement. Reopen Arrange Frames.'
+  end
+  if (m.attachmentChanged or m.visibilityChanged)and N.LegacyOwns(name)then
    return false,'The native frame provider changed during arrangement. Reopen Arrange Frames.'
   end
  end
@@ -250,9 +277,17 @@ function S.CommitMoves()
      end
      value.scale=m.scale*m.factor
     end
+    if m.attachmentChanged or value.attachment and m.hasGeometry then
+     local preview=m.previewValue
+     value.attachment=clone(preview.attachment)
+     value.x,value.y=preview.x,preview.y
+    elseif value.attachment and (m.dx~=0 or m.dy~=0)then
+     N.UpdateAttachment(value)
+    end
+    if m.visibilityChanged then value.visibilityRule=m.previewValue.visibilityRule end
     if m.hidden~=nil then value.hidden=m.hidden end
     for _,key in ipairs({'alpha','width','height'})do if m[key]~=nil then value[key]=m[key]end end
-    if next(value)then N.Set(name,value,m.dx~=0 or m.dy~=0)end
+    if next(value)or m.visibilityChanged then N.Set(name,next(value)and value or nil,m.dx~=0 or m.dy~=0)end
    end
   end
  end
@@ -276,6 +311,7 @@ local function nudge(h,dx,dy)
  S.previewMoved=true
  if h.apply then h.apply()end
  if E.QueueLayoutMoverOrder then E.QueueLayoutMoverOrder()end
+ return true
 end
 local function finishDrag(h)
  local d=h.drag;if not d then return end
@@ -403,6 +439,11 @@ function S.ClearHandles()
   if h.session then
    if h.drag then
     h.drag=nil;h:SetScript('OnUpdate',nil);h.target.stormLayoutDragging=nil
+    local move=h.nativeName and S.moves[h.nativeName]
+    if move then move.needsReplay=true end
+    for _,name in ipairs(h.nativeDragNames or {})do
+     if S.moves[name]then S.moves[name].needsReplay=true end
+    end
    end
    if h:IsShown()then h:Hide()end
    if not combat then
@@ -475,7 +516,13 @@ end
 local function refreshAttachedGuides(owner)
  if not (N and N.AttachedTo)then return end
  for name,guide in pairs(nativeGuides)do
-  if guide:IsShown() and N.AttachedTo(name)==owner then placeGuide(name,nativeFrame(name),nil,nil,1)end
+  if guide:IsShown()and name~=owner then
+   local parent,visited=N.AttachedTo(name),{}
+   while type(parent)=='string'and not visited[parent]do
+    if parent==owner then placeGuide(name,nativeFrame(name),nil,nil,1);break end
+    visited[parent]=true;parent=N.AttachedTo(parent)
+   end
+  end
  end
 end
 local function paintVisibility(h,hidden)
@@ -826,6 +873,8 @@ local function attachNativeGuide(name,label)
    if module=='party'and S.layoutOverview then attachPartyGroup()end
   end,name==backpackAnchor and .5 or .25,name==backpackAnchor and 1.5 or 2,
   name==backpackAnchor or not nativeCanScale(name),module)
+ h.nativeName=name
+ h.layoutFrame=not usesMapSample(name)and name~=backpackAnchor and frame or nil
  if name==minimapHeader then h:SetFrameLevel(guide:GetFrameLevel()+100)end
  local destination=nativeSettings[name]
  h.settingsModule=destination and destination[1]
@@ -834,7 +883,7 @@ local function attachNativeGuide(name,label)
  h.cornerScale=true
  h.liveDrag=function(dx,dy,factor)
   local m=S.moves[name]
-  previewNative(name,m.dx+dx,m.dy+dy,m.factor*factor)
+  previewNative(name,m.dx+dx,m.dy+dy,m.factor*factor,true)
   if N then N.Apply()end
   refreshAttachedGuides(name)
  end
@@ -858,7 +907,8 @@ local function attachNativeGuide(name,label)
   local m=S.moves[name]or{}
   if key=='scale'and nativeCanScale(name)then return currentScale()*100 end
   if key=='alpha'and not(legacy and MovAny.NoAlpha and MovAny.NoAlpha[name])then
-   return (m.alpha or current and current.alpha or frame:GetAlpha())*100
+   local alpha=not legacy and N.UnmaskedAlpha and N.UnmaskedAlpha(name)
+   return (m.alpha or current and current.alpha or alpha or frame:GetAlpha())*100
   end
   if not h.nativeResize or (key~='width'and key~='height')then return end
   return m[key]or(key=='width'and frame:GetWidth()or frame:GetHeight())
@@ -934,8 +984,10 @@ attachPartyGroup=function()
    if attachedChanged then N.Apply()end
   end
   for _,entry in ipairs(partyFrames)do attachNativeGuide(entry[1],entry[2])end
+  for _,name in ipairs(names)do refreshAttachedGuides(name)end
   attachPartyGroup()
  end,nil,nil,true,'party')
+ h.nativeDragNames=names
  h.visibilitySubject='group'
  h.getOption=function(key)if key=='scale'and scaleName then return scale()*100 end end
  h.setOption=function(key,value)
@@ -953,11 +1005,12 @@ attachPartyGroup=function()
   return true
  end
  h.liveDrag=function(dx,dy)
-  for _,name in ipairs(names)do local m=S.moves[name];if m then previewNative(name,m.dx+dx,m.dy+dy,m.factor)end end
+  for _,name in ipairs(names)do local m=S.moves[name];if m then previewNative(name,m.dx+dx,m.dy+dy,m.factor,true)end end
   if N then N.Apply()end
   for _,entry in ipairs(partyFrames)do
    if nativeGuides[entry[1]] then placeGuide(entry[1],_G[entry[1]],nil,nil,1)end
   end
+  for _,name in ipairs(names)do refreshAttachedGuides(name)end
  end
  return true
 end
@@ -1309,7 +1362,10 @@ local function attachCombatTimers()
    local h=add(timers.frames[key],timers.labels[key],function()return g.scale end,function(dx,dy,factor)
     g.x,g.y=g.x+dx/uiScale(),g.y+dy/uiScale()
     g.scale=math.max(.5,math.min(2,g.scale*factor))
-   end,refresh,.5,2,nil,'auras')
+   end,refresh,.5,2,nil,'auras',true)
+   -- Keep the entire scale and all lanes clickable above the sample and HUD.
+   if h.SetHitRectInsets then h:SetHitRectInsets(0,0,-15,0)end
+   h:SetFrameLevel(math.max(100,timers.frames[key]:GetFrameLevel()+80))
    h.timerGroup=true
    h.settingsModule,h.settingsSection='auraTrackers','tracker_combatTimers'
    local limits={scale={50,200},limit={1,16}}
@@ -1338,12 +1394,65 @@ local function attachCombatTimers()
 end
 local focusButton,bindingOwner,arrowsBound
 local arrows={{'UP',0,1},{'DOWN',0,-1},{'LEFT',-1,0},{'RIGHT',1,0}}
-local function nudgeTarget()
+function S.ArrangementMover()
  if not S.active or not S.layoutEditing or S.bindingLayout or InCombatLockdown()then return end
+ local h=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
+ if h and not h.drag and not h.dragging then return h end
+end
+function S.AlignMover(h,reference,axis)
+ if not h or h~=S.ArrangementMover()or not h.nudge or reference and not reference:IsVisible()then return false end
+ local dx,dy=E.LayoutAlignOffset(h,reference or UIParent,axis)
+ if not dx then return false,'Frame geometry is unavailable.'end
+ if dx~=0 or dy~=0 then return h:nudge(dx,dy)end
+ return true
+end
+function S.MoverLayoutValue(h)
+ local name=h.nativeName
+ local move=name and S.moves[name]
+ local value=name and N and (move and move.previewValue or N.Get(name))
+ return type(value)=='table'and value or {}
+end
+function S.SetMoverAttachment(h,target)
+ local name=h.nativeName
+ if h~=S.ArrangementMover()or not (N and N.CanAttachFrame(name))then return false end
+ if target and not N.CanAttach(name,target)then return false,'This attachment would create an anchor cycle or use an unavailable frame.'end
+ local ok,message=S.StageNative(name,0,0,1)
+ if not ok then return false,message end
+ local m=S.moves[name]
+ local px,py=UIParent:GetCenter()
+ if not(px and py and m.frame:GetCenter())then return false,'Frame geometry is unavailable.'end
+ local x,y=nativeOffset(name,m.frame,px,py)
+ local value=clone(S.MoverLayoutValue(h))
+ value.x,value.y=x,y
+ value.attachment=target and {target=target}or nil
+ if target and not N.UpdateAttachment(value)then return false,'The attachment target has no usable position.'end
+ m.x,m.y=x*uiScale()-m.dx,y*uiScale()-m.dy
+ m.previewValue,m.attachmentChanged=value,true
+ S.previewMoved=true;h.apply()
+ return true
+end
+function S.SetMoverVisibilityRule(h,rule)
+ if h~=S.ArrangementMover()or not(N and N.VisibilityChoices)then return false end
+ local name=h.nativeName
+ for _,choice in ipairs(N.VisibilityChoices(name)or{})do
+  if choice.value==rule then
+   local ok,message=S.StageNative(name,0,0,1)
+   if not ok then return false,message end
+   local m=S.moves[name]
+   local value=clone(S.MoverLayoutValue(h))
+   value.visibilityRule=rule or nil
+   m.previewValue,m.visibilityChanged=value,true
+   S.previewMoved=true;h.apply()
+   return true
+  end
+ end
+ return false,'This visibility rule is unavailable for the frame.'
+end
+local function nudgeTarget()
  if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()then return end
  if ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()then return end
- local h=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
- if h and h.nudge and not h.drag and not h.dragging then return h end
+ local h=S.ArrangementMover()
+ if h and h.nudge then return h end
 end
 local function clearArrowBindings()
  if not arrowsBound then return end
@@ -1395,6 +1504,7 @@ function S.RefreshFocus()
    if right then right:ClearAllPoints();right:SetPoint('LEFT',f.back,'RIGHT',4,0)end
   else f.focusName:Hide()end
  end
+ if S.RefreshLayoutTools then S.RefreshLayoutTools()end
 end
 function S.LeaveFocus()
  if not S.focused then return false end
@@ -1417,6 +1527,7 @@ local function showArrangeTools()
  if not (toolbar and W and E.SetLayoutMoverFocus)then return end
  if not focusButton then
   focusButton=W.button(toolbar,'Focus',76,S.ToggleFocus)
+  toolbar.focusButton=focusButton
   focusButton:SetPoint('BOTTOMRIGHT',toolbar,'BOTTOMRIGHT',-6,5)
   focusButton:SetScript('OnUpdate',updateArrowBindings)
   focusButton:HookScript('OnHide',function()
@@ -1442,8 +1553,9 @@ function S.Arrange(feature)
  local native=feature=='playerframe'or not feature and scope=='native'
  if native then
   for name,m in pairs(S.moves)do
-   if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height)then
-    previewNative(name,m.dx,m.dy,m.factor)
+   if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height
+    or m.attachmentChanged or m.visibilityChanged)then
+    replayNative(name,m)
    end
   end
   if N then N.Apply()end
@@ -1536,6 +1648,15 @@ function S.EndLayout(keepArrangement)
   S.arrangementScope,S.legacyLayoutFrames=nil,nil
   S.groupArrangeContext,S.groupPreview=nil,nil
   S.RestoreNativePreviews()
+ elseif not InCombatLockdown()then
+  local replayed
+  for name,m in pairs(S.moves)do
+   if m.needsReplay then
+    replayNative(name,m)
+    replayed=true
+   end
+  end
+  if replayed and N then N.Apply()end
  end
  if E.HideChoiceMenu then E.HideChoiceMenu()end
  if I and S.editingXP and I.SetSetupXPMover then I.SetSetupXPMover(false)end

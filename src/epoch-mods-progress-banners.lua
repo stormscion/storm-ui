@@ -97,7 +97,9 @@ local playNext
 local function animate(self)
  local elapsed=GetTime()-self.started
  local fadeStart=fadeIn+hold
- if elapsed<fadeIn then self:SetAlpha(elapsed/fadeIn)
+ if E.ReducedMotion and E.ReducedMotion()then
+  if elapsed>=fadeStart+fadeOut then playNext()elseif self:GetAlpha()~=1 then self:SetAlpha(1)end
+ elseif elapsed<fadeIn then self:SetAlpha(elapsed/fadeIn)
  elseif elapsed>=fadeStart+fadeOut then playNext()
  elseif elapsed>=fadeStart then self:SetAlpha(1-(elapsed-fadeStart)/fadeOut)
  elseif self:GetAlpha()~=1 then self:SetAlpha(1)end
@@ -131,6 +133,7 @@ end
 
 function B.Show(kind,heading,title,category)
  if #queue>=25 then return end
+ if kind~='nearby'and E.ClaimNotice and not E.ClaimNotice('banner',table.concat({kind or '',heading or '',title or '',category or ''},'\031'),.6)then return end
  queue[#queue+1]={kind=kind,heading=heading,title=title,category=category}
  B.Warm()
  if frame and not frame:IsShown()then playNext()end

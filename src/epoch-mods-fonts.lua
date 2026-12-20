@@ -10,6 +10,9 @@ E.fontChoices={
  {id='friz',label='Friz Quadrata',path=[[Fonts\FRIZQT__.TTF]]},
  {id='arial',label='Arial Narrow',path=[[Fonts\ARIALN.TTF]]},
 }
+local function fontChoice(id)
+ for _,choice in ipairs(E.fontChoices)do if choice.id==id then return choice end end
+end
 local function initialFont(db)
  -- Unconfigured accounts start with the standard Blizzard face. Older
  -- profiles without an explicit font keep their previous Iosevka default.
@@ -22,14 +25,11 @@ end
 function E.GetUIFont()
  local db=EpochModsStormscionDB
  if db and db.pendingUIFont then
-  local valid=false
-  for _,choice in ipairs(E.fontChoices)do if choice.id==db.pendingUIFont then valid=true;break end end
-  if not valid then db.pendingUIFont=nil end
- end
- if acceptPending and db and db.pendingUIFont then
-  for _,choice in ipairs(E.fontChoices)do if choice.id==db.pendingUIFont then
-   db.uiFont=choice.id;db.pendingUIFont=nil;break
-  end end
+  local pending=fontChoice(db.pendingUIFont)
+  if not pending or acceptPending then
+   if pending then db.uiFont=pending.id end
+   db.pendingUIFont=nil
+  end
  end
  local id=EpochModsStormscionDB and EpochModsStormscionDB.uiFont
  if id==nil then
@@ -38,17 +38,22 @@ function E.GetUIFont()
   -- Finishing setup must not turn a new account into a legacy-font profile.
   if db and E.setupSavedVariablesReady then db.uiFont=id end
  end
- for _,choice in ipairs(E.fontChoices)do if choice.id==id then return choice end end
- return E.fontChoices[1]
+ return fontChoice(id)or E.fontChoices[1]
 end
 function E.GetUIFontPath()return E.GetUIFont().path end
-local ellipsis='…'
+function E.GetConfigFont()
+ local active=E.GetUIFont()
+ local db=EpochModsStormscionDB
+ return db and db.pendingUIFont and fontChoice(db.pendingUIFont)or active
+end
 local nameMeasure
 function E.FitUnitName(label,name,width)
- if not name or name=='' or not label.GetFont then return name end
+ if not name or name=='' then return name end
+ if width<=0 then return '' end
+ name=name:gsub('%s*%.%.%.$',''):gsub('%s*…$','')
+ if not label.GetFont then return name end
  local path,size,flags=label:GetFont()
- if not path or not size or width<=0 then return name end
- name=name:gsub('%s*%.%.%.$',ellipsis)
+ if not path or not size then return name end
  if not nameMeasure then
   nameMeasure=UIParent:CreateFontString(nil,'OVERLAY')
   nameMeasure:Hide()
@@ -75,13 +80,11 @@ function E.FitUnitName(label,name,width)
   offset=skip or offset+1
  end
  local resetColor=name:find('|c',1,true)and'|r'or''
- nameMeasure:SetText(ellipsis)
- if nameMeasure:GetStringWidth()>width then return '' end
- local low,high,best=1,#starts,ellipsis
+ local low,high,best=2,#starts,''
  while low<=high do
   local middle=math.floor((low+high)/2)
   local prefix=name:sub(1,starts[middle]-1):gsub('%s+$','')
-  local value=prefix..ellipsis..resetColor
+  local value=prefix..resetColor
   nameMeasure:SetText(value)
   if nameMeasure:GetStringWidth()<=width then best=value;low=middle+1
   else high=middle-1 end
@@ -89,13 +92,56 @@ function E.FitUnitName(label,name,width)
  return best
 end
 function E.SetUIFont(id)
- for _,choice in ipairs(E.fontChoices)do if choice.id==id then
-  acceptPending=false
-  EpochModsStormscionDB=EpochModsStormscionDB or{}
-  EpochModsStormscionDB.pendingUIFont=id~=E.GetUIFont().id and id or nil
-  if E.RefreshConfigFonts then E.RefreshConfigFonts()end
-  return true
- end end
- return false
+ if not fontChoice(id)then return false end
+ acceptPending=false
+ EpochModsStormscionDB=EpochModsStormscionDB or{}
+ EpochModsStormscionDB.pendingUIFont=id~=E.GetUIFont().id and id or nil
+ if E.RefreshConfigFonts then E.RefreshConfigFonts()end
+ return true
+end
+
+-- These account preferences are read at use time, including before settings opens.
+E.configTextScaleChoices={{value=100,label='100%'},{value=110,label='110%'},{value=120,label='120%'}}
+local textScales={}
+for _,choice in ipairs(E.configTextScaleChoices)do textScales[choice.value]=true end
+function E.GetConfigTextScalePercent()
+ local value=tonumber(EpochModsStormscionDB and EpochModsStormscionDB.configTextScalePercent)
+ return value and textScales[value] and value or 100
+end
+function E.SetConfigTextScalePercent(value)
+ value=tonumber(value)
+ if not value or not textScales[value]then return false end
+ EpochModsStormscionDB=EpochModsStormscionDB or{}
+ EpochModsStormscionDB.configTextScalePercent=value~=100 and value or nil
+ if E.RefreshConfigFonts then E.RefreshConfigFonts()end
+ return true
+end
+function E.ConfigFontSize(size)
+ return math.floor(size*E.GetConfigTextScalePercent()/100+.5)
+end
+function E.HigherContrast()
+ return EpochModsStormscionDB~=nil and EpochModsStormscionDB.higherContrast==true
+end
+function E.ReducedMotion()
+ return EpochModsStormscionDB~=nil and EpochModsStormscionDB.reducedMotion==true
+end
+function E.ConfigCompact()
+ return EpochModsStormscionDB~=nil and EpochModsStormscionDB.configCompact==true
+end
+local function setPreference(key,value,refresh)
+ if type(value)~='boolean'then return false end
+ EpochModsStormscionDB=EpochModsStormscionDB or{}
+ EpochModsStormscionDB[key]=value or nil
+ if refresh then refresh()end
+ return true
+end
+function E.SetHigherContrast(value)
+ return setPreference('higherContrast',value,E.RefreshConfigContrast)
+end
+function E.SetReducedMotion(value)
+ return setPreference('reducedMotion',value,E.RefreshConfigMotion)
+end
+function E.SetConfigCompact(value)
+ return setPreference('configCompact',value,E.RefreshConfigDensity)
 end
 end

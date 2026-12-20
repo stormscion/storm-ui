@@ -8,6 +8,23 @@
 [Bags and automation](#bags-bank-and-merchant-automation) ·
 [Arrange Frames and Bind Mode](#arrange-frames-and-bind-mode)
 
+## New in 8.0
+
+Open **General → Readability** for compact settings, contrast and reduced
+motion. Use **Arrange frames → Layout options** for alignment, attachment
+and visibility controls. Enter `/sslayout` to share a module or layout.
+Review the changes before applying them. Equipment, automation and key
+bindings stay local.
+
+In combat, try **Smart grouping** on the debuff timeline. The **Others**
+row groups repeated effects by spell and shows the earliest expiry. Hover
+an icon for each target's remaining time. After a pull, check **Interrupts**
+or **Death recap** on the damage meter.
+
+One Bag now includes a separate bank view with shared category settings.
+Right-click the category control for layout options. The display remembers
+item positions during sales and transfers without physically sorting stacks.
+
 ## Questing and maps
 
 - See quest starters, objectives, and turn-ins on the world map and

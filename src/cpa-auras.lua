@@ -548,19 +548,24 @@ function M.RenderEmbedded(view,section)
   b.cooldown:Hide();b:Show()
  end
  if M.LayoutExistingGrid then M.LayoutExistingGrid(h,layoutSettings)end
- local bg=h.sampleBackdrop;local x,y=0,0
+ local bg=h.sampleBackdrop
  local width,height=h:GetWidth(),h:GetHeight()
+ -- The grid ends at the last icon. Fit and center everything drawn below it too.
+ local bottom=M.CountdownBelow(s)and h.hasVisibleCountdown and h.timerGap or 0
+ local x,y=0,-bottom*.5
+ height=height+bottom
  if bg and s.priestDebuffBackground~=false then
   local category=detail and (s.debuffPriorityOrder or defaultDebuffOrder())[1]or'magic'
   local tint=s.debuffColors and s.debuffColors[category]or categoryColors[category]or categoryColors.magic
   paintDebuffBackdrop(bg,h,s,tint,clamp(s.debuffBackgroundOpacity,0,100,33)/100)
-  x,y=(bg.left+bg.right-width)*.5,(bg.top+bg.bottom-height)*.5
+  x,y=(bg.left+bg.right-width)*.5,(bg.top+bg.bottom-h:GetHeight())*.5
   width,height=bg.right-bg.left,bg.top-bg.bottom
  elseif bg then setShown(bg,false)end
  local padding=view.featureZoom and 16 or 28
  local fit=math.min((view:GetWidth()-padding)/math.max(1,width),(view:GetHeight()-padding)/math.max(1,height))
  local scale=view.featureZoom and math.min(fit,3.4)or math.min(fit,s[debuff and'debuffScale'or'buffScale']or 1)
- h:SetScale(scale);h:ClearAllPoints();h:SetPoint('CENTER',panel,'CENTER',-x*scale,-y*scale)
+ -- Anchor offsets already use the scaled holder's coordinates.
+ h:SetScale(scale);h:ClearAllPoints();h:SetPoint('CENTER',panel,'CENTER',-x,-y)
  panel:Show();h:Show();return true
 end
 local function applyAuraSwipe(b,opacity,now,static)
@@ -828,7 +833,7 @@ local function paintResourceRing(ring,progress,mode,seconds,tint,previewBar,fill
  end
  if seconds and not ring.number then
   local text=ring:CreateFontString(nil,'OVERLAY');ring.number=text
-  E.CPA.FontLevelCircle(text);text:SetTextColor(1,1,1,1);text:SetPoint('CENTER',ring,'CENTER',0,0)
+  E.CPA.FontLevelCircle(text);text:SetTextColor(1,1,1,1);E.CPA.CenterLevelDigits(text,ring)
  end
  if ring.number then
   if seconds and ring.seconds~=seconds then ring.number:SetText(tostring(seconds));ring.seconds=seconds end

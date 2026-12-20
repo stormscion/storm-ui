@@ -1,4 +1,4 @@
--- Disenchant outcomes, cached valuation, and a Ctrl companion to item tooltips.
+-- Disenchant outcomes, cached valuation, and a Alt companion to item tooltips.
 do
 local E=EpochModsStormscion
 local D={MaxQuoteAge=86400,RefreshLimit=24}
@@ -299,8 +299,8 @@ if schema then
   schema.sections[#schema.sections+1]=section
  end
  section.fields[#section.fields+1]={key=setting,type='toggle',default=false,
-  label='Show disenchant outcomes on Ctrl',
-  tooltip='Hold Ctrl over equipment to see possible materials and cached Auction House values.'}
+  label='Show disenchant outcomes on Alt',
+  tooltip='Hold Alt over equipment to see possible materials and cached Auction House values.'}
  if I and C.Set then
   function I.ResetDisenchantTooltip() C.Set('interface',setting,false) end
   section.fields[#section.fields+1]={type='action',method='ResetDisenchantTooltip',label='Reset disenchant tooltip'}
@@ -309,7 +309,7 @@ end
 if not (C and C.Get and GameTooltip and GameTooltip.HookScript and CreateFrame) then return end
 
 local function active()
- return E.ModuleEnabled('tooltips') and C.Get('interface',setting,false) and IsControlKeyDown and IsControlKeyDown()
+ return E.ModuleEnabled('tooltips') and C.Get('interface',setting,false) and IsAltKeyDown and IsAltKeyDown()
 end
 
 local function coins(amount)
@@ -436,7 +436,7 @@ install(GameTooltip)
 install(ItemRefTooltip)
 driver:RegisterEvent('MODIFIER_STATE_CHANGED')
 driver:SetScript('OnEvent',function(_,_,key)
- if key=='LCTRL' or key=='RCTRL' then
+ if key=='LALT' or key=='RALT' then
   if active() then schedule() else hide() end
  end
 end)

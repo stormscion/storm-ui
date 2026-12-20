@@ -129,6 +129,15 @@ end
 
 do
  local f=fixture()
+ f.slots[1]={id=10,start=100,duration=10}
+ f.sample(100)
+ f.E.ReducedMotion=function()return true end
+ f.advance(110)
+ assert(#f.flashes==0 and f.cfg.actionReadyFlash,'Reduced motion must preserve the saved flash preference')
+end
+
+do
+ local f=fixture()
  assert(f.cfg.actionReadyFlash==true)
  local found
  for _,section in ipairs(f.E.CPA.schemas.cooldowns.sections)do

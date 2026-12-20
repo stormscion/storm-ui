@@ -12,11 +12,6 @@ local function registerEscape(frame, name)
     end
 end
 local FONT = [[Interface\AddOns\Iosevka\IosevkaTerm-SemiBold.ttf]]
-local HELP_FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-TooltipItalic.ttf]]
-local HELP_BACKGROUND={.045,.055,.075,1}
-local INK={.95,.96,.97,1}
-local MUTED={.77,.81,.85,1}
-local GOLD={1,.85,.54,1}
 local HELP_TEXT={.89,.92,.95,1}
 local TOGGLE_ICON = [[Interface\Buttons\UI-CheckBox-Check]]
 local WHITE = [[Interface\Buttons\WHITE8X8]]
@@ -24,8 +19,12 @@ local HELP_BACKDROP={bgFile=WHITE,edgeFile=WHITE,edgeSize=1,
     insets={left=1,right=1,top=1,bottom=1}}
 local function setHelpBackdrop(frame)
     frame:SetBackdrop(HELP_BACKDROP)
-    frame:SetBackdropColor(unpack(HELP_BACKGROUND))
-    frame:SetBackdropBorderColor(.46,.57,.65,1)
+    controls.ThemeBackdrop(frame,{.045,.055,.075,1},{.46,.57,.65,1})
+end
+local function themePanel(frame)
+    if frame.GetBackdropColor and frame.GetBackdropBorderColor then
+        controls.ThemeBackdrop(frame,{frame:GetBackdropColor()},{frame:GetBackdropBorderColor()})
+    end
 end
 local WINDOW_WIDTH=935
 local ACTION_WIDTH,ACTION_HEIGHT,ACTION_GAP=28,24,5
@@ -33,6 +32,10 @@ local SCALE_MIN,SCALE_MAX,SCALE_DEFAULT=50,100,67
 local function clampScalePercent(value)
     return math.max(SCALE_MIN,math.min(SCALE_MAX,math.floor(value+.5)))
 end
+local function validScale(value)
+    return value and value==value and math.abs(value)~=math.huge
+end
+local function compactView()return E.ConfigCompact and E.ConfigCompact()end
 function E.ConfigStacked()
     local window=E.configWindow
     if not window or not window.scroll then return false end
@@ -41,7 +44,7 @@ function E.ConfigStacked()
 end
 function E.GetConfigScalePercent()
     local value=tonumber(EpochModsStormscionDB and EpochModsStormscionDB.configScalePercent)
-    return value and value==value and clampScalePercent(value) or SCALE_DEFAULT
+    return validScale(value) and clampScalePercent(value) or SCALE_DEFAULT
 end
 function E.GetConfigScale()
     -- 100% preserves the old screen-fit scale; the preference affects only
@@ -73,25 +76,71 @@ function E.ApplyConfigScale()
     if E.Diagnostics and E.Diagnostics.window then E.Diagnostics.window:SetScale(E.GetConfigScale())end
 end
 function E.SetConfigScalePercent(value)
-    value=tonumber(value);if not value or value~=value then return false end
+    value=tonumber(value);if not validScale(value) then return false end
     EpochModsStormscionDB=EpochModsStormscionDB or{}
     EpochModsStormscionDB.configScalePercent=clampScalePercent(value)
     E.ApplyConfigScale();return true
 end
 local fontTargets=setmetatable({},{__mode='k'})
-local function selectedFont()return E.GetUIFontPath and E.GetUIFontPath()or FONT end
-local function font(region,size,flags)
+local autoButtons=setmetatable({},{__mode='k'})
+local function selectedFont()
+    if E.GetConfigFont then return E.GetConfigFont().path end
+    return E.GetUIFontPath and E.GetUIFontPath()or FONT
+end
+local function fontSize(size)return E.ConfigFontSize and E.ConfigFontSize(size)or size end
+local function labelWidth(region,label)
+    local width=region and region.GetStringWidth and region:GetStringWidth()
+    return math.ceil(width and width>0 and width or #(label or'')*6)
+end
+local function fitButton(button)
+    button:SetWidth(math.max(54,labelWidth(button:GetFontString(),button:GetText())+26))
+end
+local function font(region,size,flags,fixedSize)
     if not region then return end
     size,flags=size or 12,flags or''
-    fontTargets[region]=size;region.configFontFlags=flags
-    region:SetFont(selectedFont(),size,flags)
+    local spec=fontTargets[region]
+    if not spec then spec={};fontTargets[region]=spec end
+    spec.size,spec.flags,spec.fixedSize=size,flags,fixedSize
+    region:SetFont(selectedFont(),fixedSize and size or fontSize(size),flags)
+end
+local function relayoutReadability()
+    local f=E.configWindow
+    if not f then return end
+    local page=f.pages[f.selectedTab]
+    if page and page.blocks and #page.blocks>0 then E.ResourceConfigUI.LayoutPage(page)end
+    if E.ConfigSearch then E.ConfigSearch.RefreshResults()end
 end
 function E.RefreshConfigFonts()
     local path=selectedFont()
-    for region,size in pairs(fontTargets)do region:SetFont(path,size,region.configFontFlags)end
+    for region,spec in pairs(fontTargets)do
+        region:SetFont(path,spec.fixedSize and spec.size or fontSize(spec.size),spec.flags)
+    end
+    for button in pairs(autoButtons)do fitButton(button)end
     local f=E.configWindow
-    if f and f.RefreshFontChoices then f.RefreshFontChoices()end
+    if f and f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+    if f and f.moduleHint then f.moduleHint:Hide()end
+    if E.HideConfigTooltip then E.HideConfigTooltip()end
+    relayoutReadability()
     E.RefreshConfigFooter()
+end
+function E.RefreshConfigContrast()
+    controls.RefreshContrast()
+    if E.HideConfigTooltip then E.HideConfigTooltip()end
+    local f=E.configWindow
+    if f and f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+end
+function E.RefreshConfigDensity()
+    local f=E.configWindow
+    if not f then return end
+    if f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+    if f.RefreshSidebar then f.RefreshSidebar()end
+    if E.LayoutGeneralFocus then E.LayoutGeneralFocus(f.pages[1],f.searchResults and f.searchResults:IsShown())end
+    relayoutReadability()
+end
+function E.RefreshConfigMotion()
+    local f=E.configWindow
+    if f and f.RefreshReadabilityControls then f.RefreshReadabilityControls()end
+    if E.RefreshConfigPreviewMotion then E.RefreshConfigPreviewMotion()end
 end
 local function trackSearch(parent,widget,label)
     if label then widget.uiLabel=label end
@@ -114,13 +163,13 @@ local function text(parent, value, x, y, size, width)
     t:SetJustifyH("LEFT")
     t:SetJustifyV("TOP")
     font(t, size)
-    t:SetTextColor(unpack(INK))
+    controls.TextTone(t,'ink')
     t:SetText(value)
     return trackSearch(parent,t,value)
 end
 local function heading(parent,label,icon,x,y,size)
     local title=text(parent,label,x+(icon and 18 or 0),y,size or 12,686)
-    title:SetHeight(18);title:SetJustifyV('MIDDLE');title:SetTextColor(unpack(GOLD))
+    title:SetHeight(18);title:SetJustifyV('MIDDLE');controls.TextTone(title,'accent')
     if icon then
         local art=parent:CreateTexture(nil,'ARTWORK');art:SetSize(13,13)
         art:SetPoint('RIGHT',title,'LEFT',-4,0)
@@ -149,15 +198,12 @@ local function styleCheckmark(mark)
     mark:SetTexture(TOGGLE_ICON);mark:SetTexCoord(.09,.91,.09,.91)
     mark:SetVertexColor(1,.93,.57,1)
 end
-local function labelWidth(region,label)
-    local width=region and region.GetStringWidth and region:GetStringWidth()
-    return math.ceil(width and width>0 and width or #(label or'')*6)
-end
 local function button(parent, label, width, handler)
     local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
     b:SetText(label)
     font(b:GetFontString(), 11)
-    b:SetSize(width or math.max(54,labelWidth(b:GetFontString(),label)+26),ACTION_HEIGHT)
+    b:SetHeight(ACTION_HEIGHT)
+    if width then b:SetWidth(width)else autoButtons[b]=true;fitButton(b)end
     b:SetScript("OnClick", handler)
     b.uiRole='action'
     return trackSearch(parent,b,label)
@@ -176,7 +222,8 @@ local function refreshIconButton(control)
     local disabled=control.iconDisabled
     local shade=disabled and .6 or 1
     control.actionIcon:SetVertexColor(shade,shade,shade,1)
-    control:SetBackdropBorderColor(.56,.66,.71,disabled and .55 or 1)
+    controls.ThemeColor(control,'SetBackdropBorderColor',{.56,.66,.71,disabled and .55 or 1},
+        {.86,.93,.99,disabled and .65 or 1})
 end
 local function iconButton(parent,label,icon,handler,width,height)
     width,height=width or ACTION_WIDTH,height or ACTION_HEIGHT
@@ -241,8 +288,8 @@ local function dropdown(parent,label,width,handler)
         self.leadingGlyph:SetKind(kind,color);caption:ClearAllPoints();caption:SetPoint('TOPLEFT',self,'TOPLEFT',28,0);caption:SetPoint('BOTTOMRIGHT',self,'BOTTOMRIGHT',-28,0)
     end
     local enable,disable=b.Enable,b.Disable
-    b.Enable=function(self)enable(self);caption:SetTextColor(unpack(INK));arrow:SetVertexColor(1,1,1,1)end
-    b.Disable=function(self)disable(self);caption:SetTextColor(unpack(MUTED));arrow:SetVertexColor(1,1,1,.55)end
+    b.Enable=function(self)enable(self);controls.TextTone(caption,'ink');arrow:SetVertexColor(1,1,1,1)end
+    b.Disable=function(self)disable(self);controls.TextTone(caption,'muted');arrow:SetVertexColor(1,1,1,.55)end
     b:SetScript('OnClick',handler);return trackSearch(parent,b,label)
 end
 local choices,choiceCatcher
@@ -362,6 +409,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             choices:SetBackdrop({bgFile=WHITE,edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
         end
+        themePanel(choices)
     end
     choices.options=options;choices.current=current;choices.choose=choose;choices.offset=0;choices.anchor=anchor
     choices:SetScale(E.GetConfigScale())
@@ -402,9 +450,9 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             end
             if b.separator then if option.separator then b.separator:Show()else b.separator:Hide()end end
             local disabled=option.disabled==true or type(option.disabled)=='function'and option.disabled()
-            if option.heading then b:Disable();caption:SetTextColor(unpack(GOLD))
-            elseif disabled then b:Disable();caption:SetTextColor(unpack(MUTED))
-            else b:Enable();caption:SetTextColor(unpack(INK))end
+            if option.heading then b:Disable();controls.TextTone(caption,'accent')
+            elseif disabled then b:Disable();controls.TextTone(caption,'muted')
+            else b:Enable();controls.TextTone(caption,'ink')end
             b:SetScript('OnClick',not option.heading and function()E.HideChoiceMenu();choices.choose(option.value)end or nil);b:Show()
         end
         for i=count+1,#choices.buttons do choices.buttons[i]:Hide()end
@@ -446,7 +494,7 @@ function E.RefreshConfigFooter()
     elseif E.Setup and E.Setup.active then
         hint='Setup draft. Finish saves your changes.'
     elseif page==1 and EpochModsStormscionDB.pendingUIFont then
-        hint='Restart WoW to apply the new font.'
+        hint='Restart WoW to apply this font in game.'
     elseif page and f.footerQueuedPage==page and InCombatLockdown()then
         hint='Changes on this page apply after combat.'
     elseif page==23 and E.GroupFramesLoader then
@@ -639,8 +687,8 @@ local function showModuleHint(window,tab,description)
         setHelpBackdrop(hint)
         local label=hint:CreateFontString(nil,'ARTWORK');hint.label=label
         label:SetPoint('TOPLEFT',hint,'TOPLEFT',10,-7);label:SetWidth(226);label:SetJustifyH('LEFT')
-        if label:SetFont(HELP_FONT,11,'')==false then label:SetFont(selectedFont(),11,'')end
-        label:SetTextColor(unpack(HELP_TEXT))
+        font(label,11)
+        controls.TextTone(label,'ink',HELP_TEXT)
     end
     if E.HideConfigTooltip then E.HideConfigTooltip()end
     hint.owner=tab;hint.label:SetText(description)
@@ -662,7 +710,7 @@ local function build()
     f:SetMovable(true)
     f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
-    if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'window',1)
+    if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'window',1);themePanel(f)
     else controls.StyleField(f)end
     local w = EpochModsStormscionDB.window or {}
     local valid = {CENTER=true,TOP=true,BOTTOM=true,LEFT=true,RIGHT=true,TOPLEFT=true,
@@ -674,7 +722,7 @@ local function build()
         if not self.movingConfig then return end
         self:StopMovingOrSizing();self.movingConfig=nil
         savePosition(self)
-        if self.pendingScale then self.pendingScale=nil;self:SetScale(E.GetConfigScale())end
+        if self.pendingScale then self.pendingScale=nil;E.ApplyConfigScale()end
     end
     f:SetScript('OnDragStart',function(self)self.movingConfig=true;self:StartMoving()end)
     f:SetScript('OnDragStop',stopMoving)
@@ -735,11 +783,17 @@ local function build()
     local disabledHeader=sectionHeader('Disabled')
     local function layoutSidebar()
         hideModuleHint(f)
+        local compact=compactView()
+        local tabHeight,groupGap=compact and 24 or 29,compact and 3 or 6
         local y=0
         local function place(widget,x,height)
             widget:ClearAllPoints()
             widget:SetPoint('TOPLEFT',menu,'TOPLEFT',x,y)
             y=y-height
+        end
+        local function placeTab(tab)
+            tab:SetHeight(tabHeight-2);tab.label:SetHeight(tabHeight-2);tab.selected:SetHeight(tabHeight-8)
+            place(tab,3,tabHeight)
         end
         for i,group in ipairs(sidebarGroups)do
             local header,hasRows=headers[i],false
@@ -747,30 +801,31 @@ local function build()
                 local tab=f.tabs[spec[1]]
                 if tab.destinationStatus~='Off'then
                     if not hasRows then place(header,0,23);hasRows=true end
-                    place(tab,3,29)
+                    placeTab(tab)
                 end
             end
-            if hasRows then header:Show();y=y-6 else header:Hide()end
+            if hasRows then header:Show();y=y-groupGap else header:Hide()end
         end
         local hasDisabled=false
         for _,route in ipairs(ordered)do
             local tab=f.tabs[route.index]
             if tab.destinationStatus=='Off'then
                 if not hasDisabled then place(disabledHeader,0,23);hasDisabled=true end
-                place(tab,3,29)
+                placeTab(tab)
             end
         end
-        if hasDisabled then disabledHeader:Show();y=y-6 else disabledHeader:Hide()end
+        if hasDisabled then disabledHeader:Show();y=y-groupGap else disabledHeader:Hide()end
         menu:SetHeight(math.max(-y,nav:GetHeight()))
     end
     local function scrollSidebar(offset)
         hideModuleHint(f)
         nav:SetVerticalScroll(math.max(0,math.min(menu:GetHeight()-nav:GetHeight(),offset)))
     end
-    local laidOut
+    local laidOut,lastCompact
     function f.RefreshSidebar(index)
         local current=index or f.selectedTab
-        local layoutChanged=not laidOut
+        local compact=compactView()
+        local layoutChanged=not laidOut or lastCompact~=compact
         local hasEnabled,hasDisabled=false,false
         if E.ConditionalColors then
             hasEnabled=E.ModuleEnabled('conditionalColors')
@@ -785,18 +840,18 @@ local function build()
                 tab.destinationStatus,tab.isSelected=status,selected
                 E.PaintConfigModuleIcon(tab.statusMark,status)
                 if selected then
-                    tab.background:SetVertexColor(.38,.29,.13,.94)
-                    tab.label:SetTextColor(1,.90,.64)
+                    controls.ThemeColor(tab.background,'SetVertexColor',{.38,.29,.13,.94},{.27,.20,.07,1})
+                    controls.TextTone(tab.label,'accent',{1,.90,.64})
                 elseif status=='Off' then
-                    tab.background:SetVertexColor(.23,.23,.24,.72)
-                    tab.label:SetTextColor(unpack(MUTED))
+                    controls.ThemeColor(tab.background,'SetVertexColor',{.23,.23,.24,.72},{.09,.10,.12,1})
+                    controls.TextTone(tab.label,'muted')
                 else
-                    tab.background:SetVertexColor(.10,.14,.17,.72)
-                    tab.label:SetTextColor(unpack(INK))
+                    controls.ThemeColor(tab.background,'SetVertexColor',{.10,.14,.17,.72},{.025,.04,.06,1})
+                    controls.TextTone(tab.label,'ink')
                 end
             end
         end
-        if layoutChanged then layoutSidebar();laidOut=true end
+        if layoutChanged then layoutSidebar();laidOut=true;lastCompact=compact end
         if hasDisabled then enableAll:Enable()else enableAll:Disable()end
         if hasEnabled then disableAll:Enable()else disableAll:Disable()end
         local tab=f.tabs[index or layoutChanged and current]
@@ -885,45 +940,65 @@ local function build()
     general.minimap:ClearAllPoints();general.minimap:SetPoint('TOPLEFT',general,'TOPLEFT',8,-234)
     general.minimap.label:ClearAllPoints();general.minimap.label:SetPoint('TOPLEFT',general,'TOPLEFT',32,-234)
     general.minimap.label:SetSize(250,16);general.minimap.label:SetJustifyV('MIDDLE')
-    general.diagnostics=button(general,'Diagnostics...',nil,function()if E.OpenDiagnostics then E.OpenDiagnostics()end end)
-    general.diagnostics:SetPoint('TOPLEFT',general,'TOPLEFT',430,-230)
-    E.ConfigWidgets.tip(general.diagnostics,'Opens preview simulators, test controls and optional performance sampling. Diagnostics remain off until explicitly enabled.')
     local shortcut=text(general,'Type /ss to open Storm UI settings.',8,-263,11,420)
-    shortcut:SetTextColor(unpack(MUTED))
+    controls.TextTone(shortcut,'muted')
+    searchGroup(general,'Readability')
+    general.searchCapture.searchText='Accessibility typography interface font configuration panel window scale text size'
+    general.searchCapture.previousFavorites={'general/General/Interface font','general/General/Configuration scale'}
     if E.fontChoices then
-        searchGroup(general,'Interface font')
+        text(general,'Interface font',8,-298,11,112)
         local options={};for _,choice in ipairs(E.fontChoices)do options[#options+1]={value=choice.id,label=choice.label}end
         general.fontChoice=dropdown(general,'',340,function(self)
-            local selected=EpochModsStormscionDB.pendingUIFont or E.GetUIFont().id
-            E.ResourceChoiceMenu(self,options,selected,function(id)E.SetUIFont(id)end)
+            E.ResourceChoiceMenu(self,options,E.GetConfigFont().id,E.SetUIFont)
         end)
-        general.fontChoice.options=options;general.fontChoice:SetPoint('TOPLEFT',general,'TOPLEFT',8,-292)
-        E.ConfigWidgets.tip(general.fontChoice,'Selects the account-wide interface font while preserving text sizes. Fully exit and restart WoW to apply a different font; Reload UI alone does not apply it.')
-        general.fontStatus=text(general,'',370,-292,11,332);general.fontStatus:SetHeight(24);general.fontStatus:SetJustifyV('MIDDLE')
-        general.fontStatus:SetTextColor(unpack(MUTED))
-        f.RefreshFontChoices=function()
-            local current=E.GetUIFont()
-            local selected=EpochModsStormscionDB and EpochModsStormscionDB.pendingUIFont or current.id
-            local pending
-            if selected~=current.id then
-                for _,choice in ipairs(E.fontChoices)do
-                    if choice.id==selected then pending=choice.label;break end
-                end
-            end
-            general.fontChoice:SetText(pending or current.label)
-            general.fontStatus:SetText(pending and ('Current font: '..current.label) or '')
-            if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Interface font')end
-        end
-        f.RefreshFontChoices()
-        generalSample(-322)
+        general.fontChoice.options=options;general.fontChoice:SetPoint('TOPLEFT',general,'TOPLEFT',124,-292)
+        E.ConfigWidgets.tip(general.fontChoice,'The font changes in settings now and in the rest of the game after you restart WoW.')
+        general.fontStatus=text(general,'',478,-289,11,224);general.fontStatus:SetHeight(32);general.fontStatus:SetJustifyV('MIDDLE')
+        controls.TextTone(general.fontStatus,'muted')
     end
-    searchGroup(general,'Configuration scale')
-    heading(general,'Configuration scale (%)',nil,8,-416)
+    if E.configTextScaleChoices then
+        text(general,'Text size',8,-334,11,112)
+        general.textScale=dropdown(general,'',118,function(self)
+            E.ResourceChoiceMenu(self,E.configTextScaleChoices,E.GetConfigTextScalePercent(),E.SetConfigTextScalePercent)
+        end)
+        general.textScale:SetPoint('TOPLEFT',general,'TOPLEFT',124,-328)
+        E.ConfigWidgets.tip(general.textScale,'Change the text size in Storm UI settings.')
+        local function readabilityCheck(caption,x,get,set,help)
+            local box=checkbox(general,caption,-366,get(),set)
+            box:ClearAllPoints();box:SetPoint('TOPLEFT',general,'TOPLEFT',x,-366)
+            box.label:ClearAllPoints();box.label:SetPoint('TOPLEFT',general,'TOPLEFT',x+24,-366)
+            box.label:SetSize(190,18);box.label:SetJustifyV('MIDDLE')
+            if box.SetHitRectInsets then box:SetHitRectInsets(-3,-198,-4,-4)end
+            E.ConfigWidgets.tip(box,help)
+            return box
+        end
+        general.higherContrast=readabilityCheck('Higher contrast',8,E.HigherContrast,E.SetHigherContrast,
+            'Brighten settings text and control outlines against darker backgrounds.')
+        general.reducedMotion=readabilityCheck('Reduced motion',228,E.ReducedMotion,E.SetReducedMotion,
+            'Reduce animations in Storm UI, including animated settings previews.')
+        general.compactView=readabilityCheck('Compact view',448,E.ConfigCompact,E.SetConfigCompact,
+            'Tighten spacing in settings and keep all available controls and values visible.')
+    end
+    f.RefreshReadabilityControls=function()
+        if general.fontChoice then
+            local current,selected=E.GetUIFont(),E.GetConfigFont()
+            general.fontChoice:SetText(selected.label)
+            general.fontStatus:SetText(selected~=current and ('In game until restart: '..current.label) or '')
+        end
+        if general.textScale then
+            general.textScale:SetText(E.GetConfigTextScalePercent()..'%')
+            general.higherContrast:SetChecked(E.HigherContrast())
+            general.reducedMotion:SetChecked(E.ReducedMotion())
+            general.compactView:SetChecked(E.ConfigCompact())
+        end
+        if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Readability')end
+    end
+    heading(general,'Panel scale (%)',nil,8,-397)
     local scaleSlider=controls.Slider(general,nil,10,20);general.configScale=scaleSlider
-    scaleSlider:SetSize(298,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-440)
+    scaleSlider:SetSize(298,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-421)
     scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1)
     trackSearch(general,scaleSlider,'Config UI scale (%)')
-    local scaleEdit=editBox(general,64,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',318,-437)
+    local scaleEdit=editBox(general,64,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',318,-418)
     E.ConfigWidgets.tip(scaleSlider,'Drag from 50% to 100%, then release to resize Storm UI configuration windows.')
     E.ConfigWidgets.tip(scaleEdit,'Enter a configuration-window scale from 50% to 100%, then press Enter.')
     local trackingScale
@@ -948,14 +1023,23 @@ local function build()
     local resetScale=resetButton(general,'Reset the configuration window scale to 67%.',function()E.SetConfigScalePercent(SCALE_DEFAULT)end)
     resetScale:SetPoint('LEFT',scaleEdit,'RIGHT',6,0)
     refreshScale()
+    generalSample(-455)
+    f.RefreshReadabilityControls()
+    searchGroup(general,'Diagnostics')
+    general.searchCapture.searchText='Performance CPU memory sampling simulator test tools'
+    general.diagnostics=button(general,'Open diagnostics',nil,function()if E.OpenDiagnostics then E.OpenDiagnostics()end end)
+    general.diagnostics:SetPoint('TOPLEFT',general,'TOPLEFT',8,-552)
+    E.ConfigWidgets.tip(general.diagnostics,'Opens preview simulators, test controls and optional performance sampling. Diagnostics remain off until explicitly enabled.')
+    local help=text(general,'Test previews and measure memory and CPU usage. Closing Diagnostics stops all tests.',8,-588,11,680)
+    controls.TextTone(help,'muted')
     general.searchCapture=nil
     f.footerHint=text(f,'',0,0,11,f.scroll:GetWidth()-130)
     f.footerHint:ClearAllPoints();f.footerHint:SetPoint('BOTTOMLEFT',f.scroll,'BOTTOMLEFT',6,-35)
-    f.footerHint:SetHeight(15);f.footerHint:SetJustifyV('MIDDLE');f.footerHint:SetTextColor(unpack(MUTED))
+    f.footerHint:SetHeight(17);f.footerHint:SetJustifyV('MIDDLE');controls.TextTone(f.footerHint,'muted')
     f.footerVersion=text(f,E.version and('v'..E.version)or'',0,0,10,140)
     f.footerVersion:ClearAllPoints();f.footerVersion:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-18,15)
     f.footerVersion:SetHeight(15);f.footerVersion:SetJustifyH('RIGHT');f.footerVersion:SetJustifyV('MIDDLE')
-    f.footerVersion:SetTextColor(unpack(MUTED))
+    controls.TextTone(f.footerVersion,'muted')
     f.reload = button(f, "Reload UI", nil, function()
         if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before reloading.');return end
         -- Always check at the actual click as well as updating the disabled UI.
@@ -1113,6 +1197,7 @@ local function showConfigTooltip(owner)
         if path and size then tooltip.nativeHelpFont={path,size,flags}end
     end
     if spellID and tooltip.helpStyled then
+        controls.ClearTheme(tooltip)
         if line and tooltip.nativeHelpFont then line:SetFont(unpack(tooltip.nativeHelpFont))end
         tooltip:SetBackdrop(tooltip.nativeBackdrop)
         if tooltip.nativeBackground then tooltip:SetBackdropColor(unpack(tooltip.nativeBackground))end
@@ -1121,8 +1206,9 @@ local function showConfigTooltip(owner)
     end
     local ok=spellID and pcall(tooltip.SetHyperlink,tooltip,'spell:'..spellID)
     if not ok then
-        if line and line:SetFont(HELP_FONT,11,'')==false then line:SetFont(selectedFont(),11,'')end
-        tooltip:SetText(label or'No spell selected.',HELP_TEXT[1],HELP_TEXT[2],HELP_TEXT[3],1,true)
+        if line then line:SetFont(selectedFont(),fontSize(11),'')end
+        local color=E.HigherContrast and E.HigherContrast() and {1,1,1} or HELP_TEXT
+        tooltip:SetText(label or'No spell selected.',color[1],color[2],color[3],1,true)
         setHelpBackdrop(tooltip)
         tooltip.helpStyled=true
     end
@@ -1567,7 +1653,7 @@ local function colorSwatch(parent,width,height)
     width,height=width or 72,height or 24
     local picker=CreateFrame('Button',nil,parent);picker:SetSize(width,height)
     picker:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    picker:SetBackdropColor(.06,.08,.1,1);picker:SetBackdropBorderColor(.48,.6,.66,1)
+    controls.ThemeBackdrop(picker,{.06,.08,.1,1},{.48,.6,.66,1})
     -- Neutral checkerboard makes the selected alpha visible, including zero.
     local tileWidth,tileHeight=(width-8)/2,(height-8)/2
     for i=0,3 do
@@ -1591,7 +1677,7 @@ local function makeControl(page,module,field)
     page.controls[#page.controls+1]=row
     if kind=='separator'then
         row.layoutHeight=22
-        local label=text(row,field.label or'',6,-4,10,328);label:SetTextColor(.85,.76,.45,1);label:SetHeight(15)
+        local label=text(row,field.label or'',6,-4,10,328);controls.TextTone(label,'accent',{.85,.76,.45,1});label:SetHeight(15)
         divider(row,'BOTTOM',1,6,.66);row.refresh=function()end
     elseif kind=='toggle'then
         row.layoutHeight=26
@@ -1620,9 +1706,9 @@ local function makeControl(page,module,field)
         local edit=editBox(row,integer and 44 or 70,24);row.edit=edit
         if unit then
             local suffix=text(row,unit,0,0,10,30)
-            local width=labelWidth(suffix,unit)+1
+            local width=NUMERIC_UNIT_GUTTER
             suffix:ClearAllPoints();suffix:SetPoint('LEFT',edit,'RIGHT',4,0);suffix:SetSize(width,20)
-            suffix:SetJustifyV('MIDDLE');suffix:SetTextColor(.74,.8,.84)
+            suffix:SetJustifyV('MIDDLE');controls.TextTone(suffix,'muted',{.74,.8,.84})
             if suffix.SetWordWrap then suffix:SetWordWrap(false)end
             row.unit=suffix
         end
@@ -1659,7 +1745,7 @@ local function makeControl(page,module,field)
             local formatted=string.format((field.step or 1)<1 and'%.2f'or'%.0f',v)
             if formatted=='-0'or formatted=='-0.00'then formatted=formatted:sub(2)end
             edit:SetText(formatted);controls.ClearNumericError(edit);syncing=false
-            label:SetText(field.suffix or caption);label:SetTextColor(unpack(INK))
+            label:SetText(field.suffix or caption);controls.TextTone(label,'ink')
             if slider and field.valueLabels then local name=field.valueLabels[v];row.numeric.caption=caption..(name and(': '..name)or'');if row.numeric.mode=='normal'then label:SetText(row.numeric.caption)end end
             displayed,key=v,field.key
         end
@@ -1718,7 +1804,7 @@ local function makeControl(page,module,field)
         local function save(result)
             local errorMessage
             if field.validate then result,errorMessage=field.validate(result)end
-            if result==nil then label:SetText(errorMessage or'Invalid value');label:SetTextColor(1,.46,.36,1);return end
+            if result==nil then label:SetText(errorMessage or'Invalid value');controls.TextTone(label,'error',{1,.46,.36,1});return end
             changed(module,field.key,result);row.refresh();edit:ClearFocus()
         end
         local function search(anchor)
@@ -1738,12 +1824,12 @@ local function makeControl(page,module,field)
             local picker=CreateFrame('Button',nil,row);row.hexPicker=picker
             picker:SetSize(38,22);picker:SetPoint('TOPLEFT',row,'TOPLEFT',106,-20)
             picker:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Buttons\\WHITE8X8',edgeSize=1})
-            picker:SetBackdropBorderColor(.48,.60,.66,1)
+            controls.ThemeColor(picker,'SetBackdropBorderColor',{.48,.60,.66,1},{.72,.82,.90,1})
             picker:SetScript('OnClick',function()openColor(module,field,row.refresh)end)
             tip(picker,'Choose a color or enter a hex value in the field. Cancel restores the previous color.')
         end
         row.refresh=function()
-            label:SetText(field.label);label:SetTextColor(unpack(INK))
+            label:SetText(field.label);controls.TextTone(label,'ink')
             edit:SetText(tostring(value()or''))
             if row.hexPicker then local r,g,b=hexRGB(value());row.hexPicker:SetBackdropColor(r,g,b,1)end
             if row.spellIcon then
@@ -1822,13 +1908,13 @@ local function sectionHeader(page,title,width,collapsible,icon,coords)
     width=width or 704
     local h=CreateFrame(collapsible and'Button'or'Frame',nil,page);h:SetSize(width,22)
     h.labelX=coords and 22 or 4
-    h.label=text(h,title,h.labelX,-3,12,width-h.labelX-(collapsible and 29 or 6));h.label:SetTextColor(unpack(GOLD));h.label:SetHeight(18)
+    h.label=text(h,title,h.labelX,-3,12,width-h.labelX-(collapsible and 29 or 6));controls.TextTone(h.label,'accent');h.label:SetHeight(18)
     if coords then
         local art=h:CreateTexture(nil,'ARTWORK');art:SetSize(14,14);art:SetPoint('TOPLEFT',h,'TOPLEFT',4,-3)
         art:SetTexture(icon);art:SetTexCoord(unpack(coords));h.classIcon=art
     end
     if collapsible then
-        h.indicator=text(h,'+',width-26,-3,12,20);h.indicator:SetTextColor(.88,.71,.43,1)
+        h.indicator=text(h,'+',width-26,-3,12,20);controls.TextTone(h.indicator,'accent',{.88,.71,.43,1})
         h.indicator:ClearAllPoints();h.indicator:SetPoint('TOPRIGHT',h,'TOPRIGHT',-6,-3)
         tip(h,'Expand or collapse this section. The selected state is saved.')
     end
@@ -1940,6 +2026,8 @@ local function layoutPage(page)
     end
     local panelColumn,panelHeight=0,0
     local stacked=E.ConfigStacked()
+    local compact=compactView()
+    local sectionGap=compact and 2 or 6
     for _,block in ipairs(page.blocks)do
         local visible=active and(not focused or focused==block)and not block.retired
             and not block.searchOnly and(not block.visible or block.visible())
@@ -1950,13 +2038,13 @@ local function layoutPage(page)
         local inline=block.inlineLayout and page.resourceEditor
         if inline then block.header:Hide()else block.header:Show()end
         local paired=not detailX and block.compact and not stacked
-        if not paired and panelColumn>0 then y=y-panelHeight-6;panelColumn=0;panelHeight=0 end
+        if not paired and panelColumn>0 then y=y-panelHeight-sectionGap;panelColumn=0;panelHeight=0 end
         local top=y;local x=detailX or 8+(paired and panelColumn*364 or 0)
         local width=detailX and(712-detailX)or block.headerWidth or block.header:GetWidth()
         block.headerWidth=block.headerWidth or block.header:GetWidth()
         block.header:SetWidth(width)
         block.header:ClearAllPoints();block.header:SetPoint('TOPLEFT',page,'TOPLEFT',x,y)
-        local rowY=inline and y or y-24
+        local rowY=inline and y or y-(compact and 22 or 24)
         if block.header.indicator then
             block.header.indicator:SetText(block.collapsed and'+'or'-')
             if focused then block.header.indicator:Hide()else block.header.indicator:Show()end
@@ -1973,6 +2061,11 @@ local function layoutPage(page)
         end
         layoutControlRows(block.rows,applicable,function(row,other,height)
             if row.sectionReset then return end
+            if height==30 and row.field and row.field.type~='readout' then
+                height=compact and 28 or 30
+                row:SetHeight(height)
+                if other then other:SetHeight(height)end
+            end
             if detailX and not grid then
                 row:ClearAllPoints();row:SetPoint('TOPLEFT',page,'TOPLEFT',x,rowY)
                 if row.toggleLabelX then setGridWidth(row,width)end
@@ -2017,11 +2110,11 @@ local function layoutPage(page)
         header.label:SetWidth(math.max(54,header:GetWidth()-header.labelX-(header.indicator and 29 or 2)-5))
         if paired then
             panelHeight=math.max(panelHeight,top-rowY);panelColumn=panelColumn+1
-            if panelColumn==2 then y=top-panelHeight-6;panelColumn=0;panelHeight=0 end
-        else y=rowY-6 end
+            if panelColumn==2 then y=top-panelHeight-sectionGap;panelColumn=0;panelHeight=0 end
+        else y=rowY-sectionGap end
         end
     end
-    if panelColumn>0 then y=y-panelHeight-6 end
+    if panelColumn>0 then y=y-panelHeight-sectionGap end
     if railBottom then y=math.min(y,railBottom)end
     page.contentHeight=math.max(526,-y+12);page:SetHeight(page.contentHeight)
     local f=E.configWindow;if f.pages[f.selectedTab]==page and not(f.searchResults and f.searchResults:IsShown())then

@@ -9,6 +9,9 @@ local book=SpellBookFrame
 local nativeTalents
 local index,rows,dirty={}, {}, true
 local known,knownDirty={},true
+local knownNames,knownRanks,knownOffers={},{},{}
+local trainerOffers,trainerStatus={},{}
+local trainerOpen
 local selected,page=1,1
 local checkbox,driver,panel
 local PAGE_SIZE=10
@@ -32,14 +35,23 @@ local function spellID(slot)
  local link=GetSpellLink(slot,BOOKTYPE_SPELL)
  return link and tonumber(link:match('spell:(%d+)'))
 end
+local function offerKey(name,rank)return name:lower()..'\t'..(rank or ''):lower()end
+local function rankNumber(rank)return tonumber((rank or ''):match('(%d+)%s*$'))end
 local function refreshKnownSpells()
  if not knownDirty then return end
- wipe(known)
+ wipe(known);wipe(knownNames);wipe(knownRanks);wipe(knownOffers)
  for tab=1,GetNumSpellTabs()do
   local _,_,offset,count=GetSpellTabInfo(tab)
   for slot=(offset or 0)+1,(offset or 0)+(count or 0)do
    local id=spellID(slot)
    if id then known[id]=true end
+   local name,rank=GetSpellName(slot,BOOKTYPE_SPELL)
+   if name then
+    local key=name:lower()
+    knownNames[key]=true
+    knownOffers[offerKey(name,rank)]=true
+    knownRanks[key]=math.max(knownRanks[key]or 0,rankNumber(rank)or 0)
+   end
   end
  end
  knownDirty=false
@@ -50,8 +62,56 @@ local function classTab(name,icon)
  if not tabs then return end
  local path=type(icon)=='string'and icon:lower()
  for _,tab in ipairs(tabs)do
-  if name==tab[1] or path==tab[2]:lower()then return tab[3]end
+  if name==tab[1] or path==tab[2]:lower()then return tab end
  end
+end
+local function loadTrainerOffers()
+ local db=EpochModsStormscionDB
+ local guid=UnitGUID and UnitGUID('player')
+ local realm=GetRealmName and GetRealmName()
+ if not guid or not realm or type(db)~='table'then return end
+ db.spellbookTrainerOffers=db.spellbookTrainerOffers or {}
+ local key=realm..':'..guid
+ db.spellbookTrainerOffers[key]=db.spellbookTrainerOffers[key]or {}
+ trainerOffers=db.spellbookTrainerOffers[key]
+end
+local function scanTrainer()
+ if not GetNumTrainerServices or not GetTrainerServiceInfo or not IsTradeskillTrainer
+     or IsTradeskillTrainer()then return end
+ local schools={}
+ for line=2,GetNumSpellTabs()do
+  local name,icon=GetSpellTabInfo(line)
+  local tab=classTab(name,icon)
+  if tab then
+   if name then schools[name]=tab[1]end
+   schools[tab[1]]=tab[1]
+  end
+ end
+ wipe(trainerStatus)
+ local header
+ for i=1,(GetNumTrainerServices()or 0)do
+  local name,rank,status=GetTrainerServiceInfo(i)
+  if status=='header'then header=schools[name]
+  elseif name and (status=='available'or status=='unavailable'or status=='used')then
+   local skill=GetTrainerServiceSkillLine and GetTrainerServiceSkillLine(i)
+   local school
+   if skill and skill~=''then school=schools[skill]else school=header end
+   if school then
+    local key=offerKey(name,rank)
+    local offers=trainerOffers[school]or {}
+    trainerOffers[school]=offers
+    if status=='used'then offers[key]=nil
+    else
+     trainerStatus[school]=trainerStatus[school]or {}
+     trainerStatus[school][key]=status
+     local level=GetTrainerServiceLevelReq and tonumber((GetTrainerServiceLevelReq(i)))
+     offers[key]={name=name,rank=rank,level=level,icon=GetTrainerServiceIcon and GetTrainerServiceIcon(i),
+      description=GetTrainerServiceDescription and GetTrainerServiceDescription(i)}
+    end
+   end
+  end
+ end
+ dirty=true
 end
 local function inRaceMask(mask,race)
  return race and math.floor(mask/race)%2==1
@@ -71,7 +131,29 @@ local function addClassSpells(missing,seen,candidates)
   end
  end
 end
-local function currentRows(line,offset,count,candidates)
+local function mergeTrainerSpells(school)
+ local offers=trainerOffers[school]
+ if not offers then return end
+ local listed={}
+ for _,row in ipairs(rows)do
+  local name,rank=GetSpellInfo(row.spell)
+  if name then listed[offerKey(name,rank)]=row end
+ end
+ local status=trainerStatus[school]or {}
+ for key,offer in pairs(offers)do
+  local name,rank=offer.name:lower(),rankNumber(offer.rank)
+  local learned=knownOffers[key]or (rank and (knownRanks[name]or 0)>=rank)or (not rank and knownNames[name])
+  if not learned then
+   local row=listed[key]
+   if not row then
+    row={sortName=name,rank=rank and rank*2-1 or 0}
+    rows[#rows+1]=row
+   end
+   row.level,row.offer,row.status=offer.level or row.level,offer,status[key]
+  end
+ end
+end
+local function currentRows(line,offset,count,tab)
  if line~=selected then page=1;selected=line;dirty=true end
  if not dirty then return rows end
  refreshKnownSpells();dirty=false
@@ -90,12 +172,13 @@ local function currentRows(line,offset,count,candidates)
    if spellName then rows[#rows+1]={spell=spell,level=chain[i+1],previous=chain[i-2],sortName=spellName:lower(),rank=i}end
   end
  end
- addClassSpells(rows,names,candidates)
+ addClassSpells(rows,names,tab[3])
+ mergeTrainerSpells(tab[1])
  table.sort(rows,function(a,b)
-  if a.level~=b.level then return a.level<b.level end
+  if a.level~=b.level then return (a.level or math.huge)<(b.level or math.huge)end
   if a.sortName~=b.sortName then return a.sortName<b.sortName end
   if (a.rank or 0)~=(b.rank or 0)then return (a.rank or 0)<(b.rank or 0)end
-  return a.spell<b.spell
+  return (a.spell or 0)<(b.spell or 0)
  end)
  return rows
 end
@@ -129,8 +212,13 @@ local function future(parent,position)
  f.name=f:CreateFontString(nil,'OVERLAY','GameFontNormalSmall');f.name:SetPoint('LEFT',f,'RIGHT',7,6);f.name:SetWidth(194);f.name:SetHeight(13);f.name:SetJustifyH('LEFT')
  f.level=f:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall');f.level:SetPoint('LEFT',f,'RIGHT',7,-7);f.level:SetWidth(194);f.level:SetJustifyH('LEFT')
  f:SetScript('OnEnter',function(self)
-  GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('spell:'..self.spell)
-  GameTooltip:AddLine('Requires level '..self.required,.85,.78,.56)
+  GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
+  if self.spell then GameTooltip:SetHyperlink('spell:'..self.spell)
+  else
+   GameTooltip:SetText(self.label)
+   if self.description and self.description~=''then GameTooltip:AddLine(self.description,1,1,1,true)end
+  end
+  if self.required and self.required>0 then GameTooltip:AddLine('Requires level '..self.required,.85,.78,.56)end
   if self.requirement then GameTooltip:AddLine('Requires '..self.requirement,.85,.78,.56)end
   GameTooltip:Show()
  end)
@@ -140,21 +228,26 @@ local function future(parent,position)
 end
 local function showRow(f,row)
  if not row then f:Hide();return end
- local name,rank,icon=GetSpellInfo(row.spell)
+ local name,rank,icon
+ if row.spell then name,rank,icon=GetSpellInfo(row.spell)
+ else name,rank,icon=row.offer.name,row.offer.rank,row.offer.icon end
  if not name then f:Hide();return end
  f.spell,f.required=row.spell,row.level
+ f.description=row.offer and row.offer.description
  local form=missingForm(row.form)
  local needsRank=row.previous and not known[row.previous]
- f.requirement=form or (needsRank and 'the previous rank')or nil
- local levelMet=(playerLevel or UnitLevel('player'))>=row.level
- local ready=levelMet and not f.requirement
+ f.requirement=row.status~='available'and (form or (needsRank and 'the previous rank'))or nil
+ local levelMet=row.level and (playerLevel or UnitLevel('player'))>=row.level
+ local ready=row.status=='available'or (levelMet and not f.requirement and row.status~='unavailable')
  local ranked=rank and rank~='' and rank~=SPELLBOOK_SHAPESHIFT and rank~='Shapeshift'
- f.name:SetText(name..(ranked and' '..rank or''))
- local label='Requires level '..row.level
- if levelMet then
+ f.label=name..(ranked and' '..rank or'')
+ f.name:SetText(f.label)
+ local label=row.level and 'Requires level '..row.level or 'Level requirement unknown'
+ if ready then label=row.level and row.level>0 and 'Unlearned · Lv '..row.level or 'Unlearned'
+ elseif levelMet or (not row.level and row.status=='unavailable')then
   if form then label='Requires form'
   elseif needsRank then label='Previous rank needed'
-  else label='Unlearned · Lv '..row.level end
+  else label='Trainer requirements unmet' end
  end
  f.level:SetText(label)
  if ready then
@@ -210,7 +303,7 @@ repaint=function()
  for i,row in ipairs(panel.rows)do showRow(row,entries[i+(page-1)*PAGE_SIZE])end
  panel:Show()
 end
-local events={'SPELLS_CHANGED','LEARNED_SPELL_IN_TAB','PLAYER_LEVEL_UP'}
+local events={'SPELLS_CHANGED','LEARNED_SPELL_IN_TAB','PLAYER_LEVEL_UP','TRAINER_SHOW','TRAINER_UPDATE','TRAINER_CLOSED'}
 function R.Apply()
  local enabled=E.ModuleEnabled('interface')
  if enabled and C.Get('interface',earlyTalents,false)==true and TalentFrame_LoadUI and ToggleTalentFrame then
@@ -228,9 +321,13 @@ function R.Apply()
   if not E.FutureRankChains then if checkbox then checkbox:SetChecked(false)end;return end
   if not next(index)then lookup()end
   for _,event in ipairs(events)do driver:RegisterEvent(event)end
+  loadTrainerOffers()
+  trainerOpen=ClassTrainerFrame and ClassTrainerFrame:IsShown()
+  if trainerOpen then scanTrainer()end
   dirty,knownDirty=true,true
  elseif R.active and not wanted then
   for _,event in ipairs(events)do driver:UnregisterEvent(event)end
+  trainerOpen=false;wipe(trainerStatus)
  end
  R.active=wanted;repaint()
 end
@@ -239,6 +336,11 @@ if available()then
  driver:RegisterEvent('PLAYER_LOGIN')
  driver:SetScript('OnEvent',function(self,event,newLevel)
   if event=='PLAYER_LOGIN'then self:UnregisterEvent(event);R.Apply()
+  elseif event=='TRAINER_SHOW'or event=='TRAINER_UPDATE'then
+   if event=='TRAINER_SHOW'then trainerOpen=true end
+   if trainerOpen then scanTrainer();repaint()end
+  elseif event=='TRAINER_CLOSED'then
+   trainerOpen=false;wipe(trainerStatus);dirty=true;repaint()
   else
    if event=='PLAYER_LEVEL_UP'then playerLevel=tonumber(newLevel)end
    dirty,knownDirty=true,true
@@ -261,7 +363,7 @@ end
 local apply=I.ApplySettings
 I.ApplySettings=function(...)apply(...);R.Apply()end
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='spellBookRanks',title='Spellbook',fields={
- {key=setting,default=false,type='toggle',label='Show unlearned class spells',tooltip='Show a read-only list beside the spellbook for the selected school. Gold marks unlearned spells that meet the displayed requirements.'},
+ {key=setting,default=false,type='toggle',label='Show unlearned class spells',tooltip='Show a read-only list beside the spellbook for the selected school. Visiting a class trainer records additional offers. Gold marks spells that meet the displayed requirements.'},
  {key=earlyTalents,default=false,type='toggle',label='Talent window at level 1',tooltip='Open the talent window with its normal key binding from level 1. Talent points unlock as usual.'},
 }}
 end

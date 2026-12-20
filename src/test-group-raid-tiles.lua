@@ -84,6 +84,9 @@ assert(horizontal==raw and horizontal.width==90 and not horizontal.showSelf)
 local healing=L.RaidLayout(raw,2)
 assert(healing.vertical and healing.width==50 and healing.height==50 and healing.showSelf)
 assert(healing.horizontal and healing.groupsVertical)
+assert(not L.RaidLayout({horizontal=true,groupsVertical=false},1).horizontal)
+assert(L.RaidLayout({horizontal=false,groupsVertical=true},1).horizontal)
+assert(not L.RaidLayout({tile={horizontal=true,groupsVertical=false}},2).horizontal)
 raw.layoutMode=2
 assert(L.RaidLayout(raw,2)==raw)
 raw.layoutMode=3
@@ -227,7 +230,7 @@ local function label(parent,value,_,_,size,width)
  return frame
 end
 E.ConfigWidgets={button=widget,dropdown=widget,text=label,editBox=function(parent)return widget(parent,'',68)end,
- checkbox=function(parent,text)return widget(parent,text,100)end}
+ checkbox=function(parent,text,_,_,change)return widget(parent,text,100,function(self)change(self.checked)end)end}
 E.ResourceConfigUI={Dropdown=widget,Button=widget,Text=label,Font=E.CPA.Font,Get=function(_,_,fallback)return fallback end}
 E.UIControls={BindNumber=function()end,BindSliderRelease=function()end,Slider=function(parent)return CreateFrame('Slider',nil,parent)end}
 E.CPA.SetPanelAppearance=function()end
@@ -331,6 +334,17 @@ local toolbar=StormUIGroupArrange
 local mover=toolbar.mover
 assert(toolbar.raidSize.text=='20-player raid')
 visibleCount(mover.children,21) -- Tiles and the mover title.
+local direction=toolbar.options.fields.groupsVertical
+assert(direction:IsShown()and not toolbar.options.fields.horizontal:IsShown())
+local function checkGrid(vertical)
+ direction:SetChecked(vertical);click(direction)
+ local tiles={}
+ for _,child in ipairs(mover.children)do if child.art then tiles[#tiles+1]=child.points[1]end end
+ assert(#tiles>=20)
+ assert((tiles[1][4]==tiles[5][4])==not vertical and (tiles[1][5]==tiles[5][5])==vertical)
+ assert((tiles[1][4]==tiles[6][4])==vertical and (tiles[1][5]==tiles[6][5])==not vertical)
+end
+checkGrid(false);checkGrid(true)
 before=20
 for _,count in ipairs({40,25,10,20})do
  chooseSize(toolbar.raidSize,count,before)

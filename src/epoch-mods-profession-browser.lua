@@ -1,4 +1,4 @@
--- Crafting and trainer search, recipe pricing, and recipe discovery.
+-- Crafting and trainer search, recipe pricing and discovery, and inventory snapshots.
 do
 local E=EpochModsStormscion
 local P=E.Interface and E.Interface.Professions
@@ -83,13 +83,15 @@ local function queryMatches(query,...)
  return true
 end
 
-local function newSearch(frame,placeholder,onQuery)
+local function newSearch(frame,placeholder,onQuery,native)
  local U=E.ResourceConfigUI
- local box=U and U.EditBox(frame,113,18)or CreateFrame('EditBox',nil,frame,'InputBoxTemplate')
- box:SetSize(113,18);box:SetAutoFocus(false);box:SetMaxLetters(100)
- box:SetFontObject(GameFontHighlightSmall);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
+ local box=not native and U and U.EditBox(frame,113,18)or CreateFrame('EditBox',nil,frame,'InputBoxTemplate')
+ box:SetSize(113,native and 20 or 18);box:SetAutoFocus(false);box:SetMaxLetters(100)
+ if not native then box:SetFontObject(GameFontHighlightSmall)end
+ box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
  local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
- close:SetSize(17,17);close:SetPoint('RIGHT',-1,0)
+ local size=native and 20 or 17
+ close:SetSize(size,size);close:SetPoint('RIGHT',native and 2 or -1,0)
  E.UISearch.Attach(box,{placeholder=placeholder,clear=close,onChange=function(value)
   onQuery(value:lower():match('^%s*(.-)%s*$'))
  end})
@@ -829,16 +831,222 @@ local function playerProfessions()
 end
 local nativeLearned={}
 local merchantButton,merchantPane
+
+local inventory={}
+local client=E.Client or {}
+local function containerLink(bag,slot)
+ if GetContainerItemLink then return GetContainerItemLink(bag,slot)end
+ if client.GetContainerItem then
+  local _,link=client.GetContainerItem(bag,slot)
+  return link
+ end
+end
+local function itemID(link)
+ local id=type(link)=='string'and tonumber(link:match('item:(%d+)'))
+ return id and id>0 and id or nil
+end
+
+do
+ local lastBag=NUM_BAG_SLOTS or 4
+ local lastBankBag=lastBag+(NUM_BANKBAGSLOTS or 7)
+ local bankContainer=BANK_CONTAINER or -1
+ local driver=CreateFrame('Frame')
+ local changeEvents={'BAG_UPDATE','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED'}
+ local live,pending,waiting={},{},{}
+ local liveRealm,liveName,bankOpen,entered,active,recording
+
+ local function historyEnabled()
+  return E.ModuleEnabled('interface')and E.Settings('interface').inventoryHistory~=false
+ end
+
+ local function identity()
+  local realm=GetRealmName and GetRealmName()
+  local name=UnitName and UnitName('player')
+  if type(realm)=='string'and realm:find('%S')and type(name)=='string'and name:find('%S')
+   and name~=UNKNOWNOBJECT then return realm,name end
+ end
+
+ local function savedRealm(realm,create)
+  local db=EpochModsStormscionDB
+  if type(db)~='table'then return end
+  local history=db.inventoryHistory
+  if type(history)~='table'then
+   if not create then return end
+   history={};db.inventoryHistory=history
+  end
+  local records=history[realm]
+  if type(records)=='table'then return records end
+  if create then records={};history[realm]=records;return records end
+ end
+
+ local function addContainer(items,bag,required)
+  local size=client.GetContainerNumSlots(bag)
+  if type(size)~='number'or size<0 then return end
+  if size==0 then
+   -- An equipped bag can report no slots while its contents are loading.
+   return not required and not (ContainerIDToInventoryID and GetInventoryItemTexture
+    and GetInventoryItemTexture('player',ContainerIDToInventoryID(bag)))
+  end
+  for slot=1,size do
+   local item,_,count,locked,present=client.GetContainerItem(bag,slot)
+   if present then
+    if locked or type(item)~='number'or item<=0 or type(count)~='number'or count<=0 then return end
+    items[item]=(items[item]or 0)+count
+   end
+  end
+  return true
+ end
+
+ local function scan(source)
+  local isBank=source=='bank'
+  local items={}
+  if not addContainer(items,isBank and bankContainer or 0,true)then return end
+  for bag=isBank and lastBag+1 or 1,isBank and lastBankBag or lastBag do
+   if not addContainer(items,bag)then return end
+  end
+  return {items=items,seen=time and time()}
+ end
+
+ local function watchIncomplete()
+  for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','ITEM_LOCK_CHANGED'})do
+   if next(waiting)then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
+  end
+ end
+
+ local function flush()
+  driver:SetScript('OnUpdate',nil)
+  local realm,name=identity()
+  if liveRealm~=realm or liveName~=name then live={};liveRealm,liveName=realm,name end
+  for source in pairs(pending)do
+   local snapshot=realm and (source~='bank'or bankOpen)and scan(source)or nil
+   live[source]=snapshot
+   waiting[source]=not snapshot or nil
+   if recording and snapshot and snapshot.seen and snapshot.seen>0 then
+    local records=savedRealm(realm,true)
+    if records then
+     if type(records[name])~='table'then records[name]={}end
+     records[name][source]=snapshot
+    end
+   end
+  end
+  pending={}
+  watchIncomplete()
+  if merchantPane and merchantPane:IsVisible()then merchantPane:RefreshSoon()end
+ end
+
+ local function queue(source)
+  if not active then return end
+  live[source]=nil
+  if source=='bank'and not bankOpen then return end
+  pending[source]=true
+  driver:SetScript('OnUpdate',flush)
+ end
+
+ function inventory.Apply()
+  local wasActive,wasRecording=active,recording
+  recording=historyEnabled()
+  active=entered and client.GetContainerNumSlots and client.GetContainerItem
+   and (recording or catalogueEnabled())or false
+  if active~=wasActive then
+   for _,event in ipairs(changeEvents)do
+    if active then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
+   end
+  end
+  if not active then
+   live,pending,waiting={},{},{}
+   driver:SetScript('OnUpdate',nil)
+   watchIncomplete()
+  elseif entered and (not wasActive or recording and not wasRecording)then
+   queue('bags')
+   if bankOpen then queue('bank')end
+  end
+ end
+
+ for _,event in ipairs({'PLAYER_ENTERING_WORLD','PLAYER_LOGOUT','BANKFRAME_OPENED','BANKFRAME_CLOSED'})do
+  driver:RegisterEvent(event)
+ end
+ driver:SetScript('OnEvent',function(_,event,bag)
+  if event=='PLAYER_ENTERING_WORLD'then
+   entered=true;inventory.Apply();queue('bags')
+  elseif event=='PLAYER_LOGOUT'then
+   if next(pending)then flush()end
+  elseif event=='BANKFRAME_OPENED'then
+   bankOpen=true;queue('bank')
+  elseif event=='BANKFRAME_CLOSED'then
+   bankOpen=false;pending.bank=nil;waiting.bank=nil
+   watchIncomplete()
+  elseif event=='BAG_UPDATE'then
+   if type(bag)=='number'and bag>=0 and bag<=lastBag then queue('bags')
+   elseif bag==bankContainer or type(bag)=='number'and bag>lastBag and bag<=lastBankBag then queue('bank')end
+  elseif event=='PLAYERBANKSLOTS_CHANGED'or event=='PLAYERBANKBAGSLOTS_CHANGED'then
+   queue('bank')
+  else
+   for source in pairs(waiting)do queue(source)end
+  end
+ end)
+
+ local function count(snapshot,item)
+  if type(snapshot)~='table'or type(snapshot.items)~='table'then return end
+  local value=snapshot.items[item]
+  if value==nil then return 0 end
+  if type(value)=='number'and value>=0 then return value end
+ end
+
+ function inventory.Count(item)
+  local realm,name=identity()
+  if realm and realm==liveRealm and name==liveName then return count(live.bags,item),count(live.bank,item)end
+ end
+
+ local function sourceText(snapshot,item)
+  local quantity=count(snapshot,item)
+  if not quantity or type(snapshot.seen)~='number'or snapshot.seen<=0 then return 'unknown' end
+  return tostring(quantity)
+ end
+
+ function inventory.Tooltip(tip,item)
+  if tip.stormInventoryHistory or not historyEnabled()then return end
+  local realm,player=identity()
+  if not realm then return end
+  local records=savedRealm(realm)or {}
+  local names,owners={},{}
+  for name,record in pairs(records)do
+   if type(name)=='string'and type(record)=='table'and name~=player then
+    names[#names+1]=name
+    owners[name]=(count(record.bags,item)or 0)>0 or (count(record.bank,item)or 0)>0
+   end
+  end
+  table.sort(names,function(a,b)
+   if owners[a]~=owners[b]then return owners[a]end
+   return a<b
+  end)
+  table.insert(names,1,player)
+  tip.stormInventoryHistory=true
+  tip:AddLine('Inventory snapshots',.55,.82,1)
+  local limit=IsShiftKeyDown and IsShiftKeyDown()and #names or 4
+  for index,name in ipairs(names)do
+   if index>limit then
+    tip:AddLine(('Alt+Shift for %d more characters'):format(#names-limit),.65,.8,1)
+    break
+   end
+   local record=type(records[name])=='table'and records[name]or {}
+   tip:AddLine(('%s · Bags %s · Bank %s'):format(name,sourceText(record.bags,item),sourceText(record.bank,item)),1,1,1,true)
+  end
+  return true
+ end
+end
+
 local function recipeStatus(row,item,ranks)
  if nativeLearned[item]then return recipeStatuses.learned end
  if not row then return recipeStatuses.unknown end
  local spell,skill,required=row[1],row[2],row[3]
  if IsSpellKnown and IsSpellKnown(spell)then return recipeStatuses.learned end
+ local bags,bank=inventory.Count(item)
+ -- The client can confirm a copy before a scan finishes. A zero may omit the bank.
  local count=GetItemCount and GetItemCount(item,true)
- if type(count)=='number'and count>0 then return recipeStatuses.owned end
+ if (bags and bags>0)or (bank and bank>0)or (type(count)=='number'and count>0)then return recipeStatuses.owned end
  local rank=ranks[skill]
  if required>0 and rank and rank<required then return recipeStatuses.skill end
- if required>0 and rank and count==0 and IsSpellKnown and GetSpellInfo(spell)then return recipeStatuses.missing end
+ if required>0 and rank and bags==0 and bank==0 and IsSpellKnown and GetSpellInfo(spell)then return recipeStatuses.missing end
  return recipeStatuses.unknown
 end
 local function statusLine(tip,status,row)
@@ -848,10 +1056,8 @@ local function statusLine(tip,status,row)
  tip:AddLine(status.mark..' '..status.label..requirement,color[1],color[2],color[3],true)
 end
 
-local function addRecipeStatus(tip,link,owned)
- if tip.stormRecipeStatus or not catalogueEnabled()or type(link)~='string'or tip:NumLines()==0 then return end
- local item=tonumber(link:match('item:(%d+)'))
- if not item then return end
+local function addRecipeStatus(tip,item,link,owned)
+ if tip.stormRecipeStatus or not catalogueEnabled()then return end
  local row,recipe=findPlan(item,link)
  if not row and not recipe then return end
  local status=recipeStatus(row,item,playerProfessions())
@@ -873,22 +1079,87 @@ local function addRecipeStatus(tip,link,owned)
  end
  tip.stormRecipeStatus=true
  statusLine(tip,status,row)
- tip:Show()
+ return true
+end
+
+local function detailsHeld()return IsAltKeyDown and IsAltKeyDown()end
+local function itemTooltip(tip,link,owned,method,a,b)
+ local item=itemID(link)
+ if not item or tip:NumLines()==0 then return end
+ -- Rebuild the original item source on modifier changes so native lines survive.
+ tip.stormDetailMethod,tip.stormDetailA,tip.stormDetailB=method,a,b
+ tip.stormDetailOwner=tip:GetOwner()
+ if not detailsHeld()then return end
+ local status=addRecipeStatus(tip,item,link,owned)
+ local history=inventory.Tooltip(tip,item)
+ if status or history then tip:Show()end
 end
 if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
- local function clearStatus(tip)tip.stormRecipeStatus=nil end
+ local driver=CreateFrame('Frame')
+ driver:RegisterEvent('MODIFIER_STATE_CHANGED')
+ driver:SetScript('OnEvent',function(_,_,key)
+  local tip=GameTooltip
+  local method=tip.stormDetailMethod
+  if not method or not tip:IsShown()or tip:GetOwner()~=tip.stormDetailOwner then return end
+  if key~='LALT'and key~='RALT'and not(detailsHeld()and (key=='LSHIFT'or key=='RSHIFT'))then return end
+  local owner=tip.stormDetailOwner
+  if owner and type(owner.UpdateTooltip)=='function'then owner:UpdateTooltip()
+  elseif method=='SetAuctionSellItem'then tip:SetAuctionSellItem()
+  elseif tip.stormDetailB~=nil then tip[method](tip,tip.stormDetailA,tip.stormDetailB)
+  else tip[method](tip,tip.stormDetailA)end
+  if tip:NumLines()>0 then tip:Show()end
+ end)
+ local function clearStatus(tip)
+  tip.stormRecipeStatus=nil;tip.stormInventoryHistory=nil
+  tip.stormDetailMethod,tip.stormDetailA,tip.stormDetailB,tip.stormDetailOwner=nil,nil,nil,nil
+ end
  GameTooltip:HookScript('OnTooltipCleared',clearStatus)
  GameTooltip:HookScript('OnHide',clearStatus)
  if GameTooltip.SetBagItem then
   hooksecurefunc(GameTooltip,'SetBagItem',function(tip,bag,slot)
-   if GetContainerItemLink then addRecipeStatus(tip,GetContainerItemLink(bag,slot),true)end
+   itemTooltip(tip,containerLink(bag,slot),true,'SetBagItem',bag,slot)
+  end)
+ end
+ if GameTooltip.SetInventoryItem then
+  hooksecurefunc(GameTooltip,'SetInventoryItem',function(tip,unit,slot)
+   if unit~='player'then return end
+   local owner=tip:GetOwner()
+   local name=owner and owner:GetName()
+   local button=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+   if button and (not BankButtonIDToInvSlotID or slot==BankButtonIDToInvSlotID(button))then
+    itemTooltip(tip,containerLink(BANK_CONTAINER or -1,button),true,'SetInventoryItem',unit,slot)
+   end
   end)
  end
  if GameTooltip.SetMerchantItem then
   hooksecurefunc(GameTooltip,'SetMerchantItem',function(tip,index)
-   if GetMerchantItemLink then addRecipeStatus(tip,GetMerchantItemLink(index))end
+   if GetMerchantItemLink then itemTooltip(tip,GetMerchantItemLink(index),nil,'SetMerchantItem',index)end
   end)
  end
+ if GameTooltip.SetAuctionItem then
+  hooksecurefunc(GameTooltip,'SetAuctionItem',function(tip,kind,index)
+   if GetAuctionItemLink then itemTooltip(tip,GetAuctionItemLink(kind,index),nil,'SetAuctionItem',kind,index)end
+  end)
+ end
+ if GameTooltip.SetAuctionSellItem then
+  hooksecurefunc(GameTooltip,'SetAuctionSellItem',function(tip)
+   local _,link=tip:GetItem()
+   itemTooltip(tip,link,true,'SetAuctionSellItem')
+  end)
+ end
+ GameTooltip:HookScript('OnTooltipSetItem',function(tip)
+   local market=E.AuctionHouse
+   local owner=market and market.market and tip:GetOwner()
+   if not (owner and owner.lot)then return end
+   local _,link=tip:GetItem()
+   if owner.lot.link~=link then return end
+   local selling
+   while owner do
+    if owner==market.sell then selling=true end
+    if owner==market.market then itemTooltip(tip,link,selling,'SetHyperlink',link);return end
+    owner=owner:GetParent()
+   end
+ end)
 end
 
 local function recipeTip(button,entry)
@@ -1557,7 +1828,7 @@ local function prepare(state)
  local craft=state==configs.craft
  if not state.box then
   state.query='';state.list=makeList(root,craft)
-  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
+  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end,not craft)
   if craft then
    manageNativeScrollbar(state.list,state)
    if TradeSkillFrameEditBox then
@@ -1631,7 +1902,7 @@ local function merchantRecipeTip(button,entry)
  if GameTooltip.SetMerchantItem then GameTooltip:SetMerchantItem(entry.index)
  else GameTooltip:SetHyperlink(entry.link)end
  if GameTooltip:NumLines()==0 then GameTooltip:AddLine(entry.label,1,.82,.35)end
- if not GameTooltip.stormRecipeStatus then statusLine(GameTooltip,entry.status,entry.plan)end
+ if detailsHeld()and not GameTooltip.stormRecipeStatus then statusLine(GameTooltip,entry.status,entry.plan)end
  GameTooltip:Show()
 end
 
@@ -1739,6 +2010,7 @@ local function applyMerchantRecipes()
 end
 
 function B.Apply()
+ inventory.Apply()
  applyMerchantRecipes()
  for _,state in pairs(configs)do
   local catalogue=state==configs.craft and catalogueEnabled()
@@ -1773,7 +2045,8 @@ local I=E.Interface
 local reset=I.ResetProfessions
 if reset then
  I.ResetProfessions=function(...)
-  E.Settings('interface').professionPricing=true
+  local settings=E.Settings('interface')
+  settings.professionPricing=true;settings.inventoryHistory=true
   return reset(...)
  end
 end
@@ -1781,8 +2054,16 @@ local schema=E.CPA.schemas and E.CPA.schemas.interface
 if schema then
  for _,section in ipairs(schema.sections)do
   if section.id=='professions'then
+   for _,field in ipairs(section.fields)do
+    if field.key=='professionRecipes'then
+     field.tooltip=field.tooltip..' Hold Alt to see recipe status in bags, banks, vendor stock, and auctions.'
+     break
+    end
+   end
    table.insert(section.fields,#section.fields,{key='professionPricing',type='toggle',default=true,
     label='Recipe pricing',tooltip='Shows material costs, estimated profit, and a shopping list for missing recipe materials.'})
+   table.insert(section.fields,#section.fields,{key='inventoryHistory',type='toggle',default=true,
+    label='Inventory history',tooltip='Record bags and visited banks for each character. Hold Alt over an item for bag and bank counts on this realm. Turning this off pauses recording and hides counts.'})
    break
   end
  end
