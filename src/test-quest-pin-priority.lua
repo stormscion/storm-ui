@@ -1,6 +1,13 @@
 EpochModsStormscion={QuestingLoader={art={}},QuestModel={Symbol=function(d)return d.style end}}
 dofile('epoch-mods-quest-views.lua')
 local V=EpochModsStormscion.QuestViews
+local npc={id=123,kind='U',name='Giver'}
+assert(not V.CoveredEndpoint(npc,{style='turnin'},nil,true))
+assert(not V.CoveredEndpoint(npc,{style='turnin'},{[123]={name='Other'}},true))
+assert(V.CoveredEndpoint(npc,{style='turnin'},{[123]={name='Giver'}},true))
+assert(V.CoveredEndpoint(npc,{style='start'},nil,true))
+assert(not V.CoveredEndpoint(npc,{style='handoff'},nil,true))
+assert(not V.CoveredEndpoint(npc,{style='start'},nil,false))
 local function add(buckets,id,style,x,zone)
  V.Collect(buckets,x,2500,{quest={id=id,title=style},style=style,ref={kind='U',id=123}},nil,nil,nil,2,zone)
 end

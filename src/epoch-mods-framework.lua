@@ -148,8 +148,20 @@ SLASH_EPOCHMODSSTORMSCION1='/ss'
 SLASH_EPOCHMODSSTORMSCION2='/epochmods'
 SLASH_EPOCHMODSSTORMSCION3='/cpa'
 SlashCmdList.EPOCHMODSSTORMSCION=function(message)
+    message=(message or ''):lower():match('^%s*(.-)%s*$')
     if message=='status' then E.Status()
     elseif message=='savedefaults' then E.SaveDefaults()
+    elseif E.ConfigSearch and E.ConfigSearch.Open and
+        (message=='favorites'or message=='find'or message:match('^find%s'))then
+        E.ConfigSearch.Open(message=='favorites'and message or message:sub(5):match('^%s*(.*)'))
+    elseif message=='sample'and E.Diagnostics then
+        if E.Diagnostics.sampling then
+            E.Diagnostics.StopSampling()
+            E.Print('Sampling stopped. Use /ss diagnostics to read the report.')
+        else
+            E.Diagnostics.StartSampling()
+            E.Print('Sampling for 3 minutes. Use /ss sample to stop or /ss diagnostics to view results.')
+        end
     elseif message=='diagnostics'and E.OpenDiagnostics then E.OpenConfig();E.OpenDiagnostics()
     elseif message=='setup'and E.OpenSetup then E.OpenSetup()
     elseif E.OpenConfig then E.OpenConfig()

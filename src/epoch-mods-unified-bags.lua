@@ -582,12 +582,16 @@ function U.HighlightBag(id)
   end
  end
 end
-function U.UpdateSearchResults(matches)
- if not panel or not U.open then return end
- if matches==0 then panel.emptySearch:Show()else panel.emptySearch:Hide()end
- for i=1,panel.headingCount or 0 do
-  if matches==0 then panel.headings[i]:Hide()else panel.headings[i]:Show()end
+local function searchStatus(f,matches)
+ if matches==0 then f.emptySearch:Show()else f.emptySearch:Hide()end
+ for i=1,f.headingCount or 0 do
+  if matches==0 then f.headings[i]:Hide()else f.headings[i]:Show()end
  end
+end
+function U.UpdateSearchResults(matches,bankMatches)
+ if bank.frame then searchStatus(bank.frame,bankMatches)end
+ if not panel or not U.open then return end
+ searchStatus(panel,matches)
  local filtered=B.QoL and B.QoL.IsSearchFiltered
  for _,mark in ipairs(specialtyMarks)do
   if mark:IsShown()then mark:SetAlpha(filtered and filtered(mark.slot)and 0 or 1)end
@@ -1020,6 +1024,9 @@ local function buildBank()
  local tray=CreateFrame('Frame',nil,f);tray:SetFrameLevel(f:GetFrameLevel());tray:EnableMouse(false)
  C.SetBagInsetAppearance(tray,true)
  f.tray,f.headings=tray,{}
+ f.emptySearch=tray:CreateFontString(nil,'OVERLAY')
+ C.Font(f.emptySearch,12,'OUTLINE');f.emptySearch:SetPoint('CENTER',tray,'CENTER')
+ f.emptySearch:SetText('No matching items in bank');f.emptySearch:Hide()
  local title=f:CreateFontString(nil,'OVERLAY');C.Font(title,13,'OUTLINE')
  title:SetPoint('TOPLEFT',f,'TOPLEFT',14,-15);title:SetText(BANK or 'Bank');title:SetTextColor(1,.82,.15)
  local categories=E.CreateToolbarButton(f,'categories')
@@ -1159,6 +1166,10 @@ local function refreshBank(settings)
   placeWidget(button,'TOPLEFT',f,'TOPLEFT',11+x,-BANK_GRID_TOP-y,f)
  end
  f:Show()
+ if search and search:GetText()~=''then
+  local refreshSearch=search:GetScript('OnTextChanged')
+  if refreshSearch then refreshSearch(search)end
+ end
 end
 refresh=function()
  driver:SetScript('OnUpdate',nil)

@@ -1,5 +1,5 @@
 local function noop()end
-local widget={Hide=noop,Show=noop,SetHeight=noop,GetHeight=function()return 200 end}
+local widget={Hide=noop,Show=noop,SetText=function(self,text)self.text=text end,SetHeight=noop,GetHeight=function()return 200 end}
 local rows={}
 for i=1,5 do
  local label={SetText=noop,SetTextColor=noop}
@@ -7,6 +7,7 @@ for i=1,5 do
 end
 local panel={rows=rows,empty=widget,more=widget,SetHeight=noop,Show=noop,Hide=noop}
 EpochModsStormscion={
+ OpenConfig=noop,
  ResourceConfigUI={Tip=noop},ConfigModuleStatus=function()return 'On'end,
  ConfigFieldVisible=function()return true end,PaintConfigModuleIcon=noop,
  configWindow={pages={widget},selectedTab=1,searchResults=panel,content=widget,
@@ -43,3 +44,11 @@ S.SetQuery('favorites')
 assert(rows[1].entry==entries[3] and not rows[2].entry)
 S.ToggleFavorite(rows[1].group,rows[1].entry)
 assert(not rows[1].entry and not next(EpochModsStormscionDB.favoriteSettings))
+assert(widget.text:find('No favorites'))
+local edit={SetText=function(_,text)S.SetQuery(text)end,SetFocus=function(self)self.focus=true end,
+ HighlightText=function(self)self.highlight=true end}
+EpochModsStormscion.configWindow.search=edit
+S.Open('health')
+assert(edit.focus and edit.highlight and rows[1].entry==entries[3])
+S.Open('favorites')
+assert(not rows[1].entry and widget.text:find('No favorites'))

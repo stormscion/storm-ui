@@ -38,6 +38,7 @@ function methods:SetScale(scale)self.scale=scale end
 function methods:SetAlpha(alpha)self.alpha=alpha end
 function methods:GetAlpha()return self.alpha or 1 end
 function methods:SetText(text)self.caption=text end
+function methods:SetTexture(path)self.texture=path end
 function methods:GetStringWidth()return #(self.caption or '')*5 end
 function methods:SetValue(value)self.value=value end
 function methods:IsShown()return self.shown end
@@ -71,16 +72,29 @@ GameTooltip.AddDoubleLine=function(self,left,right)self:AddLine(left..' '..right
 local units={player='P',party1='Q',pet='Pet'}
 local names={player='Player',party1='Group member',pet='Pet'}
 local zone='Citadel'
-local party=1
-function GetNumRaidMembers()return 0 end
+local party,raid=1,0
+local classes={player='MAGE',party1='PRIEST'}
+local partyLeader,raidLeader,raidAssistant=false,false,false
+local readyStarts,readyStatus,markers,reports=0,{},{},{}
+function GetNumRaidMembers()return raid end
 function GetNumPartyMembers()return party end
 function UnitGUID(unit)return units[unit]end
 function UnitName(unit)return names[unit]end
-function UnitClass()return 'Mage','MAGE' end
+function UnitClass(unit)return classes[unit]or 'MAGE',classes[unit]or 'MAGE' end
 function UnitAffectingCombat()return groupCombat end
 function InCombatLockdown()return false end
 function GetInstanceInfo()return zone,'raid',1 end
 function GetSpellInfo()return nil end
+function IsPartyLeader()return partyLeader end
+function IsRaidLeader()return raidLeader end
+function IsRaidOfficer()return raidAssistant end
+function DoReadyCheck()readyStarts=readyStarts+1 end
+function GetReadyCheckStatus(unit)return readyStatus[unit]end
+function GetRaidTargetIndex(unit)return markers[units[unit]]end
+function SetRaidTarget(unit,index)markers[units[unit]]=index>0 and index or nil end
+local markerTextures={}
+function SetRaidTargetIconTexture(texture,index)markerTextures[index]=texture.texture end
+function SendChatMessage(line,channel)reports[#reports+1]={line,channel}end
 
 local cfg={enabled=true,width=210,readout=3,showShare=true}
 local E={Profiles={RegisterDefaults=noop},GetUIFontPath=function()return 'font'end}
@@ -279,4 +293,140 @@ eq(StormUICombatMeterHistory.encounters,M.encounters)
 local head=M.encounters[1]
 fire('PLAYER_LOGOUT')
 eq(M.encounters[1],head)
-print('PASS: loader, meter controls, archived and legacy views, recap paging and encounter events')
+
+-- Exercise the panels through the scope menu and the actual runtime event driver.
+L.ApplySettings()
+now=120
+fire('ENCOUNTER_START',13,'Review boss',1,5)
+log('SPELL_CAST_SUCCESS','Q','P',33206,'Pain Suppression',2)
+log('SPELL_AURA_APPLIED','Q','P',33206,'Pain Suppression',2,'BUFF')
+log('SPELL_CAST_SUCCESS','P',nil,45438,'Ice Block',4)
+log('SPELL_DAMAGE','Boss','P',91,'Flame Blast',4,130,30,4,0,0,20)
+log('SPELL_INTERRUPT','P','Boss',2139,'Counterspell',64,91,'Flame Blast',4)
+now=121
+log('UNIT_DIED',nil,'P')
+now=122.05
+log('UNIT_DIED',nil,'Q')
+click(view.scope);choose('pull')
+click(view.scope);choose('review')
+local review=M.review
+assert(review:IsShown())
+contains(review.context.caption,'Review boss')
+contains(review.summary.caption,'100 damage taken')
+contains(review.summary.caption,'2 deaths')
+contains(review.rows[1].note.caption,'20 absorbed')
+click(review.players)
+eq(review.rows[1].name.caption,'Player')
+contains(review.rows[1].note.caption,'Peak 100 from Flame Blast (Boss)')
+click(review.timeline)
+eq(review.rows[1].note.caption,'Group member  •  Click for recap')
+contains(review.rows[3].name.caption,'Counterspell → Flame Blast')
+click(review.filterButton);choose('defensive')
+eq(review.rows[1].name.caption,'Ice Block')
+contains(review.rows[2].note.caption,'Group member → Player')
+assert(not review.rows[3]:IsShown())
+click(review.filterButton);choose('death')
+review.rows[2].scripts.OnMouseUp(review.rows[2],'LeftButton')
+assert(recap:IsShown()and not review:IsShown())
+contains(recap.picker.text.caption,'Player')
+contains(recap.rows[1].name.caption,'Flame Blast')
+now=123
+fire('ENCOUNTER_END',13,'Review boss',1,5,1)
+local reviewed=M.encounters[1]
+click(view.scope);choose(reviewed)
+click(view.scope);choose('review')
+contains(review.context.caption,'Defeated')
+click(review.report);choose('PARTY')
+eq(#reports,1)
+eq(reports[1][2],'PARTY')
+contains(reports[1][1],'2 deaths, 1 interrupt')
+local priorPull={name='Prior pull',date=legacy.date,encounter=true,duration=2,actors={},deaths={},damage=0,healing=0}
+M.encounters[#M.encounters]=priorPull
+click(view.scope);choose(priorPull)
+now=124
+update(now)
+contains(review.summary.caption,'predates encounter review')
+assert(review.report.disabled)
+
+click(view.scope);choose('tools')
+local tools=M.tools
+assert(tools:IsShown()and not review:IsShown())
+eq(markerTextures[8],[[Interface\TargetingFrame\UI-RaidTargetingIcons]])
+eq(tools.rows[1].name.caption,'Pain Suppression')
+contains(tools.rows[1].status.caption,'Est. 2:56')
+eq(tools.rows[2].name.caption,'Ice Block')
+click(tools.filterButton);choose('personal')
+eq(tools.rows[1].name.caption,'Ice Block')
+assert(not tools.rows[2]:IsShown())
+update(420)
+eq(tools.rows[1].status.caption,'Estimate elapsed')
+click(tools.filterButton);choose('support')
+eq(tools.rows[1].name.caption,'Pain Suppression')
+eq(tools.rows[1].status.caption,'Estimate elapsed')
+
+-- Party members can mark targets, with the target identity checked again on click.
+units.target,names.target='A','Alpha'
+fire('PLAYER_TARGET_CHANGED');update(421)
+contains(tools.target.caption,'Alpha')
+units.target,names.target='B','Beta'
+click(tools.markers[8])
+eq(markers.B,nil)
+fire('PLAYER_TARGET_CHANGED');update(422)
+click(tools.markers[8]);update(423)
+eq(markers.B,8)
+click(tools.clearMarker);update(424)
+eq(markers.B,nil)
+
+click(tools.readiness)
+assert(tools.readyButton.disabled)
+partyLeader=true
+fire('PARTY_LEADER_CHANGED');update(425)
+click(tools.readyButton)
+eq(readyStarts,1)
+assert(tools.readyButton.disabled)
+M.BeginReadyCheck()
+eq(readyStarts,1)
+readyStatus.player='ready'
+fire('READY_CHECK','Player',5)
+update(426)
+contains(tools.summary.caption,'1 ready')
+contains(tools.summary.caption,'1 waiting')
+fire('READY_CHECK_CONFIRM','party1',0)
+fire('READY_CHECK_FINISHED')
+update(427)
+contains(tools.summary.caption,'1 not ready')
+eq(tools.rows[1].status.caption,'Not ready')
+contains(tools.hint.caption,'Check complete')
+assert(not tools.readyButton.disabled)
+
+-- A missing finish times out, and current raid authority is enforced on click.
+fire('READY_CHECK','Someone',2)
+update(430)
+contains(tools.summary.caption,'1 no reply')
+raid,party=2,0
+units.raid1,units.raid2='P','Q'
+names.raid1,names.raid2='Player','Group member'
+classes.raid1,classes.raid2='MAGE','PRIEST'
+fire('RAID_ROSTER_UPDATE');update(431)
+assert(tools.readyButton.disabled and tools.markers[8].disabled)
+raidAssistant=true
+fire('RAID_ROSTER_UPDATE');update(432)
+assert(not tools.readyButton.disabled and not tools.markers[8].disabled)
+raidAssistant=false
+click(tools.markers[8]);click(tools.readyButton)
+eq(markers.B,nil)
+eq(readyStarts,1)
+raid=1
+fire('RAID_ROSTER_UPDATE');update(433)
+click(tools.defensive)
+eq(M.roster.Q,nil)
+contains(tools.summary.caption,'No matching defensive uses observed')
+click(tools.filterButton);choose('all')
+eq(tools.rows[1].name.caption,'Ice Block')
+fire('PLAYER_ENTERING_WORLD');update(434)
+eq(M.roster.P.defensives,nil)
+assert(not tools.rows[1]:IsShown())
+cfg.enabled=false
+L.ApplySettings()
+assert(not tools:IsShown()and not review:IsShown())
+print('PASS: meter controls, legacy and archived review, raid tools, authorization and expiry')

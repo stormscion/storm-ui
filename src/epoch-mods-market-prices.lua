@@ -5,11 +5,13 @@ local P={}
 E.MarketPrices=P
 local DAY=86400
 local MAX_AGE,MAX_ITEMS,MAX_HISTORY=30*DAY,8000,14
+local CONFIDENCE_AGE=2*3600
 local floor,max=math.floor,math.max
 local listeners={}
-local activeKey,activeMarket,activeDB,sortedRecords
+local activeKey,activeMarket,activeDB,sortedRecords,recordsByName
 local nextPrune=0
 local notified,notificationFrame
+local liveVendors,liveVendorMarket
 
 local function positive(value)
  value=tonumber(value)
@@ -18,11 +20,18 @@ end
 
 local function identity(item)
  if type(item)=='table' then
-  return identity(item.link and item.link~='' and item.link or item.itemID or item.id or item.name)
+  local link=item.link
+  if type(link)=='string' and link:find('item:',1,true) then
+   local key,id,suffix=identity(link)
+   if id then return key,id,suffix end
+  end
+  return identity(item.itemID or item.id or item.name)
  end
  local id=positive(item)
  if id and id==floor(id) then return tostring(id),id,0 end
  if type(item)~='string' then return end
+ local savedID,savedSuffix=item:match('^(%d+):(%-?%d+)$')
+ if savedID then return item,tonumber(savedID),tonumber(savedSuffix) end
  local payload=item:match('item:([%d:%-]+)')
  if payload then
   local fields={}
@@ -36,6 +45,24 @@ local function identity(item)
  if name~='' then return 'name:'..name:lower(),nil,nil,name end
 end
 P.Key=identity
+
+function P.BagCount(item)
+ local key,id,suffix,name=identity(item)
+ if suffix and suffix~=0 and GetContainerNumSlots and GetContainerItemLink and GetContainerItemInfo then
+  local total=0
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for slot=1,GetContainerNumSlots(bag) do
+    if identity(GetContainerItemLink(bag,slot))==key then
+     local _,count=GetContainerItemInfo(bag,slot)
+     total=total+(count or 0)
+    end
+   end
+  end
+  return total
+ end
+ local reference=id or name or type(item)=='table' and item.name
+ if reference and GetItemCount then return GetItemCount(reference,false) end
+end
 
 local function house()
  local kind=GetAuctionHouseFaction and GetAuctionHouseFaction()
@@ -68,7 +95,7 @@ local function market()
  db.auctionMarketV2=db.auctionMarketV2 or {}
  db.auctionMarketV2[key]=db.auctionMarketV2[key] or {items={},vendors={}}
  activeKey,activeMarket,activeDB=key,db.auctionMarketV2[key],db
- sortedRecords=nil
+ sortedRecords,recordsByName=nil,nil
  nextPrune=0
  return activeMarket
 end
@@ -76,7 +103,7 @@ end
 local function prune(book,now,force)
  if not force and now<nextPrune then return end
  nextPrune=now+120
- sortedRecords=nil
+ sortedRecords,recordsByName=nil,nil
  local items,sorted=book.items,{}
  for key,record in pairs(items) do
   if now-max(record.time or 0,record.checkedAt or 0)>MAX_AGE then
@@ -87,7 +114,8 @@ local function prune(book,now,force)
  end
  if #sorted>MAX_ITEMS then
   table.sort(sorted,function(a,b)
-   local aTime,bTime=items[a].time or items[a].checkedAt or 0,items[b].time or items[b].checkedAt or 0
+   local aTime=max(items[a].time or 0,items[a].checkedAt or 0)
+   local bTime=max(items[b].time or 0,items[b].checkedAt or 0)
    return aTime==bTime and a<b or aTime>bTime
   end)
   for i=MAX_ITEMS+1,#sorted do items[sorted[i]]=nil end
@@ -157,6 +185,10 @@ local function cheapest(group,seller,offer)
  end
 end
 
+local function noSupply(record)
+ return record.noSupply or (record.status=='empty' or record.status=='no_buyout') and record.status
+end
+
 function P.Observe(rows,context)
  local book=market()
  if not book or type(rows)~='table' then return end
@@ -165,15 +197,19 @@ function P.Observe(rows,context)
  prune(book,now)
  local complete=context.complete and context.fullItems
  local source=context.source or 'browse'
- local groups={}
+ local groups,checked={},{}
  local player=UnitName('player')
  player=player and player:lower()
  for _,row in ipairs(rows) do
   local buyout,count=positive(row.buyout or row.price),positive(row.count or row.stack)
   local owner=row.owner and row.owner~='' and row.owner:match('^[^-]+')
   local seller=owner and owner:lower()
+  if complete then
+   local key,id=identity(row)
+   if id then checked[key]=row end
+  end
   if buyout and count and (not seller or seller~=player) then
-   local key,id,suffix=identity(row.link or row.itemID or row.id or row.name)
+   local key,id,suffix=identity(row)
    if key then
     local group=groups[key]
     if not group then
@@ -187,15 +223,20 @@ function P.Observe(rows,context)
    end
   end
  end
+ for key,row in pairs(checked) do
+  if not groups[key] then P.MarkChecked(row,'no_buyout',{source=source}) end
+ end
  for key,group in pairs(groups) do
   local record=entry(book,key)
   record.id,record.suffix=group.id,group.suffix
   record.name,record.link=group.name or record.name,group.link or record.link
   record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=group.low.price,now,group.low.buyout,group.low.count
+  local sellers=#group.offers
+  local unavailable=noSupply(record)
+  record.noSupply=sellers==0 and unavailable or nil
   record.checkedAt,record.status=now,complete and 'complete' or 'partial'
   if complete then record.lastCompleteAt=now end
-  local sellers=#group.offers
-  local candidate=group.offers[sellers>=3 and 2 or 1] or group.low
+  local candidate=group.offers[sellers>=3 and 2 or 1]
   local rank
   if sellers>=3 then rank=complete and 4 or 3
   elseif sellers>0 then rank=complete and 2 or 1
@@ -203,17 +244,17 @@ function P.Observe(rows,context)
   local coverage=complete and 'complete' or 'partial'
   local expired=now-(record.time or 0)>MAX_AGE
   -- A new page can update its observed low without replacing a corroborated estimate.
-  if expired or (not record.rank) or rank>=record.rank then
+  if candidate and (expired or complete or unavailable or (not record.rank) or rank>=record.rank) then
    record.unitPrice,record.market,record.time=candidate.price,candidate.price,now
    record.sellers,record.source,record.coverage,record.rank=sellers,source,coverage,rank
    record.recent=nil
    addHistory(record,now)
-  else
+  elseif candidate then
    record.recent={unitPrice=candidate.price,market=candidate.price,time=now,sellers=sellers,source=source,coverage=coverage}
   end
  end
  if book.count>MAX_ITEMS then prune(book,now,true) end
- if next(groups) then sortedRecords=nil;notify() end
+ if next(groups) then sortedRecords,recordsByName=nil,nil;notify() end
 end
 
 function P.MarkChecked(item,status,context)
@@ -225,6 +266,8 @@ function P.MarkChecked(item,status,context)
  local record=entry(book,key)
  record.id,record.suffix=id,suffix
  record.name=record.name or name or (type(item)=='table' and item.name) or (id and GetItemInfo(id))
+ -- Preserve confirmed availability separately from refresh progress.
+ record.noSupply=noSupply(record)
  record.status=status or 'complete'
  record.checkedAt=now
  if record.status=='complete' or record.status=='empty' or record.status=='no_buyout' then
@@ -232,11 +275,12 @@ function P.MarkChecked(item,status,context)
  end
  if type(context)=='table' then record.checkedSource=context.source end
  if record.status=='empty' or record.status=='no_buyout' then
+  record.noSupply=record.status
   record.lowest,record.lowestAt,record.lowestBuyout,record.lowestCount=nil,nil,nil,nil
   record.recent=nil
  end
  if book.count>MAX_ITEMS then prune(book,now,true) end
- sortedRecords=nil
+ sortedRecords,recordsByName=nil,nil
  notify()
 end
 
@@ -257,8 +301,9 @@ local function external(item,id,suffix,name)
  if not settings or settings.useAuctionator==false then return end
  local api=Auctionator and Auctionator.API and Auctionator.API.v1
  local call,arg
+ local link=type(item)=='table' and item.link or item
  if api and id and suffix==0 then call,arg=api.GetAuctionPriceByItemID,id
- elseif api and type(item)=='string' and item:find('item:',1,true) then call,arg=api.GetAuctionPriceByItemLink,item end
+ elseif api and type(link)=='string' and link:find('item:',1,true) then call,arg=api.GetAuctionPriceByItemLink,link end
  local ok,value
  if call then ok,value=pcall(call,'Storm UI',arg) end
  if not positive(value) and Atr_GetAuctionPrice and name and not (suffix and suffix~=0) then
@@ -277,27 +322,40 @@ function P.Get(item,maxAge)
  local cutoff=maxAge or MAX_AGE
  local record=book.items[key]
  local function usable(value)
-  return value and value.unitPrice and value.time and now-value.time<=cutoff
+  return value and positive(value.unitPrice) and value.time and now>=value.time and now-value.time<=cutoff
  end
- if usable(record) then return record end
- if record and usable(record.recent) then
-  local recent=record.recent
-  return {id=record.id,name=record.name,link=record.link,unitPrice=recent.unitPrice,market=recent.market,
-   time=recent.time,sellers=recent.sellers,source=recent.source,coverage=recent.coverage,status=record.status,
-   lowest=record.lowest,lowestAt=record.lowestAt,history=record.history}
- end
- name=name or record and record.name or id and GetItemInfo(id)
  if not id and name then
-  -- Common loose searches use names, but changing variants may share a name.
-  local match,needle=nil,name:lower()
-  for _,candidate in pairs(book.items) do
-   if candidate.id and candidate.name and candidate.name:lower()==needle and usable(candidate) then
-    if match then match=nil;break end
-    match=candidate
+  -- Resolve loose names only when the local observations identify one variant.
+  if not recordsByName then
+   recordsByName={}
+   for _,candidate in pairs(book.items) do
+    if candidate.id and candidate.name then
+     local needle=candidate.name:lower()
+     if recordsByName[needle]==nil then recordsByName[needle]=candidate else recordsByName[needle]=false end
+    end
    end
   end
-  if match then return match end
+  local match=recordsByName[name:lower()]
+  if match==false then return {name=name,status='ambiguous'} end
+  record=match or record
  end
+ if record then
+  local unavailable=noSupply(record)
+  if unavailable then
+   local checkedAt=record.lastCompleteAt or record.checkedAt
+   local status=checkedAt and now>=checkedAt and now-checkedAt<=cutoff and unavailable or 'stale'
+   return {id=record.id,name=record.name,link=record.link,status=status,checkedAt=checkedAt,
+    history=record.history,time=record.time}
+  end
+  local recent=record.recent
+  if usable(recent) and (not usable(record) or recent.time>record.time and now-record.time>CONFIDENCE_AGE) then
+   return {id=record.id,name=record.name,link=record.link,unitPrice=recent.unitPrice,market=recent.market,
+    time=recent.time,sellers=recent.sellers,source=recent.source,coverage=recent.coverage,status=record.status,
+    lowest=record.lowest,lowestAt=record.lowestAt,history=record.history,checkedAt=record.checkedAt}
+  end
+  if usable(record) then return record end
+ end
+ name=name or record and record.name or id and GetItemInfo(id)
  local foreign=external(item,id,suffix,name)
  if foreign then return foreign end
  local kind=house()
@@ -325,7 +383,8 @@ function P.Find(query,limit)
    if record.name then sortedRecords[#sortedRecords+1]={key=key,record=record} end
   end
   table.sort(sortedRecords,function(a,b)
-   local aTime,bTime=a.record.time or a.record.checkedAt or 0,b.record.time or b.record.checkedAt or 0
+   local aTime=max(a.record.time or 0,a.record.checkedAt or 0)
+   local bTime=max(b.record.time or 0,b.record.checkedAt or 0)
    return aTime==bTime and a.key<b.key or aTime>bTime
   end)
  end
@@ -341,10 +400,14 @@ function P.Find(query,limit)
 end
 
 function P.GetVendor(item)
- local key,id=identity(item)
+ local key,id,suffix=identity(item)
+ if suffix and suffix~=0 then return end
  local book=market()
+ local live=book and liveVendorMarket==activeKey and liveVendors and liveVendors[key]
  local record=book and key and book.vendors[tostring(id or key)]
- if record and time()-record.time<=MAX_AGE then return record end
+ if record and time()-record.time>MAX_AGE then record=nil end
+ if live and (not record or not record.unlimited or live.unlimited and live.unitPrice<=record.unitPrice) then return live end
+ return record
 end
 
 local function merchantPrices()
@@ -353,7 +416,7 @@ local function merchantPrices()
  local book=market()
  if not book then return end
  local now=time()
- local changed
+ liveVendorMarket,liveVendors=activeKey,{}
  for i=1,GetMerchantNumItems() do
   local link=GetMerchantItemLink(i)
   local key,id,suffix=identity(link)
@@ -361,18 +424,28 @@ local function merchantPrices()
   if id and suffix==0 and positive(cost) and positive(bundle) and (not extended or extended==0) and (stock==-1 or stock and stock>0) then
    local prior=book.vendors[key]
    local unit=cost/bundle
+   local quote={id=id,name=name,link=link,source='Vendor',time=now,unitPrice=unit,bundle=bundle,buyout=cost,
+    unlimited=stock==-1,stock=stock,merchant=UnitName('npc')}
+   local current=liveVendors[key]
+   if not current or stock==-1 and not current.unlimited or quote.unlimited==current.unlimited and unit<current.unitPrice then
+    local live={available=true}
+    for field,value in pairs(quote) do live[field]=value end
+    liveVendors[key]=live
+   end
    if not prior or now-prior.time>MAX_AGE or (stock==-1 and not prior.unlimited) or
     (prior.unlimited==(stock==-1) and unit<=prior.unitPrice) then
-    book.vendors[key]={id=id,name=name,link=link,source='Vendor',time=now,unitPrice=unit,bundle=bundle,buyout=cost,
-     unlimited=stock==-1,stock=stock,merchant=UnitName('npc')}
-    changed=true
+    book.vendors[key]=quote
    end
   end
  end
- if changed then notify() end
+ notify()
 end
 local vendorWatcher=CreateFrame('Frame')
 vendorWatcher:RegisterEvent('MERCHANT_SHOW')
 vendorWatcher:RegisterEvent('MERCHANT_UPDATE')
-vendorWatcher:SetScript('OnEvent',merchantPrices)
+vendorWatcher:RegisterEvent('MERCHANT_CLOSED')
+vendorWatcher:SetScript('OnEvent',function(_,event)
+ if event=='MERCHANT_CLOSED' then liveVendors,liveVendorMarket=nil,nil;notify()
+ else merchantPrices() end
+end)
 end

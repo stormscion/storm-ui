@@ -32,7 +32,8 @@ local function reset(key,label)
  local method='Reset'..key;B[method]=function()return M.Reset('bags',key)end
  return{type='action',label=label or'Reset defaults',method=method,tooltip='Restore the default switch and settings for this feature.'}
 end
-section('search','Backpack search',{toggle('search.enabled','Backpack search'),reset('search')})
+section('search','Backpack search',{{key='search.enabled',label='Search bags and bank',type='toggle',
+ tooltip='Combine item names and filters such as #bank #mats silk. Hover the search box for all filters. Escape clears the search.'},reset('search')})
 section('fastloot','Fast auto-loot',{toggle('fastLoot.enabled','Fast auto-loot'),{key='fastLoot.inventorySound',label='Inventory-full sound',type='range',min=0,max=3,step=1,valueLabels={[0]='Off',[1]='Default',[2]='Gnome',[3]='Dwarf'},onChange=function(value)if Q.PreviewInventorySound then Q.PreviewInventorySound(value)end end,visibleWhen=enabled('fastLoot')},reset('fastLoot')})
 section('repair','Repairs',{toggle('vendorRepair.enabled','Repair at merchants'),toggle('vendorRepair.summary','Show repair costs in chat'),
  {type='readout',label='Last repair status',visibleWhen=enabled('vendorRepair'),

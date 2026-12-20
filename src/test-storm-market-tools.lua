@@ -33,6 +33,8 @@ function time() return 10000 end
 function GetTime() return 5 end
 function GameTooltip_Hide()end
 function GetItemInfo(id) if id==2589 or id=='item:2589' then return 'Linen Cloth','item:2589' end end
+local stock=0
+function GetItemCount(_,includeBank) assert(not includeBank);return stock end
 function GetNumAuctionItems() return 1,1 end
 function GetOwnerAuctionItems() end
 local buyout=1000
@@ -85,7 +87,7 @@ local A={
   return true
  end,
  CancelSellQuote=nop,
- ShowExact=function(item,minQty,maxCopper,term) opened={item,minQty,maxCopper,term} end,
+ ShowExact=function(item,minQty,maxCopper,term) opened={item,minQty,maxCopper,term};return true end,
 }
 function A.SetMode(mode)
  if A.mode==mode then return true end
@@ -105,7 +107,8 @@ local P={
 }
 EpochModsStormscion={
  AuctionHouse=A,MarketPrices=P,CPA={schemas={auctions={sections={}}}},
- ResourceConfigUI=U,UISearch={Attach=nop},Settings=function() return config end,
+ ResourceConfigUI=U,UISearch={Attach=function(box,options)box.search=options end},Settings=function() return config end,
+ ResourceChoiceMenu=function(_,_,__,choose)choose(false)end,
  ModuleEnabled=function()return true end,
 }
 dofile('epoch-mods-market-tools.lua')
@@ -116,6 +119,11 @@ local function visibleWidget(label)
  end
 end
 local function widget(label) return assert(visibleWidget(label),'Missing widget '..label) end
+local function field(placeholder)
+ for _,frame in ipairs(frames) do
+  if frame.search and frame.search.placeholder==placeholder and frame:IsVisible() then return frame end
+ end
+end
 assert(A.OpenShoppingItems({{id=2589,quantity=3}},'First Aid'))
 widget('Find stacks'):Click()
 assert(opened[1].id==2589 and opened[1].quantity==3 and opened[4]=='Linen Cloth')
@@ -157,12 +165,33 @@ A.extraModes.shopping:Click()
 widget('Find stacks'):Click()
 assert(opened[1].id==2589 and opened[1].quantity==3)
 A.Show=function() return false end
-local staged,message=A.OpenShoppingItems({{id=2589,quantity=8}},'Offline recipe')
+stock=2
+local staged,message=A.OpenShoppingItems({{id=2589,quantity=3},{id=2589,quantity=5}},'Offline recipe')
 assert(staged and message:find('next auction visit',1,true))
+stock=7
 A.SetMode('prices')
 A.extraModes.shopping:Click()
 widget('Find stacks'):Click()
-assert(opened[1].quantity==8)
+assert(opened[1].quantity==8 and opened[1].targetStock==10 and widget('3 needed'))
+stock=10
+local shoppingPanel=A.extraPanels.shopping
+shoppingPanel.scripts.OnEvent(shoppingPanel,'BAG_UPDATE')
+shoppingPanel.scripts.OnUpdate(shoppingPanel)
+assert(widget('Ready') and widget('Find stacks').enabled==false)
+widget('Refresh prices'):Click()
+assert(shoppingPanel.status:GetText()=='All targets are in your bags.')
+local filter=field('Filter this list')
+filter:SetText('leather');filter.search.onChange()
+assert(not visibleWidget('Linen Cloth'))
+filter:SetText('');filter.search.onChange()
+widget('Saved lists'):Click()
+local target=field('Target in bags')
+target:SetText('14');widget('Set target'):Click()
+assert(widget('4 needed') and config.shoppingTargets['']['search:linen cloth']==14)
+A.SetMode('prices');A.extraModes.shopping:Click()
+assert(widget('4 needed'))
+widget('Remove item'):Click()
+assert(#config.shopping==0 and widget('Find stacks').enabled==false)
 SlashCmdList.STORMUIMARKET()
 assert(A.priceWindow:IsShown())
 assert(not visibleWidget('Auto refresh: On') and not visibleWidget('Refresh watched'))

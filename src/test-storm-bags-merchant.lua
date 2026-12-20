@@ -171,3 +171,51 @@ for _,mode in ipairs({'0','1'})do
  assert(#UISpecialFrames==0 and not LootFrame['UIPanelLayout-defined'])
 end
 print('PASS: full bags and delayed loot restore native row anchors and cursor placement')
+do
+ local sets={[1]='Feral'}
+ E.GearRack={BagSetIndex=function()return sets,function(link)return tonumber(link:match('item:(%d+)'))end end}
+ function GetContainerItemLink(_,slot)
+  if slot<=3 then return '|cff0070dd|Hitem:'..slot..':0|h[Azure Blade]|h|r'end
+ end
+ function GetContainerItemInfo(_,slot)if slot==4 then return 'loading'end end
+ function GetContainerItemQuestInfo(_,slot)return nil,slot==3 and 12 end
+ function GetItemInfo(link)
+  if type(link)=='string'then return 'Azure Blade',link,3,40,30,'Weapon','Sword',1,'INVTYPE_WEAPON'end
+ end
+ B.IsMarkedDestroyJunk=function(id)return id==2 end
+ B.IsMarkedVendorJunk=function(id)return id==1 end
+ assert(Q.StorageFilter('blade #bank azUre #set #blue')(-1,1))
+ assert(not Q.StorageFilter('#bags')(5,1)and not Q.StorageFilter('#bank')(0,1))
+ assert(Q.StorageFilter('#bags #spare #rare 2')(0,2)and not Q.StorageFilter('#spare')(0,1))
+ assert(Q.StorageFilter('#quest')(0,3)and not Q.StorageFilter('#gear')(0,3))
+ assert(Q.StorageFilter('#marked')(0,1)and Q.StorageFilter('#marked')(0,2)and not Q.StorageFilter('#marked')(0,3))
+ assert(not Q.StorageFilter('#free')(0,4)and Q.StorageFilter('#free')(0,5))
+ sets={}
+ assert(not Q.StorageFilter('#spare')(0,2))
+ local function makeButton(id)
+  local b=CreateFrame()
+  b.id,b.alpha,b.mouse=id,.8,true
+  function b:GetID()return self.id end
+  function b:GetAlpha()return self.alpha end
+  function b:SetAlpha(a)self.alpha=a end
+  function b:IsMouseEnabled()return self.mouse end
+  function b:EnableMouse(v)self.mouse=v end
+  return b
+ end
+ ContainerFrame1=makeButton(0);ContainerFrame1.size=1;ContainerFrame1:Show()
+ function ContainerFrame1:GetName()return 'ContainerFrame1'end
+ ContainerFrame1Item1=makeButton(1)
+ BankFrame=CreateFrame();BankFrame:Show();BankFrameItem1=makeButton(2)
+ local carried,bank
+ B.Unified={UpdateSearchResults=function(a,b)carried,bank=a,b end}
+ Q.Active=function(key)return key=='search'end
+ Q.searchBox={Show=function()end,GetText=function(self)return self.query end,query='#bank'}
+ Q.ApplySettings()
+ assert(carried==0 and bank==1 and not ContainerFrame1Item1.mouse and ContainerFrame1Item1.alpha==0)
+ Q.searchBox.query='#bags'
+ Q.driver:OnEvent('BAG_UPDATE');now=now+.08;Q.driver:OnEvent('BAG_UPDATE');now=now+.03;Q.driver:OnUpdate()
+ assert(carried==1 and bank==0 and ContainerFrame1Item1.mouse and not BankFrameItem1.mouse)
+ Q.searchBox.query='';Q.ApplySettings()
+ assert(BankFrameItem1.mouse and BankFrameItem1.alpha==.8 and not Q.driver.events.BAG_UPDATE)
+end
+print('PASS: carried and bank filters, set membership, marks and uncached slots')

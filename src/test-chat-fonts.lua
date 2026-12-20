@@ -162,4 +162,41 @@ freshEvent('PLAYER_LOGIN')
 assert(pending.uiFont=='friz' and pending.pendingUIFont==nil,'fresh login accepts pending choice')
 expectFont(fresh.ChatFrame1,friz,14,'OUTLINE','fresh login applies Friz')
 
+local sets,measures=0,0
+fresh.UIParent={CreateFontString=function()
+    local measure=font()
+    measure.Hide=function() end
+    measure.SetFont=function(self,path,size,flags)
+        sets=sets+1
+        if path=='Missing.ttf' then return false end
+        self.path,self.size,self.flags=path,size,flags
+        return true
+    end
+    measure.SetText=function(self,text) self.text=text end
+    function measure:GetStringWidth()
+        measures=measures+1
+        local text=self.text:gsub('||', '\1'):gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')
+        text=text:gsub('|T.-|t','@'):gsub('|H.-|h(.-)|h','%1'):gsub('[\128-\191]','')
+        return #text*self.size/2
+    end
+    return measure
+end}
+local fit=fresh.EpochModsStormscion.FitUnitName
+local label=font(friz,12,'OUTLINE')
+assert(fit(label,'Épée',6)=='É')
+assert(fit(label,'A||Z',12)=='A||')
+assert(fit(label,'|TIcon:12|tABC',12)=='|TIcon:12|tA')
+assert(fit(label,'A|Hitem:1|hBlade|hZ',18)=='A')
+assert(fit(label,'A|Hitem:1|hBlade|hZ',36)=='A|Hitem:1|hBlade|h')
+assert(fit(label,'A|Hitem:1|hB||hD|hZ',30)=='A|Hitem:1|hB||hD|h')
+local nested='|cffff0000A|cff00ff00BÉ|rCD|r'
+assert(fit(label,nested,12)=='|cffff0000A|cff00ff00B|r|r')
+local before=measures
+assert(fit(label,nested,12)=='|cffff0000A|cff00ff00B|r|r')
+assert(measures==before and sets==1,'steady labels reuse their measured text and font')
+label.size=14
+assert(fit(label,'Épée',6)=='' and sets==2,'size changes invalidate the name fit')
+label.path='Missing.ttf'
+assert(fit(label,'Épée',6)=='Épée','measurement failure leaves the label intact')
+
 print('Chat font lifecycle, sizes, and saved choices passed (Lua 5.1).')

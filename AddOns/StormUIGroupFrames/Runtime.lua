@@ -631,6 +631,7 @@ function G.RefreshTimerPresentation()
   end
  end
 end
+local nextAuraPaint,watchPredictions
 function G.Tick()
  local indexed=reindex
  if indexed then indexRoster()end
@@ -641,6 +642,14 @@ function G.Tick()
  G.nextPaint=now+.05
  local checkRange=now>=(rangeAt or 0);if checkRange then rangeAt=now+.4 end
  local checkHeal=now>=(healAt or 0);if checkHeal then healAt=now+.25 end
+ -- Dirty units still wake the next paint. Idle groups only need the range
+ -- and timer pass, or a pending heal check or aura deadline.
+ if not indexed and not checkRange and not (checkHeal and watchPredictions)
+    and not next(dirty)and (not nextAuraPaint or now<nextAuraPaint)then
+  if hovered then refreshTooltip(now)end
+  return
+ end
+ nextAuraPaint,watchPredictions=nil,nil
  local missing=G.ShowsMissing(cfg,context)
  local fade=cfg.fadeOutOfRange~=false
  local distance=role==2 and 3 or cfg.rangeDistance or 2
@@ -693,6 +702,9 @@ function G.Tick()
     if checkRange then G.PaintTimerPresentation(tile,now)end
    end
   end
+  if (m.heal or 0)>0 or (m.shield or 0)>0 then watchPredictions=true end
+  if m.hotKey then nextAuraPaint=now
+  elseif m.hotExpiry and (not nextAuraPaint or m.hotExpiry<nextAuraPaint)then nextAuraPaint=m.hotExpiry end
   dirty[guid]=nil
  end
  if hovered then refreshTooltip(now)end

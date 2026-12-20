@@ -8,6 +8,24 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## What's new in 8.4
+
+- **Review a pull.** Open the meter menu for **Encounter review**.
+  Compare incoming damage by player or spell and inspect deaths,
+  interrupts and defensive casts in order.
+- **Lead a group.** **Raid tools & defensives** shows observed cooldown
+  estimates, native ready checks and target markers.
+- **Plan a purchase.** In Shopping, set how many items you want in your
+  bags. Check remaining quantities and whole stacks. Crafting shows
+  break-even prices and a profit range when output varies.
+- **Find an item.** Try `#bank #mats silk`, `#bags #spare` or `#set #blue`.
+  Clear the search to restore every slot.
+- **Get to a setting.** Use `/ss find mana`, right-click a result to save
+  it, then type `/ss favorites`. Use `/ss sample` and `/ss diagnostics`
+  to investigate performance.
+
+[8.4 changes, design decisions and in-game checks](docs/8.4-review.md)
+
 ## What's new in 8.0
 
 - **Read the fight.** Smart grouping keeps your target and focus separate

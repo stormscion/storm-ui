@@ -1,9 +1,18 @@
+assert(_VERSION=='Lua 5.1')
 local settings,models,events={},{}
 local guid={player='P',target='A'}
+local disconnected,failed,vehicle,reduced
 local function noop()end
 local function frame()
  return {GetFrameLevel=function()return 4 end,GetAlpha=function(self)return self.alpha or 1 end,
   GetWidth=function(self)return self.width or 64 end,GetHeight=function()return 64 end,
+  IsVisible=function()return true end,
+  CreateTexture=function(self)
+   local t={SetAllPoints=function(r,region)r.anchor=region end,ClearAllPoints=noop,
+    SetTexture=function(r,path)r.texture=path end,SetVertexColor=function(r,...)r.color={...}end,
+    Show=function(r)r.shown=true end,Hide=function(r)r.shown=false end,IsShown=function(r)return r.shown end}
+   self.backing=t;return t
+  end,
   GetVertexColor=function(self)return self.color or 1,1,1,1 end,
   SetVertexColor=function(self,r)self.color=r end,
   GetTexture=function(self)return self.texture end,SetTexture=function(self,t)self.texture=t end,
@@ -33,24 +42,32 @@ function CreateFrame(kind,_,parent)
  assert(kind=='PlayerModel')
  local model={EnableMouse=function(_,v)assert(not v)end,SetFrameLevel=noop,ClearAllPoints=noop,
   SetPoint=function(self,p,anchor,q,x,y)
-   if q=='TOPLEFT'then self.anchor,self.x,self.y=anchor,x,y
-   else assert(p=='CENTER'and q==p and x==0 and y==0)end
+   assert(p=='CENTER'and(q=='CENTER'or q=='TOPLEFT'))
+   self.anchor,self.x,self.y=anchor,x,y
   end,
   IsShown=function(self)return self.shown end,IsVisible=function(self)return self.shown end,
   SetSize=function(self,w,h)assert(w==h);self.side=w end,
   Show=function(self)self.shown=true end,Hide=function(self)self.shown=false end,
   ClearModel=function(self)self.guid=nil end,SetCamera=function(self,n)self.camera=n end,
-  SetUnit=function(self,unit)self.guid=guid[unit];self.loads=(self.loads or 0)+1 end}
+  SetUnit=function(self,unit)
+   self.loads=(self.loads or 0)+1
+   if unit==failed then return 0 end
+   self.guid=guid[unit]
+  end}
  models[parent]=model
  return model
 end
 function UnitGUID(unit)return guid[unit]end
-function UnitIsVisible(unit)return guid[unit]~=nil end
-function UnitIsPlayer()return true end
+function UnitIsVisible(unit)return guid[unit] and 1 or 0 end
+function UnitIsConnected(unit)return unit==disconnected and 0 or 1 end
+function UnitHasVehicleUI()return vehicle and 1 or 0 end
+function UnitIsPlayer(unit)return unit=='player'and 1 or 0 end
 function UnitClass()return 'Druid','DRUID'end
 function SetPortraitTexture(texture)texture.texture='native'end
-EpochModsStormscion={CPA={media='media/',schemas={interface={sections={}}},IsClientFlag=function(v)return v end},
- PlayerFrame={},Interface={},Settings=function()return settings end,ModuleEnabled=function()return true end}
+local function clientFlag(v)return v==true or v==1 end
+EpochModsStormscion={CPA={media='media/',schemas={interface={sections={}}},IsClientFlag=clientFlag},
+ PlayerFrame={},Interface={},Settings=function()return settings end,ModuleEnabled=function()return true end,
+ ReducedMotion=function()return reduced end}
 dofile('epoch-mods-frame-presentation.lua')
 local P=EpochModsStormscion.PlayerFrame
 local class=P.ClassPortraits
@@ -60,20 +77,28 @@ settings.animatedPortraits=2
 class.Apply()
 local player=models[PlayerFrame]
 assert(player.edge and player.shown and player.camera==0 and not models[TargetFrame])
-local function checkViewport(model,diameter,inset)
+local function checkViewport(model,diameter,opening)
  local diagonal=model.side*math.sqrt(2)
- local limit=diameter-(inset or 2)
+ local limit=diameter*opening/64
  assert(diagonal<=limit and diagonal+math.sqrt(2)>limit)
+ assert(math.sqrt((model.side/2+math.abs(model.x))^2+(model.side/2+math.abs(model.y))^2)<diameter*.47,
+  'every viewport corner must land inside the opaque round backing')
 end
-checkViewport(player,64)
+checkViewport(player,64,56)
+assert(player.x==2 and player.y==-1 and PlayerFrame.backing.anchor==PlayerPortrait)
+assert(PlayerFrame.backing.shown and PlayerFrame.backing.texture=='media/Circle.tga'and PlayerPortrait.color==nil)
 PlayerPortrait.width=48
 class.Update('player')
-checkViewport(player,48)
+checkViewport(player,48,56)
 assert(player.loads==1)
+PlayerFrame.alpha=.35;class.RefreshOpacity(PlayerFrame)
+assert(not player.shown and not PlayerFrame.backing.shown)
+PlayerFrame.alpha=1;class.RefreshOpacity(PlayerFrame)
+assert(player.shown and player.loads==1)
 class.BeforeAura()
 P.portrait={auraTexture='buff'}
 class.Update('player')
-assert(not player.shown and PlayerPortrait.color==1)
+assert(not player.shown and not PlayerFrame.backing.shown and PlayerPortrait.color==nil)
 P.portrait=nil
 class.Update('player')
 assert(player.shown)
@@ -81,17 +106,31 @@ settings.animatedPortraits=3
 class.Apply()
 local target=models[TargetFrame]
 assert(not player.shown and target.guid=='A')
-checkViewport(target,64,4)
+checkViewport(target,64,54)
+assert(target.x==-2 and target.y==-1 and TargetFrame.backing.shown and TargetFramePortrait.color==nil)
 guid.target='B'
 events:OnEvent('PLAYER_TARGET_CHANGED')
 assert(target.guid=='B')
+local loads=target.loads
+events:OnEvent('PLAYER_TARGET_CHANGED')
+assert(target.loads==loads,'duplicate target event leaves the current model running')
+disconnected='target';events:OnEvent('UNIT_CONNECTION','target')
+assert(not target.shown and not TargetFrame.backing.shown)
+disconnected=nil;failed='target';events:OnEvent('UNIT_CONNECTION','target')
+assert(not target.shown and not TargetFrame.backing.shown)
+loads=target.loads;class.Update('target')
+assert(target.loads==loads,'failed model retries on a model event, not on every repaint')
+failed=nil;events:OnEvent('UNIT_MODEL_CHANGED','target')
+assert(target.shown and TargetFrame.backing.shown and target.guid=='B')
 guid.target=nil
 events:OnEvent('PLAYER_TARGET_CHANGED')
-assert(not target.shown and TargetFramePortrait.color==1)
+assert(not target.shown and not TargetFrame.backing.shown and TargetFramePortrait.color==nil)
 guid.target='C'
 settings.animatedPortraits=4
 class.Apply()
 assert(player.shown and target.shown)
+vehicle=true;events:OnEvent('UNIT_ENTERED_VEHICLE','player');assert(not player.shown and target.shown)
+vehicle=false;events:OnEvent('UNIT_EXITED_VEHICLE','player');assert(player.shown)
 PlayerPortrait.alpha=0
 class.Update('player')
 assert(not player.shown)
@@ -115,7 +154,7 @@ sample:OnHide();sample:OnShow()
 assert(preview.loads==2)
 settings.animatedPortraits=1
 class.Preview(sample,settings)
-assert(not preview.shown and sample.portrait.color==1)
+assert(not preview.shown and not sample.backing.shown and sample.portrait.color==nil)
 
 -- A scaled preview in the scrolling configuration page has a different
 -- coordinate origin from a live or standalone portrait.
@@ -137,15 +176,23 @@ settings.animatedPortraits=3
 assert(class.Preview(embedded,settings))
 local projected=models[window]
 assert(projected.shown and projected.anchor==scroll and projected.guid=='C')
-assert(math.abs(projected.x-550)<.001 and math.abs(projected.y+100)<.001)
+assert(math.abs(projected.x-548.5)<.001 and math.abs(projected.y+100.75)<.001)
 assert(math.abs(projected.side-target.side*.75)<.001)
 assert(projected.side*math.sqrt(2)<64*.75)
 offset=145;embedded:OnUpdate()
-assert(math.abs(projected.y+55)<.001 and projected.loads==1)
+assert(math.abs(projected.y+55.75)<.001 and projected.loads==1)
 offset=210;embedded:OnUpdate()
-assert(not projected.shown and embedded.portrait.color==1)
-offset=100;embedded:OnUpdate();assert(projected.shown)
-embedded:OnHide();assert(not projected.shown)
+assert(not projected.shown and not embedded.backing.shown and embedded.portrait.color==nil)
+offset=100;embedded:OnUpdate();assert(projected.shown and projected.loads==1)
+embedded.alpha=.35;embedded:OnUpdate()
+assert(not projected.shown and not embedded.backing.shown,'projected models cannot inherit sample opacity')
+embedded.alpha=1;embedded:OnUpdate();assert(projected.shown and projected.loads==1)
+local center=embedded.portrait.GetCenter
+embedded.portrait.GetCenter=noop;embedded:OnUpdate()
+assert(not projected.shown and not embedded.backing.shown)
+embedded.portrait.GetCenter=center;embedded:OnUpdate()
+assert(projected.shown and embedded.backing.shown and projected.loads==1)
+embedded:OnHide();assert(not projected.shown and not embedded.backing.shown)
 embedded:OnShow();assert(projected.shown)
 settings.animatedPortraits=1;class.Preview(embedded,settings)
 embedded:OnUpdate();assert(not projected.shown)
@@ -180,6 +227,12 @@ hp=15;events:OnEvent('UNIT_HEALTH','player');assert(player.fx.priority==5)
 player.fx:OnUpdate(1);assert(not player.fx.OnUpdate and not player.fx.shown)
 hp=35;events:OnEvent('UNIT_HEALTH','player')
 hp=10;events:OnEvent('UNIT_HEALTH','player');assert(not player.fx.shown)
+events:OnEvent('PLAYER_REGEN_DISABLED');assert(player.fx.shown)
+reduced=true;class.Apply()
+assert(not player.shown and not player.fx.OnUpdate and not player.fx.shown and not events.UNIT_MODEL_CHANGED)
+assert(not PlayerFrame.backing.shown and PlayerPortrait.texture:find('Classes',1,true))
+assert(not class.Preview(sample,settings)and not preview.shown)
+reduced=false;class.Apply();assert(player.shown and events.UNIT_MODEL_CHANGED)
 settings.portraitEffects=false;class.Apply()
 assert(not events.UNIT_MANA and not events.UPDATE_STEALTH and events.UPDATE_SHAPESHIFT_FORM)
 local env=setmetatable({E={ApplyClassDefaults=noop},CreateFrame=function()

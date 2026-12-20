@@ -2602,13 +2602,14 @@ local function nativeRefCovered(pins,ref)
  local seen=ref and pins and pins[nativeEndpointKey(ref)]
  return seen and seen.name==ref.name
 end
-local function coveredEndpoint(ref,detail,pins,preferNative)
+function V.CoveredEndpoint(ref,detail,pins,preferNative)
  if not ref then return false end
  if nativeRefCovered(pins,ref)then return true end
  -- A talk objective can require a disguise before the native blip appears.
- -- The client can also omit trivial turn-ins.
- return preferNative and detail.style~='handoff'and not (detail.quest.lowLevel and detail.style=='turnin')
+ -- Only suppress a ready hand-in when we actually observed its native pin.
+ return preferNative and detail.style~='handoff'and detail.style~='turnin'
 end
+local coveredEndpoint=V.CoveredEndpoint
 local function visibleMiniEntry(entry,pins,preferNative)
  if entry.trackedStyle or trackedEndpoint(entry.style)then return entry end
  if not pins and not preferNative then return entry end
@@ -2704,7 +2705,9 @@ function V.PaintMini(entries,token,percent,clustering)
  selection.nativeRevision,selection.preferNative=nativeRevision,preferNative
  selection.limit,selection.combat,selection.clustering=limit,combat,clustering
  -- A rotated square fits inside this radius. Skip the rest of the zone.
+ local radius=(square and .71 or .5)*range
  local span=.71*range/map[1]
+ local top,bottom=(y-radius/map[2])*10000,(y+radius/map[2])*10000
  local right=(x+span)*10000
  local guideTargets=entries.focusedGuideTargets or entries.guideTargets
  local guideQuestID=guideTargets and guideTargets.questID
@@ -2712,22 +2715,25 @@ function V.PaintMini(entries,token,percent,clustering)
  for i=firstNearby(entries,(x-span)*10000),#entries do
   local entry=entries[i]
   if entry.x>right then break end
-  local location=visibleMiniEntry(entry,nativePins,preferNative)
-  local checkNative=guideTargets and #guideTargets>0 and not nativeDestinationVisible and location~=entry
-  if location or checkNative then
-   local projected=location or entry
-   local dx,dy=(projected.x/10000-x)*motion.mapX,(y-projected.y/10000)*motion.mapY
-   local rx,ry=dx*cosine+dy*sine,dy*cosine-dx*sine
-   if insideMini(rx,ry,marginX,marginY,square)then
-    if checkNative then
-     local detail=miniGuideDetail(entry,guideQuestID)
-     nativeDestinationVisible=detail and coveredEndpoint(nativeRef(detail),detail,nativePins,preferNative)or false
-    end
-    if location then
-     count=count+1
-     local candidate=ranked[count]
-     if not candidate then candidate={};ranked[count]=candidate end
-     candidate.entry,candidate.distance=location,rx*rx+ry*ry
+  -- Clusters may project to a different member after native deduplication.
+  if entry.miniLocations or (entry.y>=top and entry.y<=bottom)then
+   local location=visibleMiniEntry(entry,nativePins,preferNative)
+   local checkNative=guideTargets and #guideTargets>0 and not nativeDestinationVisible and location~=entry
+   if location or checkNative then
+    local projected=location or entry
+    local dx,dy=(projected.x/10000-x)*motion.mapX,(y-projected.y/10000)*motion.mapY
+    local rx,ry=dx*cosine+dy*sine,dy*cosine-dx*sine
+    if insideMini(rx,ry,marginX,marginY,square)then
+     if checkNative then
+      local detail=miniGuideDetail(entry,guideQuestID)
+      nativeDestinationVisible=detail and coveredEndpoint(nativeRef(detail),detail,nativePins,preferNative)or false
+     end
+     if location then
+      count=count+1
+      local candidate=ranked[count]
+      if not candidate then candidate={};ranked[count]=candidate end
+      candidate.entry,candidate.distance=location,rx*rx+ry*ry
+     end
     end
    end
   end

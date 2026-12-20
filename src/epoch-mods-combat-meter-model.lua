@@ -1,11 +1,12 @@
 -- Wrath combat log accounting. Totals are independent of formatting and the window.
 local E=EpochModsStormscion
 local L=E.CombatMeterLoader
-local M={roster={},pets={},guardians={},units={},revision=0}
+local M={roster={},pets={},guardians={},units={},revision=0,defensiveRevision=0,raidRevision=0}
 E.CombatMeter=M
 local max, min=math.max,math.min
 local MAX_ACTORS,MAX_SPELLS,MAX_SUMMONS=80,96,96
 local DEATH_LIMIT,EVENT_LIMIT,RECAP_SECONDS=8,20,12
+local INCOMING_LIMIT,TIMELINE_LIMIT=32,24
 local OTHER=-1
 local damageEvents={SWING_DAMAGE=true,RANGE_DAMAGE=true,SPELL_DAMAGE=true,
  SPELL_PERIODIC_DAMAGE=true,DAMAGE_SHIELD=true}
@@ -17,8 +18,125 @@ local petFlags=(COMBATLOG_OBJECT_TYPE_PET or 4096)+(COMBATLOG_OBJECT_TYPE_GUARDI
 local band=bit and bit.band
 local function has(flags,mask)return band and type(flags)=='number'and band(flags,mask)~=0 end
 
+-- Reference cooldowns in seconds. An observed use says nothing about a talent,
+-- glyph, reset, or another use that happened outside the local combat log.
+local defensives={
+ [33206]={'PRIEST',180,'external','Pain Suppression'},[47788]={'PRIEST',180,'external','Guardian Spirit'},
+ [6940]={'PALADIN',120,'external','Hand of Sacrifice'},[1022]={'PALADIN',300,'external','Hand of Protection'},
+ [31821]={'PALADIN',120,'group','Aura Mastery'},[64205]={'PALADIN',120,'group','Divine Sacrifice'},
+ [871]={'WARRIOR',300,'personal','Shield Wall'},[12975]={'WARRIOR',180,'personal','Last Stand'},
+ [22812]={'DRUID',60,'personal','Barkskin'},[61336]={'DRUID',180,'personal','Survival Instincts'},
+ [498]={'PALADIN',180,'personal','Divine Protection'},[642]={'PALADIN',300,'personal','Divine Shield'},
+ [47585]={'PRIEST',120,'personal','Dispersion'},[5277]={'ROGUE',180,'personal','Evasion'},
+ [31224]={'ROGUE',90,'personal','Cloak of Shadows'},[45438]={'MAGE',300,'personal','Ice Block'},
+ [48792]={'DEATHKNIGHT',120,'personal','Icebound Fortitude'},[48707]={'DEATHKNIGHT',45,'personal','Anti-Magic Shell'},
+ [55233]={'DEATHKNIGHT',60,'personal','Vampiric Blood'},[19263]={'HUNTER',90,'personal','Deterrence'},
+ [30823]={'SHAMAN',60,'personal','Shamanistic Rage'},
+}
+local defensiveRanks={[5599]=1022,[10278]=1022,[26669]=5277}
+
 local function segment(name)
- return {name=name,actors={},damage=0,healing=0,interrupts=0,deaths={},duration=0,count=0}
+ return {name=name,actors={},damage=0,healing=0,interrupts=0,deaths={},deathCount=0,duration=0,count=0}
+end
+
+local function timeline(kind,now,entry)
+ local analysis=M.pull.analysis
+ local ring=analysis.timeline[kind]
+ if not ring then ring={next=1,count=0};analysis.timeline[kind]=ring end
+ analysis.sequence=analysis.sequence+1
+ entry.elapsed,entry.sequence,entry.kind=now-M.started,analysis.sequence,kind
+ ring[ring.next]=entry
+ ring.next=ring.next%TIMELINE_LIMIT+1
+ ring.count=ring.count+1
+end
+
+function M.DefensivesChanged()
+ M.defensiveRevision=M.defensiveRevision+1
+ if M.Wake then M.Wake()end
+end
+
+local function observeDefensive(event,source,dest,id,name,auraType)
+ id=defensiveRanks[id]or id
+ local spell=defensives[id]
+ local owner=M.roster[source]
+ if not spell or not owner or owner.class~=spell[1]then return end
+ local cast=event=='SPELL_CAST_SUCCESS'
+ local target=M.roster[dest]
+ if not cast and (auraType~='BUFF'or spell[3]=='group' or not target
+   or spell[3]=='personal'and source~=dest)then return end
+ local now=GetTime()
+ local targetName=spell[3]=='personal'and owner.name or spell[3]=='external'and target and target.name or nil
+ local records=owner.defensives
+ if not records then records={};owner.defensives=records end
+ local record=records[id]
+ if record then
+  local age=now-record.at
+  local alreadySeen=cast and record.cast or not cast and record.aura
+  if age<=.25 or age<=2 and not alreadySeen then
+   if cast then record.cast=true else record.aura=true end
+   if targetName and not record.target then
+    record.target=targetName
+    if M.fighting and record.pullNumber==M.pullNumber then
+     record.entry.target=targetName
+     M.Changed()
+    end
+    M.DefensivesChanged()
+   end
+   return
+  end
+ end
+ record={id=id,guid=source,name=name or spell[4],at=now,expires=now+spell[2],base=spell[2],
+  category=spell[3],target=targetName,cast=cast,aura=not cast}
+ records[id]=record
+ if M.fighting then
+  local entry={id=id,name=name or spell[4],source=owner.name,target=targetName,category=spell[3]}
+  record.entry,record.pullNumber=entry,M.pullNumber
+  timeline('defensive',now,entry)
+  M.lastAction=now
+  M.Changed()
+ end
+ M.DefensivesChanged()
+end
+
+local function incoming(member,source,id,name,amount,absorbed,fullAbsorb)
+ local summary=M.pull.analysis.incoming
+ local key=id or name or OTHER
+ local row=summary.spells[key]
+ if not row then
+  if summary.count>=INCOMING_LIMIT then key=OTHER
+  else summary.count=summary.count+1 end
+  row=summary.spells[key]or {id=key==OTHER and OTHER or id,name=key~=OTHER and name or nil,
+   total=0,hits=0,absorbed=0,unknownAbsorbs=0}
+  summary.spells[key]=row
+ end
+ local player=summary.players[member.guid]
+ if not player then
+  local guid,caption,class=member.guid,member.name,member.class
+  if summary.playerCount>=MAX_ACTORS then guid,caption,class=OTHER,'Other players',nil
+  else summary.playerCount=summary.playerCount+1 end
+  player=summary.players[guid]or {guid=guid,name=caption,class=class,total=0,hits=0,absorbed=0,unknownAbsorbs=0}
+  summary.players[guid]=player
+ end
+ summary.total=summary.total+amount
+ summary.absorbed=summary.absorbed+absorbed
+ row.total=row.total+amount
+ row.absorbed=row.absorbed+absorbed
+ player.total=player.total+amount
+ player.absorbed=player.absorbed+absorbed
+ if fullAbsorb then
+  if absorbed==0 then
+   summary.unknownAbsorbs=summary.unknownAbsorbs+1
+   row.unknownAbsorbs=row.unknownAbsorbs+1
+   player.unknownAbsorbs=player.unknownAbsorbs+1
+  end
+ else
+  row.hits=row.hits+1
+  player.hits=player.hits+1
+  if not row.peak or amount>row.peak then row.peak,row.victim=amount,member.name end
+  if not player.peak or amount>player.peak then
+   player.peak,player.spellID,player.spellName,player.source=amount,id,name,source
+  end
+ end
 end
 
 function M.LoadHistory(saved)
@@ -155,7 +273,9 @@ local function start(now,id,name)
  local location=M.instanceName or M.session.name
  local pull=segment(name or location)
  pull.encounterID,pull.instance=id,location
+ pull.analysis={incoming={total=0,absorbed=0,unknownAbsorbs=0,count=0,spells={},playerCount=0,players={}},timeline={},sequence=0}
  M.pull=pull
+ M.pullNumber=(M.pullNumber or 0)+1
  M.session.pull=pull
  M.recent={}
  M.started,M.lastHostile,M.lastAction=now,now,now
@@ -245,6 +365,7 @@ snapshot=function(session,limit)
  saved.date=date('%Y-%m-%d %H:%M')
  saved.encounterID,saved.instance,saved.result=session.encounterID,session.instance,session.result
  saved.damage,saved.healing,saved.interrupts,saved.duration=session.damage,session.healing,session.interrupts,session.duration
+ saved.deathCount,saved.analysis=session.deathCount,session.analysis
  -- Recaps and peak records from finalized segments are immutable.
  for i,death in ipairs(session.deaths)do saved.deaths[i]=death end
  for guid,actor in pairs(session.actors)do
@@ -278,6 +399,8 @@ local function mergeSession(total,source)
  total.damage=total.damage+source.damage
  total.healing=total.healing+source.healing
  total.interrupts=total.interrupts+(source.interrupts or 0)
+ if total.deathCount and source.deathCount then total.deathCount=total.deathCount+source.deathCount
+ else total.deathCount=nil end
  total.duration=total.duration+source.duration
  local deaths=source.deaths
  if deaths then for i=#deaths,1,-1 do addDeath(total.deaths,deaths[i])end end
@@ -305,7 +428,7 @@ function M.GetTotal()
  local total=M.aggregate or segment('All sessions')
  M.aggregate=total
  if total.revision==M.revision then return total end
- total.damage,total.healing,total.interrupts,total.duration=0,0,0,0
+ total.damage,total.healing,total.interrupts,total.duration,total.deathCount=0,0,0,0,0
  wipe(total.deaths)
  for i=#M.history,1,-1 do mergeSession(total,M.history[i])end
  mergeSession(total,M.outdoor)
@@ -368,7 +491,7 @@ local function death(member,now)
  if not member or member.lastDeath and now-member.lastDeath<1 then return end
  member.lastDeath=now
  if not M.fighting then start(now)end
- local recap={name=member.name,when=time(),elapsed=now-M.started,events={}}
+ local recap={name=member.name,when=time(),elapsed=now-M.started,events={},number=M.pull.deathCount+1}
  local ring=M.recent[member.guid]
  if ring then
   for i=1,#ring do
@@ -381,6 +504,9 @@ local function death(member,now)
  end
  addDeath(M.pull.deaths,recap)
  addDeath(M.session.deaths,recap)
+ M.pull.deathCount=M.pull.deathCount+1
+ M.session.deathCount=M.session.deathCount+1
+ timeline('death',now,{source=member.name,deathNumber=recap.number})
  M.lastAction=now
  M.Changed()
 end
@@ -388,6 +514,12 @@ end
 local environmentNames={DROWNING='Drowning',FALLING='Falling',FATIGUE='Fatigue',FIRE='Fire',LAVA='Lava',SLIME='Slime'}
 local function positive(value)return type(value)=='number'and value>0 and value or 0 end
 function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFlags,...)
+ if not M.session then return end
+ if event=='SPELL_CAST_SUCCESS'or event=='SPELL_AURA_APPLIED'then
+  local id,name,_,auraType=...
+  observeDefensive(event,source,dest,id,name,auraType)
+  return
+ end
  local damage,heal=damageEvents[event],healEvents[event]
  local missed=missEvents[event]
  local interrupt=event=='SPELL_INTERRUPT'
@@ -395,7 +527,7 @@ function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFla
  local instant=event=='SPELL_INSTAKILL'
  local split=event=='DAMAGE_SPLIT'
  local hostile=damage or missed
- if not M.session or not dest then return end
+ if not dest then return end
  local member=M.roster[dest]
  if event=='UNIT_DIED'then death(member,GetTime());return end
  if not hostile and not heal and not interrupt and not environmental and not instant and not split
@@ -417,6 +549,8 @@ function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFla
   M.lastHostile,M.lastAction=now,now
   addInterrupt(M.pull,owner,source~=owner.guid,id,name,stoppedID,stoppedName)
   addInterrupt(M.session,owner,source~=owner.guid,id,name,stoppedID,stoppedName)
+  timeline('interrupt',now,{id=id,name=name,stoppedID=stoppedID,stoppedName=stoppedName,source=owner.name,
+   pet=source~=owner.guid and sourceName or nil,target=destName})
   M.Changed()
   return
  end
@@ -440,7 +574,11 @@ function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFla
   end
   local miss,first,second=select(offset,...)
   if member and M.fighting and miss=='ABSORB'then
-   remember(member,now,sourceLabel,spell,name,'absorb',positive(first)>0 and first or positive(second),0,0)
+   local absorbed=positive(second)>0 and second or positive(first)
+   remember(member,now,sourceLabel,spell,name,'absorb',absorbed,0,0)
+   incoming(member,sourceLabel,spell,name,0,absorbed,true)
+   M.lastAction=now
+   M.Changed()
   end
   return
  end
@@ -457,8 +595,15 @@ function M.CombatLog(_,event,source,sourceName,sourceFlags,dest,destName,destFla
  if member then
   local periodic=event=='SPELL_PERIODIC_DAMAGE'or event=='SPELL_PERIODIC_HEAL'
   remember(member,now,sourceLabel,spell,name,heal and 'heal'or 'damage',amount-extra,extra,positive(auxiliary),critical,periodic)
+  if not heal then
+   incoming(member,sourceLabel,spell,name,amount-extra,positive(auxiliary))
+   M.lastAction=now
+  end
  end
- if not (damage and outgoing or heal and owner)then return end
+ if not (damage and outgoing or heal and owner)then
+  if member and not heal then M.Changed()end
+  return
+ end
  M.lastAction=now
  local kind=damage and 'damage'or 'healing'
  add(M.pull,owner,kind,spell or OTHER,name,amount-extra,extra,source~=owner.guid,critical)

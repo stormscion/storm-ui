@@ -13,9 +13,12 @@ local cells={WARRIOR=0,MAGE=1,ROGUE=2,DRUID=3,HUNTER=4,SHAMAN=5,PRIEST=6,WARLOCK
 local portraits={}
 local Class={};P.ClassPortraits=Class
 local models,modelEvents={},nil
-local function animated(mode,unit)
+local function reducedMotion()return E.ReducedMotion and E.ReducedMotion()end
+function Class.Animated(mode,unit)
+ if reducedMotion()then return false end
  return mode==4 or mode==2 and unit=='player'or mode==3 and unit=='target'
 end
+local animated=Class.Animated
 -- Only live player portraits own a transition driver. All textures are
 -- pooled and the driver sleeps between short, event-triggered effects.
 local healthTint,manaTint={1,.12,.06},{.1,.54,1}
@@ -29,7 +32,7 @@ end
 local function drawEffect(f,elapsed)
  f.elapsed=f.elapsed+elapsed
  local p=f.elapsed/f.duration
- if p>=1 or E.ReducedMotion and E.ReducedMotion()then finishEffect(f);return end
+ if p>=1 or reducedMotion()then finishEffect(f);return end
  local intensity=math.sin(math.pi*p)
  local radius=f.diameter*.415
  if f.warning then
@@ -47,7 +50,7 @@ local function drawEffect(f,elapsed)
  f:SetAlpha(intensity)
 end
 local function flash(tint,priority,inward)
- if E.ReducedMotion and E.ReducedMotion()then return end
+ if reducedMotion()then return end
  local record=models.player
  if not record or not record.texture or not record.model:IsVisible()then return end
  local f=record.fx
@@ -64,7 +67,7 @@ local function flash(tint,priority,inward)
  end
  if f.priority>priority then return end
  f.priority=priority;f.warning=priority>=4;f.inward=inward
- f.diameter=math.min(record.texture:GetWidth(),record.texture:GetHeight())
+ f.diameter=record.aperture
  -- Sparks draw above the edge fade. Reserve their half-diagonal inside the rim.
  local size=f.diameter*.18
  for _,star in ipairs(f.stars)do star:SetSize(size,size)end
@@ -120,13 +123,17 @@ local function transition(event,unit)
  else return false end
  return true
 end
-local function hideModel(record)
- if not record or not record.texture then return end
+local function concealModel(record)
+ if not record.model:IsShown()then return end
  if record.fx then finishEffect(record.fx)end
  record.model:Hide()
+ record.backing:Hide()
+end
+local function hideModel(record)
+ if not record or not record.texture then return end
+ concealModel(record)
  record.model:ClearModel()
- record.texture:SetVertexColor(unpack(record.color))
- record.texture,record.guid,record.color=nil,nil,nil
+ record.texture,record.guid,record.unit,record.loaded=nil,nil,nil,nil
 end
 -- Wrath draws PlayerModel viewports independently of ScrollFrame content.
 -- Project the portrait from the scroll child into the window's coordinate
@@ -141,107 +148,136 @@ local function previewWindow(frame)
 end
 local function positionPreview(record,sample)
  local window,texture,model=record.window,record.texture,record.model
- if not texture then return end
+ if not texture or not sample:IsVisible()then return false end
  local scroll,content=window.scroll,window.content
  local x,y=texture:GetCenter()
  local left,top=content:GetLeft(),content:GetTop()
- if not x or not y or not left or not top or not sample:IsVisible()then
-  model:Hide();return
- end
+ if not x or not y or not left or not top then return false end
  local scale=sample:GetEffectiveScale()/scroll:GetEffectiveScale()
  local pageScale=content:GetEffectiveScale()/scroll:GetEffectiveScale()
- x=x*scale-left*pageScale-scroll:GetHorizontalScroll()
- y=y*scale-top*pageScale+scroll:GetVerticalScroll()
+ x=(x+record.offsetX)*scale-left*pageScale-scroll:GetHorizontalScroll()
+ y=(y+record.offsetY)*scale-top*pageScale+scroll:GetVerticalScroll()
  local side=record.side*scale
  local half=side/2
- if x<half or x+half>scroll:GetWidth()or y> -half or half-y>scroll:GetHeight()then
-  if model:IsShown()then model:Hide();texture:SetVertexColor(unpack(record.color))end
-  return
- end
  if record.x~=x or record.y~=y or record.size~=side then
   model:ClearAllPoints()
   model:SetPoint('CENTER',scroll,'TOPLEFT',x,y)
   model:SetSize(side,side)
   record.x,record.y,record.size=x,y,side
  end
- if not model:IsShown()then model:Show();texture:SetVertexColor(0,0,0)end
+ -- The projected model inherits the window's alpha, so use the native image
+ -- when the sample is demonstrating a reduced opacity.
+ if sample.GetEffectiveAlpha and window.GetEffectiveAlpha then
+  if sample:GetEffectiveAlpha()<window:GetEffectiveAlpha()-.001 then return false end
+ elseif sample:GetAlpha()<.999 then return false end
+ return x>=half and x+half<=scroll:GetWidth()and y<=-half and half-y<=scroll:GetHeight()
 end
--- Revisit full-circle coverage if model clipping becomes available. Keep the native
--- camera and transparent surroundings even on targets without an elite dragon.
+local function presentModel(record,preview)
+ -- Model and texture layers blend separately on Wrath. Use the intact 2D
+ -- portrait while the containing frame fades so the backing stays seamless.
+ if not record.loaded or record.parent:GetAlpha()<.999 or preview and not positionPreview(record,preview)then
+  concealModel(record);return false
+ end
+ if not record.backing:IsShown()then record.backing:Show()end
+ if not record.model:IsShown()then record.model:Show()end
+ return true
+end
+-- The 64px texture extends under the metal trim. Center within the smaller
+-- opening, and keep the entire rectangular viewport inside that opening.
 local squareDiagonal=math.sqrt(2)
+local function sizeModel(record,texture,unit)
+ local diameter=math.min(texture:GetWidth(),texture:GetHeight())
+ if diameter<=0 then return false end
+ if record.diameter==diameter and record.layoutUnit==unit and record.anchor==texture then return true end
+ local aperture=diameter*(unit=='target'and 54 or 56)/64
+ local side=math.floor(aperture/squareDiagonal)
+ if side<1 then return false end
+ record.diameter,record.layoutUnit,record.anchor=diameter,unit,texture
+ record.offsetX=diameter*(unit=='target'and -2 or 2)/64
+ record.offsetY=-diameter/64
+ record.aperture,record.side=aperture,side
+ record.backing:ClearAllPoints()
+ record.backing:SetAllPoints(texture)
+ if not record.window then
+  local model=record.model
+  model:ClearAllPoints()
+  model:SetPoint('CENTER',texture,'CENTER',record.offsetX,record.offsetY)
+  model:SetSize(record.side,record.side)
+ end
+ return true
+end
 local function showModel(key,parent,texture,unit,force)
  local record=models[key]
  local guid=UnitGUID(unit)
- if not guid or not yes(UnitIsVisible(unit))or not parent or not texture or texture:GetAlpha()==0 then
+ if not guid or not yes(UnitIsVisible(unit))or UnitIsConnected and not yes(UnitIsConnected(unit))
+  or not parent or not texture or texture:GetAlpha()==0 or texture.IsShown and not yes(texture:IsShown())then
   hideModel(record);return false
  end
  if not record then
   local window=key==parent and previewWindow(parent)
   local model=CreateFrame('PlayerModel',nil,window or parent)
+  model:Hide()
   model:EnableMouse(false)
-  model:SetFrameLevel(parent:GetFrameLevel()+(key==parent and 1 or 0))
-  -- A transparent overlay cannot erase model pixels on this client. Blend
-  -- the viewport perimeter into the round stock portrait's black backing.
+  model:SetFrameLevel(parent:GetFrameLevel()+1)
+  -- The edge texture fades to the same black as the opaque part of the disk.
+  -- Give the viewport its own backing so the native texture stays untouched.
+  local backing=parent:CreateTexture(nil,'OVERLAY')
+  backing:SetTexture(C.media..'Circle.tga');backing:SetVertexColor(0,0,0,1);backing:Hide()
   local edge=CreateFrame('Frame',nil,model)
   edge:SetAllPoints(model);edge:EnableMouse(false)
   if edge.SetFrameLevel then edge:SetFrameLevel(model:GetFrameLevel()+3)end
   local shade=edge:CreateTexture(nil,'OVERLAY')
   shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
-  record={model=model,window=window};models[key]=record
+  record={model=model,backing=backing,window=window,parent=parent};models[key]=record
   if key==parent then
    if window then
     parent:HookScript('OnUpdate',function(self)
-     if record.texture then positionPreview(record,self)end
+     if record.loaded then presentModel(record,self)end
     end)
    end
    parent:HookScript('OnHide',function()
-    record.guid=nil
-    if window then model:Hide()end
+    hideModel(record)
    end)
    parent:HookScript('OnShow',function()
-    if record.texture then Class.Preview(parent,E.Settings('playerframe'),parent.portraitIcon)end
+    if record.previewSettings then Class.Preview(parent,record.previewSettings)end
    end)
   end
  end
- if record.texture~=texture then
-  hideModel(record)
-  record.texture,record.color=texture,{texture:GetVertexColor()}
-  local model=record.model
-  if not record.window then
-   model:ClearAllPoints()
-   model:SetPoint('CENTER',texture,'CENTER',0,0)
-  end
+ if not sizeModel(record,texture,key==parent and parent.unit or unit)then
+  hideModel(record);return false
  end
- -- The edge overlay darkens pixels, it cannot clip the rectangular model.
- -- Leave an extra pixel inside the target's thicker portrait rim.
- local diameter=math.min(texture:GetWidth(),texture:GetHeight())
- local inset=unit=='target'and 4 or 2
- local side=math.max(1,math.floor((diameter-inset)/squareDiagonal))
- if record.side~=side then
-  if not record.window then record.model:SetSize(side,side)end
-  record.side=side
- end
- if force or record.guid~=guid then
+ record.texture=texture
+ local preview=record.window and parent
+ if force or record.guid~=guid or record.unit~=unit then
   local model=record.model
-  if record.window then positionPreview(record,parent)end
+  record.guid,record.unit,record.loaded=guid,unit,nil
+  if preview then positionPreview(record,preview)end
   model:ClearModel()
   model:Show()
   local loaded=model:SetUnit(unit)
-  if loaded==false or loaded==0 then hideModel(record);return false end
-  if model.SetPortraitZoom then model:SetPortraitZoom(1)
-  elseif model.SetCamera then model:SetCamera(0)end
-  -- Keep the stock circular alpha mask as the dark background.
-  texture:SetVertexColor(0,0,0)
-  record.guid=guid
+  if loaded==false or loaded==0 then concealModel(record);return false end
+  if model.SetCamera then model:SetCamera(0)
+  elseif model.SetPortraitZoom then model:SetPortraitZoom(1)
+  else concealModel(record);return false end
+  record.loaded=true
  end
- if record.window then positionPreview(record,parent)end
- return true
+ presentModel(record,preview)
+ return record.loaded
 end
-function Class.Preview(frame,settings,icon)
- if animated(settings.animatedPortraits,frame.unit)and not icon then
-  return showModel(frame,frame,frame.portrait,UnitExists(frame.unit)and frame.unit or 'player')
- end
- hideModel(models[frame])
+function Class.Preview(frame,settings,icon,force)
+ local active=animated(settings.animatedPortraits,frame.unit)and not icon
+ local result
+ if active and frame:IsVisible()then
+  local unit=yes(UnitExists(frame.unit))and frame.unit or 'player'
+  result=showModel(frame,frame,frame.portrait,unit,force)
+ else hideModel(models[frame])end
+ local record=models[frame]
+ if record then record.previewSettings=active and settings or nil end
+ return result
+end
+function Class.RefreshOpacity(frame)
+ local record=frame==PlayerFrame and models.player or frame==TargetFrame and models.target
+ if record and record.loaded then presentModel(record)end
 end
 local classHooked
 local function portraitFrame(unit)
@@ -304,7 +340,9 @@ function Class.Apply()
    if event=='PLAYER_ENTERING_WORLD'then
     if Class.effects then seedState()end
     Class.Update('player',true);Class.Update('target',true)
-   elseif event=='PLAYER_TARGET_CHANGED'then Class.Update('target',true)
+   elseif event=='PLAYER_TARGET_CHANGED'then Class.Update('target')
+   elseif event=='UNIT_ENTERED_VEHICLE'or event=='UNIT_EXITED_VEHICLE'or event=='UNIT_CONNECTION'then
+    if unit=='player'or unit=='target'then Class.Update(unit)end
    elseif Class.effects and transition(event,unit)then return
    elseif event=='UPDATE_SHAPESHIFT_FORM'then Class.Update('player',true)
    elseif (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
@@ -316,7 +354,11 @@ function Class.Apply()
    modelEvents:RegisterEvent('PLAYER_ENTERING_WORLD')
    modelEvents:RegisterEvent('UNIT_MODEL_CHANGED')
    modelEvents:RegisterEvent('UNIT_PORTRAIT_UPDATE')
-   if animated(Class.mode,'player')then modelEvents:RegisterEvent('UPDATE_SHAPESHIFT_FORM')end
+   modelEvents:RegisterEvent('UNIT_CONNECTION')
+   if animated(Class.mode,'player')then
+    modelEvents:RegisterEvent('UPDATE_SHAPESHIFT_FORM')
+    modelEvents:RegisterEvent('UNIT_ENTERED_VEHICLE');modelEvents:RegisterEvent('UNIT_EXITED_VEHICLE')
+   end
    if Class.effects then
     seedState()
     modelEvents:RegisterEvent('UPDATE_STEALTH');modelEvents:RegisterEvent('PLAYER_REGEN_DISABLED')
@@ -711,11 +753,17 @@ local function writeAlpha(record,value)
  -- Track external alpha edits as the new baseline, including mover changes.
  if current~=record.last then record.base=current end
  local desired=record.base*(record.inheritsFade and 1 or value)*(record.layoutAlpha or 1)
- if math.abs(current-desired)>.001 then widget:SetAlpha(desired);current=widget:GetAlpha()end
+ if math.abs(current-desired)>.001 then
+  widget:SetAlpha(desired);current=widget:GetAlpha()
+  Class.RefreshOpacity(widget)
+ end
  record.last=current
 end
 local function releaseAlpha(record)
- if record.last and record.widget:GetAlpha()==record.last then record.widget:SetAlpha(record.base)end
+ if record.last and record.widget:GetAlpha()==record.last then
+  record.widget:SetAlpha(record.base)
+  Class.RefreshOpacity(record.widget)
+ end
  record.base,record.last=nil,nil
 end
 local function isCombat()
@@ -731,13 +779,14 @@ local function hoverMode()
  end
 end
 local function animate(_,dt)
- if pending then fades.Refresh(false)end
- local step=dt/.18
+ if pending or reducedMotion()then fades.Refresh(false)end
  for record in pairs(transitions)do
-  if record.progress<record.goal then record.progress=math.min(record.goal,record.progress+step)
-  else record.progress=math.max(record.goal,record.progress-step)end
+  record.elapsed=record.elapsed+dt
+  local t=math.min(1,record.elapsed/.18)
+  if t==1 then record.progress=record.goal
+  else record.progress=record.origin+(record.goal-record.origin)*t*t*(3-2*t)end
   writeAlpha(record,record.progress)
-  if record.progress==record.goal then transitions[record]=nil end
+  if t==1 then transitions[record]=nil end
  end
  if not next(transitions) and not pending then driver:SetScript('OnUpdate',nil)end
 end
@@ -767,6 +816,7 @@ function fades.Refresh(fromSettings)
  if not driver then return end
  local fight,vehicleActive=isCombat(),vehicle()
  local hovered=not fight and not vehicleActive and hoverMode()
+ local snap=reducedMotion()
  for _,record in pairs(records)do
   local mode=record.mode
   if active[mode]and (not vehicleActive or combatOnly[mode])then
@@ -777,9 +827,11 @@ function fades.Refresh(fromSettings)
    elseif combatOnly[mode]then goal=0
    elseif hovered==mode and not noHover[mode]then goal=1
    else goal=opacity[mode]end
-   record.goal=goal
-   if urgent then record.progress=1 end
-   if fromSettings or urgent then writeAlpha(record,record.progress)end
+   if record.goal~=goal then
+    record.goal,record.origin,record.elapsed=goal,record.progress,0
+   end
+   if snap or urgent then record.progress=goal end
+   if fromSettings or snap or urgent then writeAlpha(record,record.progress)end
    transitions[record]=record.progress~=goal and true or nil
   else
    transitions[record]=nil;record.progress,record.goal=1,1
@@ -787,7 +839,12 @@ function fades.Refresh(fromSettings)
    elseif record.last then releaseAlpha(record)end
   end
  end
- if next(transitions)then wake()end
+ if next(transitions)then wake()
+ elseif driver:GetScript('OnUpdate')then driver:SetScript('OnUpdate',nil)end
+end
+function P.RefreshPresentationMotion()
+ Class.Apply()
+ fades.Refresh(false)
 end
 function fades.SetLayoutAlpha(widget,mode,alpha,inheritsFade)
  if alpha~=nil then register(widget,mode)end

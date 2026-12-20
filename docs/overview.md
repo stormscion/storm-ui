@@ -2,6 +2,8 @@
 
 [Back to installation and client support](../README.md)
 
+**New in 8.4** · [Encounter review, raid tools, shopping targets, storage filters and diagnostics](8.4-review.md)
+
 [Questing](#questing-and-maps) · [Quest chains](#quest-chains) ·
 [Dungeon Loot](#dungeon-loot) · [Group Frames](#party-and-raid-frames) ·
 [Spell Tracking and Alerts](#spell-tracking-cooldowns-and-alerts) ·

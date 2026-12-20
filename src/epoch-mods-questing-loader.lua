@@ -499,7 +499,7 @@ local schema={title='Questing',description='Find objectives, quest givers and tu
    tooltip='Shows local active quests on the minimap. Uses the current minimap shape, zoom and rotation.'},
   {key='nativeMinimapEndpoints',label='Use native quest endpoints',type='toggle',default=true,
    visible=function()return L.Provider()=='Epoch'end,
-   tooltip='Uses Blizzard’s minimap markers for quest givers and turn-ins on Epoch. Storm UI still shows objective locations and tracking icons.'},
+   tooltip='Uses Blizzard markers for quest givers on Epoch. Ready hand-ins stay visible until Storm UI detects the matching native marker.'},
  }},
  {id='quest_badges',title='Nameplates',fields=badgeFields()},
  {id='quest_context',title='Quest log and tooltips',fields={

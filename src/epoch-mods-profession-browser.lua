@@ -362,11 +362,16 @@ local function marketQuote(context,item)
  if status=='untradeable'or status=='not_tradeable'or status=='bound'or bound then
   quote.reason='Untradeable';quote.untradeable=true
  elseif status=='stale'then quote.reason='Stale AH data'
+ elseif status=='ambiguous'then quote.reason='Multiple AH item variants'
  elseif status=='absent'or status=='empty'or status=='no_listings'or status=='no_auctions' then
   quote.reason='No AH listings'
  elseif status=='no_buyout'then quote.reason='No AH buyout'
  else
   quote.unit=unitPrice(record)
+  if quote.unit then
+   quote.limited=record.coverage=='partial' or record.coverage=='external' or record.coverage=='legacy'
+    or record.sellers~=nil and record.sellers<3
+  end
   if not quote.unit then
    quote.reason=status=='pending'and 'AH check in progress'or status=='partial'and 'AH check incomplete'or 'AH price unknown'
   end
@@ -374,7 +379,7 @@ local function marketQuote(context,item)
  context.quotes[key]=quote
  return quote
 end
-local function materialQuote(context,item,quantity)
+local function materialQuote(context,item,quantity,wholeBundles)
  local market=marketQuote(context,item)
  local key=itemKey(item)
  local prices=context.prices
@@ -386,12 +391,17 @@ local function materialQuote(context,item,quantity)
  local unit=unitPrice(vendor~=false and vendor)
  local stock=type(vendor)=='table'and (vendor.availableQuantity or vendor.stock)
  local unlimited=type(vendor)=='table'and (vendor.unlimited or vendor.unlimited==nil and (not stock or stock<0))
- if unit and vendor.available~=false and (unlimited or quantity and stock and stock>=quantity and not market.unit)
-  and (not market.unit or unit<=market.unit)then
-  return {unit=unit,source='Vendor',record=vendor,untradeable=market.untradeable}
+ local bundle=unit and (vendor.bundle or 1)
+ local bought=quantity and bundle and math.ceil(quantity/bundle)*bundle
+ if unit and vendor.available~=false and (unlimited or vendor.available and bought and stock and stock>=bought)then
+  local subtotal=(wholeBundles and bought or quantity or 1)*unit
+  if not market.unit or subtotal<=(quantity or 1)*market.unit then
+   return {unit=unit,subtotal=subtotal,source='Vendor',record=vendor,untradeable=market.untradeable,
+    limited=not unlimited}
+  end
  end
  return {unit=market.unit,source=market.unit and 'AH',record=market.record,reason=market.reason,
-  untradeable=market.untradeable}
+  untradeable=market.untradeable,limited=market.limited}
 end
 local function priceContext()
  local prices=E.MarketPrices
@@ -414,6 +424,7 @@ local function estimate(recipe,context)
   if subtotal then result.knownCost=result.knownCost+subtotal
   else result.missing=result.missing+1 end
   result.materials[#result.materials+1]={item=item,quote=quote,subtotal=subtotal}
+  if quote.limited then result.limited=true end
  end
  if result.missing==0 then result.cost=result.knownCost end
  if not recipe.product then
@@ -422,10 +433,12 @@ local function estimate(recipe,context)
  end
  local sale=marketQuote(context,recipe.product)
  result.sale=sale
+ result.limited=result.limited or sale.limited
  if not sale.unit then result.saleReason=sale.reason;return result end
  local first,last=recipe.first,recipe.last or recipe.first
  if not first or not last or first<1 or last<first then result.saleReason='Yield unknown';return result end
  result.yield=(first+last)/2
+ result.minYield,result.maxYield=first,last
  result.gross=sale.unit*result.yield
  local cut=context.cut
  if context.cutMarket and context.cutMarket~=sale.record.market then cut=nil end
@@ -434,7 +447,13 @@ local function estimate(recipe,context)
   result.cutText=('%.1f%% AH cut%s%s'):format(cut*100,context.cutEstimate and ' est.'or '',
   type(context.cutLabel)=='string'and (' · '..context.cutLabel)or '')
  else result.cutText='AH cut unverified · before cut'end
- if result.cost then result.profit=(result.net or result.gross)-result.cost end
+ if result.cost then
+  result.profit=(result.net or result.gross)-result.cost
+  local retained=1-(cut or 0)
+  result.minProfit=first*sale.unit*retained-result.cost
+  result.maxProfit=last*sale.unit*retained-result.cost
+  if retained>0 then result.breakEven=math.ceil(result.cost/(result.yield*retained))end
+ end
  return result
 end
 local function coins(copper)
@@ -465,6 +484,9 @@ local function quoteText(quote)
  local coverage=record.coverage
  if type(coverage)=='string'and coverage~=''then source=source..' · '..coverage end
  if quote.source=='Vendor'and record.unlimited==false then source=source..' · limited stock when seen'end
+ if quote.source=='AH'and type(record.sellers)=='number'then
+  source=source..(record.sellers>=3 and ' · 3+ sellers' or (' · %d identified sellers'):format(record.sellers))
+ end
  if type(record.time)=='number'and time then
   local minutes=math.max(0,math.floor((time()-record.time)/60))
   source=source..(minutes<1 and ' · <1m ago'or (' · %dm ago'):format(minutes))
@@ -481,30 +503,46 @@ local function addPriceTooltip(result)
   GameTooltip:AddLine(('Yield %g per craft · %s'):format(result.yield,quoteText(result.sale)),.88,.88,.88,true)
   GameTooltip:AddLine(result.cutText,.88,.88,.88,true)
  end
+ if result.breakEven then
+  GameTooltip:AddLine('Break-even sale per item '..coins(result.breakEven)..(result.net and ''or ' before AH cut'),.88,.88,.88,true)
+ end
+ if result.minYield and result.minYield~=result.maxYield and result.minProfit then
+  GameTooltip:AddLine(('Yield %d–%d · Profit %s to %s'):format(result.minYield,result.maxYield,
+   coins(result.minProfit),coins(result.maxProfit)),.88,.88,.88,true)
+ end
+ if result.limited then GameTooltip:AddLine('Some prices are based on limited listings or stock.',1,.82,.35,true)end
 end
 local function itemName(item)
  return item.id and GetItemInfo(item.id)or item.name or item.id and ('Item '..item.id)or 'Unknown ingredient'
 end
 local function bagCount(item)
+ local prices=E.MarketPrices
+ if prices and prices.BagCount then return prices.BagCount(item) or item.have end
  local identity=item.id or item.link or item.name
  if identity and GetItemCount then return GetItemCount(identity,false)end
  return item.have
 end
 local function shoppingItems(result,crafts,context)
- local targets,known,unknown={},0,0
+ local targets,known,unknown,vendorCost,blocked={},0,0,0,0
  for _,material in ipairs(result.materials)do
   local item=material.item
   local have=bagCount(item)
-  local quantity=have and item.quantity and item.quantity*crafts-have
+  local target=item.quantity and item.quantity*crafts
+  local quantity=target and target-(have or 0)
   if quantity and quantity>0 and itemKey(item)then
-   local quote=materialQuote(context,item,quantity)
-   if not quote.untradeable and quote.source~='Vendor'then
-    targets[#targets+1]={id=item.id,link=item.link,name=itemName(item),quantity=math.ceil(quantity)}
+   local quote=materialQuote(context,item,quantity,true)
+   if quote.source=='Vendor'then
+    vendorCost=vendorCost+quote.subtotal
+   elseif quote.untradeable then blocked=blocked+1
+   else
+    targets[#targets+1]={id=item.id,link=item.link,name=itemName(item),quantity=math.ceil(quantity),targetStock=target}
     if quote.unit then known=known+quantity*quote.unit else unknown=unknown+1 end
    end
+  elseif not target or not itemKey(item)then
+   blocked=blocked+1
   end
  end
- return targets,known,unknown
+ return targets,known,unknown,vendorCost,blocked
 end
 
 local function learnedPriceTip(button,entry)
@@ -1320,11 +1358,15 @@ local function detailLine(frame,key,y,width,label)
 end
 local function drawEstimate(frame,y,width,result)
  if not result then
-  for _,key in ipairs({'marketCost','marketProfit','marketYield'})do if frame[key]then frame[key]:Hide()end end
+  for _,key in ipairs({'marketCost','marketProfit','marketYield','marketBreakEven'})do if frame[key]then frame[key]:Hide()end end
   return 0
  end
  local top=y
  local cost,profit=costText(result),profitText(result)
+ if result.missing>0 then
+  cost=('%d material prices needed'):format(result.missing)
+  if result.knownCost>0 then cost=cost..' · Priced mats '..coins(result.knownCost)end
+ end
  if cost then y=y+detailLine(frame,'marketCost',y,width,cost)
  elseif frame.marketCost then frame.marketCost:Hide()end
  if profit then y=y+detailLine(frame,'marketProfit',y,width,profit)
@@ -1332,6 +1374,10 @@ local function drawEstimate(frame,y,width,result)
  if result.yield then
   y=y+detailLine(frame,'marketYield',y,width,('Yield %g · %s'):format(result.yield,result.cutText))
  elseif frame.marketYield then frame.marketYield:Hide()end
+ if result.breakEven then
+  y=y+detailLine(frame,'marketBreakEven',y,width,'Break-even / item '..coins(result.breakEven)
+   ..(result.net and ''or ' before AH cut')..(result.limited and ' · Limited quotes'or ''))
+ elseif frame.marketBreakEven then frame.marketBreakEven:Hide()end
  return y-top
 end
 local function drawDisenchant(frame,y,width,link)
@@ -1566,7 +1612,7 @@ local function buyMissing()
  local market=E.AuctionHouse
  if #targets>0 and market and market.OpenShoppingItems then
   local ok,reason=market.OpenShoppingItems(targets,name)
-  if not ok and reason and UIErrorsFrame then UIErrorsFrame:AddMessage(reason,1,.3,.2)end
+  if reason and UIErrorsFrame then UIErrorsFrame:AddMessage(reason,1,ok and .82 or .3,ok and .35 or .2)end
  end
 end
 local function reagentPriceTip(button)
@@ -1598,7 +1644,7 @@ local function drawCraftPricing(frame,y,width,result,context,link)
  local offset=drawEstimate(panel,0,width,result)
  offset=offset+drawDisenchant(panel,offset,width,link)
  for i,material in ipairs(result.materials)do
-  if material.quote.unit then
+  if itemKey(material.item) then
    local row=panel.materials[i]
    if not row then
     row=CreateFrame('Button',nil,panel);panel.materials[i]=row
@@ -1609,25 +1655,31 @@ local function drawCraftPricing(frame,y,width,result,context,link)
    local item,quote=material.item,material.quote
    local have,need=bagCount(item),item.quantity
    local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
-   local price=quote.source..' '..coins(quote.unit)..' each'
+   local price=quote.unit and (quote.source..' '..coins(quote.unit)..' each')or quote.reason or 'Price unavailable'
    local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
    row:SetHeight(height);row:Show();offset=offset+height
   elseif panel.materials[i]then panel.materials[i]:Hide()end
  end
  for i,row in pairs(panel.materials)do if i>#result.materials then row:Hide()end end
  local crafts=requestedCrafts()
- local shopping,known,unknown=shoppingItems(result,crafts,context)
+ local shopping,known,unknown,vendorCost,blocked=shoppingItems(result,crafts,context)
  if panel.shopping then panel.shopping:Hide()end
  if #shopping>0 then
   panel.shop:ClearAllPoints();panel.shop:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-detailsPadding,-offset-2)
   panel.shop:SetSize(122,20);panel.shop:Show()
   local height=20
-  if unknown==0 and width>=208 then
+  if width>=208 then
+   local budget=unknown==0 and ('Est. buy '..coins(known))or ('%d AH prices missing'):format(unknown)
+   if unknown>0 and known>0 then budget=budget..' · '..coins(known)..' priced'end
    height=math.max(height,detailLine(panel,'shopping',offset+4,width-130,
-    (crafts>1 and crafts..' crafts · 'or '')..'Est. buy '..coins(known)))
+    (crafts>1 and crafts..' crafts · 'or '')..budget))
   end
   offset=offset+height+6
  else panel.shop:Hide()end
+ if vendorCost>0 then offset=offset+detailLine(panel,'vendorBudget',offset,width,'Vendor bundles to buy '..coins(vendorCost))
+ elseif panel.vendorBudget then panel.vendorBudget:Hide()end
+ if blocked>0 then offset=offset+detailLine(panel,'blockedMats',offset,width,('%d materials need another source'):format(blocked))
+ elseif panel.blockedMats then panel.blockedMats:Hide()end
  panel:SetHeight(offset);panel:Show()
  return offset
 end

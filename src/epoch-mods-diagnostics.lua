@@ -1,7 +1,7 @@
 -- Explicit, bounded runtime tools. Offline regression suites stay outside WoW.
 do
 local E=EpochModsStormscion
-local D={previews={},samples={},maxSamples=36};E.Diagnostics=D
+local D={previews={},samples={},maxSamples=40};E.Diagnostics=D
 local nextExpiry,tick,updating
 local function clock()return GetTime()end
 local function notify()
@@ -51,17 +51,46 @@ function D.Preview(kind,value)
  syncPreviews()
  notify();return true
 end
+-- Discover load-on-demand packs only at sample time. Never enable profiling
+-- or force a database to load just to measure it.
+local function counters()
+ local memory,cpu,count,largest,peak=0,0,0,nil,0
+ local profiling=GetCVar and GetCVar('scriptProfile')=='1' and GetAddOnCPUUsage and UpdateAddOnCPUUsage
+ if UpdateAddOnMemoryUsage then UpdateAddOnMemoryUsage()end
+ if profiling then UpdateAddOnCPUUsage()end
+ local function read(name)
+  local used=GetAddOnMemoryUsage and GetAddOnMemoryUsage(name)
+  if used and used>peak then largest,peak=name,used end
+  memory=memory+(used or 0);count=count+1
+  if profiling then cpu=cpu+(GetAddOnCPUUsage(name)or 0)end
+ end
+ if GetNumAddOns and GetAddOnInfo and IsAddOnLoaded then
+  for i=1,GetNumAddOns()do
+   local name=GetAddOnInfo(i)
+   if name and (name=='EpochModsStormscion'or name:match('^StormUI'))and IsAddOnLoaded(i)then read(name)end
+  end
+ else
+  read('EpochModsStormscion')
+  if E.CombatText then read('StormUICombatText')end
+  if E.CombatMeter then read('StormUICombatMeter')end
+ end
+ return GetAddOnMemoryUsage and memory or nil,profiling and cpu or nil,count,largest,peak
+end
+local function context()
+ local raid=GetNumRaidMembers and GetNumRaidMembers()or 0
+ local party=GetNumPartyMembers and GetNumPartyMembers()or 0
+ local group=raid>0 and 'Raid '..raid or party>0 and 'Party '..(party+1)or 'Solo'
+ if UnitAffectingCombat and UnitAffectingCombat('player')then return group..' combat'end
+ if IsResting and IsResting()then return group..' resting'end
+ return group
+end
 function D.Sample(label)
  if not D.sampling then return false,'Start sampling first.'end
- if UpdateAddOnMemoryUsage then UpdateAddOnMemoryUsage()end
- local row={time=clock()-D.started,label=label or'mark',memoryKB=GetAddOnMemoryUsage and GetAddOnMemoryUsage('EpochModsStormscion')or 0}
- if GetAddOnMemoryUsage and E.CombatText then row.memoryKB=row.memoryKB+GetAddOnMemoryUsage('StormUICombatText')end
- if GetAddOnMemoryUsage and E.CombatMeter then row.memoryKB=row.memoryKB+GetAddOnMemoryUsage('StormUICombatMeter')end
- if GetCVar and GetCVar('scriptProfile')=='1'and GetAddOnCPUUsage then
-  if UpdateAddOnCPUUsage then UpdateAddOnCPUUsage()end
-  row.cpuMS=GetAddOnCPUUsage('EpochModsStormscion')
-  if E.CombatText then row.cpuMS=row.cpuMS+GetAddOnCPUUsage('StormUICombatText')end
-  if E.CombatMeter then row.cpuMS=row.cpuMS+GetAddOnCPUUsage('StormUICombatMeter')end
+ local row={time=clock()-D.started,label=label or'mark',context=context(),fps=GetFramerate and GetFramerate()}
+ row.memoryKB,row.cpuMS,row.loaded,row.largest,row.peakKB=counters()
+ local prev=D.samples[#D.samples]
+ if prev and row.cpuMS and prev.cpuMS and row.cpuMS>=prev.cpuMS and row.time>prev.time and row.loaded==prev.loaded then
+  row.rate=(row.cpuMS-prev.cpuMS)/(row.time-prev.time)
  end
  if #D.samples>=D.maxSamples then table.remove(D.samples,1)end
  D.samples[#D.samples+1]=row;notify();return row
@@ -121,7 +150,28 @@ function D.Report()
   lines[#lines+1]=string.format('Bag slots %s   ·   Bag items %s   ·   Item info %s',
    caps.GetContainerNumSlots or 'unavailable',caps.GetContainerItem or 'unavailable',caps.GetItemInfo or 'unavailable')
  end
- for _,row in ipairs(D.samples)do lines[#lines+1]=string.format('%.0fs  %s  %.1f MiB%s',row.time,row.label,row.memoryKB/1024,row.cpuMS and string.format('  CPU %.1f ms',row.cpuMS)or'')end
+ local last=D.samples[#D.samples]
+ local lowest,peak
+ for _,row in ipairs(D.samples)do
+  if row.fps and (not lowest or row.fps<lowest.fps)then lowest=row end
+  if row.rate and (not peak or row.rate>peak.rate)then peak=row end
+ end
+ if lowest then
+  lines[#lines+1]=string.format('Lowest sampled FPS %.0f at %.0fs (%s)',lowest.fps,lowest.time,lowest.context)
+ end
+ if peak then
+  lines[#lines+1]=string.format('Peak interval CPU %.1f ms/s at %.0fs (%s)',peak.rate,peak.time,peak.context)
+ end
+ if last and last.largest then
+  lines[#lines+1]=string.format('%d loaded  ·  Largest %s (%.1f MiB)',last.loaded,last.largest,last.peakKB/1024)
+ end
+ for i=#D.samples,1,-1 do
+  local row=D.samples[i]
+  lines[#lines+1]=string.format('%.0fs  %s  %s%s%s%s',row.time,row.label,row.context,
+   row.fps and string.format('  %.0f FPS',row.fps)or'',
+   row.memoryKB and string.format('  %.1f MiB',row.memoryKB/1024)or'',
+   row.rate and string.format('  CPU %.1f ms/s',row.rate)or'')
+ end
  return table.concat(lines,'\n')
 end
 end

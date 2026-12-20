@@ -245,6 +245,7 @@ local subscriptions,quotes={},{
  [22]={unitPrice=900},[23]={status='empty',unitPrice=800},[24]={unitPrice=1000},[25]={status='stale'},
 }
 local fee,provenance=.1,'Configured fee'
+local vendorBundle=1
 local lookups,shopping,tracked=0,nil,{}
 local P={
  Key=function(item)return item.id and tostring(item.id)or item.name end,
@@ -254,7 +255,7 @@ local P={
   return quotes[item.id]
  end,
  GetVendor=function(item)
-  if item.id==11 then return {unitPrice=10,source='Vendor',unlimited=true,stock=-1}end
+  if item.id==11 then return {unitPrice=10,source='Vendor',unlimited=true,stock=-1,bundle=vendorBundle}end
   if item.id==10 then return {unitPrice=2,source='Vendor',unlimited=false,stock=1}end
  end,
  Cut=function()return fee,provenance end,
@@ -296,6 +297,7 @@ craft:Show()
 tick()
 assert(entries()[1].header and entries()[2].result.cost==330 and entries()[2].result.profit==570)
 assert(entries()[2].result.yield==2 and entries()[2].selected)
+assert(entries()[2].result.breakEven==184 and entries()[2].result.minProfit==120 and entries()[2].result.maxProfit==1020)
 assert(entries()[3].result.saleReason=='Service · sale unknown')
 assert(nativeBar:GetAlpha()==0 and not nativeBar:IsMouseEnabled())
 visibleText(craft,'Est. disenchant value / item 76c · est. AH net')
@@ -304,12 +306,26 @@ visibleText(craft,'Item 11 · 0/3 in bags · Vendor 10c each')
 visibleText(craft,'Est. buy 200c')
 click(button(craft,'Buy missing mats'))
 assert(shopping.label==variable.name and #shopping.items==1 and shopping.items[1].id==10 and shopping.items[1].quantity==2)
+assert(shopping.items[1].targetStock==3)
 TradeSkillInputBox.number=2
 TradeSkillInputBox.scripts.OnTextChanged(TradeSkillInputBox)
 tick()
 visibleText(craft,'2 crafts · Est. buy 500c')
 click(button(craft,'Buy missing mats'))
 assert(shopping.items[1].quantity==5)
+assert(shopping.items[1].targetStock==6)
+vendorBundle=10
+notify();tick()
+visibleText(craft,'Vendor bundles to buy 100c')
+assert(entries()[2].result.cost==330,'replacement cost uses units consumed')
+TradeSkillInputBox.number=1
+TradeSkillInputBox.scripts.OnTextChanged(TradeSkillInputBox);tick()
+click(button(craft,'Buy missing mats'))
+assert(#shopping.items==2 and shopping.items[2].id==11 and shopping.items[2].targetStock==3,
+ 'cheaper auction units stay on the list when the vendor requires an expensive bundle')
+vendorBundle=1
+TradeSkillInputBox.number=2
+TradeSkillInputBox.scripts.OnTextChanged(TradeSkillInputBox);tick()
 bags[10]=6
 fire('BAG_UPDATE',0)
 assert(not pcall(button,craft,'Buy missing mats'))
@@ -331,7 +347,8 @@ click(recipeButton('Unknown'))
 assert(sorted[7].costLabel=='' and sorted[7].detail=='')
 assert(sorted[2].costLabel=='' and sorted[2].detail=='' and not tracked[24])
 assert(tracked[12] and tracked[22])
-assert(not pcall(visibleText,craft,'unknown'))
+visibleText(craft,'AH price unknown')
+visibleText(craft,'1 AH prices missing')
 click(button(craft,'Buy missing mats'))
 assert(shopping.label==unknown.name and #shopping.items==1 and shopping.items[1].id==12)
 click(recipeButton('Variable'))

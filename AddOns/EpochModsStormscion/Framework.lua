@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='8.0.0'}
+EpochModsStormscion = {version='8.4.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -850,8 +850,20 @@ SLASH_EPOCHMODSSTORMSCION1='/ss'
 SLASH_EPOCHMODSSTORMSCION2='/epochmods'
 SLASH_EPOCHMODSSTORMSCION3='/cpa'
 SlashCmdList.EPOCHMODSSTORMSCION=function(message)
+    message=(message or ''):lower():match('^%s*(.-)%s*$')
     if message=='status' then E.Status()
     elseif message=='savedefaults' then E.SaveDefaults()
+    elseif E.ConfigSearch and E.ConfigSearch.Open and
+        (message=='favorites'or message=='find'or message:match('^find%s'))then
+        E.ConfigSearch.Open(message=='favorites'and message or message:sub(5):match('^%s*(.*)'))
+    elseif message=='sample'and E.Diagnostics then
+        if E.Diagnostics.sampling then
+            E.Diagnostics.StopSampling()
+            E.Print('Sampling stopped. Use /ss diagnostics to read the report.')
+        else
+            E.Diagnostics.StartSampling()
+            E.Print('Sampling for 3 minutes. Use /ss sample to stop or /ss diagnostics to view results.')
+        end
     elseif message=='diagnostics'and E.OpenDiagnostics then E.OpenConfig();E.OpenDiagnostics()
     elseif message=='setup'and E.OpenSetup then E.OpenSetup()
     elseif E.OpenConfig then E.OpenConfig()
@@ -1547,7 +1559,49 @@ function E.GetConfigFont()
  local db=EpochModsStormscionDB
  return db and db.pendingUIFont and fontChoice(db.pendingUIFont)or active
 end
-local nameMeasure
+local nameMeasure,measurePath,measureSize,measureFlags
+local fittedNames=setmetatable({},{__mode='k'})
+local function closingEscape(text,offset,suffix)
+ while offset<=#text do
+  local pipe=text:find('|',offset,true)
+  if not pipe then return end
+  local opcode=text:sub(pipe+1,pipe+1)
+  if opcode==suffix then return pipe+1 end
+  offset=pipe+2
+ end
+end
+local function textBoundaries(text)
+ local ends,colors={},{}
+ local offset,depth=1,0
+ while offset<=#text do
+  local byte=text:byte(offset)
+  local opcode=byte==124 and text:sub(offset+1,offset+1)
+  local last,visible=offset,true
+  if opcode=='c'and text:sub(offset+2,offset+9):match('^%x%x%x%x%x%x%x%x$')then
+   last,visible,depth=offset+9,false,depth+1
+  elseif opcode=='r'then
+   last,visible,depth=offset+1,false,math.max(0,depth-1)
+  elseif opcode=='|'then last=offset+1
+  elseif opcode=='T'or opcode=='A'or opcode=='H'then
+   local close=opcode=='T'and't'or opcode=='A'and'a'or'h'
+   local ending=closingEscape(text,offset+2,close)
+   if ending and opcode=='H'then ending=closingEscape(text,ending+1,close)end
+   last=ending or offset
+  elseif byte>=192 then
+   while last<#text do
+    local nextByte=text:byte(last+1)
+    if nextByte<128 or nextByte>=192 then break end
+    last=last+1
+   end
+  end
+  if visible then
+   ends[#ends+1]=last
+   colors[#ends]=depth
+  end
+  offset=last+1
+ end
+ return ends,colors
+end
 function E.FitUnitName(label,name,width)
  if not name or name=='' then return name end
  if width<=0 then return '' end
@@ -1555,41 +1609,39 @@ function E.FitUnitName(label,name,width)
  if not label.GetFont then return name end
  local path,size,flags=label:GetFont()
  if not path or not size then return name end
+ flags=flags or''
+ local cached=fittedNames[label]
+ if cached and cached.name==name and cached.width==width and cached.path==path and cached.size==size and cached.flags==flags then
+  return cached.value
+ end
  if not nameMeasure then
   nameMeasure=UIParent:CreateFontString(nil,'OVERLAY')
   nameMeasure:Hide()
  end
  if not nameMeasure.GetStringWidth then return name end
- nameMeasure:SetFont(path,size,flags or'')
+ if measurePath~=path or measureSize~=size or measureFlags~=flags then
+  local applied=nameMeasure:SetFont(path,size,flags)
+  if applied==false or applied==0 then return name end
+  measurePath,measureSize,measureFlags=path,size,flags
+ end
  nameMeasure:SetText(name)
- if nameMeasure:GetStringWidth()<=width then return name end
-
- -- The byte positions let us fit a prefix without splitting a UTF-8 letter.
- local starts={}
- local offset=1
- while offset<=#name do
-  local byte=name:byte(offset)
-  local opcode=byte==124 and name:sub(offset+1,offset+1)
-  local skip
-  if opcode=='c'and name:sub(offset+2,offset+9):match('^%x%x%x%x%x%x%x%x$')then skip=offset+10
-  elseif opcode=='r'then skip=offset+2
-  elseif opcode=='T'or opcode=='A'then
-   local _,last=name:find(opcode=='T'and'|t'or'|a',offset+2,true)
-   if last then skip=last+1 end
+ local best=name
+ if nameMeasure:GetStringWidth()>width then
+  -- Break between visible glyphs or complete inline widgets and close any
+  -- color spans that the cut leaves open.
+  local ends,colors=textBoundaries(name)
+  local low,high=1,#ends
+  best=''
+  while low<=high do
+   local middle=math.floor((low+high)/2)
+   local value=name:sub(1,ends[middle]):gsub('%s+$','')..string.rep('|r',colors[middle])
+   nameMeasure:SetText(value)
+   if nameMeasure:GetStringWidth()<=width then best=value;low=middle+1
+   else high=middle-1 end
   end
-  if byte<128 or byte>=192 then starts[#starts+1]=offset end
-  offset=skip or offset+1
  end
- local resetColor=name:find('|c',1,true)and'|r'or''
- local low,high,best=2,#starts,''
- while low<=high do
-  local middle=math.floor((low+high)/2)
-  local prefix=name:sub(1,starts[middle]-1):gsub('%s+$','')
-  local value=prefix..resetColor
-  nameMeasure:SetText(value)
-  if nameMeasure:GetStringWidth()<=width then best=value;low=middle+1
-  else high=middle-1 end
- end
+ cached=cached or {};fittedNames[label]=cached
+ cached.name,cached.width,cached.path,cached.size,cached.flags,cached.value=name,width,path,size,flags,best
  return best
 end
 function E.SetUIFont(id)
@@ -1640,7 +1692,12 @@ function E.SetHigherContrast(value)
  return setPreference('higherContrast',value,E.RefreshConfigContrast)
 end
 function E.SetReducedMotion(value)
- return setPreference('reducedMotion',value,E.RefreshConfigMotion)
+ if not setPreference('reducedMotion',value)then return false end
+ local player=E.PlayerFrame
+ if player and player.RefreshPresentationMotion then player.RefreshPresentationMotion()end
+ if player and player.PreviewUI and player.PreviewUI.RefreshMotion then player.PreviewUI.RefreshMotion()end
+ if E.RefreshConfigMotion then E.RefreshConfigMotion()end
+ return true
 end
 function E.SetConfigCompact(value)
  return setPreference('configCompact',value,E.RefreshConfigDensity)

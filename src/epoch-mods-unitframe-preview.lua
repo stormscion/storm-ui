@@ -8,11 +8,23 @@ local WHITE=[[Interface\Buttons\WHITE8X8]]
 local NATIVE=[[Interface\TargetingFrame\UI-TargetingFrame]]
 local MEDIA=[[Interface\AddOns\EpochModsStormscion\Media\UnitFrames\]]
 local units={'player','target','targettarget'}
+local embeddedViews=setmetatable({},{__mode='k'})
+local previewEvents={'PLAYER_ENTERING_WORLD','PLAYER_TARGET_CHANGED','UNIT_TARGET','UNIT_CONNECTION',
+ 'UNIT_PORTRAIT_UPDATE','UNIT_MODEL_CHANGED','UNIT_NAME_UPDATE','UNIT_DISPLAYPOWER','UNIT_CLASSIFICATION_CHANGED'}
+local previewUnits={player=true,target=true,targettarget=true}
+local stillCast=.64
 local GREEN={r=0,g=1,b=0};local RED={r=1,g=0,b=0}
 local BLUE={.1,.35,1};local ENERGY={1,.85,.12};local RAGE={1,.15,.15}
 local FOCUS={1,.5,.25};local RUNIC={0,.82,1}
 local skins={elite='-Elite',rare='-Rare',rareelite='-Rare-Elite'}
 local function shown(f,value)if value then f:Show()else f:Hide()end end
+local function reducedMotion()return E.ReducedMotion and E.ReducedMotion()end
+local function registerPreviewEvents(frame)
+ for _,event in ipairs(previewEvents)do frame:RegisterEvent(event)end
+end
+local function changedPortrait(event,unit)
+ if event=='UNIT_PORTRAIT_UPDATE'or event=='UNIT_MODEL_CHANGED'then return unit end
+end
 local function text(parent,size)
  local f=parent:CreateFontString(nil,'OVERLAY');C.Font(f,size or 10,'OUTLINE');return f
 end
@@ -30,7 +42,7 @@ local function bar(parent)
 end
 local function makeSample(parent,unit,x,y,mini)
  local f=CreateFrame('Frame',nil,parent);f:EnableMouse(false);f.unit=unit;f.mini=mini
- place(f,parent,x,y,mini and 128 or 232,mini and 64 or 100)
+ place(f,parent,x,y,mini and 93 or 232,mini and 45 or 100)
  f.portrait=texture(f,'BACKGROUND');f.hp=bar(f);f.power=bar(f)
  f.nameBg=texture(f,'BACKGROUND');f.nameBg:SetVertexColor(0,1,0,.35)
  f.trim=CreateFrame('Frame',nil,f);f.trim:SetAllPoints(f);f.trim:SetFrameLevel(f.hp:GetFrameLevel()+20)
@@ -38,6 +50,7 @@ local function makeSample(parent,unit,x,y,mini)
  f.glow=texture(f.trim,'OVERLAY');f.glow:SetAllPoints(f);f.glow:SetBlendMode('ADD');f.glow:SetVertexColor(1,.08,.02,.2)
  f.labels=CreateFrame('Frame',nil,f);f.labels:SetAllPoints(f);f.labels:SetFrameLevel(f.trim:GetFrameLevel()+1)
  f.name=text(f.labels,10);f.level=text(f.labels,10);f.hpText=text(f.labels,9);f.powerText=text(f.labels,9)
+ f.name:SetJustifyH(mini and'LEFT'or'CENTER');f.name:SetJustifyV('MIDDLE');f.name:SetWordWrap(false)
  f.threat=text(f.labels,8);f.threat:SetPoint('BOTTOM',f.hp,'TOP',0,3);f.threat:SetText('22%')
  f.countdown=text(f.labels,22)
  f.overlay=CreateFrame('Frame',nil,f.hp);f.overlay:SetAllPoints(f.hp);f.overlay:SetFrameLevel(f.hp:GetFrameLevel()+5)
@@ -49,7 +62,7 @@ local function makeSample(parent,unit,x,y,mini)
  return f
 end
 local function makeActions(parent)
- local box=CreateFrame('Frame',nil,parent);box:SetSize(88,38);box.icons={}
+ local box=CreateFrame('Frame',nil,parent);box:SetSize(72,38);box.icons={}
  for i,id in ipairs({17,139})do
   local cell=CreateFrame('Frame',nil,box);place(cell,box,(i-1)*40,0,32,32)
   cell.icon=texture(cell,'ARTWORK');cell.icon:SetAllPoints(cell);cell.icon:SetTexture(select(3,GetSpellInfo(id))or[[Interface\Icons\INV_Misc_QuestionMark]])
@@ -78,16 +91,18 @@ local function make()
  f:SetScript('OnDragStop',function(self)self:StopMovingOrSizing();V.moved=true end)
  f:SetScript('OnHide',function()
   V.active=false;f:SetScript('OnUpdate',nil)
+  f:UnregisterAllEvents()
   if not V.notifying and E.IsModulePreviewActive and E.IsModulePreviewActive('playerframe')then
    V.notifying=true;E.SetModulePreview('playerframe',false);V.notifying=false
   end
  end)
- f:SetScript('OnEvent',function(_,event)if event=='PLAYER_REGEN_DISABLED'then
-  if E.SetModulePreview then E.SetModulePreview('playerframe',false)else P.Preview(false)end
- end end)
- f:RegisterEvent('PLAYER_REGEN_DISABLED')
- V.samples={player=makeSample(f,'player',8,-64),target=makeSample(f,'target',244,-64),targettarget=makeSample(f,'targettarget',340,-204,true)}
- local extras=makeActions(f);V.actions=extras;place(extras,f,32,-215,88,38)
+ f:SetScript('OnEvent',function(_,event,unit)
+  if event=='PLAYER_REGEN_DISABLED'then
+   if E.SetModulePreview then E.SetModulePreview('playerframe',false)else P.Preview(false)end
+  elseif not unit or previewUnits[unit]then V.Refresh(changedPortrait(event,unit))end
+ end)
+ V.samples={player=makeSample(f,'player',33,-64),target=makeSample(f,'target',269,-64),targettarget=makeSample(f,'targettarget',408,-209,true)}
+ local extras=makeActions(f);V.actions=extras;place(extras,f,42,-215,72,38)
  extras.label=text(extras,9);extras.label:SetPoint('TOP',extras,'BOTTOM',0,0);extras.label:SetText('Action corners')
  local link=CreateFrame('Button',nil,f,'UIPanelButtonTemplate');V.healingLink=link;place(link,f,147,-228,176,24);link:SetText('Healing / Absorbs')
  link:SetScript('OnClick',function()P.OpenHealingSettings()end)
@@ -101,15 +116,17 @@ local function valueText(label,bar,value,unit,settings,power)
  label:SetJustifyH(side);C.Font(label,settings.priestValueFontSize or 9,'OUTLINE')
  label:SetText(C.Number(value));shown(label,settings[player and'priestPlayerValues'or'priestTargetValues']~=false)
 end
-local function paintSample(f,settings,now,section,casting,ticker)
+local function paintSample(f,settings,section,casting,ticker,changedUnit)
  local unit,mini=f.unit,f.mini;local player=unit=='player'
  local colors=section=='Colors'
+ local fade=section=='Visibility outside combat'and settings[player and'playerFadeOutOfCombat'or'targetFadeOutOfCombat']
+ f:SetAlpha(fade and (settings.unitFadeOpacity or 35)/100 or 1)
  local expanded=settings.expandedHealth==true and not mini
  local x=mini and 45 or player and 106 or 7
- local y=mini and-18 or expanded and-22 or-41
- local w,h=mini and 66 or 119,mini and 10 or expanded and 29 or 12
+ local y=mini and-15 or expanded and-22 or-41
+ local w,h=mini and 46 or 119,mini and 7 or expanded and 29 or 12
  if expanded and P.ExpandedHealth then x,y,w,h=P.ExpandedHealth.BarGeometry(unit)end
- place(f.hp,f,x,y,w,h);place(f.power,f,x,mini and-29 or-52,w,mini and 6 or 12)
+ place(f.hp,f,x,y,w,h);place(f.power,f,x,mini and-23 or-52,w,mini and 7 or 12)
  f.hp:SetStatusBarTexture(P.BarTexture('health'));f.power:SetStatusBarTexture(P.BarTexture('power'))
  local tint=P.NativeAppearance and P.NativeAppearance.UnitColor and P.NativeAppearance.UnitColor(unit)
  tint=tint or(player and GREEN or RED)
@@ -122,35 +139,40 @@ local function paintSample(f,settings,now,section,casting,ticker)
  suffix=suffix or''
  local art=mini and [[Interface\TargetingFrame\UI-TargetofTargetFrame]]or expanded and(MEDIA..'UI-TargetingFrame'..suffix..'.blp')or(NATIVE..suffix)
  f.art:SetTexture(art);f.glow:SetTexture(art)
- if not mini then f.art:SetTexCoord(player and 1 or .09375,player and .09375 or 1,0,.78125);f.glow:SetTexCoord(f.art:GetTexCoord())else f.art:SetTexCoord(0,1,0,1)end
+ if mini then f.art:SetTexCoord(.015625,.7265625,0,.703125)
+ else f.art:SetTexCoord(player and 1 or .09375,player and .09375 or 1,0,.78125);f.glow:SetTexCoord(f.art:GetTexCoord())end
  place(f.nameBg,f,x,-22,w,18);color(f.nameBg,tint,.35);shown(f.nameBg,not expanded and not mini)
- place(f.portrait,f,mini and 5 or player and 42 or 126,mini and-6 or-12,mini and 36 or 64,mini and 36 or 64)
- local animatePlayer=settings.animatedPortraits==2 or settings.animatedPortraits==4
+ place(f.portrait,f,mini and 5 or player and 42 or 126,mini and-5 or-12,mini and 35 or 64,mini and 35 or 64)
+ local portraits=P.ClassPortraits
+ local animatePlayer=portraits and portraits.Animated(settings.animatedPortraits,'player')
  local showBuff=not animatePlayer and not colors and player and settings.priestPortrait~=false and select(2,UnitClass('player'))=='PRIEST'
  local icon=showBuff and select(3,GetSpellInfo(17))or nil
- local guid=UnitGUID and UnitGUID(unit)
- local animated=not mini and P.ClassPortraits and P.ClassPortraits.Preview and P.ClassPortraits.Preview(f,settings,icon)
+ local exists=UnitExists(unit)
+ local source=(exists==true or exists==1)and unit or'player'
+ local guid=UnitGUID and UnitGUID(source)
+ local force=changedUnit==source
+ local animated=not mini and portraits and portraits.Preview(f,settings,icon,force)
  local class=not animated and not icon and not mini and settings[player and'playerClassPortrait'or'targetClassPortrait']==true
- if f.portraitIcon~=icon or f.portraitUnit~=unit or f.portraitGuid~=guid or f.portraitClass~=class then
+ if force or f.portraitIcon~=icon or f.portraitUnit~=source or f.portraitGuid~=guid or f.portraitClass~=class then
   f.portrait:SetTexCoord(0,1,0,1)
   if class and P.ClassPortraits and P.ClassPortraits.Paint and P.ClassPortraits.Paint(f.portrait,unit)then
   elseif icon and SetPortraitToTexture then SetPortraitToTexture(f.portrait,icon)
-  elseif SetPortraitTexture then SetPortraitTexture(f.portrait,UnitExists(unit)and unit or'player')
+  elseif SetPortraitTexture then SetPortraitTexture(f.portrait,source)
   else f.portrait:SetTexture(icon or'Interface\\Icons\\INV_Misc_QuestionMark')end
-  f.portraitIcon,f.portraitUnit,f.portraitGuid,f.portraitClass=icon,unit,guid,class
+  f.portraitIcon,f.portraitUnit,f.portraitGuid,f.portraitClass=icon,source,guid,class
  end
  f.countdown:ClearAllPoints();f.countdown:SetPoint('CENTER',f.portrait,'CENTER',settings.priestPortraitX or 0,settings.priestPortraitY or 0)
  C.Font(f.countdown,settings.priestPortraitSize or 22,'OUTLINE');f.countdown:SetText('8');shown(f.countdown,showBuff and settings.priestPortraitTimer~=false)
- f.name:ClearAllPoints();f.name:SetPoint('BOTTOM',f.hp,'TOP',0,expanded and 3 or 0)
  local threat=unit=='target'and TargetFrame and(TargetFrame.threatNumericIndicator or TargetFrameNumericalThreat)
  local hasThreat=expanded and threat and threat:IsShown()
  shown(f.threat,hasThreat)
- if hasThreat then f.name:ClearAllPoints();f.name:SetPoint('BOTTOM',f.threat,'TOP',0,3)end
- if not expanded then f.name:ClearAllPoints();f.name:SetPoint('CENTER',f,'TOPLEFT',mini and 80 or player and 165 or 66,mini and-10 or-30)end
- local nameWidth=mini and 66 or 119
- local name=UnitName(unit)or(mini and'Target of target'or player and'Player'or'Target')
- f.name:SetSize(nameWidth,14);f.name:SetText(E.FitUnitName and E.FitUnitName(f.name,name,nameWidth)or name)
+ f.name:ClearAllPoints()
+ if expanded then f.name:SetPoint('BOTTOM',hasThreat and f.threat or f.hp,'TOP',0,3)
+ else f.name:SetPoint('CENTER',f,'TOPLEFT',x+w/2,mini and-9 or-30)end
+ local name=UnitName(unit)or(mini and'Ally'or player and'Player'or'Target')
+ f.name:SetSize(w,14);f.name:SetText(E.FitUnitName and E.FitUnitName(f.name,name,w)or name)
  f.name:SetTextColor(1,.82,0,1);shown(f.name,not(player and expanded and settings.hideExpandedPlayerName))
+ C.Font(f.level,10,'OUTLINE')
  local level=UnitLevel and UnitLevel(unit)or 0;level=tonumber(level)or 0
  f.level:ClearAllPoints();f.level:SetPoint('CENTER',f,'TOPLEFT',player and 53 or 179,-66);f.level:SetText(tostring(level>0 and level or 60));f.level:SetTextColor(1,.82,0,1);shown(f.level,not mini)
  valueText(f.hpText,f.hp,pct*6000,unit,settings);valueText(f.powerText,f.power,power==0 and 3400 or 68,unit,settings,true)
@@ -188,9 +210,7 @@ local function paintSample(f,settings,now,section,casting,ticker)
   E.PlayerTimers.RenderPreviewRing(f.labels,f.level,casting,bar,ticker)
  end
  shown(f.glow,not colors and player and settings.playerCombatGlow~=false)
- if not colors and player and settings.playerCombatGlow~=false then f.glow:SetAlpha(.55+.2*math.cos(now*math.pi*2/1.2))end
- local fade=section=='Visibility outside combat'and settings[player and'playerFadeOutOfCombat'or'targetFadeOutOfCombat']
- f:SetAlpha(fade and (settings.unitFadeOpacity or 35)/100 or 1)
+ if f.glow:IsShown()then f.glow:SetAlpha(.65)end
  if unit=='target'and P.TargetRange and (not section or section=='Target range')then P.TargetRange.Preview(f.labels,settings,f.portrait)end
  if ticker=='energy'then f.caption:SetText(settings.energyTicker and'Energy regeneration'or'Energy in combat')
  elseif ticker=='mana'then f.caption:SetText(casting and'After spending mana'or'Regenerating mana')
@@ -204,7 +224,7 @@ function V.RenderColors(view,bar,power,tint,weight)
   sample:ClearAllPoints();sample:SetPoint('TOP',view,'TOP',-16,0)
   sample.caption:Hide()
  end
- paintSample(sample,E.Settings('playerframe'),0,'Colors',false,power)
+ paintSample(sample,E.Settings('playerframe'),'Colors',false,power)
  local fill=bar==1 and sample.hp or bar==2 and sample.power
  if not fill or weight<=0 then return end
  local r,g,b,a=fill:GetStatusBarColor()
@@ -220,32 +240,57 @@ local function paintActions(actions,settings,embedded)
  end
  shown(actions,embedded or settings.priestRangeTint~=false or settings.priestManaTint~=false)
 end
-local function paintCast(cast,settings,progress,embedded)
+local function castProgress(cast,progress)
+ cast:SetValue(progress)
+ cast.label:SetText(('%.1f'):format(math.max(0,2.5*(1-progress))))
+ if cast.spark:IsShown()then cast.spark:SetPoint('CENTER',cast,'LEFT',cast:GetWidth()*progress,0)end
+end
+local function paintCast(cast,progress,embedded)
  local renderer=E.Resources and E.Resources.HorizontalTimers
  local custom=renderer and (E.Settings('resources').horizontalTimers or{}).cast==true
  shown(cast,embedded or custom)
  if not custom and not embedded then return end
  local width,height=195,13;if renderer then width,height=renderer.Size('cast')end
  local resource=E.Settings('resources');local lanes=resource.lanes or{}
- cast:SetSize(width,height);cast:SetValue(progress)
+ cast:SetSize(width,height)
  cast:SetStatusBarTexture([[Interface\TargetingFrame\UI-StatusBar]])
  cast:SetStatusBarColor(C.Color(lanes.castColor,{1,.7,0,1}))
  local borderless=renderer and renderer.Borderless('cast')
  cast:SetBackdrop({edgeFile=WHITE,edgeSize=1});cast:SetBackdropBorderColor(.53,.47,.36,borderless and 0 or 1)
  C.Font(cast.label,math.max(7,math.min(15,height-2)),'OUTLINE')
- cast.label:ClearAllPoints();cast.label:SetPoint('RIGHT',cast,'RIGHT',-5,0);cast.label:SetText('0.9')
- cast.spark:SetSize(9,height+5);cast.spark:ClearAllPoints();cast.spark:SetPoint('CENTER',cast,'LEFT',width*progress,0)
+ cast.label:ClearAllPoints();cast.label:SetPoint('RIGHT',cast,'RIGHT',-5,0)
+ cast.spark:SetSize(9,height+5)
  shown(cast.spark,resource.castSpark~=false)
+ castProgress(cast,progress)
 end
 -- Separate per-pane samples. The movable preview and live frames retain
 -- their own parents, events and settings lifecycles.
-function V.RenderEmbedded(view,section)
+local sampleKeys={'player','target','casting','actions','cast','range'}
+local function showSamples(panel,first,second)
+ for _,key in ipairs(sampleKeys)do
+  if panel[key]then shown(panel[key],key==first or key==second)end
+ end
+end
+local function fitScene(view,width,height,maxScale)
+ return math.max(.01,math.min(maxScale or 1,(view:GetWidth()-14)/width,(view:GetHeight()-8)/height))
+end
+function V.RenderEmbedded(view,section,changedUnit)
+ embeddedViews[view]=section
  local panel=view.unitFrameSample
  if not panel then
   panel=CreateFrame('Frame',nil,view);view.unitFrameSample=panel;panel:SetAllPoints(view)
   local clip=CreateFrame('ScrollFrame',nil,panel);clip:SetAllPoints(panel);clip:EnableMouse(false)
   panel.content=CreateFrame('Frame',nil,clip);clip:SetScrollChild(panel.content)
   panel.scene=CreateFrame('Frame',nil,panel.content);panel.scene:SetPoint('CENTER',panel.content,'CENTER',0,-2)
+  panel:SetScript('OnShow',function(self)
+   registerPreviewEvents(self)
+   if not self.rendering then V.RenderEmbedded(view,embeddedViews[view])end
+  end)
+  panel:SetScript('OnHide',function(self)self:UnregisterAllEvents()end)
+  panel:SetScript('OnEvent',function(_,event,unit)
+   if not unit or previewUnits[unit]then V.RenderEmbedded(view,embeddedViews[view],changedPortrait(event,unit))end
+  end)
+  if panel:IsVisible()then registerPreviewEvents(panel)end
  end
  local title=section.title
  local settings=E.Settings('playerframe');local scene=panel.scene
@@ -255,19 +300,21 @@ function V.RenderEmbedded(view,section)
  if scene:GetParent()~=host then
   scene:ClearAllPoints();scene:SetParent(host);scene:SetPoint('CENTER',host,'CENTER',0,-2)
  end
- panel.content:SetSize(view:GetWidth(),view:GetHeight());panel:Show()
- for _,unit in ipairs({'player','target','casting','actions','cast','range'})do if panel[unit]then panel[unit]:Hide()end end
+ panel.content:SetSize(view:GetWidth(),view:GetHeight())
+ panel.rendering=true;panel:Show();panel.rendering=nil
  if panel.xp then panel.xp:Hide()end
  if panel.xpFill then panel.xpFill:Hide()end
  if title=='Action button range and mana'then
-  if not panel.actions then panel.actions=makeActions(scene);panel.actions:SetPoint('CENTER',scene,'CENTER',4,-4)end
-  scene:SetSize(110,64);scene:SetScale(view.featureZoom and math.min((view:GetWidth()-16)/110,(view:GetHeight()-8)/64)or 1);paintActions(panel.actions,settings,true)
+  if not panel.actions then panel.actions=makeActions(scene);panel.actions:SetPoint('CENTER',scene,'CENTER')end
+  showSamples(panel,'actions')
+  scene:SetSize(110,64);scene:SetScale(fitScene(view,110,64,view.featureZoom and 2 or 1));paintActions(panel.actions,settings,true)
  elseif section.id=='target_range'then
   if not panel.range then
    panel.range=makeSample(scene,'target',16,-68);panel.range.caption:Hide()
   end
-  scene:SetSize(350,176);scene:SetScale(math.min(1,(view:GetWidth()-14)/350,(view:GetHeight()-6)/176))
-  panel.range:Show();paintSample(panel.range,settings,0,title,false)
+  showSamples(panel,'range')
+  scene:SetSize(350,176);scene:SetScale(fitScene(view,350,176))
+  paintSample(panel.range,settings,title,false,nil,changedUnit)
  elseif section.id=='experience'then
   local I=E.Interface
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
@@ -275,8 +322,9 @@ function V.RenderEmbedded(view,section)
   local levelCircle=C.Get('interface','experience.levelCircle',false)
   local besideName=not levelCircle and settings.expandedHealth and not settings.hideExpandedPlayerName
   local width=besideName and 272 or 232
-  scene:SetSize(width,100);scene:SetScale(math.min(1.45,(view:GetWidth()-20)/width,(view:GetHeight()-14)/100))
-  paintSample(player,settings,0,title,false)
+  showSamples(panel,'player')
+  scene:SetSize(width,100);scene:SetScale(fitScene(view,width,100,1.45))
+  paintSample(player,settings,title,false,nil,changedUnit)
   player.caption:Hide();player.glow:Hide()
   local progress,rested=I.XPSampleProgress()
   if levelCircle then
@@ -308,48 +356,66 @@ function V.RenderEmbedded(view,section)
    if rested>0 then panel.xp:SetTextColor(.52,.78,1,1)else panel.xp:SetTextColor(.83,.61,1,1)end
    panel.xp:SetText(('%0.1f%%'):format(progress*100));panel.xp:Show()
   end
-  player:Show()
  elseif section.id=='horizontal_timers'then
   if not panel.cast then panel.cast=makeCast(scene);panel.cast:SetPoint('CENTER',scene,'CENTER')end
-  scene:SetSize(410,80);scene:SetScale(math.min(1,(view:GetWidth()-20)/410));paintCast(panel.cast,settings,.66,true)
+  showSamples(panel,'cast')
+  scene:SetSize(410,80);scene:SetScale(fitScene(view,410,80));paintCast(panel.cast,stillCast,true)
  elseif title=='Energy ticker'then
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
-  scene:SetSize(232,104);scene:SetScale(math.min(1,(view:GetWidth()-14)/232,(view:GetHeight()-6)/104))
+  showSamples(panel,'player')
+  scene:SetSize(232,104);scene:SetScale(fitScene(view,232,104))
   panel.player.caption:Show()
-  paintSample(panel.player,settings,0,title,false,'energy')
-  panel.player:Show()
+  paintSample(panel.player,settings,title,false,'energy',changedUnit)
  else
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
   local timers=section.id=='power_tickers'or title=='Five-second rule'
   local key=timers and'casting'or'target'
   if not panel[key]then panel[key]=makeSample(scene,key=='casting'and'player'or'target',242,0)end
-  scene:SetSize(474,104);scene:SetScale(math.min(1,(view:GetWidth()-14)/474,(view:GetHeight()-6)/104))
-  C.Font(panel.player.level,10,'OUTLINE')
+  showSamples(panel,'player',key)
+  scene:SetSize(474,104);scene:SetScale(fitScene(view,474,104))
   panel.player.caption:Show()
   local second=timers and(section.id=='power_tickers'and settings.energyTicker and'energy'or'mana')or nil
-  panel.player:Show();panel[key]:Show()
-  paintSample(panel.player,settings,0,title,false,timers and'mana'or nil)
-  paintSample(panel[key],settings,0,title,second=='mana',second)
+  paintSample(panel.player,settings,title,false,timers and'mana'or nil,changedUnit)
+  paintSample(panel[key],settings,title,second=='mana',second,changedUnit)
  end
 end
-function V.Refresh()
+local function animatePreview(_,dt)
+ V.elapsed=V.elapsed+dt
+ if V.elapsed<.05 then return end
+ V.elapsed=V.elapsed%.05
+ local now=GetTime()
+ if V.samples.player.glow:IsShown()then V.samples.player.glow:SetAlpha(.55+.2*math.cos(now*math.pi*2/1.2))end
+ if V.cast:IsShown()then castProgress(V.cast,(now%2.5)/2.5)end
+end
+function V.Refresh(changedPortrait)
  if not V.active then return end
  if not E.ModuleEnabled('playerframe')then P.Preview(false);return end
  local scale=E.GetConfigScale and E.GetConfigScale()or .67
  if V.scale~=scale then V.root:SetScale(scale);V.scale=scale end
- local settings=E.Settings('playerframe');local now=GetTime()
+ local settings=E.Settings('playerframe')
  shown(V.healingLink,not(E.Setup and E.Setup.active))
- for _,unit in ipairs(units)do paintSample(V.samples[unit],settings,now)end
+ for _,unit in ipairs(units)do paintSample(V.samples[unit],settings,nil,nil,nil,changedPortrait)end
  paintActions(V.actions,settings)
- paintCast(V.cast,settings,(now%2.5)/2.5)
+ local reduced=reducedMotion()
+ paintCast(V.cast,reduced and stillCast or (GetTime()%2.5)/2.5)
+ local running=not reduced and (V.samples.player.glow:IsShown()or V.cast:IsShown())
+ V.root:SetScript('OnUpdate',running and animatePreview or nil)
+end
+function V.RefreshMotion()
+ V.Refresh()
+ for view,section in pairs(embeddedViews)do
+  if view.unitFrameSample:IsVisible()then V.RenderEmbedded(view,section)end
+ end
 end
 function P.Preview(value)
  if value==false then V.active=false;if V.root then V.root:Hide();V.root:SetScript('OnUpdate',nil)end;return false end
  if InCombatLockdown()or not E.ModuleEnabled('playerframe')then return false end
  make();V.active=true
  if not V.moved then V.root:ClearAllPoints();V.root:SetPoint('CENTER',UIParent,'CENTER',250,-80)end
- V.root:Show();V.Refresh();V.elapsed=0
- V.root:SetScript('OnUpdate',function(_,dt)V.elapsed=V.elapsed+dt;if V.elapsed>=.1 then V.elapsed=0;V.Refresh()end end)
+ V.elapsed=0
+ V.root:Show()
+ V.root:RegisterEvent('PLAYER_REGEN_DISABLED');registerPreviewEvents(V.root)
+ V.Refresh()
  return true
 end
 function P.StopPreview()P.Preview(false)end

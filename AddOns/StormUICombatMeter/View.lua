@@ -13,6 +13,7 @@ local offset=0
 local sorted,shown,spellRows,reportRows={},{},{},{}
 local paintTooltip,openDetails,paintDetails,closeDetails
 local openRecap,paintRecap
+local openReview,paintReview,openTools
 local segmentSeconds
 local default={damage='Damage',healing='Healing',interrupts='Interrupts'}
 local rateUnit={damage='DPS',healing='HPS'}
@@ -72,6 +73,8 @@ local function currentSegment()
 end
 local function chooseScope(value)
  if value=='recap'then openRecap();return end
+ if value=='review'then openReview();return end
+ if value=='tools'then openTools();return end
  if type(value)=='table'then scope,historySelection=value.encounter and 'encounter'or 'history',value
  else scope,historySelection=value,nil end
  offset=0
@@ -93,7 +96,11 @@ local function scopeEntries(includeRecap)
  local entries={{value='pull',label='Pull',icon=L.icons.pull},
   {value='session',label=name and 'Session  •  '..name or 'Session',icon=L.icons.session},
   {value='total',label='Total',icon=L.icons.total}}
- if includeRecap then entries[#entries+1]={value='recap',label='Death recap for selected view',icon=L.icons.recap}end
+ if includeRecap then
+  entries[#entries+1]={value='review',label='Encounter review',icon=L.icons.encounter}
+  entries[#entries+1]={value='recap',label='Death recap',icon=L.icons.recap}
+  entries[#entries+1]={value='tools',label='Raid tools & defensives',icon=L.icons.settings}
+ end
  if M.instanceName then
   table.insert(entries,1,{label='Current instance  •  '..M.instanceName,heading=true})
  end
@@ -118,6 +125,8 @@ local function openAppearance()
  if frame.menu and frame.menu.anchor==frame.menuAnchor then E.HideChoiceMenu()end
  closeDetails()
  if M.recap then M.recap:Hide()end
+ if M.review then M.review:Hide()end
+ if M.tools then M.tools:Hide()end
  L.ToggleAppearance(frame,M.cfg,M.RefreshAppearance,function(visible)
   frame.appearanceOpen=visible
   M.Wake()
@@ -155,10 +164,14 @@ local function openContext(frame)
  local options={{value='arrange',label='Arrange frames',disabled=InCombatLockdown()},
   {value='appearance',label='Open options',icon=L.icons.settings},
   {value='report',label='Report top 5',disabled=value(data,metric)<=0},
-  {value='recap',label='Death recap',icon=L.icons.recap}}
+  {value='review',label='Encounter review',icon=L.icons.encounter},
+  {value='recap',label='Death recap',icon=L.icons.recap},
+  {value='tools',label='Raid tools & defensives',icon=L.icons.settings}}
  showMenu(frame,options,nil,function(value)
   if value=='appearance'then openAppearance()
   elseif value=='report'then report(frame)
+  elseif value=='review'then openReview()
+  elseif value=='tools'then openTools()
   elseif value=='recap'then openRecap()
   elseif E.Setup and not InCombatLockdown()then
    local ok,message=E.Setup.StartArrangement('combatMeter')
@@ -222,7 +235,7 @@ local function createView()
  tip(frame.scope,frame,function()
   local caption=historySelection and segmentName(historySelection)
    or scope=='pull'and 'Pull'or scope=='session'and 'Session'or 'Total'
-  return caption..' • choose view'
+  return caption..' • Views and raid tools'
  end)
  tip(frame.reset,frame,'Start a new session')
  tip(frame.options,frame,'Combat Meter options')
@@ -260,6 +273,8 @@ function M.HideView()
  L.CloseAppearance(frame)
  closeDetails()
  if M.recap then M.recap:Hide()end
+ if M.review then M.review:Hide()end
+ if M.tools then M.tools:Hide()end
  frame.hovered,frame.menu,frame.menuAnchor=nil,nil,nil
  frame:Hide()
 end
@@ -516,6 +531,8 @@ openDetails=function(actor)
  clearTooltip(M.view)
  L.CloseAppearance(M.view)
  if M.recap then M.recap:Hide()end
+ if M.review then M.review:Hide()end
+ if M.tools then M.tools:Hide()end
  local panel=M.details or createDetails();M.details=panel
  panel.data,panel.guid,panel.metric,panel.offset,panel.revision=data,actor.guid,metric,0,nil
  panel.identity,panel.selection=actor,historySelection or scope
@@ -653,7 +670,8 @@ paintRecap=function(data)
  if not changedData then
   for _,death in ipairs(deaths)do if panel.selected==death then selected=death;break end end
  end
- selected=selected or deaths[1]
+ selected=selected or panel.requestedDeath or deaths[1]
+ panel.requestedDeath=nil
  local changedDeath=selected~=panel.selected
  if changedDeath then panel.offset=0 end
  panel.selected,panel.deaths,panel.data,panel.revision=selected,deaths,data,M.revision
@@ -673,16 +691,456 @@ paintRecap=function(data)
  panel.page:SetText(#events>#panel.rows and ('%d–%d of %d  •  Scroll'):format(panel.offset+1,panel.offset+#panel.rows,#events)or '')
 end
 
-openRecap=function()
+openRecap=function(death)
  closeDetails()
  clearTooltip(M.view)
  L.CloseAppearance(M.view)
+ if M.review then M.review:Hide()end
+ if M.tools then M.tools:Hide()end
  local panel=M.recap or createRecap();M.recap=panel
- panel.offset,panel.revision=0,nil
+ panel.offset,panel.revision,panel.requestedDeath,panel.selected=0,nil,death,nil
  panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
  L.PlaceBeside(panel,M.view,nil,8)
  panel:Show()
  paintRecap(currentSegment())
+end
+
+local function clockText(seconds)
+ local whole=max(0,math.floor(seconds))
+ return ('%d:%02d'):format(math.floor(whole/60),whole%60)
+end
+
+local function tabState(control,selected)
+ control.text:SetTextColor(selected and 1 or .76,selected and .83 or .81,selected and .52 or .87)
+ control:SetBackdropBorderColor(.84,.64,.36,selected and 1 or .28)
+end
+
+local function pageRows(panel)
+ local count=#panel.items
+ panel.offset=max(0,min(panel.offset,count-#panel.rows))
+ panel.page:SetText(count>#panel.rows and ('%d–%d of %d  •  Scroll'):format(
+  panel.offset+1,panel.offset+#panel.rows,count)or '')
+end
+
+local function listPanel(name,title,rowTop,height,repaint)
+ local panel=CreateFrame('Frame',name,UIParent)
+ panel:SetSize(446,height);panel:SetClampedToScreen(true);panel:SetFrameStrata('DIALOG')
+ panel:EnableMouse(true);panel:EnableMouseWheel(true)
+ C.SetPanelAppearance(panel,'window')
+ local heading=label(panel,14);heading:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-10);heading:SetText(title)
+ local close=CreateFrame('Button',nil,panel,'UIPanelCloseButton')
+ close:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-2,-2)
+ close:SetScript('OnClick',function()panel:Hide()end)
+ panel.summary=label(panel,10);panel.summary:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-65)
+ panel.summary:SetTextColor(.87,.90,.95)
+ panel.hint=label(panel,9);panel.hint:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-84)
+ panel.hint:SetTextColor(.71,.78,.85)
+ panel.page=label(panel,9);panel.page:SetPoint('BOTTOMRIGHT',panel,'BOTTOMRIGHT',-12,10)
+ panel.page:SetTextColor(.71,.78,.85)
+ panel.items,panel.rows,panel.offset={}, {},0
+ for i=1,8 do
+  local row=CreateFrame('Frame',nil,panel)
+  row:SetSize(422,30);row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-rowTop-(i-1)*31)
+  local stripe=row:CreateTexture(nil,'BACKGROUND')
+  stripe:SetAllPoints(row);stripe:SetTexture(WHITE);stripe:SetVertexColor(.21,.28,.34,i%2==0 and .30 or .14)
+  row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetSize(18,18)
+  row.icon:SetPoint('LEFT',row,'LEFT',6,0);row.icon:SetTexCoord(.075,.925,.075,.925)
+  row.name=label(row,10);row.name:SetPoint('TOPLEFT',row,'TOPLEFT',31,-3)
+  row.note=label(row,9);row.note:SetPoint('BOTTOMLEFT',row,'BOTTOMLEFT',31,4);row.note:SetTextColor(.72,.80,.87)
+  row.status=label(row,10);row.status:SetPoint('TOPRIGHT',row,'TOPRIGHT',-7,-3)
+  panel.rows[i]=row
+ end
+ panel:SetScript('OnMouseWheel',function(self,delta)
+  local nextOffset=max(0,min(#self.items-#self.rows,self.offset-delta))
+  if nextOffset==self.offset then return end
+  self.offset=nextOffset
+  repaint()
+ end)
+ panel:SetScript('OnHide',function(self)
+  if self.menu and self.menu.anchor==self.menuAnchor then E.HideChoiceMenu()end
+  for _,control in ipairs(self.markers or noDeaths)do
+   if GameTooltip:IsOwned(control)then GameTooltip:Hide();break end
+  end
+  self.menu,self.menuAnchor,self.timed=nil,nil,nil
+  self.revision,self.raidRevision,self.defensiveRevision,self.second=nil,nil,nil,nil
+  wipe(self.items)
+ end)
+ panel:Hide()
+ C.RegisterEscapeWindow(panel)
+ return panel
+end
+
+local function panelMenu(panel,anchor,entries,value,choose)
+ panel.menu=E.ResourceChoiceMenu(anchor,entries,value,choose)
+ panel.menuAnchor=anchor
+end
+
+local function showPanel(panel)
+ closeDetails()
+ clearTooltip(M.view)
+ L.CloseAppearance(M.view)
+ if M.recap then M.recap:Hide()end
+ if panel~=M.review and M.review then M.review:Hide()end
+ if panel~=M.tools and M.tools then M.tools:Hide()end
+ panel.offset=0
+ panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
+ L.PlaceBeside(panel,M.view,nil,8)
+ panel:Show()
+end
+
+local filters={{value='all',label='All events'},{value='defensive',label='Defensives'},
+ {value='interrupt',label='Interrupts'},{value='death',label='Deaths'}}
+local defensiveFilters={{value='all',label='All observed'},{value='support',label='Group & external'},
+ {value='personal',label='Personal'}}
+local function filterLabel(choices,value)
+ for _,choice in ipairs(choices)do if choice.value==value then return choice.label..'  ▾'end end
+end
+
+local function choosePanelTab(panel,tab,repaint)
+ panel.tab,panel.offset,panel.revision,panel.second=tab,0,nil,nil
+ repaint()
+end
+
+local function openReviewReport(panel,anchor)
+ local raid,party=L.GroupSize()
+ panelMenu(panel,anchor,{{value='PARTY',label='Party',disabled=party==0},
+  {value='RAID',label='Raid',disabled=raid==0}},raid>0 and 'RAID'or 'PARTY',function(channel)
+  local data=panel.data
+  local currentRaid,currentParty=L.GroupSize()
+  if not panel:IsShown()or not data or data~=currentSegment()or not data.analysis or not SendChatMessage
+   or channel=='RAID'and currentRaid==0 or channel=='PARTY'and currentParty==0 then return end
+  local title=E.FitUnitName and E.FitUnitName(panel.context,segmentName(data),210)or segmentName(data):sub(1,70)
+  local incoming=data.analysis.incoming
+  local deaths,interrupts=data.deathCount,data.interrupts
+  SendChatMessage(('Storm UI • %s (%s) • %s damage taken, %d %s, %d %s'):format(
+   title,clockText(segmentSeconds(data,GetTime())),L.FullNumber(incoming.total),deaths,deaths==1 and 'death'or 'deaths',
+   interrupts,interrupts==1 and 'interrupt'or 'interrupts'),channel)
+ end)
+end
+
+local function createReview()
+ local function repaint()paintReview(currentSegment())end
+ local panel=listPanel('StormUICombatMeterReview','Encounter review',106,375,repaint)
+ panel.tab,panel.filter='incoming','all'
+ panel.context=label(panel,10);panel.context:SetJustifyH('RIGHT')
+ panel.context:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-32,-14)
+ panel.incoming=button(panel,'By ability',83,function()choosePanelTab(panel,'incoming',repaint)end)
+ panel.incoming:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
+ panel.players=button(panel,'By player',82,function()choosePanelTab(panel,'players',repaint)end)
+ panel.players:SetPoint('LEFT',panel.incoming,'RIGHT',4,0)
+ panel.timeline=button(panel,'Timeline',70,function()choosePanelTab(panel,'timeline',repaint)end)
+ panel.timeline:SetPoint('LEFT',panel.players,'RIGHT',4,0)
+ panel.filterButton=button(panel,'All events',88,function(self)
+  panelMenu(panel,self,filters,panel.filter,function(choice)
+   panel.filter=choice
+   choosePanelTab(panel,'timeline',repaint)
+  end)
+ end)
+ panel.filterButton:SetPoint('LEFT',panel.timeline,'RIGHT',8,0)
+ panel.report=button(panel,'Report pull',76,function(self)openReviewReport(panel,self)end)
+ panel.report:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-35)
+ for _,row in ipairs(panel.rows)do
+  row:SetScript('OnMouseUp',function(self,key)
+   if key=='LeftButton'and self.death and panel.data==currentSegment()then openRecap(self.death)end
+  end)
+ end
+ return panel
+end
+
+local function incomingOrder(a,b)
+ if a.total~=b.total then return a.total>b.total end
+ if a.absorbed~=b.absorbed then return a.absorbed>b.absorbed end
+ if a.hits~=b.hits then return a.hits>b.hits end
+ return tostring(a.id or a.guid or a.name)<tostring(b.id or b.guid or b.name)
+end
+local function timelineOrder(a,b)return a.sequence>b.sequence end
+local function paintIncoming(row,entry,byPlayer)
+ local icon,name,coords
+ if byPlayer then
+  coords,icon=L.Icon(2,entry.class)
+  icon,name=icon or UNKNOWN_ICON,entry.name
+ else icon,name=spellText(entry)end
+ row.icon:SetTexture(icon)
+ if coords then row.icon:SetTexCoord(unpack(coords))else row.icon:SetTexCoord(.075,.925,.075,.925)end
+ fit(row.name,name,265)
+ local note=('%d hits'):format(entry.hits)
+ if entry.absorbed>0 then note=note..'  •  '..L.FullNumber(entry.absorbed)..' absorbed' end
+ if entry.unknownAbsorbs>0 then note=note..('  •  %d unquantified absorbs'):format(entry.unknownAbsorbs)end
+ if entry.peak and entry.peak>0 then
+  note=note..'  •  Peak '..L.FullNumber(entry.peak)
+  if byPlayer then
+   local _,spell=spellText({id=entry.spellID,name=entry.spellName})
+   note=note..' from '..spell
+   if entry.source then note=note..' ('..entry.source..')'end
+  else note=note..' on '..entry.victim end
+ end
+ fit(row.note,note,383)
+ row.status:SetText(L.FullNumber(entry.total));row.status:SetTextColor(1,.72,.60)
+end
+
+local function paintTimeline(row,entry,data)
+ local icon,name=detailSpell(entry)
+ local note=entry.source or ''
+ if entry.kind=='death'then
+  icon,name=L.icons.recap,'Death'
+  for _,death in ipairs(data.deaths)do if death.number==entry.deathNumber then row.death=death;break end end
+  if row.death then note=note..'  •  Click for recap' end
+ elseif entry.kind=='interrupt'then
+  if entry.pet then note=note..' ('..entry.pet..')' end
+  if entry.target then note=note..'  •  '..entry.target end
+ elseif entry.target and entry.target~=entry.source then note=note..' → '..entry.target end
+ row.icon:SetTexture(icon)
+ row.icon:SetTexCoord(.075,.925,.075,.925)
+ fit(row.name,name,320)
+ fit(row.note,note,380)
+ row.status:SetText(clockText(entry.elapsed));row.status:SetTextColor(.76,.84,.95)
+end
+
+paintReview=function(data)
+ local panel=M.review
+ if not panel or not panel:IsShown()then return end
+ if data~=panel.data then panel.offset=0 end
+ local analysis=data and data.analysis
+ local incoming=analysis and analysis.incoming
+ if data~=panel.data or panel.revision~=M.revision then
+  panel.data,panel.revision=data,M.revision
+  wipe(panel.items)
+  if panel.tab~='timeline'and incoming then
+   local entries=panel.tab=='players'and (incoming.players or noDeaths)or incoming.spells
+   for _,entry in pairs(entries)do panel.items[#panel.items+1]=entry end
+   table.sort(panel.items,incomingOrder)
+  elseif analysis then
+   for kind,ring in pairs(analysis.timeline)do
+    if panel.filter=='all'or kind==panel.filter then
+     for _,entry in ipairs(ring)do panel.items[#panel.items+1]=entry end
+    end
+   end
+   table.sort(panel.items,timelineOrder)
+  end
+ elseif panel.paintedOffset==panel.offset then return end
+ pageRows(panel)
+ panel.paintedOffset=panel.offset
+ tabState(panel.incoming,panel.tab=='incoming');tabState(panel.players,panel.tab=='players')
+ tabState(panel.timeline,panel.tab=='timeline')
+ if panel.tab=='timeline'then panel.filterButton:Show()else panel.filterButton:Hide()end
+ panel.filterButton.text:SetText(filterLabel(filters,panel.filter))
+ fit(panel.context,data and segmentName(data)or '',234)
+ if incoming then
+  panel.summary:SetText(('%s damage taken   •   %d deaths   •   %d interrupts'):format(
+   L.FullNumber(incoming.total),data.deathCount,data.interrupts))
+  panel.report:Enable()
+  if panel.tab~='timeline'then
+   local hint=#panel.items==0 and 'No incoming damage or absorbs observed.'or L.FullNumber(incoming.absorbed)..' absorbed (known amounts)'
+   if incoming.unknownAbsorbs>0 then hint=hint..('  •  %d absorbs without amounts'):format(incoming.unknownAbsorbs)end
+   panel.hint:SetText(hint)
+  else
+   local omitted=0
+   for kind,ring in pairs(analysis.timeline)do
+    if panel.filter=='all'or kind==panel.filter then omitted=omitted+ring.count-#ring end
+   end
+   panel.hint:SetText(#panel.items==0 and 'No matching events observed.'or omitted>0
+    and ('Newest first  •  %d older events omitted'):format(omitted)or 'Newest first')
+  end
+ else
+  panel.report:Disable()
+  panel.summary:SetText(data and data.encounter and 'This pull predates encounter review.'or 'Select Pull or a recent encounter in the meter.')
+  panel.hint:SetText('')
+ end
+ for i,row in ipairs(panel.rows)do
+  local entry=panel.items[i+panel.offset]
+  row.death=nil
+  if entry then
+   if panel.tab=='timeline'then paintTimeline(row,entry,data)else paintIncoming(row,entry,panel.tab=='players')end
+   row:EnableMouse(row.death~=nil)
+   row:Show()
+  else row:Hide()end
+ end
+end
+
+openReview=function()
+ local panel=M.review or createReview();M.review=panel
+ showPanel(panel)
+ panel.revision=nil
+ paintReview(currentSegment())
+end
+
+local markerNames={'Star','Circle','Diamond','Triangle','Moon','Square','Cross','Skull'}
+local markerShort={'★','●','♦','▲','☽','■','✕','Skull'}
+local categories={group='Group',external='External',personal='Personal'}
+local readyStatus={ready={'Ready',.57,.90,.69,3},notready={'Not ready',1,.57,.52,1},
+ waiting={'Waiting',1,.82,.50,2},unanswered={'No reply',.77,.80,.84,2}}
+
+local function createTools()
+ local function repaint()M.PaintTools(GetTime());M.Wake()end
+ local panel=listPanel('StormUICombatMeterTools','Raid tools',106,421,repaint)
+ panel.tab,panel.filter='defensive','all'
+ panel.page:ClearAllPoints();panel.page:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-359)
+ panel.defensive=button(panel,'Defensives',88,function()choosePanelTab(panel,'defensive',repaint)end)
+ panel.defensive:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
+ panel.readiness=button(panel,'Readiness',88,function()choosePanelTab(panel,'readiness',repaint)end)
+ panel.readiness:SetPoint('LEFT',panel.defensive,'RIGHT',4,0)
+ panel.filterButton=button(panel,'All observed',125,function(self)
+  panelMenu(panel,self,defensiveFilters,panel.filter,function(choice)
+   panel.filter=choice
+   choosePanelTab(panel,'defensive',repaint)
+  end)
+ end)
+ panel.filterButton:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-35)
+ panel.readyButton=button(panel,'Start ready check',125,function()M.BeginReadyCheck();repaint()end)
+ panel.readyButton:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-35)
+ panel.target=label(panel,10);panel.target:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-376)
+ panel.target:SetTextColor(.85,.90,.96)
+ panel.markers={}
+ for i=1,8 do
+  local control=button(panel,markerShort[i],33,function()M.MarkTarget(panel.targetGUID,i)end)
+  control:SetPoint('BOTTOMLEFT',panel,'BOTTOMLEFT',12+(i-1)*37,9)
+  if SetRaidTargetIconTexture then
+   local icon=control:CreateTexture(nil,'ARTWORK')
+   icon:SetSize(15,15);icon:SetPoint('CENTER',control,'CENTER')
+   icon:SetTexture([[Interface\TargetingFrame\UI-RaidTargetingIcons]])
+   SetRaidTargetIconTexture(icon,i)
+   control.text:SetText('')
+  end
+  tip(control,panel,markerNames[i])
+  panel.markers[i]=control
+ end
+ panel.clearMarker=button(panel,'Clear',58,function()M.MarkTarget(panel.targetGUID,0)end)
+ panel.clearMarker:SetPoint('BOTTOMLEFT',panel,'BOTTOMLEFT',308,9)
+ return panel
+end
+
+local function defensiveOrder(a,b)
+ local personalA,personalB=a.category=='personal',b.category=='personal'
+ if personalA~=personalB then return personalB end
+ if a.at~=b.at then return a.at>b.at end
+ if a.guid~=b.guid then return a.guid<b.guid end
+ return a.id<b.id
+end
+
+local function readinessOrder(a,b)
+ local rankA,rankB=readyStatus[a.status][5],readyStatus[b.status][5]
+ return rankA<rankB or rankA==rankB and a.name<b.name
+end
+
+local function paintDefense(row,entry,now)
+ local icon,name=spellText(entry)
+ row.icon:SetTexture(icon)
+ fit(row.name,name,285)
+ local source=M.roster[entry.guid].name
+ if entry.target and entry.category=='external'then source=source..' → '..entry.target end
+ fit(row.note,source..'  •  '..categories[entry.category]..'  •  Base '..clockText(entry.base),383)
+ local seconds=math.ceil(entry.expires-now)
+ if seconds>0 then
+  row.status:SetText('Est. '..clockText(seconds));row.status:SetTextColor(1,.81,.49)
+  return true
+ end
+ row.status:SetText('Estimate elapsed');row.status:SetTextColor(.74,.82,.92)
+end
+
+local function paintReady(row,member,finished)
+ local key=finished and member.status=='waiting'and 'unanswered'or member.status
+ local status=readyStatus[key]
+ row.icon:SetTexture(key=='ready'and [[Interface\RaidFrame\ReadyCheck-Ready]]
+  or key=='notready'and [[Interface\RaidFrame\ReadyCheck-NotReady]]or [[Interface\RaidFrame\ReadyCheck-Waiting]])
+ fit(row.name,member.name,300)
+ row.note:SetText('')
+ row.status:SetText(status[1]);row.status:SetTextColor(status[2],status[3],status[4])
+end
+
+local function paintMarkers(panel)
+ local guid=UnitGUID('target')
+ panel.targetGUID=guid
+ local allowed=M.CanMarkTarget()
+ local marker=guid and GetRaidTargetIndex and GetRaidTargetIndex('target')
+ local name=guid and UnitName('target')
+ fit(panel.target,not guid and 'Select a target to mark' or
+  (name or 'Target')..(allowed and '  •  Target marker'or '  •  Marking unavailable'),422)
+ for i,control in ipairs(panel.markers)do
+  tabState(control,i==marker)
+  if allowed then control:Enable()else control:Disable()end
+  control:SetAlpha(allowed and 1 or .48)
+ end
+ local canClear=allowed and (marker or not GetRaidTargetIndex)
+ if canClear then panel.clearMarker:Enable()else panel.clearMarker:Disable()end
+ panel.clearMarker:SetAlpha(canClear and 1 or .48)
+end
+
+function M.PaintTools(now)
+ local panel=M.tools
+ if not panel or not panel:IsShown()then return end
+ local second=math.floor(now)
+ local dirty=panel.revision~=panel.tab or panel.raidRevision~=M.raidRevision or
+  panel.tab=='defensive'and panel.defensiveRevision~=M.defensiveRevision
+ if not dirty and panel.second==second and panel.paintedOffset==panel.offset then return end
+ panel.second=second
+ panel.timed=nil
+ local raid,party=L.GroupSize()
+ local grouped=raid>0 or party>0
+ local check=M.readyCheck
+ local isDefensive=panel.tab=='defensive'
+ if dirty then
+  panel.revision,panel.raidRevision,panel.defensiveRevision=panel.tab,M.raidRevision,M.defensiveRevision
+  wipe(panel.items)
+  if isDefensive and grouped then
+   for _,owner in pairs(M.roster)do
+    if owner.defensives then
+     for _,entry in pairs(owner.defensives)do
+      local category=entry.category=='personal'and 'personal'or 'support'
+      if panel.filter=='all'or panel.filter==category then panel.items[#panel.items+1]=entry end
+     end
+    end
+   end
+   table.sort(panel.items,defensiveOrder)
+  elseif not isDefensive and check then
+   for _,member in pairs(check.members)do panel.items[#panel.items+1]=member end
+   table.sort(panel.items,readinessOrder)
+  end
+  tabState(panel.defensive,isDefensive);tabState(panel.readiness,not isDefensive)
+  if isDefensive then panel.filterButton:Show();panel.readyButton:Hide()
+  else panel.filterButton:Hide();panel.readyButton:Show()end
+  panel.filterButton.text:SetText(filterLabel(defensiveFilters,panel.filter))
+  paintMarkers(panel)
+ end
+ pageRows(panel)
+ panel.paintedOffset=panel.offset
+ if isDefensive then
+  panel.summary:SetText(not grouped and 'Join a party or raid to track group defensives.'or #panel.items==0
+   and 'No matching defensive uses observed.'or ('%d observed player–spell pairs'):format(#panel.items))
+  panel.hint:SetText(grouped and 'Base cooldown estimates  •  Unseen spells and resets are unknown' or '')
+ elseif check then
+  local ready,declined,waiting=0,0,0
+  for _,member in ipairs(panel.items)do
+   if member.status=='ready'then ready=ready+1
+   elseif member.status=='notready'then declined=declined+1
+   else waiting=waiting+1 end
+  end
+  panel.summary:SetText(('%d ready   •   %d not ready   •   %d %s'):format(ready,declined,waiting,
+   check.finished and 'no reply'or 'waiting'))
+  panel.timed=not check.finished
+  local state=check.finished and 'Check complete'or ('%ds left'):format(max(0,math.ceil(check.deadline-now)))
+  fit(panel.hint,check.initiator and state..'  •  Started by '..check.initiator or state,422)
+ else
+  panel.summary:SetText(grouped and 'No ready check observed.'or 'Join a party or raid to see readiness.')
+  panel.hint:SetText(grouped and 'The party leader or a raid leader or assistant can start a check.'or '')
+ end
+ panel.readyButton.text:SetText(M.readyRequestedUntil and 'Starting…'or 'Start ready check')
+ if M.CanReadyCheck()then panel.readyButton:Enable()else panel.readyButton:Disable()end
+ for i,row in ipairs(panel.rows)do
+  local entry=panel.items[i+panel.offset]
+  if entry then
+   if isDefensive then panel.timed=paintDefense(row,entry,now)or panel.timed
+   else paintReady(row,entry,check.finished)end
+   row:Show()
+  else row:Hide()end
+ end
+end
+
+openTools=function()
+ local panel=M.tools or createTools();M.tools=panel
+ showPanel(panel)
+ panel.revision=nil
+ M.PaintTools(GetTime())
+ M.Wake()
 end
 
 function M.Paint(now,second)
@@ -695,6 +1153,7 @@ function M.Paint(now,second)
  L.PaintHeader(frame,metric,scope,seconds,M.fighting and (data==M.pull or data==M.session or data==M.aggregate))
  paintDetails(now)
  paintRecap(data)
+ paintReview(data)
  if cfg.collapsed then return end
  local _,_,limit=L.Geometry(cfg)
  local total=value(data,metric)

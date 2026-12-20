@@ -11,6 +11,10 @@ local contrastFill = {.015, .02, .028, 1}
 local contrastBorder = {.72, .82, .90, 1}
 local contrastFocus = {1, .90, .54, 1}
 local contrastError = {1, .69, .62, 1}
+local thumbColor = {.70, .88, .96, 1}
+local contrastThumb = {1, .93, .67, 1}
+local activeThumb = {.92, .98, 1, 1}
+local contrastActiveThumb = {1, 1, 1, 1}
 local textTones = {
     ink = {{.95, .96, .97, 1}, {1, 1, 1, 1}},
     muted = {{.77, .81, .85, 1}, {.88, .92, .96, 1}},
@@ -67,11 +71,18 @@ end
 
 function U.StyleEditBox(edit)
     U.StyleField(edit)
+    local firstStyle = not edit.uiFieldStyled
     edit.uiFieldStyled = true
-    U.TextTone(edit, 'ink', {1, 1, 1, 1})
+    if edit.HasFocus then
+        local focus = edit:HasFocus()
+        edit.uiFieldFocused = focus == true or focus == 1
+    end
+    U.TextTone(edit, edit.uiNumericError and 'error' or 'ink')
     edit:SetTextInsets(7, 7, 0, 0)
-    edit:SetJustifyH('LEFT')
+    edit:SetJustifyH(edit.uiNumberBound and 'CENTER' or 'LEFT')
     edit:SetJustifyV('MIDDLE')
+    updateEditBorder(edit)
+    if not firstStyle then return end
     edit:HookScript('OnEditFocusGained', function(self)
         self.uiFieldFocused = true
         updateEditBorder(self)
@@ -84,11 +95,35 @@ function U.StyleEditBox(edit)
     edit:HookScript('OnHide', unfocus)
 end
 
+local function updateThumb(slider)
+    local thumb = slider.uiStyledThumb
+    if not thumb then return end
+    local active = slider.uiThumbHovered or slider.uiThumbDragging
+    U.ThemeColor(thumb, 'SetVertexColor', active and activeThumb or thumbColor,
+        active and contrastActiveThumb or contrastThumb)
+end
+
 function U.SliderThumb(slider, width, height)
-    slider:SetThumbTexture(white)
+    local old = slider.uiStyledThumb
+    if not old or old ~= slider:GetThumbTexture() then slider:SetThumbTexture(white) end
     local thumb = slider:GetThumbTexture()
+    if not thumb then return end
+    if old and old ~= thumb then U.ClearTheme(old) end
+    slider.uiStyledThumb = thumb
     thumb:SetSize(width, height)
-    U.ThemeColor(thumb, 'SetVertexColor', {.70, .88, .96, 1}, {1, .93, .67, 1})
+    updateThumb(slider)
+    if slider.uiThumbHooked then return end
+    slider.uiThumbHooked = true
+    slider:HookScript('OnEnter', function(self)
+        self.uiThumbHovered = true
+        updateThumb(self)
+    end)
+    local function clearHover(self)
+        self.uiThumbHovered = nil
+        updateThumb(self)
+    end
+    slider:HookScript('OnLeave', clearHover)
+    slider:HookScript('OnHide', clearHover)
 end
 
 function U.Slider(parent, name, thumbWidth, thumbHeight)
@@ -108,19 +143,27 @@ end
 function U.Scrollbar(slider, width, height)
     slider:SetOrientation('VERTICAL')
     slider:SetSize(width, height)
-    U.SliderThumb(slider, width, 24)
+    U.SliderThumb(slider, math.max(1, width - 4), math.max(1, math.min(24, height - 4)))
     U.StyleField(slider)
 end
 
 function U.ClearNumericError(edit)
     if not edit.uiNumericError then return end
     edit.uiNumericError = nil
-    U.TextTone(edit, 'ink', {1, 1, 1, 1})
+    U.TextTone(edit, 'ink')
     updateEditBorder(edit)
 end
 
 function U.BindNumber(edit, commit, restore)
-    edit:HookScript('OnEditFocusGained', U.ClearNumericError)
+    if not edit.uiNumberBound then
+        edit.uiNumberBound = true
+        edit:HookScript('OnEditFocusGained', U.ClearNumericError)
+        edit:HookScript('OnTextChanged', function(self, userInput)
+            if userInput == true or userInput == 1 then U.ClearNumericError(self) end
+        end)
+        edit:HookScript('OnHide', U.ClearNumericError)
+    end
+    if edit.uiFieldStyled then edit:SetJustifyH('CENTER') end
     edit:SetScript('OnEnterPressed', function(self)
         local value = tonumber(self:GetText())
         if not value or value ~= value or math.abs(value) == math.huge then
@@ -138,29 +181,38 @@ function U.BindNumber(edit, commit, restore)
         restore()
         self:ClearFocus()
     end)
-    edit:HookScript('OnHide', U.ClearNumericError)
 end
 
 function U.BindSliderRelease(slider, onBegin, onFinish)
-    local holding
+    local holding, previousUpdate
+    local watchRelease
     local function finish(control, apply)
         if not holding then return end
         holding = nil
-        control:SetScript('OnUpdate', nil)
+        if control:GetScript('OnUpdate') == watchRelease then control:SetScript('OnUpdate', previousUpdate) end
+        previousUpdate = nil
+        control.uiThumbDragging = nil
+        updateThumb(control)
         onFinish(control, apply)
     end
+    watchRelease = function(control, elapsed)
+        if previousUpdate then previousUpdate(control, elapsed) end
+        local down = IsMouseButtonDown('LeftButton')
+        if down ~= true and down ~= 1 then finish(control, true) end
+    end
     slider:SetScript('OnMouseDown', function(self, button)
-        if button ~= 'LeftButton' then return end
+        if button ~= 'LeftButton' or holding then return end
         holding = true
+        self.uiThumbDragging = true
+        updateThumb(self)
         onBegin()
-        if IsMouseButtonDown then
-            self:SetScript('OnUpdate', function(control)
-                if not IsMouseButtonDown('LeftButton') then finish(control, true) end
-            end)
+        if holding and IsMouseButtonDown then
+            previousUpdate = self:GetScript('OnUpdate')
+            self:SetScript('OnUpdate', watchRelease)
         end
     end)
     slider:SetScript('OnMouseUp', function(self, button)
         if button == 'LeftButton' then finish(self, true) end
     end)
-    slider:SetScript('OnHide', function(self) finish(self, false) end)
+    slider:HookScript('OnHide', function(self) finish(self, false) end)
 end

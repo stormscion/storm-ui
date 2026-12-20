@@ -1,12 +1,88 @@
 local E=EpochModsStormscion
 local M,L=E.CombatMeter,E.CombatMeterLoader
 local driver=CreateFrame('Frame')
-local nextCheck,nextPaint=0,0
+local nextCheck,nextPaint,nextTools=0,0,0
 local active,ticking,editing
 local rosterRevision=0
 local events={'COMBAT_LOG_EVENT_UNFILTERED','UNIT_PET','PLAYER_ROLES_ASSIGNED','ROLE_CHANGED_INFORM',
- 'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_DEAD','PLAYER_ALIVE'}
+ 'PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','PLAYER_DEAD','PLAYER_ALIVE',
+ 'READY_CHECK','READY_CHECK_CONFIRM','READY_CHECK_FINISHED','PLAYER_TARGET_CHANGED','RAID_TARGET_UPDATE','PARTY_LEADER_CHANGED'}
 local roles={TANK='TANK',HEALER='HEALER',DAMAGER='DAMAGER'}
+local function yes(value)return value==true or value==1 end
+local function raidOfficer()
+ return IsRaidLeader and yes(IsRaidLeader())or IsRaidOfficer and yes(IsRaidOfficer())
+end
+
+local function raidChanged()
+ M.raidRevision=M.raidRevision+1
+ M.Wake()
+end
+
+function M.CanReadyCheck()
+ if not active or not DoReadyCheck or M.readyRequestedUntil or M.readyCheck and not M.readyCheck.finished then return false end
+ if GetReadyCheckTimeLeft and (GetReadyCheckTimeLeft()or 0)>0 then return false end
+ local raid,party=L.GroupSize()
+ if raid>0 then return raidOfficer()end
+ return party>0 and IsPartyLeader and yes(IsPartyLeader())
+end
+
+function M.BeginReadyCheck()
+ if not M.CanReadyCheck()then return end
+ M.readyRequestedUntil=GetTime()+2
+ DoReadyCheck()
+ raidChanged()
+end
+
+function M.CanMarkTarget()
+ if not active or not SetRaidTarget or not UnitGUID('target')then return false end
+ local raid,party=L.GroupSize()
+ if raid>0 then return raidOfficer()end
+ return party>0
+end
+
+function M.MarkTarget(guid,index)
+ if not M.CanMarkTarget()or guid~=UnitGUID('target')or type(index)~='number'or index%1~=0 or index<0 or index>8 then return end
+ if index>0 and GetRaidTargetIndex and GetRaidTargetIndex('target')==index then return end
+ SetRaidTarget('target',index)
+ raidChanged()
+end
+
+local function sampleReady(check)
+ if not GetReadyCheckStatus then return end
+ for guid,member in pairs(check.members)do
+  local owner=M.roster[guid]
+  if member.status=='waiting'and owner and UnitGUID(owner.unit)==guid then
+   local status=GetReadyCheckStatus(owner.unit)
+   if status=='ready'or status=='notready'then member.status=status end
+  end
+ end
+end
+
+local function readyEvent(event,unit,answer)
+ local check=M.readyCheck
+ if event=='READY_CHECK'then
+  local raid,party=L.GroupSize()
+  if raid==0 and party==0 then return end
+  M.readyRequestedUntil=nil
+  local duration=type(answer)=='number'and answer>0 and math.min(answer,120)or 30
+  check={initiator=type(unit)=='string'and unit or nil,deadline=GetTime()+duration,members={}}
+  for guid,owner in pairs(M.roster)do check.members[guid]={name=owner.name,status='waiting'}end
+  M.readyCheck=check
+  sampleReady(check)
+ elseif not check or check.finished then return
+ elseif event=='READY_CHECK_CONFIRM'then
+  local guid=type(unit)=='string'and UnitGUID(unit)
+  local member=guid and check.members[guid]
+  if member and M.roster[guid]and (answer==1 or answer==0 or type(answer)=='boolean')then
+   member.status=yes(answer)and 'ready'or 'notready'
+  else sampleReady(check)end
+ else
+  sampleReady(check)
+  check.finished=true
+ end
+ raidChanged()
+end
+
 local function roleOf(unit)
  if not UnitGroupRolesAssigned then return end
  local tank,healer,damage,role=UnitGroupRolesAssigned(unit)
@@ -81,8 +157,12 @@ local function rebuildRoster()
   if owner.rosterRevision~=rosterRevision then
    M.roster[guid]=nil
    if M.recent then M.recent[guid]=nil end
+   if M.readyCheck then M.readyCheck.members[guid]=nil end
   end
  end
+ if raid==0 and party==0 then M.readyCheck,M.readyRequestedUntil=nil,nil end
+ M.DefensivesChanged()
+ raidChanged()
  M.Changed()
 end
 
@@ -112,6 +192,12 @@ local function stop()
 end
 local function tick(_,elapsed)
  local now=GetTime()
+ if M.readyRequestedUntil and now>=M.readyRequestedUntil then
+  M.readyRequestedUntil=nil
+  raidChanged()
+ end
+ local check=M.readyCheck
+ if check and not check.finished and now>=check.deadline then readyEvent('READY_CHECK_FINISHED')end
  if M.fighting and now>=nextCheck then
   nextCheck=now+.5
   if groupFighting()then M.combatSeen=now
@@ -121,6 +207,11 @@ local function tick(_,elapsed)
   elseif now-M.lastHostile>=2.5 then M.EndPull(now)end
  end
  if canShow()and M.view then
+  local tools=M.tools and M.tools:IsShown()and M.tools
+  if tools and now>=nextTools then
+   nextTools=now+.25
+   M.PaintTools(now)
+  end
   local fading=M.Fade(elapsed)
   L.TickBars(M.view,elapsed)
   local second=M.fighting and math.floor(M.FightTime(now))or -1
@@ -128,13 +219,15 @@ local function tick(_,elapsed)
    nextPaint=now+.25
    M.Paint(now,second)
   end
+  if tools and (tools.timed or tools.raidRevision~=M.raidRevision
+   or tools.tab=='defensive'and tools.defensiveRevision~=M.defensiveRevision)then return end
   if fading or M.view.hasAnimation or M.view.revision~=M.revision or M.view.second~=second then return end
  end
- if not M.fighting then stop()end
+ if not M.fighting and not M.readyRequestedUntil and not (check and not check.finished)then stop()end
 end
 
 function M.Wake()
- if not active or ticking or not (M.fighting or canShow())then return end
+ if not active or ticking or not (M.fighting or canShow()or M.readyRequestedUntil or M.readyCheck and not M.readyCheck.finished)then return end
  ticking=true
  driver:SetScript('OnUpdate',tick)
 end
@@ -161,6 +254,7 @@ function M.SaveHistory()
  M.session,M.pull,M.instance,M.outdoor,M.instanceKey=nil,nil,nil,nil,nil
  M.instanceName=nil
  M.aggregate=nil
+ M.readyCheck,M.readyRequestedUntil=nil,nil
 end
 
 function M.ApplySettings(eligible,cfg,event)
@@ -179,6 +273,10 @@ function M.ApplySettings(eligible,cfg,event)
   end
   if starting or not event or event=='PLAYER_ENTERING_WORLD'then M.playerCombat=UnitAffectingCombat('player')end
   if starting or not event or event=='RAID_ROSTER_UPDATE'or event=='PARTY_MEMBERS_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
+   if event=='PLAYER_ENTERING_WORLD'then
+    M.readyCheck,M.readyRequestedUntil=nil,nil
+    for _,owner in pairs(M.roster)do owner.defensives=nil end
+   end
    rebuildRoster()
   end
   if starting or not event or event=='PLAYER_ENTERING_WORLD'or event=='ZONE_CHANGED_NEW_AREA'
@@ -188,6 +286,7 @@ function M.ApplySettings(eligible,cfg,event)
   if active then
    active=false
    M.EndPull(GetTime())
+   M.readyCheck,M.readyRequestedUntil=nil,nil
    wipe(M.roster);wipe(M.pets);wipe(M.guardians);wipe(M.units)
    driver:UnregisterAllEvents()
    stop()
@@ -211,6 +310,8 @@ driver:SetScript('OnEvent',function(_,event,...)
   local owner=unit and M.roster[UnitGUID(unit)]
   if owner and (owner.unit==unit or unit=='player')then bindPet(owner,unit=='player'and 'pet'or owner.petUnit)end
  elseif event=='PLAYER_ROLES_ASSIGNED'or event=='ROLE_CHANGED_INFORM'then rebuildRoster()
+ elseif event=='READY_CHECK'or event=='READY_CHECK_CONFIRM'or event=='READY_CHECK_FINISHED'then readyEvent(event,...)
+ elseif event=='PLAYER_TARGET_CHANGED'or event=='RAID_TARGET_UPDATE'or event=='PARTY_LEADER_CHANGED'then raidChanged()
  else
   M.playerCombat=event=='PLAYER_REGEN_DISABLED'or event~='PLAYER_REGEN_ENABLED'and UnitAffectingCombat('player')
   if M.fighting then nextCheck=0 end

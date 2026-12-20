@@ -203,7 +203,8 @@ function A.BuildSell(parent,buyPanel)
   return overall,false
  end
  local function useCached(listing)
-  return lastPrice and (not listing or not listing.corroborated and cachedQuote and (cachedQuote.sellers or 0)>=3)
+  return lastPrice and (not market or not market.priced)
+   and (not listing or not listing.corroborated and cachedQuote and (cachedQuote.sellers or 0)>=3)
  end
  local function validate()
   if not stage or posting or (looking and not manualPrice)or not panel:IsVisible()or (GetCursorInfo and GetCursorInfo())then return end
@@ -248,6 +249,7 @@ function A.BuildSell(parent,buyPanel)
     local source=cachedQuote and cachedQuote.source or 'Market history'
     local coverage=cachedQuote and cachedQuote.coverage
     hint='Suggested from '..source..(coverage and (' · '..coverage) or '')..'.'
+   elseif listing and market and not market.priced then hint='Suggested from partial listings.'
    elseif listing then hint=''
    elseif not lastPrice and stage.vendor>0 then hint='Suggested from vendor value + 25%.'
    elseif not lastPrice then hint='Enter a bid and optional buyout.'end
@@ -299,8 +301,8 @@ function A.BuildSell(parent,buyPanel)
  end
  local function stageItem(lot,name,texture,quality,total)
   stage={name=name,texture=texture,quality=quality,key=lot.key,link=lot.link,maxStack=lot.maxStack,vendor=lot.vendor}
-  cachedQuote=P and P.Get(lot.link,86400)
-  lastPrice=cachedQuote and cachedQuote.status~='empty' and cachedQuote.status~='no_buyout' and cachedQuote.unitPrice or nil
+  cachedQuote=A.GetSellPriceRecord(lot.link)
+  lastPrice=cachedQuote and cachedQuote.unitPrice
   local key=P and P.Key(lot.link) or lot.key
   local saved=preferences()[key]
   duration=saved and saved.duration or 2

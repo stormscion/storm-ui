@@ -344,7 +344,11 @@ local function render(f)
   end
  end
  for i=count+1,#panel.rows do local row=panel.rows[i];row.entry=nil;row.group=nil;row:Hide()end
- if count==0 then panel.empty:Show();y=-36 else panel.empty:Hide()end
+ if count==0 then
+  panel.empty:SetText(starred and 'No favorites yet. Search for a setting and right-click its result to save it.'
+   or 'No matching settings. Try a shorter search such as bags, aggro or mana.')
+  panel.empty:Show();y=-36
+ else panel.empty:Hide()end
  if truncated then panel.more:ClearAllPoints();panel.more:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y-3);panel.more:Show();y=y-22
  else panel.more:Hide()end
  local height=math.max(f.scroll:GetHeight(),-y+8)
@@ -386,7 +390,7 @@ local function attach()
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Right-click a result to save it. Search for favorites to find saved settings. Enter opens the first match. Escape clears search.')
+ U.Tip(edit,'Use /ss find followed by a setting. Right-click a result to save it for /ss favorites. Enter opens the first match. Escape clears search.')
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
    local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
@@ -412,4 +416,12 @@ E.OnConfigTabSelected=function(index,page)
 end
 local open=E.OpenConfig
 E.OpenConfig=function(...)local a,b=open(...);attach();return a,b end
+function S.Open(query)
+ E.OpenConfig()
+ local edit=E.configWindow and E.configWindow.search
+ if not edit then return end
+ edit:SetText(query or '')
+ edit:SetFocus()
+ edit:HighlightText()
+end
 end

@@ -155,12 +155,12 @@ local function fixture(auctionator,saved)
  PanelTemplates_TabResize,PanelTemplates_UpdateTabs=noop,noop
  AuctionFrameMoneyFrame,AuctionFrameAuctions=nil,nil
  StaticPopupDialogs={}
- StaticPopup_Show=function(_,_,_,lot)h.confirm=lot end
+ StaticPopup_Show=function(_,description,_,lot)h.confirm,h.confirmDescription=lot,description end
  StaticPopup_Hide=function()h.confirm=nil end
- function h.native(term,page)
+ function h.native(term,page,minLevel,getAll)
   AuctionFrameBrowse.page=page
   h.manual=true
-  QueryAuctionItems(term,'','',nil,0,0,page,nil,nil)
+  QueryAuctionItems(term,minLevel or '','',nil,0,0,page,nil,nil,getAll)
   h.manual=nil
  end
  local ui={}
@@ -183,7 +183,10 @@ local function fixture(auctionator,saved)
   MarketPrices={
    Key=function(item)
     local id=tonumber(item)or type(item)=='string'and tonumber(item:match('item:(%d+)'))
-    if id then return tostring(id),id,0 end
+    if id then
+     local suffix=type(item)=='string'and tonumber(item:match('item:%d+:0:0:0:0:0:(%-?%d+)'))or 0
+     return suffix~=0 and (id..':'..suffix)or tostring(id),id,suffix
+    end
     if type(item)=='string'then return 'name:'..item:lower()end
    end,
    Get=function()return {unitPrice=105,sellers=3,source='native'}end,
@@ -191,7 +194,7 @@ local function fixture(auctionator,saved)
     assert(type(context.complete)=='boolean'and type(context.fullItems)=='boolean','coverage must be boolean')
     assert(not context.fullItems or context.complete,'partial exact coverage')
     for _,row in ipairs(rows)do
-     assert(row.name and row.buyout>0 and row.count>0 and not row.index and not row.price,'observation row shape')
+     assert(row.name and row.buyout>=0 and row.count>0 and not row.index and not row.price,'observation row shape')
     end
     h.observed[#h.observed+1]={rows=rows,context=context}
    end,
@@ -235,7 +238,7 @@ local function passiveBrowse()
  equal(observed.rows[1].owner,'Seller','settled native seller')
  equal(observed.rows[1].itemID,1,'settled native link')
  equal(observed.context.source,'native','native source')
- assert(observed.context.complete and not observed.context.fullItems)
+ assert(observed.context.complete and observed.context.fullItems)
  h.publish({complete},1);h.advance(.6)
  equal(#h.observed,1,'duplicate native event')
  h.native('Arcane Dust',1)
@@ -610,6 +613,72 @@ local function expiredScanCheckpoint()
  equal(h.awaitRequest(5).class,3,'resume still skips the fresh checkpoint')
 end
 
+local function nativeResamplingAndFilters()
+ local h=fixture(true)
+ local item=h.item(51,'Test Cloth')
+ local first=h.lot(item,'Seller',2,60)
+ h.native(item.name,0,10)
+ h.publish({first},1);h.advance(.8)
+ assert(h.observed[1].context.complete and not h.observed[1].context.fullItems)
+ h.native(item.name,0,10)
+ h.publish({first},1);h.advance(.8)
+ equal(#h.observed,2,'a newly requested identical page refreshes the quote age')
+ h.native('',0,nil,true)
+ h.publish({first,h.lot(item,'Second',2,70),h.lot(item,'Third',2,80)},3);h.advance(.8)
+ equal(#h.observed[3].rows,3,'native GetAll can return more than a normal page')
+ assert(h.observed[3].context.fullItems)
+end
+
+local function movingCategoryRestarts()
+ local h,A=fixture()
+ h.classes={'Trade Goods'}
+ local item=h.item(52,'Test Ore','Trade Goods')
+ local first={h.lot(item,'Seller',1,90),h.lot(item,'Second',1,100)}
+ assert(A.Show()and A.Query('',0,true))
+ h.awaitRequest(1);h.publish(first,3)
+ equal(h.awaitRequest(2).page,1,'initial category advances')
+ h.publish({h.lot(item,'Third',1,110),h.lot(item,'Fourth',1,120)},4)
+ h.advance(16)
+ equal(h.awaitRequest(3).page,0,'changed totals restart the category at page one')
+ h.publish(first,4)
+ equal(h.awaitRequest(4).page,1,'restarted category advances')
+ h.publish({h.lot(item,'Third',1,110),h.lot(item,'Fourth',1,120)},4);h.advance(1)
+ assert(A.ScanProgress.complete)
+ equal(A.ScanProgress.pages,2,'discarded page does not double-count progress')
+ equal(A.ScanProgress.listings,4,'restarted category counts its new result set')
+end
+
+local function partialIdentityAndShoppingTarget()
+ local h,A=fixture()
+ local item=h.item(53,'Test Club')
+ local variant=h.lot(item,'Other variant',1,1)
+ variant.link=variant.link:gsub(':0|h',':-69|h')
+ local competing=h.lot(item,'Seller',5,100)
+ local stock=1
+ EpochModsStormscion.MarketPrices.BagCount=function()return stock end
+ assert(A.ShowExact({id=item.id,link=item.link,targetStock=4}))
+ h.awaitRequest(1);h.publish({variant,competing},2);h.advance(1)
+ equal(A.total,1,'exact base-item searches exclude random suffixes')
+ A.buyNext:Click()
+ assert(h.confirmDescription:find('2 above target',1,true))
+ stock=4
+ StaticPopupDialogs.STORM_UI_MARKET_BUY.OnAccept(nil,h.confirm)
+ equal(#h.bids,0,'arriving materials satisfy the target before confirmation')
+ local result
+ assert(A.QueuePriceRefresh({item.id},'Test',function(value)result=value end))
+ h.awaitRequest(2)
+ local unresolved=h.lot(item,nil,1,200)
+ h.publish({unresolved},1);h.advance(2)
+ assert(result and not result.complete and result.results[1].status=='partial')
+ assert(not h.observed[#h.observed].context.fullItems)
+ assert(A.ShowExact(item))
+ h.awaitRequest(3);h.publish({},0);h.advance(2)
+ equal(h.checked[#h.checked].status,'empty','a completed exact buy search records absence')
+ equal(h.checked[#h.checked].context.source,'buy','the exact buy search retains its provenance')
+ EpochModsStormscion.MarketPrices.Get=function()return {unitPrice=99,coverage='external'}end
+ equal(A.GetSellPriceRecord(item.link),nil,'an unverified-age external quote does not fill Sell')
+end
+
 passiveBrowse()
 nativePageIdentity()
 exactBuyAndPurchase()
@@ -623,4 +692,24 @@ lateCancelledPage()
 extendedThrottle()
 resumedScanAndCap()
 expiredScanCheckpoint()
+nativeResamplingAndFilters()
+movingCategoryRestarts()
+partialIdentityAndShoppingTarget()
+do
+ local h,A=fixture(false)
+ local targets={['search:cloth']=5,['search:item48']=2}
+ h.settings.shoppingTargets={['']=targets,Other={['search:cloth']=7}}
+ local function click(text)
+  for _,f in ipairs(h.frames)do
+   if f:GetText()==text and f.scripts.OnClick then f:Click();return end
+  end
+  error(text)
+ end
+ h.settings.shopping={'Cloth'}
+ A.box:SetText('cloth');click('Remove')
+ assert(not targets['search:cloth']and h.settings.shoppingTargets.Other['search:cloth']==7)
+ for i=1,48 do h.settings.shopping[i]='Item'..i end
+ A.box:SetText('Silk');click('Save search')
+ assert(#h.settings.shopping==48 and not targets['search:item48'])
+end
 print('Auction coordinator tests passed')

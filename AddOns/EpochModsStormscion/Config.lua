@@ -11,6 +11,10 @@ local contrastFill = {.015, .02, .028, 1}
 local contrastBorder = {.72, .82, .90, 1}
 local contrastFocus = {1, .90, .54, 1}
 local contrastError = {1, .69, .62, 1}
+local thumbColor = {.70, .88, .96, 1}
+local contrastThumb = {1, .93, .67, 1}
+local activeThumb = {.92, .98, 1, 1}
+local contrastActiveThumb = {1, 1, 1, 1}
 local textTones = {
     ink = {{.95, .96, .97, 1}, {1, 1, 1, 1}},
     muted = {{.77, .81, .85, 1}, {.88, .92, .96, 1}},
@@ -67,11 +71,18 @@ end
 
 function U.StyleEditBox(edit)
     U.StyleField(edit)
+    local firstStyle = not edit.uiFieldStyled
     edit.uiFieldStyled = true
-    U.TextTone(edit, 'ink', {1, 1, 1, 1})
+    if edit.HasFocus then
+        local focus = edit:HasFocus()
+        edit.uiFieldFocused = focus == true or focus == 1
+    end
+    U.TextTone(edit, edit.uiNumericError and 'error' or 'ink')
     edit:SetTextInsets(7, 7, 0, 0)
-    edit:SetJustifyH('LEFT')
+    edit:SetJustifyH(edit.uiNumberBound and 'CENTER' or 'LEFT')
     edit:SetJustifyV('MIDDLE')
+    updateEditBorder(edit)
+    if not firstStyle then return end
     edit:HookScript('OnEditFocusGained', function(self)
         self.uiFieldFocused = true
         updateEditBorder(self)
@@ -84,11 +95,35 @@ function U.StyleEditBox(edit)
     edit:HookScript('OnHide', unfocus)
 end
 
+local function updateThumb(slider)
+    local thumb = slider.uiStyledThumb
+    if not thumb then return end
+    local active = slider.uiThumbHovered or slider.uiThumbDragging
+    U.ThemeColor(thumb, 'SetVertexColor', active and activeThumb or thumbColor,
+        active and contrastActiveThumb or contrastThumb)
+end
+
 function U.SliderThumb(slider, width, height)
-    slider:SetThumbTexture(white)
+    local old = slider.uiStyledThumb
+    if not old or old ~= slider:GetThumbTexture() then slider:SetThumbTexture(white) end
     local thumb = slider:GetThumbTexture()
+    if not thumb then return end
+    if old and old ~= thumb then U.ClearTheme(old) end
+    slider.uiStyledThumb = thumb
     thumb:SetSize(width, height)
-    U.ThemeColor(thumb, 'SetVertexColor', {.70, .88, .96, 1}, {1, .93, .67, 1})
+    updateThumb(slider)
+    if slider.uiThumbHooked then return end
+    slider.uiThumbHooked = true
+    slider:HookScript('OnEnter', function(self)
+        self.uiThumbHovered = true
+        updateThumb(self)
+    end)
+    local function clearHover(self)
+        self.uiThumbHovered = nil
+        updateThumb(self)
+    end
+    slider:HookScript('OnLeave', clearHover)
+    slider:HookScript('OnHide', clearHover)
 end
 
 function U.Slider(parent, name, thumbWidth, thumbHeight)
@@ -108,19 +143,27 @@ end
 function U.Scrollbar(slider, width, height)
     slider:SetOrientation('VERTICAL')
     slider:SetSize(width, height)
-    U.SliderThumb(slider, width, 24)
+    U.SliderThumb(slider, math.max(1, width - 4), math.max(1, math.min(24, height - 4)))
     U.StyleField(slider)
 end
 
 function U.ClearNumericError(edit)
     if not edit.uiNumericError then return end
     edit.uiNumericError = nil
-    U.TextTone(edit, 'ink', {1, 1, 1, 1})
+    U.TextTone(edit, 'ink')
     updateEditBorder(edit)
 end
 
 function U.BindNumber(edit, commit, restore)
-    edit:HookScript('OnEditFocusGained', U.ClearNumericError)
+    if not edit.uiNumberBound then
+        edit.uiNumberBound = true
+        edit:HookScript('OnEditFocusGained', U.ClearNumericError)
+        edit:HookScript('OnTextChanged', function(self, userInput)
+            if userInput == true or userInput == 1 then U.ClearNumericError(self) end
+        end)
+        edit:HookScript('OnHide', U.ClearNumericError)
+    end
+    if edit.uiFieldStyled then edit:SetJustifyH('CENTER') end
     edit:SetScript('OnEnterPressed', function(self)
         local value = tonumber(self:GetText())
         if not value or value ~= value or math.abs(value) == math.huge then
@@ -138,31 +181,40 @@ function U.BindNumber(edit, commit, restore)
         restore()
         self:ClearFocus()
     end)
-    edit:HookScript('OnHide', U.ClearNumericError)
 end
 
 function U.BindSliderRelease(slider, onBegin, onFinish)
-    local holding
+    local holding, previousUpdate
+    local watchRelease
     local function finish(control, apply)
         if not holding then return end
         holding = nil
-        control:SetScript('OnUpdate', nil)
+        if control:GetScript('OnUpdate') == watchRelease then control:SetScript('OnUpdate', previousUpdate) end
+        previousUpdate = nil
+        control.uiThumbDragging = nil
+        updateThumb(control)
         onFinish(control, apply)
     end
+    watchRelease = function(control, elapsed)
+        if previousUpdate then previousUpdate(control, elapsed) end
+        local down = IsMouseButtonDown('LeftButton')
+        if down ~= true and down ~= 1 then finish(control, true) end
+    end
     slider:SetScript('OnMouseDown', function(self, button)
-        if button ~= 'LeftButton' then return end
+        if button ~= 'LeftButton' or holding then return end
         holding = true
+        self.uiThumbDragging = true
+        updateThumb(self)
         onBegin()
-        if IsMouseButtonDown then
-            self:SetScript('OnUpdate', function(control)
-                if not IsMouseButtonDown('LeftButton') then finish(control, true) end
-            end)
+        if holding and IsMouseButtonDown then
+            previousUpdate = self:GetScript('OnUpdate')
+            self:SetScript('OnUpdate', watchRelease)
         end
     end)
     slider:SetScript('OnMouseUp', function(self, button)
         if button == 'LeftButton' then finish(self, true) end
     end)
-    slider:SetScript('OnHide', function(self) finish(self, false) end)
+    slider:HookScript('OnHide', function(self) finish(self, false) end)
 end
 
 -- Lazy, original-3.3.5 configuration window for the modular companion.
@@ -13470,7 +13522,7 @@ end
 -- Explicit, bounded runtime tools. Offline regression suites stay outside WoW.
 do
 local E=EpochModsStormscion
-local D={previews={},samples={},maxSamples=36};E.Diagnostics=D
+local D={previews={},samples={},maxSamples=40};E.Diagnostics=D
 local nextExpiry,tick,updating
 local function clock()return GetTime()end
 local function notify()
@@ -13520,17 +13572,46 @@ function D.Preview(kind,value)
  syncPreviews()
  notify();return true
 end
+-- Discover load-on-demand packs only at sample time. Never enable profiling
+-- or force a database to load just to measure it.
+local function counters()
+ local memory,cpu,count,largest,peak=0,0,0,nil,0
+ local profiling=GetCVar and GetCVar('scriptProfile')=='1' and GetAddOnCPUUsage and UpdateAddOnCPUUsage
+ if UpdateAddOnMemoryUsage then UpdateAddOnMemoryUsage()end
+ if profiling then UpdateAddOnCPUUsage()end
+ local function read(name)
+  local used=GetAddOnMemoryUsage and GetAddOnMemoryUsage(name)
+  if used and used>peak then largest,peak=name,used end
+  memory=memory+(used or 0);count=count+1
+  if profiling then cpu=cpu+(GetAddOnCPUUsage(name)or 0)end
+ end
+ if GetNumAddOns and GetAddOnInfo and IsAddOnLoaded then
+  for i=1,GetNumAddOns()do
+   local name=GetAddOnInfo(i)
+   if name and (name=='EpochModsStormscion'or name:match('^StormUI'))and IsAddOnLoaded(i)then read(name)end
+  end
+ else
+  read('EpochModsStormscion')
+  if E.CombatText then read('StormUICombatText')end
+  if E.CombatMeter then read('StormUICombatMeter')end
+ end
+ return GetAddOnMemoryUsage and memory or nil,profiling and cpu or nil,count,largest,peak
+end
+local function context()
+ local raid=GetNumRaidMembers and GetNumRaidMembers()or 0
+ local party=GetNumPartyMembers and GetNumPartyMembers()or 0
+ local group=raid>0 and 'Raid '..raid or party>0 and 'Party '..(party+1)or 'Solo'
+ if UnitAffectingCombat and UnitAffectingCombat('player')then return group..' combat'end
+ if IsResting and IsResting()then return group..' resting'end
+ return group
+end
 function D.Sample(label)
  if not D.sampling then return false,'Start sampling first.'end
- if UpdateAddOnMemoryUsage then UpdateAddOnMemoryUsage()end
- local row={time=clock()-D.started,label=label or'mark',memoryKB=GetAddOnMemoryUsage and GetAddOnMemoryUsage('EpochModsStormscion')or 0}
- if GetAddOnMemoryUsage and E.CombatText then row.memoryKB=row.memoryKB+GetAddOnMemoryUsage('StormUICombatText')end
- if GetAddOnMemoryUsage and E.CombatMeter then row.memoryKB=row.memoryKB+GetAddOnMemoryUsage('StormUICombatMeter')end
- if GetCVar and GetCVar('scriptProfile')=='1'and GetAddOnCPUUsage then
-  if UpdateAddOnCPUUsage then UpdateAddOnCPUUsage()end
-  row.cpuMS=GetAddOnCPUUsage('EpochModsStormscion')
-  if E.CombatText then row.cpuMS=row.cpuMS+GetAddOnCPUUsage('StormUICombatText')end
-  if E.CombatMeter then row.cpuMS=row.cpuMS+GetAddOnCPUUsage('StormUICombatMeter')end
+ local row={time=clock()-D.started,label=label or'mark',context=context(),fps=GetFramerate and GetFramerate()}
+ row.memoryKB,row.cpuMS,row.loaded,row.largest,row.peakKB=counters()
+ local prev=D.samples[#D.samples]
+ if prev and row.cpuMS and prev.cpuMS and row.cpuMS>=prev.cpuMS and row.time>prev.time and row.loaded==prev.loaded then
+  row.rate=(row.cpuMS-prev.cpuMS)/(row.time-prev.time)
  end
  if #D.samples>=D.maxSamples then table.remove(D.samples,1)end
  D.samples[#D.samples+1]=row;notify();return row
@@ -13590,7 +13671,28 @@ function D.Report()
   lines[#lines+1]=string.format('Bag slots %s   ·   Bag items %s   ·   Item info %s',
    caps.GetContainerNumSlots or 'unavailable',caps.GetContainerItem or 'unavailable',caps.GetItemInfo or 'unavailable')
  end
- for _,row in ipairs(D.samples)do lines[#lines+1]=string.format('%.0fs  %s  %.1f MiB%s',row.time,row.label,row.memoryKB/1024,row.cpuMS and string.format('  CPU %.1f ms',row.cpuMS)or'')end
+ local last=D.samples[#D.samples]
+ local lowest,peak
+ for _,row in ipairs(D.samples)do
+  if row.fps and (not lowest or row.fps<lowest.fps)then lowest=row end
+  if row.rate and (not peak or row.rate>peak.rate)then peak=row end
+ end
+ if lowest then
+  lines[#lines+1]=string.format('Lowest sampled FPS %.0f at %.0fs (%s)',lowest.fps,lowest.time,lowest.context)
+ end
+ if peak then
+  lines[#lines+1]=string.format('Peak interval CPU %.1f ms/s at %.0fs (%s)',peak.rate,peak.time,peak.context)
+ end
+ if last and last.largest then
+  lines[#lines+1]=string.format('%d loaded  ·  Largest %s (%.1f MiB)',last.loaded,last.largest,last.peakKB/1024)
+ end
+ for i=#D.samples,1,-1 do
+  local row=D.samples[i]
+  lines[#lines+1]=string.format('%.0fs  %s  %s%s%s%s',row.time,row.label,row.context,
+   row.fps and string.format('  %.0f FPS',row.fps)or'',
+   row.memoryKB and string.format('  %.1f MiB',row.memoryKB/1024)or'',
+   row.rate and string.format('  CPU %.1f ms/s',row.rate)or'')
+ end
  return table.concat(lines,'\n')
 end
 end
@@ -13792,7 +13894,7 @@ local function build()
   local b=W.checkbox(f,label,y,false,function(value)output(D.Preview(kind,value))end,true)
   b:ClearAllPoints();b:SetPoint('TOPLEFT',f,'TOPLEFT',x,y);b.label:ClearAllPoints();b.label:SetPoint('TOPLEFT',f,'TOPLEFT',x+24,y-5);b.label:SetWidth(155);f.checks[kind]=b
  end
- f.sampling=W.checkbox(f,'Sample memory / available CPU (5 s; stops after 3 min)',-128,false,function(value)if value then D.StartSampling()else D.StopSampling()end end,true);f.sampling.label:SetWidth(520)
+ f.sampling=W.checkbox(f,'Sample FPS, memory and CPU every 5 seconds for 3 minutes',-128,false,function(value)if value then D.StartSampling()else D.StopSampling()end end,true);f.sampling.label:SetWidth(520)
  local sample=W.button(f,'Mark sample',nil,function()output(D.Sample('mark'))end);sample:SetPoint('TOPLEFT',f,'TOPLEFT',14,-162)
  local stop=W.button(f,'Stop all',nil,D.StopAll);stop:SetPoint('LEFT',sample,'RIGHT',8,0)
  local clear=W.button(f,'Clear report',nil,D.ClearReport);clear:SetPoint('LEFT',stop,'RIGHT',8,0)
@@ -13800,7 +13902,7 @@ local function build()
  local report=W.editBox(scroll,536,108);f.report=report;report:SetMultiLine(true);scroll:SetScrollChild(report)
  report:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
  scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,delta)f.reportOffset=math.max(0,math.min(math.max(0,report:GetHeight()-108),(f.reportOffset or 0)-delta*26));scroll:SetVerticalScroll(f.reportOffset)end)
- W.text(f,'Whole-addon counters include sampling overhead. CPU requires WoW profiling.',14,-311,10,550)
+ W.text(f,'FPS is client-wide. CPU needs profiling. Use /ss sample with this window closed.',14,-311,10,550)
  W.text(f,'Isolated resource simulator',14,-337,12,550)
  f.animate=W.checkbox(f,'Animate simulated resources',-360,false,D.SetSimulation,true);f.animate.label:SetWidth(260)
  local kinds={'mana','energy','rage'};local labels={'Caster / mana','Cat / energy','Bear / rage'};local colors={{.2,.55,1},{1,.8,.1},{1,.15,.15}}
@@ -17499,7 +17601,11 @@ local function render(f)
   end
  end
  for i=count+1,#panel.rows do local row=panel.rows[i];row.entry=nil;row.group=nil;row:Hide()end
- if count==0 then panel.empty:Show();y=-36 else panel.empty:Hide()end
+ if count==0 then
+  panel.empty:SetText(starred and 'No favorites yet. Search for a setting and right-click its result to save it.'
+   or 'No matching settings. Try a shorter search such as bags, aggro or mana.')
+  panel.empty:Show();y=-36
+ else panel.empty:Hide()end
  if truncated then panel.more:ClearAllPoints();panel.more:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y-3);panel.more:Show();y=y-22
  else panel.more:Hide()end
  local height=math.max(f.scroll:GetHeight(),-y+8)
@@ -17541,7 +17647,7 @@ local function attach()
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Right-click a result to save it. Search for favorites to find saved settings. Enter opens the first match. Escape clears search.')
+ U.Tip(edit,'Use /ss find followed by a setting. Right-click a result to save it for /ss favorites. Enter opens the first match. Escape clears search.')
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
    local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
@@ -17567,6 +17673,14 @@ E.OnConfigTabSelected=function(index,page)
 end
 local open=E.OpenConfig
 E.OpenConfig=function(...)local a,b=open(...);attach();return a,b end
+function S.Open(query)
+ E.OpenConfig()
+ local edit=E.configWindow and E.configWindow.search
+ if not edit then return end
+ edit:SetText(query or '')
+ edit:SetFocus()
+ edit:HighlightText()
+end
 end
 
 ;(function()

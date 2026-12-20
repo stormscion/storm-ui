@@ -19,7 +19,7 @@ local function build()
   local b=W.checkbox(f,label,y,false,function(value)output(D.Preview(kind,value))end,true)
   b:ClearAllPoints();b:SetPoint('TOPLEFT',f,'TOPLEFT',x,y);b.label:ClearAllPoints();b.label:SetPoint('TOPLEFT',f,'TOPLEFT',x+24,y-5);b.label:SetWidth(155);f.checks[kind]=b
  end
- f.sampling=W.checkbox(f,'Sample memory / available CPU (5 s; stops after 3 min)',-128,false,function(value)if value then D.StartSampling()else D.StopSampling()end end,true);f.sampling.label:SetWidth(520)
+ f.sampling=W.checkbox(f,'Sample FPS, memory and CPU every 5 seconds for 3 minutes',-128,false,function(value)if value then D.StartSampling()else D.StopSampling()end end,true);f.sampling.label:SetWidth(520)
  local sample=W.button(f,'Mark sample',nil,function()output(D.Sample('mark'))end);sample:SetPoint('TOPLEFT',f,'TOPLEFT',14,-162)
  local stop=W.button(f,'Stop all',nil,D.StopAll);stop:SetPoint('LEFT',sample,'RIGHT',8,0)
  local clear=W.button(f,'Clear report',nil,D.ClearReport);clear:SetPoint('LEFT',stop,'RIGHT',8,0)
@@ -27,7 +27,7 @@ local function build()
  local report=W.editBox(scroll,536,108);f.report=report;report:SetMultiLine(true);scroll:SetScrollChild(report)
  report:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
  scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,delta)f.reportOffset=math.max(0,math.min(math.max(0,report:GetHeight()-108),(f.reportOffset or 0)-delta*26));scroll:SetVerticalScroll(f.reportOffset)end)
- W.text(f,'Whole-addon counters include sampling overhead. CPU requires WoW profiling.',14,-311,10,550)
+ W.text(f,'FPS is client-wide. CPU needs profiling. Use /ss sample with this window closed.',14,-311,10,550)
  W.text(f,'Isolated resource simulator',14,-337,12,550)
  f.animate=W.checkbox(f,'Animate simulated resources',-360,false,D.SetSimulation,true);f.animate.label:SetWidth(260)
  local kinds={'mana','energy','rage'};local labels={'Caster / mana','Cat / energy','Bear / rage'};local colors={{.2,.55,1},{1,.8,.1},{1,.15,.15}}

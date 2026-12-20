@@ -1,5 +1,19 @@
 # Storm UI release plan
 
+## 8.4.0 · Combined update
+
+The 8.1–8.4 work ships together. The [review guide](8.4-review.md)
+includes scope, tradeoffs and live checks for each stage.
+
+| Stage | Main changes |
+| --- | --- |
+| 8.1 | Idle roster work, bounded profiling, quest hand-ins, settings access and combined storage searches |
+| 8.2 | Auction sampling, shopping targets, offer checks and crafting estimates |
+| 8.3 | Incoming damage analysis, encounter events, observed defensives, ready checks and markers |
+| 8.4 | Portrait fallback, live previews, text fitting, shared controls and motion preferences |
+
+## 8.0.0 · Previous baseline
+
 Version 8.0.0 combines the milestones below for Project Epoch Reborn, WoW 3.3.5a. The [combined review checklist](overhaul-review.md) tracks in-game checks. Additional clients remain experimental.
 
 | Release | First implementation | Remaining work and release gate |

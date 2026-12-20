@@ -70,7 +70,7 @@ local function wake()
  driver:Show()
 end
 local function queueSearchRefresh()
- if searchListening then searchAt=GetTime()+.1;wake()end
+ if searchListening and not searchAt then searchAt=GetTime()+.1;wake()end
 end
 local seller=CreateFrame('Frame');Q.seller=seller
 function Q.StopSelling()
@@ -614,15 +614,15 @@ local function filterSlot(button,hidden)
   searchHidden[button]=nil
  end
 end
-local function updateUnifiedSearch(matches)
+local function updateUnifiedSearch(matches,bankMatches)
  local unified=B.Unified
- if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches)end
+ if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches,bankMatches)end
 end
 local function restoreStorage()
  for button in pairs(searchHidden)do filterSlot(button,false)end
  updateUnifiedSearch()
 end
-local searchEvents={'BANKFRAME_OPENED','BANKFRAME_CLOSED','BAG_UPDATE','PLAYERBANKSLOTS_CHANGED'}
+local searchEvents={'BANKFRAME_OPENED','BANKFRAME_CLOSED','BAG_UPDATE','PLAYERBANKSLOTS_CHANGED','GET_ITEM_INFO_RECEIVED'}
 local function listenSearch(wanted)
  if wanted==searchListening then return end
  searchListening=wanted
@@ -634,19 +634,70 @@ local function listenSearch(wanted)
   if not Q.IsMerchantBusy()and not closeAt then driver:SetScript('OnUpdate',nil)end
  end
 end
+local categoryTags={gear='equipment',mats='profession',quest='quest',consumables='consumables'}
+local qualityTags={gray=0,white=1,green=2,blue=3,purple=4,rare=3,epic=4}
+-- Compile once per search refresh. Plain name searches never query item
+-- metadata, Gear Rack or junk rules. Filters never change sale eligibility.
+function Q.StorageFilter(query)
+ local words,tags={},{}
+ local category,quality
+ for word in query:lower():gmatch('%S+')do
+  local tag=word:match('^#(%a+)$')
+  if tag and categoryTags[tag]then category=categoryTags[tag]
+  elseif tag and qualityTags[tag]then quality=qualityTags[tag]
+  elseif tag=='bank'or tag=='bags'or tag=='set'or tag=='spare'or tag=='marked'or tag=='free'then tags[tag]=true
+  else words[#words+1]=word end
+ end
+ local sets,key
+ if (tags.set or tags.spare)and E.GearRack and E.GearRack.BagSetIndex then sets,key=E.GearRack.BagSetIndex()end
+ if tags.spare then category='equipment'end
+ local profile
+ if category then B.RefreshItemClasses();profile=E.Settings('bags')end
+ return function(bag,slot)
+  local bank=bag<0 or bag>(NUM_BAG_SLOTS or 4)
+  if tags.bank and not bank or tags.bags and bank then return false end
+  local link=GetContainerItemLink(bag,slot)
+  if tags.free then
+   return not link and not GetContainerItemInfo(bag,slot)and #words==0 and not (category or quality or tags.marked or tags.set)
+  end
+  if not link then return false end
+  if #words>0 then
+   local text=(link:match('%[(.-)%]')or link):lower()
+   for _,word in ipairs(words)do
+    if not text:find(word,1,true)and word~=link:match('item:(%d+)')then return false end
+   end
+  end
+  if tags.set or tags.spare then
+   if not sets or not next(sets)or not key then return false end
+   local saved=sets[key(link)]
+   if tags.set and not saved or tags.spare and saved then return false end
+  end
+  if not (category or quality or tags.marked)then return true end
+  local id=tonumber(link:match('item:(%d+)'))
+  if tags.marked and not ((B.IsMarkedVendorJunk and B.IsMarkedVendorJunk(id))or
+    (B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id)))then return false end
+  if not (category or quality)then return true end
+  local _,_,q,_,_,class,_,_,loc=GetItemInfo(link)
+  if quality and q~=quality then return false end
+  if not category then return true end
+  local quest,questID
+  if GetContainerItemQuestInfo then quest,questID=GetContainerItemQuestInfo(bag,slot)end
+  return B.Classify(id,class,yes(quest)or (tonumber(questID)or 0)>0,profile,loc,q)==category
+ end
+end
 searchStorage=function()
  local needle=Q.Active('search')and Q.searchBox and Q.searchBox:GetText()
  if not needle or not needle:find('%S')then listenSearch(false);restoreStorage();return end
  listenSearch(true)
- needle=needle:lower()
- local carriedMatches=0
+ local filter=Q.StorageFilter(needle)
+ local carriedMatches,bankMatches=0,0
  storageButtons(function(button,bag)
-  local link=GetContainerItemLink(bag,button:GetID())
-  local matches=link and link:lower():find(needle,1,true)
+  local matches=filter(bag,button:GetID())
   filterSlot(button,not matches)
   if matches and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then carriedMatches=carriedMatches+1 end
+  if matches and (bag<0 or bag>(NUM_BAG_SLOTS or 4))then bankMatches=bankMatches+1 end
  end)
- updateUnifiedSearch(carriedMatches)
+ updateUnifiedSearch(carriedMatches,bankMatches)
 end
 local function createSearch()
  if Q.searchBox then return end
@@ -659,10 +710,22 @@ local function createSearch()
  local icon=search:CreateTexture(nil,'ARTWORK')
  icon:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);icon:SetSize(14,14)
  icon:SetPoint('LEFT',search,-2,0);icon:SetVertexColor(.6,.6,.6)
- local clear=CreateFrame('Button',nil,search,'UIPanelButtonTemplate')
- clear:SetPoint('RIGHT',search,'RIGHT',0,0);clear:SetSize(20,20);clear:SetText('X')
- C.Font(clear:GetFontString(),12,'')
+ local clear=CreateFrame('Button',nil,search,'UIPanelCloseButton')
+ clear:SetPoint('RIGHT',search,'RIGHT',2,0);clear:SetSize(20,20)
  E.UISearch.Attach(search,{placeholder='Search bags',placeholderX=14,clear=clear,onChange=searchStorage})
+ search:SetScript('OnEnter',function(self)
+  GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Search bags and bank')
+  GameTooltip:AddLine('Combine names, item IDs and filters. Try #bank #mats silk or #gear #blue.',1,1,1,true)
+  GameTooltip:AddLine('#bags  #bank  #free  #quest  #mats  #consumables',.85,.85,.85,true)
+  GameTooltip:AddLine('#gear  #set  #spare  #marked',.85,.85,.85,true)
+  GameTooltip:AddLine('#gray  #white  #green  #blue  #purple',.85,.85,.85,true)
+  GameTooltip:AddLine('Spare means outside saved sets. Searching never changes what gets sold.',1,.82,.4,true)
+  GameTooltip:Show()
+ end)
+ search:SetScript('OnLeave',function(self)if GameTooltip:IsOwned(self)then GameTooltip:Hide()end end)
+ search:HookScript('OnHide',function(self)
+  if searchListening then self:SetText('');listenSearch(false);restoreStorage()end
+ end)
  Q.searchBox=search
  if not searchHooked and hooksecurefunc then
   searchHooked=true
@@ -716,7 +779,7 @@ function Q.ApplySettings()
   createSearch()
   if Q.searchBox then Q.searchBox:Show();searchStorage()end
  elseif Q.searchBox then
-  listenSearch(false);restoreStorage();Q.searchBox:ClearFocus();Q.searchBox:Hide()
+  listenSearch(false);restoreStorage();Q.searchBox:SetText('');Q.searchBox:ClearFocus();Q.searchBox:Hide()
  end
  notifyMerchantIdle()
  if not Q.IsMerchantBusy()and not searchAt and not closeAt then driver:SetScript('OnUpdate',nil)end
