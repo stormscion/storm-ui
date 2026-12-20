@@ -3,13 +3,47 @@ local U = {}
 E.UIControls = U
 
 local white = [[Interface\Buttons\WHITE8X8]]
-local scrollTrack = {bgFile=white}
+local fieldBackdrop = {bgFile=white, edgeFile=white, edgeSize=1.5}
+local fieldBorder = {.40, .52, .60, 1}
+local focusBorder = {.62, .86, 1, 1}
+local errorColor = {1, .57, .46, 1}
+
+function U.StyleField(widget)
+    widget:SetBackdrop(fieldBackdrop)
+    widget:SetBackdropColor(.055, .075, .095, 1)
+    widget:SetBackdropBorderColor(unpack(fieldBorder))
+end
+
+local function updateEditBorder(edit)
+    if not edit.uiFieldStyled then return end
+    local color = edit.uiNumericError and errorColor or edit.uiFieldFocused and focusBorder or fieldBorder
+    edit:SetBackdropBorderColor(unpack(color))
+end
+
+function U.StyleEditBox(edit)
+    U.StyleField(edit)
+    edit.uiFieldStyled = true
+    edit:SetTextColor(1, 1, 1, 1)
+    edit:SetTextInsets(7, 7, 0, 0)
+    edit:SetJustifyH('LEFT')
+    edit:SetJustifyV('MIDDLE')
+    edit:HookScript('OnEditFocusGained', function(self)
+        self.uiFieldFocused = true
+        updateEditBorder(self)
+    end)
+    local function unfocus(self)
+        self.uiFieldFocused = nil
+        updateEditBorder(self)
+    end
+    edit:HookScript('OnEditFocusLost', unfocus)
+    edit:HookScript('OnHide', unfocus)
+end
 
 function U.SliderThumb(slider, width, height)
     slider:SetThumbTexture(white)
     local thumb = slider:GetThumbTexture()
     thumb:SetSize(width, height)
-    thumb:SetVertexColor(.55, .78, .88, 1)
+    thumb:SetVertexColor(.70, .88, .96, 1)
 end
 
 function U.Slider(parent, name, thumbWidth, thumbHeight)
@@ -22,7 +56,7 @@ function U.Slider(parent, name, thumbWidth, thumbHeight)
     track:SetPoint('LEFT', slider, 'LEFT')
     track:SetPoint('RIGHT', slider, 'RIGHT')
     track:SetHeight(4)
-    track:SetVertexColor(.25, .35, .4, 1)
+    track:SetVertexColor(.31, .43, .51, 1)
     return slider
 end
 
@@ -30,23 +64,24 @@ function U.Scrollbar(slider, width, height)
     slider:SetOrientation('VERTICAL')
     slider:SetSize(width, height)
     U.SliderThumb(slider, width, 24)
-    slider:SetBackdrop(scrollTrack)
-    slider:SetBackdropColor(.1, .14, .17, 1)
+    U.StyleField(slider)
 end
 
 function U.ClearNumericError(edit)
     if not edit.uiNumericError then return end
     edit.uiNumericError = nil
     edit:SetTextColor(1, 1, 1, 1)
+    updateEditBorder(edit)
 end
 
 function U.BindNumber(edit, commit, restore)
-    edit:SetScript('OnEditFocusGained', U.ClearNumericError)
+    edit:HookScript('OnEditFocusGained', U.ClearNumericError)
     edit:SetScript('OnEnterPressed', function(self)
         local value = tonumber(self:GetText())
         if not value or value ~= value or math.abs(value) == math.huge then
             self.uiNumericError = 'Enter a number, or press Escape to restore the current value.'
-            self:SetTextColor(1, .46, .36, 1)
+            self:SetTextColor(unpack(errorColor))
+            updateEditBorder(self)
             return
         end
         U.ClearNumericError(self)
@@ -58,7 +93,7 @@ function U.BindNumber(edit, commit, restore)
         restore()
         self:ClearFocus()
     end)
-    edit:SetScript('OnHide', U.ClearNumericError)
+    edit:HookScript('OnHide', U.ClearNumericError)
 end
 
 function U.BindSliderRelease(slider, onBegin, onFinish)

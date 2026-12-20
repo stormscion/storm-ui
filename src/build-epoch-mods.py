@@ -136,7 +136,7 @@ Editor.lua
 ''',encoding='utf-8')
 # Each extension has a local return scope; one optional class cannot abort later modules.
 with (out/'CPAPlayerAuras.lua').open('a',encoding='utf-8') as stream:
-    for name in ['cpa-aura-grid.lua','cpa-aura-gear-proc-data.lua','cpa-aura-trackers.lua','cpa-aura-tracker-clicks.lua','cpa-aura-tracker-config.lua','cpa-combat-timers.lua']:
+    for name in ['cpa-aura-grid.lua','cpa-aura-gear-proc-data.lua','cpa-aura-trackers.lua','cpa-aura-tracker-clicks.lua','cpa-aura-tracker-config.lua','cpa-combat-timers.lua','cpa-timer-sharing.lua']:
         if name=='cpa-aura-gear-proc-data.lua' and not local_input(name):
             continue
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')

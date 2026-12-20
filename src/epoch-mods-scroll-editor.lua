@@ -938,7 +938,6 @@ local function mover(key)
  frame.label=U.Text(frame,'',0,0,12,150);frame.label:ClearAllPoints();frame.label:SetPoint('BOTTOM',frame,'TOP',0,3)
  local resize=CreateFrame('Button',nil,frame);resize:SetSize(14,14);resize:SetPoint('BOTTOMRIGHT')
  frame.gridGrip=resize
- if E.TrackLayoutMover then E.TrackLayoutMover(frame,frame.label,id)end
  resize:SetNormalTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up]]);resize:RegisterForDrag('LeftButton')
  local function resizeAtCursor()
   local drag=frame.resizeDrag
@@ -1006,6 +1005,15 @@ local function mover(key)
   if frame.dragging=='move'then frame:StopMovingOrSizing()end
   frame.dragging=nil;frame.resizeDrag=nil;frame:SetScript('OnUpdate',nil)
  end)
+ function frame:nudge(dx,dy)
+  if not M.unlocked or self.dragging or not self.areaID or not self:IsVisible()or InCombatLockdown()then return end
+  local area=M.Area(M.Config(),self.areaID)
+  if not area then return end
+  local scale=UIParent:GetEffectiveScale()
+  area.x,area.y=area.x+dx/scale,area.y+dy/scale
+  apply()
+  if E.QueueLayoutMoverOrder then E.QueueLayoutMoverOrder()end
+ end
  frame:SetScript('OnClick',function(_,button)
   local key=frame.areaID;if not key or InCombatLockdown()then return end
   if E.SelectLayoutMover then E.SelectLayoutMover(frame)end
@@ -1017,6 +1025,7 @@ local function mover(key)
    if not area.hidden and M.preview then M.SampleArea(key)end
   else M.OpenEditor('areas',key,frame);M.SampleArea(key)end
  end)
+ if E.TrackLayoutMover then E.TrackLayoutMover(frame,frame.label,id)end
  movers[key]=frame;return frame
 end
 function M.SyncEditor()

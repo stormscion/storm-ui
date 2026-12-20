@@ -5701,6 +5701,41 @@ local neutral={.63,.71,.78}
 local movers=setmetatable({},{__mode='k'})
 local order={}
 local active,sortDriver,serial=nil,nil,0
+local focusSelected,dragOwner
+local guides
+-- Only show the relevant axis near screen center. Never change the drop position.
+local function guideOpacity(distance)
+ if not distance or distance>12 then return 0 end
+ return distance<.51 and .95 or .38
+end
+local function alignmentTick(self)
+ local x,y=dragOwner:GetCenter()
+ local scale=dragOwner:GetEffectiveScale()/UIParent:GetEffectiveScale()
+ local dx=x and math.abs(x*scale-UIParent:GetWidth()/2)
+ local dy=y and math.abs(y*scale-UIParent:GetHeight()/2)
+ self.vertical:SetAlpha(guideOpacity(dx));self.horizontal:SetAlpha(guideOpacity(dy))
+end
+local function setDragOwner(frame)
+ dragOwner=frame
+ if not frame then
+  if guides then guides:SetScript('OnUpdate',nil);guides:Hide()end
+  return
+ end
+ if not guides then
+  guides=CreateFrame('Frame',nil,UIParent)
+  guides:SetAllPoints(UIParent);guides:SetFrameStrata('FULLSCREEN')
+  local function line()
+   local t=guides:CreateTexture(nil,'OVERLAY')
+   t:SetTexture(1,.8,.35,1);t:SetPoint('CENTER')
+   return t
+  end
+  guides.vertical,guides.horizontal=line(),line()
+ end
+ guides.vertical:SetSize(1/UIParent:GetEffectiveScale(),UIParent:GetHeight())
+ guides.horizontal:SetSize(UIParent:GetWidth(),1/UIParent:GetEffectiveScale())
+ guides.vertical:SetAlpha(0);guides.horizontal:SetAlpha(0)
+ guides:Show();guides:SetScript('OnUpdate',alignmentTick)
+end
 function E.MoverColor(module)
  local c=colors[module] or neutral
  return c[1],c[2],c[3]
@@ -5755,20 +5790,133 @@ local function focusPreview(frame)
  raise(frame)
  raise(frame.grip or frame.gridGrip)
 end
+local function suppressInput(frame)
+ local mouse=frame:IsMouseEnabled()
+ local wheel=frame.IsMouseWheelEnabled and frame:IsMouseWheelEnabled()
+ frame:EnableMouse(false)
+ if frame.IsMouseWheelEnabled then frame:EnableMouseWheel(false)end
+ return {frame=frame,mouse=E.CPA.IsClientFlag(mouse),wheel=E.CPA.IsClientFlag(wheel)}
+end
+local function restoreInput(state)
+ local frame=state.frame
+ frame:EnableMouse(state.mouse)
+ if frame.IsMouseWheelEnabled then frame:EnableMouseWheel(state.wheel)end
+end
+local backpack
+local function coveredByBag(frame,entry)
+ if not backpack or frame==backpack or frame==active or not E.FrameRectInUI
+  or not backpack:IsVisible()or not backpack.target:IsVisible()or not frame:IsVisible()then return false end
+ -- Suppress crossing guides while dragging without polling all frames each tick.
+ if backpack.drag then return true end
+ local left,right,bottom,top=E.FrameRectInUI(backpack.target)
+ local l,r,b,t=E.FrameRectInUI(frame)
+ if not left or not l then return false end
+ -- Include the name printed above each handle, even when wider than the frame.
+ local label=entry.label
+ if label and label.GetStringWidth then
+  local extra=math.max(0,label:GetStringWidth()*frame:GetEffectiveScale()/UIParent:GetEffectiveScale()-(r-l))/2
+  l,r=l-extra,r+extra
+ end
+ return l<right and r>left and b<top+16 and t+16>bottom
+end
+local function updateWireframe(frame,entry)
+ local isolated=active and (focusSelected or dragOwner==active)and movers[active]and active:IsVisible()
+ local preview=frame.previewFrame
+ if isolated and active~=frame and frame:IsVisible()and preview and preview~=active.target and preview~=active.previewFrame and preview:IsVisible()then
+  if not entry.dimmed then
+   entry.dimmed=preview;entry.opacity=preview:GetAlpha()
+   preview:SetAlpha(entry.opacity*.15)
+  end
+ elseif entry.dimmed then
+  if math.abs(entry.dimmed:GetAlpha()-entry.opacity*.15)<.005 then
+   entry.dimmed:SetAlpha(entry.opacity)
+  end
+  entry.dimmed,entry.opacity=nil,nil
+ end
+ local suppress=isolated and active~=frame and frame:IsVisible()
+ suppress=suppress or coveredByBag(frame,entry)
+ local state=entry.suppressed
+ if suppress and not state then
+  -- Keep the mover shown so its hide handlers leave the draft and preview intact.
+  local grip=frame.grip or frame.gridGrip
+  entry.suppressed={alpha=frame:GetAlpha(),input=suppressInput(frame),grip=grip and suppressInput(grip)}
+  frame:SetAlpha(0)
+ elseif not suppress and state then
+  entry.suppressed=nil
+  frame:SetAlpha(state.alpha)
+  restoreInput(state.input)
+  if state.grip then restoreInput(state.grip)end
+ end
+end
+local bagAlphas={}
+local function updateWireframes()
+ local unified=E.Bags and E.Bags.Unified
+ local dim=backpack and active and active~=backpack and (focusSelected or dragOwner==active)
+  and active:IsVisible()and backpack:IsVisible()and backpack.target:IsVisible()and unified
+ -- Bag icons are attached to native containers separately from the backdrop.
+ for frame,alpha in pairs(bagAlphas)do
+  if not dim or not frame:IsVisible()or frame~=backpack.target and unified.bags[frame:GetID()]~=frame then
+   if math.abs(frame:GetAlpha()-alpha*.18)<.005 then frame:SetAlpha(alpha)end
+   bagAlphas[frame]=nil
+  end
+ end
+ if dim then
+  local function soften(frame)
+   if not bagAlphas[frame]then
+    bagAlphas[frame]=frame:GetAlpha()
+    frame:SetAlpha(bagAlphas[frame]*.18)
+   end
+  end
+  soften(backpack.target)
+  for _,frame in pairs(unified.bags)do soften(frame)end
+ end
+ for frame,entry in pairs(movers)do updateWireframe(frame,entry)end
+end
+function E.LayoutMoverChoices()
+ local choices={}
+ for frame,entry in pairs(movers)do
+  if frame:IsVisible()and entry.label and entry.label.GetText then
+   local title=entry.label:GetText()
+   if title and title~=''then choices[#choices+1]={label=title,value=frame,order=entry.order}end
+  end
+ end
+ table.sort(choices,function(a,b)
+  if a.label==b.label then return a.order<b.order end
+  return a.label<b.label
+ end)
+ return choices
+end
+function E.LayoutMoverTitle()
+ local entry=active and movers[active]
+ return entry and entry.label and entry.label.GetText and entry.label:GetText()or 'Selected frame'
+end
+function E.SetLayoutMoverFocus(enabled)
+ focusSelected=enabled
+ updateWireframes()
+ E.QueueLayoutMoverOrder()
+end
+function E.GetSelectedLayoutMover()
+ if active and movers[active]and active:IsVisible()then return active end
+end
 function E.SelectLayoutMover(frame)
  E.CPA.SelectArrangementOwner(frame)
  local previous=active
- if previous~=frame then restoreFocus()end
+ if previous~=frame then restoreFocus();if dragOwner then setDragOwner(nil);updateWireframes()end end
  active=frame
  focusPreview(frame)
+ if previous~=frame then
+  if focusSelected or dragOwner then updateWireframes()end
+  if E.Setup and E.Setup.RefreshFocus then E.Setup.RefreshFocus()end
+ end
  E.QueueLayoutMoverOrder()
  repaint(previous)
  if frame~=previous then repaint(frame)end
 end
 local function sortMovers()
+ if backpack or next(bagAlphas)then updateWireframes()end
  for i=#order,1,-1 do order[i]=nil end
  for frame,entry in pairs(movers)do
-  if frame:IsVisible()then
+  if not entry.suppressed and frame:IsVisible()then
    local scale=frame:GetEffectiveScale()
    entry.area=frame:GetWidth()*frame:GetHeight()*scale*scale
    order[#order+1]=frame
@@ -5796,6 +5944,15 @@ function E.QueueLayoutMoverOrder()
  sortDriver:SetScript('OnUpdate',sortTick)
 end
 function E.TrackLayoutMover(frame,label,module)
+ local unified=E.Bags and E.Bags.Unified
+ if unified and frame.target and frame.target==unified.frame and backpack~=frame then
+  backpack=frame
+  local function bagVisibilityChanged()
+   if frame:IsVisible()then E.QueueLayoutMoverOrder()end
+  end
+  frame.target:HookScript('OnHide',bagVisibilityChanged)
+  frame.target:HookScript('OnShow',bagVisibilityChanged)
+ end
  local entry=movers[frame]
  if not entry then
   serial=serial+1
@@ -5805,18 +5962,35 @@ function E.TrackLayoutMover(frame,label,module)
   frame:HookScript('OnLeave',function(self)entry.hover=nil;repaint(self)end)
   frame:HookScript('OnMouseDown',function(self,button)
    if button=='LeftButton'or button=='RightButton'then E.SelectLayoutMover(self)end
+   if button=='LeftButton'and IsAltKeyDown and E.CPA.IsClientFlag(IsAltKeyDown())and E.Setup and E.Setup.ToggleFocus then
+    E.Setup.ToggleFocus()
+   end
   end)
-  frame:HookScript('OnShow',E.QueueLayoutMoverOrder)
+  frame:HookScript('OnDragStart',function(self)
+   if active==self and not InCombatLockdown()then setDragOwner(self);updateWireframes()end
+  end)
+  frame:HookScript('OnDragStop',function(self)
+   if dragOwner==self then setDragOwner(nil);updateWireframes()end
+  end)
+  frame:HookScript('OnShow',function(self)
+   updateWireframe(self,entry)
+   E.QueueLayoutMoverOrder()
+  end)
   frame:HookScript('OnHide',function(self)
    entry.hover=nil
    E.CPA.CloseArrangementPanel(self)
-   if active==self then restoreFocus();active=nil end
+   if active==self then
+    restoreFocus();active=nil;setDragOwner(nil)
+    if focusSelected and E.Setup and E.Setup.LeaveFocus then E.Setup.LeaveFocus()end
+    updateWireframes()
+   else updateWireframe(self,entry)end
    repaint(self)
    E.QueueLayoutMoverOrder()
   end)
  end
  entry.label,entry.module=label,module
  if active==frame then focusPreview(frame)end
+ updateWireframe(frame,entry)
  repaint(frame);E.QueueLayoutMoverOrder()
 end
 end
@@ -12902,7 +13076,7 @@ end
 end)()
 
 ;(function()
--- Native crafting and trainer search, recipe pricing, and an unlearned recipe catalogue.
+-- Crafting and trainer search, recipe pricing, and recipe discovery.
 do
 local E=EpochModsStormscion
 local P=E.Interface and E.Interface.Professions
@@ -12939,14 +13113,21 @@ end
 
 local function skillKey(name)
  if not name then return end
+ if name==GetSpellInfo(2575)then return 186 end -- Mining on the Skills tab.
  for key,spell in pairs(keys)do if GetSpellInfo(spell)==name then return key end end
 end
 
+local retryAfter,loadReason
 local function data()
  if E.ProfessionRecipes then return E.ProfessionRecipes end
- local reason
- if LoadAddOn then local _,failure=LoadAddOn('StormUIProfessionData');reason=failure end
- return E.ProfessionRecipes,reason
+ local now=GetTime and GetTime()
+ if now and retryAfter and now<retryAfter then return nil,loadReason end
+ if LoadAddOn and not InCombatLockdown()then
+  local _,failure=LoadAddOn('StormUIProfessionData')
+  loadReason=failure
+  retryAfter=now and now+15
+ end
+ return E.ProfessionRecipes,loadReason
 end
 
 local function allHeaders(state,fn)
@@ -13073,6 +13254,7 @@ local function makeList(parent,priceColumns,catalogue)
    row.result=entry and entry.result
    if entry then
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
+    if entry.markColor then row.right:SetTextColor(unpack(entry.markColor))end
     if row.cost then
      row.cost:SetText(entry.costLabel or'')
      if entry.header then
@@ -13632,28 +13814,52 @@ local function recipeProfit(row)
  return profitText(result)
 end
 
--- Index the catalogue once, on demand. Recipe scrolls use the plan ID,
--- not the ID of the item they teach the player to make.
-local plans
+-- Index by the item that teaches the recipe. An ambiguous plan has no reliable match.
+local plans,planSource
+local function isRecipeItem(item)
+ local class=GetItemInfo and select(6,GetItemInfo(item))
+ return class and (class=='Recipe'or class==ITEM_CLASS_RECIPE or class==select(6,GetItemInfo(7288))),class
+end
+local function planFor(item)
+ local source=E.ProfessionRecipes
+ if not source then return end
+ if source~=planSource then
+  planSource=source;plans={}
+  for _,recipes in pairs(source)do
+   for _,row in ipairs(recipes)do
+    local plan=row[7]
+    if plan>0 then
+     local previous=plans[plan]
+     if previous==nil or previous and previous[1]==row[1]then plans[plan]=row
+     else plans[plan]=false end
+    end
+   end
+  end
+ end
+ return plans[item]
+end
+
+local function lookupPlan(item,link)
+ local row=planFor(item)
+ if row~=nil then return row,true end
+ local recipe,class=isRecipeItem(link)
+ return nil,recipe,class
+end
+local function findPlan(item,link)
+ local row,recipe=lookupPlan(item,link)
+ if recipe and not E.ProfessionRecipes and not InCombatLockdown()then
+  if data()then row=planFor(item)end
+ end
+ return row,recipe
+end
+
 local function planTip(tip)
  if tip.stormRecipeProfit or not pricingEnabled()then return end
  local _,link=tip:GetItem()
  local item=link and tonumber(link:match('item:(%d+)'))
  if not item then return end
- if not plans then
-  if not E.ProfessionRecipes then
-   local class=select(6,GetItemInfo(link))
-   if not class or (class~='Recipe'and class~=ITEM_CLASS_RECIPE and class~=select(6,GetItemInfo(7288)))then return end
-   if InCombatLockdown()then return end
-  end
-  local source=data()
-  if not source then return end
-  plans={}
-  for _,recipes in pairs(source)do
-   for _,row in ipairs(recipes)do if row[7]>0 then plans[row[7]]=row end end
-  end
- end
- local row=plans[item]
+ local row
+ if E.ProfessionRecipes then row=planFor(item)else row=findPlan(item,link)end
  if not row then return end
  local profit=recipeProfit(row)
  if profit then tip.stormRecipeProfit=true;tip:AddLine(profit,1,1,1,true)end
@@ -13665,6 +13871,103 @@ local function hookPlanTip(tip)
 end
 hookPlanTip(GameTooltip)
 hookPlanTip(ItemRefTooltip)
+
+local recipeStatuses={
+ learned={mark='[L]',label='Learned',color=canLearn},
+ owned={mark='[O]',label='Already owned',color={.55,.82,1}},
+ missing={mark='[M]',label='Missing',color=gold},
+ skill={mark='[S]',label='Insufficient skill',color={1,.55,.4}},
+ unknown={mark='[?]',label='Status unknown',color=locked},
+}
+local function ownTradeSkill()
+ return TradeSkillFrame and TradeSkillFrame:IsVisible()and GetTradeSkillLine
+  and not (IsTradeSkillLinked and IsTradeSkillLinked())
+end
+local function professionName(key)
+ local spell=key==186 and 2575 or keys[key]
+ return spell and GetSpellInfo(spell)
+end
+local function playerProfessions()
+ local ranks={}
+ if GetNumSkillLines and GetSkillLineInfo then
+  for index=1,GetNumSkillLines()do
+   local name,header,_,rank=GetSkillLineInfo(index)
+   if not (header==true or header==1)and type(rank)=='number'and rank>0 then
+    local key=skillKey(name)
+    if key then ranks[key]=rank end
+   end
+  end
+ end
+ if ownTradeSkill()then
+  local name,rank=GetTradeSkillLine()
+  local key=skillKey(name)
+  if key and type(rank)=='number'and rank>0 then ranks[key]=rank end
+ end
+ return ranks
+end
+local nativeLearned={}
+local merchantButton,merchantPane
+local function recipeStatus(row,item,ranks)
+ if nativeLearned[item]then return recipeStatuses.learned end
+ if not row then return recipeStatuses.unknown end
+ local spell,skill,required=row[1],row[2],row[3]
+ if IsSpellKnown and IsSpellKnown(spell)then return recipeStatuses.learned end
+ local count=GetItemCount and GetItemCount(item,true)
+ if type(count)=='number'and count>0 then return recipeStatuses.owned end
+ local rank=ranks[skill]
+ if required>0 and rank and rank<required then return recipeStatuses.skill end
+ if required>0 and rank and count==0 and IsSpellKnown and GetSpellInfo(spell)then return recipeStatuses.missing end
+ return recipeStatuses.unknown
+end
+local function statusLine(tip,status,row)
+ local skill=row and professionName(row[2])
+ local requirement=skill and (row[3]>0 and (' · %s (%d)'):format(skill,row[3])or ' · '..skill)or ''
+ local color=status.color
+ tip:AddLine(status.mark..' '..status.label..requirement,color[1],color[2],color[3],true)
+end
+
+local function addRecipeStatus(tip,link,owned)
+ if tip.stormRecipeStatus or not catalogueEnabled()or type(link)~='string'or tip:NumLines()==0 then return end
+ local item=tonumber(link:match('item:(%d+)'))
+ if not item then return end
+ local row,recipe=findPlan(item,link)
+ if not row and not recipe then return end
+ local status=recipeStatus(row,item,playerProfessions())
+ if row and owned and status~=recipeStatuses.learned then status=recipeStatuses.owned end
+ -- The native tooltip can confirm learned recipes even when the spellbook is incomplete.
+ if ITEM_SPELL_KNOWN and tip.GetName then
+  local name=tip:GetName()
+  for index=2,name and tip:NumLines()or 0 do
+   local line=_G[name..'TextLeft'..index]
+   if line and line:GetText()==ITEM_SPELL_KNOWN then
+    status=recipeStatuses.learned
+    if not nativeLearned[item]then
+     nativeLearned[item]=true
+     if merchantPane and merchantPane:IsVisible()then merchantPane:RefreshSoon()end
+    end
+    break
+   end
+  end
+ end
+ tip.stormRecipeStatus=true
+ statusLine(tip,status,row)
+ tip:Show()
+end
+if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
+ local function clearStatus(tip)tip.stormRecipeStatus=nil end
+ GameTooltip:HookScript('OnTooltipCleared',clearStatus)
+ GameTooltip:HookScript('OnHide',clearStatus)
+ if GameTooltip.SetBagItem then
+  hooksecurefunc(GameTooltip,'SetBagItem',function(tip,bag,slot)
+   if GetContainerItemLink then addRecipeStatus(tip,GetContainerItemLink(bag,slot),true)end
+  end)
+ end
+ if GameTooltip.SetMerchantItem then
+  hooksecurefunc(GameTooltip,'SetMerchantItem',function(tip,index)
+   if GetMerchantItemLink then addRecipeStatus(tip,GetMerchantItemLink(index))end
+  end)
+ end
+end
 
 local function recipeTip(button,entry)
  local row=entry.recipe
@@ -14396,7 +14699,125 @@ local function prepare(state)
  end
 end
 
+local merchantEvents={'MERCHANT_UPDATE','BAG_UPDATE','SKILL_LINES_CHANGED','SPELLS_CHANGED','GET_ITEM_INFO_RECEIVED'}
+
+local function merchantRecipeTip(button,entry)
+ if GetMerchantItemLink(entry.index)~=entry.link then clearTip(button);return end
+ hoveredRecipe=button
+ GameTooltip:SetOwner(button,'ANCHOR_RIGHT')
+ GameTooltip:ClearLines()
+ if GameTooltip.SetMerchantItem then GameTooltip:SetMerchantItem(entry.index)
+ else GameTooltip:SetHyperlink(entry.link)end
+ if GameTooltip:NumLines()==0 then GameTooltip:AddLine(entry.label,1,.82,.35)end
+ if not GameTooltip.stormRecipeStatus then statusLine(GameTooltip,entry.status,entry.plan)end
+ GameTooltip:Show()
+end
+
+local function filterMerchantRecipes(pane)
+ local matches={}
+ for _,entry in ipairs(pane.stock or {})do
+  if (not pane.mine:GetChecked()or entry.mine)and queryMatches(pane.query,entry.label,entry.skill,entry.status.label)then
+   matches[#matches+1]=entry
+  end
+ end
+ local message='No recipes at this merchant.'
+ if pane.incomplete or next(pane.pending or {})then message='Waiting for merchant item data…'
+ elseif pane.query~=''or pane.mine:GetChecked()then message='No matching recipes.'end
+ pane.list:Refresh(matches,message)
+end
+local function refreshMerchantRecipes(pane)
+ if not pane:IsVisible()then return end
+ local entries,pending,ranks={},{},playerProfessions()
+ local incomplete
+ if not E.ProfessionRecipes and not InCombatLockdown()then data()end
+ for index=1,GetMerchantNumItems()or 0 do
+  local link=GetMerchantItemLink(index)
+  local item=link and tonumber(link:match('item:(%d+)'))
+  if not link then incomplete=true end
+  if item then
+   local row,recipe,class=lookupPlan(item,link)
+   if recipe then
+    local name,_,_,_,stock=GetMerchantItemInfo(index)
+    local label=name or link:match('%[([^%]]+)%]')or ('Item %d'):format(item)
+    local skill=row and professionName(row[2])or ''
+    local status=recipeStatus(row,item,ranks)
+    if stock==0 then label=label..' (sold out)'end
+    entries[#entries+1]={label=label,detail=status.mark,markColor=status.color,color=ordinary,
+     skill=skill,mine=row and ranks[row[2]],index=index,status=status,plan=row,link=link,tip=merchantRecipeTip}
+   elseif not class and not recipe then pending[item]=true end
+  end
+ end
+ pane.stock,pane.pending,pane.incomplete=entries,pending,incomplete
+ filterMerchantRecipes(pane)
+end
+
+local function openMerchantRecipes()
+ if not merchantPane then
+  local pane=CreateFrame('Frame',nil,MerchantFrame)
+  merchantPane=pane;pane.query=''
+  pane:SetSize(303,294);pane:SetPoint('TOPLEFT',merchantButton,'BOTTOMLEFT',0,-4)
+  pane:SetClampedToScreen(true);pane:EnableMouse(true);pane:SetFrameLevel(MerchantFrame:GetFrameLevel()+12)
+  E.CPA.SetPanelAppearance(pane,'window')
+  local title=pane:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  title:SetPoint('TOPLEFT',14,-14);title:SetText('Vendor recipes')
+  local close=CreateFrame('Button',nil,pane,'UIPanelCloseButton')
+  close:SetPoint('TOPRIGHT',-3,-3);close:SetScript('OnClick',function()pane:Hide()end)
+  pane.search=newSearch(pane,'Recipe or profession',function(query)
+   pane.query=query;pane.list:ResetScroll();filterMerchantRecipes(pane)
+  end)
+  pane.search:SetPoint('TOPLEFT',14,-34);pane.search:SetWidth(151)
+  pane.mine=CreateFrame('CheckButton',nil,pane,'UICheckButtonTemplate')
+  pane.mine:SetSize(22,22);pane.mine:SetPoint('LEFT',pane.search,'RIGHT',7,0)
+  local filter=pane:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  filter:SetPoint('LEFT',pane.mine,'RIGHT',1,0);filter:SetText('My professions')
+  pane.mine:SetHitRectInsets(0,-filter:GetStringWidth(),0,0)
+  pane.mine:SetScript('OnClick',function()pane.list:ResetScroll();filterMerchantRecipes(pane)end)
+  local legend=pane:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  legend:SetPoint('BOTTOMLEFT',14,11);legend:SetPoint('BOTTOMRIGHT',-14,11)
+  legend:SetJustifyH('LEFT')
+  legend:SetText('[L] Learned  [O] Already owned  [M] Missing\n[S] Insufficient skill  [?] Status unknown')
+  pane.list=makeList(pane,false,true);pane.list:SetSize(279,192);pane.list:SetPoint('TOPLEFT',12,-58);pane.list:Show()
+  function pane:RefreshSoon()
+   self:SetScript('OnUpdate',function(frame)
+    frame:SetScript('OnUpdate',nil);refreshMerchantRecipes(frame)
+   end)
+  end
+  pane:SetScript('OnEvent',function(self,event,item,success)
+   if event=='GET_ITEM_INFO_RECEIVED'and (success==false or not(self.incomplete or self.pending[item]))then return end
+   self:RefreshSoon()
+  end)
+  pane:SetScript('OnHide',function(self)
+   for _,event in ipairs(merchantEvents)do self:UnregisterEvent(event)end
+   self:SetScript('OnUpdate',nil);self.search:ClearFocus();self.stock=nil
+  end)
+  E.CPA.RegisterEscapeWindow(pane)
+  pane:Hide()
+ end
+ if merchantPane:IsShown()then merchantPane:Hide();return end
+ merchantPane:Show()
+ refreshMerchantRecipes(merchantPane)
+ for _,event in ipairs(merchantEvents)do merchantPane:RegisterEvent(event)end
+end
+
+local function applyMerchantRecipes()
+ local visible=catalogueEnabled()and MerchantFrame and MerchantFrame:IsVisible()
+ if visible and not merchantButton and GetMerchantNumItems and GetMerchantItemLink and GetMerchantItemInfo then
+  merchantButton=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
+  merchantButton:SetSize(112,20);merchantButton:SetPoint('TOPLEFT',MerchantFrame,'TOPRIGHT',-16,-12)
+  merchantButton:SetClampedToScreen(true);merchantButton:SetText('Vendor recipes')
+  merchantButton:SetScript('OnClick',openMerchantRecipes)
+ end
+ if merchantButton then
+  if visible then merchantButton:Show()
+  else
+   if merchantPane then merchantPane:Hide()end
+   merchantButton:Hide()
+  end
+ end
+end
+
 function B.Apply()
+ applyMerchantRecipes()
  for _,state in pairs(configs)do
   local catalogue=state==configs.craft and catalogueEnabled()
   if enabled(state)or catalogue or state==configs.craft and E.ModuleEnabled('interface')
@@ -14450,9 +14871,20 @@ P.ApplySettings=function(...)
  if not InCombatLockdown()then B.Apply()end
 end
 local driver=CreateFrame('Frame')
+if MerchantFrame and MerchantFrame.HookScript then MerchantFrame:HookScript('OnShow',applyMerchantRecipes)end
 driver:RegisterEvent('ADDON_LOADED')
-driver:SetScript('OnEvent',function(_,_,name)
- if name=='Blizzard_TradeSkillUI'or name=='Blizzard_TrainerUI'then B.Apply()end
+driver:RegisterEvent('MERCHANT_SHOW')
+driver:RegisterEvent('MERCHANT_CLOSED')
+driver:RegisterEvent('SKILL_LINES_CHANGED')
+driver:RegisterEvent('SPELLS_CHANGED')
+driver:SetScript('OnEvent',function(_,event,name)
+ if event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'then
+  if next(nativeLearned)then nativeLearned={}end
+ elseif event=='MERCHANT_SHOW'then applyMerchantRecipes()
+ elseif event=='MERCHANT_CLOSED'then
+  if merchantPane then merchantPane:Hide()end
+  if merchantButton then merchantButton:Hide()end
+ elseif name=='Blizzard_TradeSkillUI'or name=='Blizzard_TrainerUI'then B.Apply()end
 end)
 end
 
@@ -16245,7 +16677,7 @@ S.presetGroups={
  {id='frames',label='Frames and layout',modules={'playerframe','groupFrames','nameplates','resources','conditionalColors'}},
  {id='tracking',label='Combat tracking',modules={'auras','alerts','cooldowns','combatText','combatMeter','rings'}},
  {id='world',label='Maps and exploration',modules={'nearby','questing','minimapControls','dungeonLoot'}},
- {id='inventory',label='Inventory and progress',modules={'bags','displays'}},
+ {id='inventory',label='Inventory and progress',modules={'bags','itemrack','displays'}},
  {id='interface',label='Interface and chat',modules={'interface','actionBars','tooltips','chat','gameplay'}},
 }
 -- Gameplay actions require an independent opt-in, even when replacing a
@@ -19883,6 +20315,19 @@ end
 local function dragHandle(widget,anchor,key)
  widget:SetClampedToScreen(true);widget:SetMovable(true)
  local mover=CreateFrame('Button',nil,UIParent)
+ local function savePosition(dx,dy)
+  local x,y=widget:GetCenter();local cx,cy=anchor:GetCenter()
+  if not (x and cx)then return end
+  local scale,anchorScale=widget:GetEffectiveScale(),anchor:GetEffectiveScale()
+  local pos={x=(x*scale-cx*anchorScale+dx)/scale,y=(y*scale-cy*anchorScale+dy)/scale}
+  C.Set('interface','experience.'..key,pos)
+  if key=='position'then I.RefreshXPAnchor()
+  else widget:ClearAllPoints();widget:SetPoint('CENTER',anchor,'CENTER',pos.x,pos.y)end
+ end
+ function mover:nudge(dx,dy)
+  if InCombatLockdown()or self.drag or not self:IsShown()or (dx==0 and dy==0)then return end
+  savePosition(dx,dy)
+ end
  mover:SetPoint('TOPLEFT',widget,'TOPLEFT');mover:SetPoint('BOTTOMRIGHT',widget,'BOTTOMRIGHT')
  mover:SetFrameStrata('DIALOG');mover:SetFrameLevel(widget:GetFrameLevel()+8);mover:EnableMouse(true)
  if key=='position'then
@@ -19894,13 +20339,6 @@ local function dragHandle(widget,anchor,key)
  end
  mover:SetBackdropColor(.20,.10,.28,.12)
  help(mover)
- if E.TrackLayoutMover then
-  local label=mover:CreateFontString(nil,'OVERLAY');C.Font(label,10,'OUTLINE')
-  label:SetPoint('BOTTOM',mover,'TOP',0,3)
-  mover.title=key=='position'and'Experience bar'or'Experience readout';mover.titleText=label
-  label:SetText(mover.title)
-  E.TrackLayoutMover(mover,label,'experience')
- end
  mover:RegisterForDrag('LeftButton')
  mover:RegisterForClicks('LeftButtonUp','RightButtonUp')
  mover:SetScript('OnClick',function(_,button)
@@ -19911,22 +20349,34 @@ local function dragHandle(widget,anchor,key)
    if editor and editor:IsShown()then editor.refresh()end
   elseif key=='position'then I.OpenXPEditor(mover)end
  end)
- mover:SetScript('OnDragStart',function()
-  if InCombatLockdown()then return end
+ mover:SetScript('OnDragStart',function(self)
+  if InCombatLockdown()or self.drag then return end
+  self.drag=true
   if key=='position'then movingXP=true end
   widget:StartMoving()
  end)
- mover:SetScript('OnDragStop',function()
+ local function stopDrag(self)
+  if not self.drag then return end
+  self.drag=nil
   widget:StopMovingOrSizing()
   if key=='position'then movingXP=nil;anchorX,anchorY=nil,nil end
-  if InCombatLockdown()then return end
-  local x,y=widget:GetCenter();local cx,cy=anchor:GetCenter()
-  if not (x and cx)then return end
-  local ratio=widget:GetEffectiveScale()/anchor:GetEffectiveScale()
-  local pos={x=x*ratio-cx,y=y*ratio-cy}
-  C.Set('interface','experience.'..key,pos)
-  widget:ClearAllPoints();widget:SetPoint('CENTER',anchor,'CENTER',pos.x,pos.y)
+  return true
+ end
+ mover:SetScript('OnDragStop',function(self)
+  if stopDrag(self)and not InCombatLockdown()then savePosition(0,0)end
  end)
+ mover:HookScript('OnShow',function(self)self.previewFrame=widget end)
+ mover:HookScript('OnHide',function(self)
+  self.previewFrame=nil
+  if stopDrag(self)and key=='position'then I.RefreshXPAnchor()end
+ end)
+ if E.TrackLayoutMover then
+  local label=mover:CreateFontString(nil,'OVERLAY');C.Font(label,10,'OUTLINE')
+  label:SetPoint('BOTTOM',mover,'TOP',0,3)
+  mover.title=key=='position'and'Experience bar'or'Experience readout';mover.titleText=label
+  label:SetText(mover.title)
+  E.TrackLayoutMover(mover,label,'experience')
+ end
  mover:Hide()
  return mover
 end
@@ -20175,7 +20625,7 @@ local function placeReadout(inCircle,name,nameOffset)
   readout.text:SetTextColor(1,.82,0,1)
  elseif name then
   readout:SetSize(47,13);readout:SetPoint('LEFT',name,'CENTER',nameOffset,0)
-  if readoutHandle:IsShown()then readout:StopMovingOrSizing();readoutHandle:Hide()end
+  readoutHandle:Hide()
  elseif pos.x and pos.y then
   readout:SetSize(47,13);readout:SetPoint('CENTER',PlayerFrame,'CENTER',pos.x,pos.y)
  else
@@ -20314,7 +20764,10 @@ update=function(event,announcedLevel)
  xpAvailable=visible and not hidden
  trackKills(xpAvailable)
  local rested=(GetXPExhaustion and GetXPExhaustion())or 0
- frame:SetAlpha(hidden and 0 or get('opacity',100)/100);bar:EnableMouse(not hidden)
+ -- Keep the Arrange focus alpha through routine XP updates.
+ local opacity=hidden and 0 or get('opacity',100)/100
+ if frame.xpOpacity~=opacity then frame.xpOpacity=opacity;frame:SetAlpha(opacity)end
+ bar:EnableMouse(not hidden)
  local showXP=mode==2 and not not ((visible and not hidden)or editingXP)
  local showReputation=updateReputation(showXP,hidden)
  if showXP then bar:Show()else bar:Hide()end
@@ -20403,7 +20856,7 @@ local function apply()
   create();driver=CreateFrame('Frame');driver:SetScript('OnEvent',onEvent)
  end
  for _,event in ipairs(events)do driver:RegisterEvent(event)end
- updateBarSize();frame:SetAlpha(get('opacity',100)/100)
+ updateBarSize()
  I.RefreshXPAnchor()
  if mode==2 then updateBarColors()end
  if mode~=2 then handle:Hide();if editor then editor:Hide()end end
@@ -20426,18 +20879,13 @@ function I.ToggleXPPosition()
  else I.SetSetupXPMover(not mover:IsShown())end
 end
 function I.SetSetupXPMover(value)
- if not value and readoutHandle and readoutHandle:IsShown()then
-  readout:StopMovingOrSizing();readoutHandle:Hide()
- end
+ if not value and readoutHandle then readoutHandle:Hide()end
  if mode==3 and not useCircle and not expandedPlayerName()and readoutHandle then
   if value then readoutHandle:Show()end
   return not not value
  end
  if not frame or mode~=2 then return false end
  editingXP=not not value
- if not editingXP and movingXP then
-  frame:StopMovingOrSizing();movingXP=nil;anchorX,anchorY=nil,nil;I.RefreshXPAnchor()
- end
  if editingXP then handle:Show()else handle:Hide();if editor then editor:Hide()end end
  update()
  return editingXP
@@ -21523,7 +21971,7 @@ bindings.StormUIProwlButton=bars[1]
 local modifierKeys={LSHIFT=true,RSHIFT=true,LALT=true,RALT=true,LCTRL=true,RCTRL=true,
  SHIFT=true,ALT=true,CTRL=true,UNKNOWN=true}
 local banner,halo,target,command,label,restoreConfig,restoreLayout
-local hiddenPanel
+local hiddenPanel,pending
 local emptySlots={}
 local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
  'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
@@ -21577,6 +22025,10 @@ local function updateTarget()
         end
     end
     if nextTarget==target and nextCommand==command then return end
+    if pending then
+        pending=nil
+        banner.message:SetText(instruction);banner.message:SetTextColor(.88,.91,.94)
+    end
     target,command,label=nextTarget,nextCommand,nextLabel
     banner:EnableKeyboard(target~=nil)
     if target then
@@ -21692,11 +22144,29 @@ local function use(key)
     if not key or modifierKeys[key] or InCombatLockdown()then return end
     updateTarget()
     if not command then return end
-    if IsShiftKeyDown()then key='SHIFT-'..key end
-    if IsControlKeyDown()then key='CTRL-'..key end
-    if IsAltKeyDown()then key='ALT-'..key end
     local bindingSet=GetCurrentBindingSet()
+    local confirm=pending and key==pending.confirm
+    local raw=key
+    if confirm then
+        key=pending.key
+    else
+        if IsShiftKeyDown()then key='SHIFT-'..key end
+        if IsControlKeyDown()then key='CTRL-'..key end
+        if IsAltKeyDown()then key='ALT-'..key end
+    end
     local previous=GetBindingAction and GetBindingAction(key)
+    if confirm and (previous~=pending.previous or bindingSet~=pending.set)then
+        pending=nil;banner.message:SetText('Binding changed. Choose the key again.');return
+    end
+    pending=nil
+    if not confirm and previous and previous~='' and previous~='NONE' and previous~=command then
+        local accept=raw=='ENTER' and 'SPACE' or 'ENTER'
+        pending={key=key,previous=previous,set=bindingSet,confirm=accept}
+        local old=_G['BINDING_NAME_'..previous] or previous
+        banner.message:SetText(key..' replaces '..old..'. '..accept..' to confirm.')
+        banner.message:SetTextColor(1,.75,.26)
+        return
+    end
     local assigned=(bindingSet==1 or bindingSet==2) and SetBinding(key,command)
     local saved=false
     if assigned then
@@ -21719,14 +22189,14 @@ end
 local function build()
     banner=CreateFrame('Frame','StormUIQuickBinding',UIParent)
     banner:SetFrameStrata('DIALOG');banner:SetFrameLevel(46)
-    banner:SetSize(355,56);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
+    banner:SetSize(400,66);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
     banner:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
     banner:SetBackdropColor(.045,.055,.07,.94);banner:SetBackdropBorderColor(.45,.54,.59,1)
     local title=banner:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',banner,'TOPLEFT',12,-7);C.Font(title,13,'OUTLINE')
     title:SetText('Bind Mode');title:SetTextColor(1,.84,.5)
     local message=banner:CreateFontString(nil,'OVERLAY')
-    message:SetPoint('BOTTOMLEFT',banner,'BOTTOMLEFT',12,9);message:SetWidth(282)
+    message:SetPoint('BOTTOMLEFT',banner,'BOTTOMLEFT',12,9);message:SetWidth(376)
     message:SetJustifyH('LEFT');C.Font(message,10,'OUTLINE');banner.message=message
     local done=CreateFrame('Button',nil,banner,'UIPanelButtonTemplate')
     done:SetSize(48,23);done:SetPoint('TOPRIGHT',banner,'TOPRIGHT',-8,-6);done:SetText('Done')
@@ -21747,6 +22217,7 @@ local function build()
         else self.refreshSlots=true end
     end)
     banner:SetScript('OnHide',function(self)
+        pending=nil
         halo:Hide();self:EnableKeyboard(false);self:SetScript('OnUpdate',nil)
         if hiddenPanel then hiddenPanel:Hide()end
         for i=#emptySlots,1,-1 do emptySlots[i]=nil end
@@ -22386,6 +22857,7 @@ local function stopDrag()
  dragTick()
  moving=nil
  local group,host=drag.group,drag.host
+ drag.frame.drag=nil
  drag.frame:SetScript('OnUpdate',nil)
  if InCombatLockdown()then return end
  local x,y=offset(host)
@@ -22484,11 +22956,19 @@ local function buildMover(group)
  frame.text:SetPoint('BOTTOM',frame,'TOP',0,1);frame.text:SetText(group.label)
  frame:RegisterForDrag('LeftButton');frame:RegisterForClicks('LeftButtonUp','RightButtonUp')
  frame:EnableMouseWheel(true)
+ function frame:nudge(dx,dy)
+  if InCombatLockdown()or moving or self.drag or not self:IsShown()or not enabled()or (dx==0 and dy==0)then return end
+  local x,y=offset(self)
+  if not x or not prepare(group,self)then return end
+  local uiScale=UIParent:GetEffectiveScale()
+  C.Set('interface','actionLayout.'..group.id..'.position',{x=x+dx/uiScale,y=y+dy/uiScale})
+  applyGroup(group,true);refreshMovers();selectBar(group)
+ end
  frame:SetScript('OnMouseDown',function(self,button)
   if button=='LeftButton'then self.grabX,self.grabY=cursorOffset()end
  end)
  frame:SetScript('OnDragStart',function(self)
-  if InCombatLockdown()or moving then return end
+  if InCombatLockdown()or moving or self.drag then return end
   if E.SelectLayoutMover then E.SelectLayoutMover(self)end
   local cx,cy=self.grabX,self.grabY
   self.grabX,self.grabY=nil,nil
@@ -22505,6 +22985,7 @@ local function buildMover(group)
    if movedX then x,y=x+bx-movedX,y+by-movedY end
   end
   moving={group=group,host=host,frame=self,x=x-cx,y=y-cy}
+  self.drag=true
   self:ClearAllPoints();self:SetAllPoints(host)
   self:SetScript('OnUpdate',dragTick);dragTick()
   selectBar(group)
@@ -22534,8 +23015,12 @@ local function buildMover(group)
   local art=grip:CreateTexture(nil,'OVERLAY');art:SetAllPoints(grip)
   art:SetTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up]])
   grip:RegisterForDrag('LeftButton')
+  local function stopResize(self)
+   if not self:GetScript('OnUpdate')then return end
+   frame.drag=nil;self:SetScript('OnUpdate',nil)
+  end
   grip:SetScript('OnDragStart',function(self)
-   if InCombatLockdown()or moving or not prepare(group,frame)then return end
+   if InCombatLockdown()or moving or frame.drag or not prepare(group,frame)then return end
    if E.SelectLayoutMover then E.SelectLayoutMover(frame)end
    local s=groupSettings(group)
    local maximum=math.min(s.count or group.count or #group.names,group.count or #group.names)
@@ -22544,8 +23029,9 @@ local function buildMover(group)
    local x,y=cursorOffset()
    local pitch=(vertical and frame:GetHeight()or frame:GetWidth())/across
    if not x or pitch<=0 then return end
+   frame.drag=true
    self:SetScript('OnUpdate',function()
-    if InCombatLockdown()or not frame:IsShown()then self:SetScript('OnUpdate',nil);return end
+    if InCombatLockdown()or not frame:IsShown()then stopResize(self);return end
     local cx,cy=cursorOffset()
     if not cx then return end
     local distance=vertical and y-cy or cx-x
@@ -22558,8 +23044,8 @@ local function buildMover(group)
    end)
    selectBar(group)
   end)
-  grip:SetScript('OnDragStop',function(self)self:SetScript('OnUpdate',nil)end)
-  grip:SetScript('OnHide',function(self)self:SetScript('OnUpdate',nil)end)
+  grip:SetScript('OnDragStop',stopResize)
+  grip:SetScript('OnHide',stopResize)
   grip:SetScript('OnClick',function()
    if InCombatLockdown()then return end
    if E.SelectLayoutMover then E.SelectLayoutMover(frame)end

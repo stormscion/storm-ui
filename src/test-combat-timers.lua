@@ -159,3 +159,56 @@ S.ClearHandles();S.EndLayout()
 assert(not dots:IsShown()and not cd:IsShown())
 a.enabled=false;T.Apply();assert(not next(driver.events))
 print('PASS: combat timer ownership, target changes, expiry, removal, hostile casts, reset, preview and sleep')
+dofile('cpa-timer-sharing.lua')
+local code=T.ExportLayout()
+assert(not T.ChangeLayout(code))
+S.active=false
+local parsed,summary=T.ParseLayout(code)
+assert(parsed.dots.width==245 and parsed.dots.scale==1.25 and summary:find('My debuffs'))
+assert(not parsed.dots.schoolColors and not parsed.buffs.hidden)
+for _,bad in ipairs({'',code..':1',code..':','SUI1::1',code:gsub('^SUI1:%d+','SUI1:9'),code..'()',string.rep('1',240)})do
+ assert(not T.ChangeLayout(bad) and cfg.dots.width==245)
+end
+cfg.dots.width=315
+local school=cfg.dots.schoolColors
+assert(T.ChangeLayout(code) and cfg.dots.width==245 and cfg.dots.schoolColors==school)
+cfg.dots.height=23
+E.Profiles={activeName='Other'}
+assert(not T.ChangeLayout(nil,true))
+E.Profiles=nil
+assert(T.ChangeLayout(nil,true)and cfg.dots.width==315 and cfg.dots.height==23)
+assert(not T.ChangeLayout(nil,true))
+local legacy=GetSpellInfo
+GetSpellInfo=nil
+C_Spell={GetSpellInfo=function(id)if id==1 then return {name='Test',iconID=123}end end}
+local spell,_,icon=E.ReadSpellInfo(1)
+assert(spell=='Test'and icon==123 and not E.ReadSpellInfo(2))
+C_Spell=nil
+assert(not E.ReadSpellInfo(1))
+GetSpellInfo=legacy
+local controls={}
+function F:SetFocus()self.focus=true end
+function F:HighlightText()self.selected=true end
+E.CPA.SetPanelAppearance=function()end
+E.ConfigWidgets={
+ text=function(parent)return parent:CreateFontString()end,
+ button=function(parent,label,_,click)
+  local button=CreateFrame('Button',nil,parent)
+  controls[label]=button;button:SetScript('OnClick',click);return button
+ end,
+ editBox=function(parent)controls.edit=CreateFrame('EditBox',nil,parent);return controls.edit end,
+}
+T.OpenSharing()
+local edit=controls.edit
+assert(edit.focus and edit.selected and not controls.Apply.enabled)
+edit:SetText('SUI1:0');edit:Fire('OnTextChanged');assert(not controls.Apply.enabled)
+edit:SetText(code);edit:Fire('OnTextChanged');assert(controls.Apply.enabled)
+controls.Apply:Fire('OnClick');assert(cfg.dots.width==245)
+T.OpenSharing()
+assert(controls['Undo import'].enabled)
+controls['Undo import']:Fire('OnClick');assert(cfg.dots.width==315)
+local before=T.ParseLayout(code)
+UIParent:SetSize(UIParent:GetWidth()*2,UIParent:GetHeight()*2)
+local after=T.ParseLayout(code)
+assert(after.dots.x==before.dots.x*2 and after.dots.y==before.dots.y*2)
+print('PASS: timer layout validation, scoped undo and spell API fallbacks')

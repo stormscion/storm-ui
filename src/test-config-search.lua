@@ -34,3 +34,11 @@ assert(rows[1].entry==entries[5] and not rows[2].entry)
 S.SetQuery('unrelated')
 assert(not rows[1].entry)
 print('Settings search passed aliases, ranking, fuzzy matches and query changes')
+
+EpochModsStormscionDB={}
+assert(S.Match('aggro','Threat') and S.Match('ah','Auction'))
+S.ToggleFavorite(S.index[1],entries[3])
+S.SetQuery('favorites')
+assert(rows[1].entry==entries[3] and not rows[2].entry)
+S.ToggleFavorite(rows[1].group,rows[1].entry)
+assert(not rows[1].entry and not next(EpochModsStormscionDB.favoriteSettings))

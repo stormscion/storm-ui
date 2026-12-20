@@ -15,9 +15,9 @@ local function confirmation(kind,name)
  if not confirm then
   local f=CreateFrame('Frame','StormUIProfileConfirm',UIParent);confirm=f;E.profileConfirm=f
   f:SetSize(420,158);f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetFrameStrata('FULLSCREEN_DIALOG');f:EnableMouse(true);f:SetClampedToScreen(true)
-  f:SetBackdrop({bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],tile=true,tileSize=32,edgeSize=24,insets={left=6,right=6,top=6,bottom=6}})
-  f.title=W.text(f,'',20,-18,13,380);f.title:SetHeight(20)
-  f.message=W.text(f,'',20,-45,11,380);f.message:SetHeight(58)
+  E.UIControls.StyleField(f)
+  f.title=W.heading(f,'',nil,20,-16,14);f.title:SetWidth(380)
+  f.message=W.text(f,'',20,-45,12,380);f.message:SetHeight(62)
   f.yes=W.button(f,'Yes',nil,function()
    local request=f.request;cancelConfirm();if not request then return end
    local active,shared,who=P.Info()
@@ -57,73 +57,80 @@ local function choose(anchor,mode)
   if mode=='delete'then confirmation('delete',name)else status((mode=='copy'and P.CopyFrom or P.Select)(name))end
  end)
 end
-function E.BuildProfileControls(page)
- W.heading(page,'Profiles',nil,8,-4)
- page.profileSearchGroup=page.searchCapture
- W.text(page,'Active profile',8,-30,10,100):SetHeight(20)
- page.profile=W.dropdown(page,'',360,function(self)choose(self,'select')end);page.profile:SetPoint('TOPLEFT',page,'TOPLEFT',112,-25)
- page.profile:GetFontString():SetWidth(328);page.profile:GetFontString():SetHeight(18)
- page.sharedProfile=W.checkbox(page,'Shared profile',-28,false,function(value)status(P.UseShared(value))end)
- page.sharedProfile:ClearAllPoints();page.sharedProfile:SetPoint('TOPLEFT',page,'TOPLEFT',490,-28)
- page.sharedProfile.label:ClearAllPoints();page.sharedProfile.label:SetPoint('TOPLEFT',page,'TOPLEFT',514,-29);page.sharedProfile.label:SetWidth(188)
- page.profileStatus=W.text(page,'',8,-122,10,570);page.profileStatus:SetHeight(18)
- local edit=W.editBox(page,260,26);page.profileName=edit;edit:SetPoint('TOPLEFT',page,'TOPLEFT',8,-58)
- edit:SetScript('OnEnterPressed',function(self)
-  if not P.draft then status(P.New(self:GetText()))end
-  self:ClearFocus()
- end)
- edit:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
- local function action(key,label,width,x,y,fn,choice)local b=(choice and W.dropdown or W.button)(page,label,width,fn);b:SetPoint('TOPLEFT',page,'TOPLEFT',x,y);page[key]=b;return b end
- action('newProfile','New',80,278,-59,function()status(P.New(edit:GetText()))end)
- action('renameProfile','Rename',80,368,-59,function()status(P.Rename(edit:GetText()))end)
- action('copyProfile','Copy from...',118,458,-59,function(self)choose(self,'copy')end,true)
- action('deleteProfile','Delete...',114,588,-59,function(self)choose(self,'delete')end,true)
- action('setup','Open setup',112,8,-90,function()E.OpenSetup()end)
- action('resetProfile','Reset setup',118,128,-90,function()confirmation('reset')end)
- action('resetBackups','Setup backups',141,254,-90,function(self)
-  local backups=P.ResetBackups()
-  E.ResourceChoiceMenu(self,backups,nil,function(index)
-   for _,backup in ipairs(backups)do if backup.value==index then return confirmation('restore',backup)end end
-  end)
- end,true)
- action('undoProfile','Undo',72,403,-90,function()status(P.Undo())end)
- action('saveSetup','Save setup',112,592,-121,function()status(P.SaveCustom())end)
- if E.CreateFocusChoice then
-  local card=E.CreateFocusChoice(page,222,35,true);page.customSetup=card
-  card:SetPoint('TOPLEFT',page,'TOPLEFT',482,-85);card.uiLabel='Custom last saved setup'
-  card:SetScript('OnClick',function()
-   local stamp,revision=P.LastCustom()
-   if revision and not P.draft then confirmation('custom',{label=stamp,value=revision})end
-  end)
-  if page.searchCapture then
-   page.searchCapture.controls[#page.searchCapture.controls+1]=card
-  end
-  W.tip(card,'Restores the last custom settings saved for this character. Configuration edits are saved when you close settings or lock a layout.')
+local function recover(anchor)
+ if P.draft then return end
+ local backups=P.ResetBackups()
+ local options={{value='reset',label='Reset setup…'}}
+ if #backups>0 then
+  options[#options+1]={heading=true,label='Restore a setup backup'}
+  for _,backup in ipairs(backups)do options[#options+1]={value=backup,label=backup.label}end
  end
+ E.ResourceChoiceMenu(anchor,options,nil,function(value)
+  if P.draft then return end
+  if value=='reset'then confirmation('reset')else confirmation('restore',value)end
+ end)
+end
+function E.BuildProfileControls(page)
+ page.profileSearchGroup=page.searchCapture
+ if page.searchCapture then page.searchCapture.searchText='Last saved Custom checkpoint reset setup restore backup undo' end
+ local function label(caption,y)
+  local text=W.text(page,caption,8,y,11,100)
+  text:SetHeight(24);text:SetJustifyV('MIDDLE')
+ end
+ label('Active profile',-8)
+ page.profile=W.dropdown(page,'',340,function(self)choose(self,'select')end);page.profile:SetPoint('TOPLEFT',page,'TOPLEFT',112,-8)
+ page.sharedProfile=W.checkbox(page,'Use shared profile',-12,false,function(value)status(P.UseShared(value))end)
+ page.sharedProfile:ClearAllPoints();page.sharedProfile:SetPoint('TOPLEFT',page,'TOPLEFT',468,-12)
+ page.sharedProfile.label:ClearAllPoints();page.sharedProfile.label:SetPoint('TOPLEFT',page,'TOPLEFT',490,-12)
+ page.sharedProfile.label:SetSize(212,16);page.sharedProfile.label:SetJustifyV('MIDDLE')
+ label('Profile name',-40)
+ local edit=W.editBox(page,192,24);page.profileName=edit;edit:SetPoint('TOPLEFT',page,'TOPLEFT',112,-40)
+ local function nameAction(operation)
+  if P.draft then return end
+  if status(operation(edit:GetText()))then edit:SetText('');edit:ClearFocus()end
+ end
+ edit:SetScript('OnEnterPressed',function()
+  nameAction(P.New)
+ end)
+ edit:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+ local function action(key,label,width,x,y,fn,choice)local b=(choice and W.dropdown or W.button)(page,label,width,fn);b:SetPoint('TOPLEFT',page,'TOPLEFT',x,y);page[key]=b;return b end
+ action('newProfile','New',72,314,-40,function()nameAction(P.New)end)
+ action('renameProfile','Rename',80,394,-40,function()nameAction(P.Rename)end)
+ action('copyProfile','Copy from…',110,482,-40,function(self)choose(self,'copy')end,true)
+ action('deleteProfile','Delete…',96,600,-40,function(self)choose(self,'delete')end,true)
+ action('setup','Open setup',112,8,-78,function()E.OpenSetup()end)
+ action('saveSetup','Save setup',104,128,-78,function()status(P.SaveCustom())end)
+ action('customSetup','Restore saved setup',144,240,-78,function()
+  local stamp,revision=P.LastCustom()
+  if revision and not P.draft then confirmation('custom',{label=stamp,value=revision})end
+ end)
+ action('recovery','Setup recovery',132,392,-78,recover,true)
+ action('undoProfile','Undo',72,532,-78,function()status(P.Undo())end)
+ page.profileStatus=W.text(page,'',8,-108,11,688);page.profileStatus:SetHeight(18)
  W.tip(edit,'Enter a profile name to create or rename it. Press Enter to create a new profile from the current module settings.')
- local line=page:CreateTexture(nil,'BACKGROUND');line:SetTexture([[Interface\Buttons\WHITE8X8]]);line:SetVertexColor(.25,.35,.4,1)
- line:SetSize(704,1);line:SetPoint('TOPLEFT',page,'TOPLEFT',8,-146)
- if page.searchCapture then page.searchCapture.controls[#page.searchCapture.controls+1]=line end
  W.tip(page.profile,'Selects the active module profile for this character or its shared assignment. Font, minimap button and configuration-window preferences remain account-wide.')
  W.tip(page.sharedProfile,'Uses the shared module profile when checked. Uncheck to use the character profile. Account font and configuration preferences are always shared.')
  W.tip(page.copyProfile,'Choose another profile to copy over this one. Undo restores the previous module settings.')
  W.tip(page.deleteProfile,'Choose an unused profile, then confirm Yes or No. Active, assigned and Undo-retained profiles cannot be deleted.')
  W.tip(page.setup,'Open setup for this profile. Finish saves the draft. Cancel discards changes made in setup.')
- W.tip(page.resetProfile,'Save a timestamped copy of this profile, then reopen setup with Basic settings. Choose Yes to continue or No to keep your current setup.')
- W.tip(page.resetBackups,'Restore a timestamped settings backup made by Reset setup. Backups are stored in Storm UI SavedVariables.')
+ W.tip(page.recovery,'Reset setup with a timestamped backup, or restore a backup from an earlier reset.')
  W.tip(page.saveSetup,'Save the current profile settings to this character’s Custom setup checkpoint.')
+ W.tip(page.customSetup,'Restore this character’s last saved Custom setup. Storm UI also saves edits when you close settings or lock a layout.')
  W.tip(page.undoProfile,'Restores the module profile state saved before the most recent profile operation.')
 end
 function E.RefreshProfileControls()
  local f=E.configWindow;local page=f and f.pages[1];if not page or not page.profile then return end
- local name,shared,who=P.Info()
- page.profile:SetText((shared and'Shared: 'or'Character: ')..tostring(name or'Loading'))
+ local name,shared=P.Info()
+ page.profile:SetText(name or'Loading…')
  local checked=shared
  if P.pending and P.pending[1]=='shared'then checked=P.pending[2]end
  page.sharedProfile:SetChecked(checked)
  local drafting=not not P.draft
- page.profileStatus:SetText(drafting and'Finish or cancel setup to manage profiles.'or P.pending and'Profile change queued until combat ends.'or('Character: '..tostring(who)..(shared and' | Shared settings'or' | Personal settings')))
- for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile'})do
+ local stamp=P.LastCustom()
+ page.profileStatus:SetText(drafting and'Finish or cancel setup to manage profiles.'
+  or P.pending and'Profile change queued until combat ends.'
+  or stamp and ('Setup last saved '..stamp) or 'No saved setup for this character.')
+ for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile','recovery'})do
   if drafting then page[key]:Disable()else page[key]:Enable()end
  end
  page.profileName:EnableMouse(not drafting);page.profileName:SetAlpha(drafting and .55 or 1)
@@ -131,20 +138,7 @@ function E.RefreshProfileControls()
  page.setup:SetText(drafting and'Back to setup'or'Open setup')
  if name and not drafting and not P.pending then page.saveSetup:Enable()else page.saveSetup:Disable()end
  if not drafting and P.CanUndo()then page.undoProfile:Enable()else page.undoProfile:Disable()end
- if not P.draft and #P.ResetBackups()>0 then page.resetBackups:Enable()else page.resetBackups:Disable()end
- if P.draft then page.resetProfile:Disable()else page.resetProfile:Enable()end
- local card=page.customSetup
- if card then
-  local stamp=P.LastCustom()
-  local class=UnitClass and select(2,UnitClass('player'))
-  local coords=class and CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class]
-  E.SetFocusChoice(card,'Custom',coords and [[Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes]]or'INV_Misc_Book_11',
-   stamp and ('Last saved  '..stamp)or'No custom edits saved',false,coords)
-  if SetPortraitTexture and UnitExists and UnitExists('player')then
-   card.art:SetTexCoord(0,1,0,1);SetPortraitTexture(card.art,'player')
-  end
-  if not P.draft and stamp then card:Enable()else card:Disable()end
- end
+ if not drafting and stamp then page.customSetup:Enable()else page.customSetup:Disable()end
  if page.generalSamples and E.RefreshGeneralSample then E.RefreshGeneralSample(page,'Profiles')end
 end
 E.OnProfileApplied=function()

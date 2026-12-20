@@ -44,7 +44,7 @@ S.presetGroups={
  {id='frames',label='Frames and layout',modules={'playerframe','groupFrames','nameplates','resources','conditionalColors'}},
  {id='tracking',label='Combat tracking',modules={'auras','alerts','cooldowns','combatText','combatMeter','rings'}},
  {id='world',label='Maps and exploration',modules={'nearby','questing','minimapControls','dungeonLoot'}},
- {id='inventory',label='Inventory and progress',modules={'bags','displays'}},
+ {id='inventory',label='Inventory and progress',modules={'bags','itemrack','displays'}},
  {id='interface',label='Interface and chat',modules={'interface','actionBars','tooltips','chat','gameplay'}},
 }
 -- Gameplay actions require an independent opt-in, even when replacing a

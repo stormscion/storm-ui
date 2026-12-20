@@ -8,7 +8,30 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
-## What's new in 7.1
+## What's new in 7.2
+
+- **Arrange without the clutter.** Alt-click a frame or choose **Focus**.
+  Use the frame picker to reach covered frames. **Show all** restores the
+  other guides. Escape closes the current panel first, then leaves focus.
+- **Fine-tune positions.** Select a frame, then use the arrow keys for one
+  UI pixel or Shift and an arrow for ten. Dragging temporarily clears
+  competing guides. Text fields keep normal keyboard control.
+- **Make changes safely.** Bind Mode asks before replacing a shortcut.
+  Hover a setup section to see which modules would change. Profile controls
+  group everyday actions separately from restore and reset.
+- **Preview a raid.** Try 10, 20, 25 or 40 players without changing the saved
+  layout. Healing samples distinguish direct healing from healing over time.
+- **Check recipes.** With the recipe catalogue enabled, open **Vendor recipes**
+  to search the merchant's stock or filter by your professions. Bag and
+  merchant tooltips explain recipe status.
+- **Return to settings.** Right-click a search result to save it. Search
+  for `favorites` to see saved results and right-click again to remove one.
+- **Share a timer layout.** In **Spell Tracking → Combat timers**, copy a code
+  or paste one to review before applying. **Undo import** restores the last
+  import in the current session. Codes include display modes, dimensions,
+  limits and positions. They exclude equipment, key bindings and identities.
+
+## Highlights from 7.1
 
 **School colors** are on by default for your debuffs and enemy buffs.
 Under **Spell Tracking → Combat timers**, switch either group back to

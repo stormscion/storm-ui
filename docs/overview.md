@@ -70,6 +70,8 @@ to group chat. The Arrange Frames preview below uses sample data.
 ## Party and raid frames
 
 Arrange the party and raid layouts independently in **Group Frames**.
+Preview 10, 20, 25 or 40 players to check how the layout fits on screen.
+The preview size does not change your real roster.
 Adjust frame size and spacing, health text, and out-of-range opacity.
 Show role and leader badges, tracked buffs and debuffs, and power bars
 alongside health.
@@ -155,11 +157,21 @@ or click a frame for its quick settings. Hold Shift on drop to skip
 snapping. Use **Add bar** when you want another action bar, then
 **Lock layout** when you're done.
 
+Alt-click a frame or choose **Focus** to clear other outlines and dim
+unrelated previews. The picker lists frames in the current group, even
+when the backpack covers them. Choose **Show all** to return. Escape
+closes an open settings panel first, then leaves focus.
+
+Arrow keys move the selection one UI pixel. Hold Shift for ten. A gold
+guide appears near the screen center while dragging and brightens at
+alignment. It does not change where the frame lands.
+
 ![Arrange Frames in Badlands with movable HUD, action bars, minimap, bag anchor, and backpack quick settings](screenshots/arrange-frames.png)
 
 Select **Bind Mode** from the toolbar, hover over any action slot,
 and press the key you want to assign. The hidden-slots panel gives you
 access to slots on other pages and bars even when those slots are off
-screen.
+screen. If the key is occupied, press Enter to confirm the replacement
+or move away to cancel it. Use Space to confirm a new binding for Enter.
 
 <img src="screenshots/bind-mode.png" alt="Bind Mode showing hidden slots by bar and page above the player's visible action bars" width="650">

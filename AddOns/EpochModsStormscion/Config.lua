@@ -3,13 +3,47 @@ local U = {}
 E.UIControls = U
 
 local white = [[Interface\Buttons\WHITE8X8]]
-local scrollTrack = {bgFile=white}
+local fieldBackdrop = {bgFile=white, edgeFile=white, edgeSize=1.5}
+local fieldBorder = {.40, .52, .60, 1}
+local focusBorder = {.62, .86, 1, 1}
+local errorColor = {1, .57, .46, 1}
+
+function U.StyleField(widget)
+    widget:SetBackdrop(fieldBackdrop)
+    widget:SetBackdropColor(.055, .075, .095, 1)
+    widget:SetBackdropBorderColor(unpack(fieldBorder))
+end
+
+local function updateEditBorder(edit)
+    if not edit.uiFieldStyled then return end
+    local color = edit.uiNumericError and errorColor or edit.uiFieldFocused and focusBorder or fieldBorder
+    edit:SetBackdropBorderColor(unpack(color))
+end
+
+function U.StyleEditBox(edit)
+    U.StyleField(edit)
+    edit.uiFieldStyled = true
+    edit:SetTextColor(1, 1, 1, 1)
+    edit:SetTextInsets(7, 7, 0, 0)
+    edit:SetJustifyH('LEFT')
+    edit:SetJustifyV('MIDDLE')
+    edit:HookScript('OnEditFocusGained', function(self)
+        self.uiFieldFocused = true
+        updateEditBorder(self)
+    end)
+    local function unfocus(self)
+        self.uiFieldFocused = nil
+        updateEditBorder(self)
+    end
+    edit:HookScript('OnEditFocusLost', unfocus)
+    edit:HookScript('OnHide', unfocus)
+end
 
 function U.SliderThumb(slider, width, height)
     slider:SetThumbTexture(white)
     local thumb = slider:GetThumbTexture()
     thumb:SetSize(width, height)
-    thumb:SetVertexColor(.55, .78, .88, 1)
+    thumb:SetVertexColor(.70, .88, .96, 1)
 end
 
 function U.Slider(parent, name, thumbWidth, thumbHeight)
@@ -22,7 +56,7 @@ function U.Slider(parent, name, thumbWidth, thumbHeight)
     track:SetPoint('LEFT', slider, 'LEFT')
     track:SetPoint('RIGHT', slider, 'RIGHT')
     track:SetHeight(4)
-    track:SetVertexColor(.25, .35, .4, 1)
+    track:SetVertexColor(.31, .43, .51, 1)
     return slider
 end
 
@@ -30,23 +64,24 @@ function U.Scrollbar(slider, width, height)
     slider:SetOrientation('VERTICAL')
     slider:SetSize(width, height)
     U.SliderThumb(slider, width, 24)
-    slider:SetBackdrop(scrollTrack)
-    slider:SetBackdropColor(.1, .14, .17, 1)
+    U.StyleField(slider)
 end
 
 function U.ClearNumericError(edit)
     if not edit.uiNumericError then return end
     edit.uiNumericError = nil
     edit:SetTextColor(1, 1, 1, 1)
+    updateEditBorder(edit)
 end
 
 function U.BindNumber(edit, commit, restore)
-    edit:SetScript('OnEditFocusGained', U.ClearNumericError)
+    edit:HookScript('OnEditFocusGained', U.ClearNumericError)
     edit:SetScript('OnEnterPressed', function(self)
         local value = tonumber(self:GetText())
         if not value or value ~= value or math.abs(value) == math.huge then
             self.uiNumericError = 'Enter a number, or press Escape to restore the current value.'
-            self:SetTextColor(1, .46, .36, 1)
+            self:SetTextColor(unpack(errorColor))
+            updateEditBorder(self)
             return
         end
         U.ClearNumericError(self)
@@ -58,7 +93,7 @@ function U.BindNumber(edit, commit, restore)
         restore()
         self:ClearFocus()
     end)
-    edit:SetScript('OnHide', U.ClearNumericError)
+    edit:HookScript('OnHide', U.ClearNumericError)
 end
 
 function U.BindSliderRelease(slider, onBegin, onFinish)
@@ -101,7 +136,10 @@ end
 local FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-SemiBold.ttf]]
 local HELP_FONT = [[Interface\AddOns\EpochModsStormscion\Fonts\IosevkaTerm-TooltipItalic.ttf]]
 local HELP_BACKGROUND={.045,.055,.075,1}
-local HELP_TEXT={.74,.76,.79,1}
+local INK={.95,.96,.97,1}
+local MUTED={.77,.81,.85,1}
+local GOLD={1,.85,.54,1}
+local HELP_TEXT={.89,.92,.95,1}
 local TOGGLE_ICON = [[Interface\Buttons\UI-CheckBox-Check]]
 local WHITE = [[Interface\Buttons\WHITE8X8]]
 local HELP_BACKDROP={bgFile=WHITE,edgeFile=WHITE,edgeSize=1,
@@ -109,7 +147,7 @@ local HELP_BACKDROP={bgFile=WHITE,edgeFile=WHITE,edgeSize=1,
 local function setHelpBackdrop(frame)
     frame:SetBackdrop(HELP_BACKDROP)
     frame:SetBackdropColor(unpack(HELP_BACKGROUND))
-    frame:SetBackdropBorderColor(.38,.43,.49,1)
+    frame:SetBackdropBorderColor(.46,.57,.65,1)
 end
 local WINDOW_WIDTH=935
 local ACTION_WIDTH,ACTION_HEIGHT,ACTION_GAP=28,24,5
@@ -198,13 +236,13 @@ local function text(parent, value, x, y, size, width)
     t:SetJustifyH("LEFT")
     t:SetJustifyV("TOP")
     font(t, size)
-    t:SetTextColor(.9,.91,.92,1)
+    t:SetTextColor(unpack(INK))
     t:SetText(value)
     return trackSearch(parent,t,value)
 end
 local function heading(parent,label,icon,x,y,size)
     local title=text(parent,label,x+(icon and 18 or 0),y,size or 12,686)
-    title:SetHeight(18);title:SetJustifyV('MIDDLE');title:SetTextColor(.88,.75,.4)
+    title:SetHeight(18);title:SetJustifyV('MIDDLE');title:SetTextColor(unpack(GOLD))
     if icon then
         local art=parent:CreateTexture(nil,'ARTWORK');art:SetSize(13,13)
         art:SetPoint('RIGHT',title,'LEFT',-4,0)
@@ -256,19 +294,16 @@ local actionIcons={
     down={[[Interface\ChatFrame\UI-ChatIcon-ScrollDown-Up]]},
     remove={[[Interface\Buttons\UI-Panel-MinimizeButton-Up]],.12},
 }
-local iconBackdrop={bgFile=WHITE,edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=6,
-    insets={left=2,right=2,top=2,bottom=2}}
 local function refreshIconButton(control)
     local disabled=control.iconDisabled
-    local shade=disabled and .46 or 1
+    local shade=disabled and .6 or 1
     control.actionIcon:SetVertexColor(shade,shade,shade,1)
-    control:SetBackdropBorderColor(.58,.55,.49,disabled and .6 or 1)
+    control:SetBackdropBorderColor(.56,.66,.71,disabled and .55 or 1)
 end
 local function iconButton(parent,label,icon,handler,width,height)
     width,height=width or ACTION_WIDTH,height or ACTION_HEIGHT
     local control=CreateFrame('Button',nil,parent)
-    control:SetSize(width,height);control:SetBackdrop(iconBackdrop)
-    control:SetBackdropColor(.10,.10,.12,1)
+    control:SetSize(width,height);controls.StyleField(control)
     local art=control:CreateTexture(nil,'OVERLAY');control.actionIcon=art
     local artSize=math.min(width,height)-6
     local spec=actionIcons[icon]
@@ -293,19 +328,6 @@ end
 local function resetButton(parent,label,handler)
     return iconButton(parent,label,'reset',handler)
 end
--- Native three-piece fields keep their original texture proportions without
--- inheriting named template regions or oversized minimum widths.
-local function nativeFieldArt(widget)
-    local art={};widget.nativeFieldArt=art
-    local uv={{0,.0625},{.0625,.9375},{.9375,1}}
-    for i=1,3 do
-        local t=widget:CreateTexture(nil,'BACKGROUND');art[i]=t
-        t:SetTexture('Interface\\Common\\Common-Input-Border');t:SetTexCoord(uv[i][1],uv[i][2],0,.625)
-    end
-    art[1]:SetWidth(8);art[1]:SetPoint('TOPLEFT',widget,'TOPLEFT',0,0);art[1]:SetPoint('BOTTOMLEFT',widget,'BOTTOMLEFT',0,0)
-    art[3]:SetWidth(8);art[3]:SetPoint('TOPRIGHT',widget,'TOPRIGHT',0,0);art[3]:SetPoint('BOTTOMRIGHT',widget,'BOTTOMRIGHT',0,0)
-    art[2]:SetPoint('TOPLEFT',widget,'TOPLEFT',8,0);art[2]:SetPoint('BOTTOMRIGHT',widget,'BOTTOMRIGHT',-8,0)
-end
 local function typeGlyph(parent,kind,color)
  local g=CreateFrame('Frame',nil,parent);g:SetSize(16,16);g.parts={}
  for i=1,3 do local t=g:CreateTexture(nil,'ARTWORK');g.parts[i]=t end
@@ -321,10 +343,13 @@ local function typeGlyph(parent,kind,color)
  end
  g:SetKind(kind,color);return g
 end
--- Native-framed choices retain a persistent arrow; red buttons run actions.
 local function dropdown(parent,label,width,handler)
     local b=CreateFrame('Button',nil,parent);b:SetSize(width,24);b.uiRole='dropdown'
-    nativeFieldArt(b)
+    controls.StyleField(b)
+    local hover=b:CreateTexture(nil,'BORDER')
+    hover:SetTexture(WHITE);hover:SetVertexColor(.62,.86,1,.13)
+    hover:SetPoint('TOPLEFT',b,'TOPLEFT',2,-2);hover:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',-2,2)
+    b:SetHighlightTexture(hover)
     local caption=text(b,label or'',8,0,10,width-32);caption:ClearAllPoints()
     caption:SetPoint('TOPLEFT',b,'TOPLEFT',8,0);caption:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',-28,0);caption:SetJustifyV('MIDDLE')
     if caption.SetWordWrap then caption:SetWordWrap(false)end
@@ -338,8 +363,8 @@ local function dropdown(parent,label,width,handler)
         self.leadingGlyph:SetKind(kind,color);caption:ClearAllPoints();caption:SetPoint('TOPLEFT',self,'TOPLEFT',28,0);caption:SetPoint('BOTTOMRIGHT',self,'BOTTOMRIGHT',-28,0)
     end
     local enable,disable=b.Enable,b.Disable
-    b.Enable=function(self)enable(self);caption:SetTextColor(.9,.91,.92,1);arrow:SetVertexColor(1,1,1,1)end
-    b.Disable=function(self)disable(self);caption:SetTextColor(.48,.5,.53,1);arrow:SetVertexColor(1,1,1,.35)end
+    b.Enable=function(self)enable(self);caption:SetTextColor(unpack(INK));arrow:SetVertexColor(1,1,1,1)end
+    b.Disable=function(self)disable(self);caption:SetTextColor(unpack(MUTED));arrow:SetVertexColor(1,1,1,.55)end
     b:SetScript('OnClick',handler);return trackSearch(parent,b,label)
 end
 local choices,choiceCatcher
@@ -462,7 +487,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
     end
     choices.options=options;choices.current=current;choices.choose=choose;choices.offset=0;choices.anchor=anchor
     choices:SetScale(E.GetConfigScale())
-    local fontSize,padding=minimap and 12 or 10,minimap and 6 or 4
+    local fontSize,padding=minimap and 12 or 11,minimap and 6 or 4
     local width=math.max(120,anchor:GetWidth());for _,option in ipairs(options)do width=math.max(width,#option.label*(minimap and 7 or 6)+54)end
     width=math.min(360,width);local count=math.min(10,#options);choices.count=count
     if #options==0 then E.HideChoiceMenu();return choices end
@@ -499,9 +524,9 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             end
             if b.separator then if option.separator then b.separator:Show()else b.separator:Hide()end end
             local disabled=option.disabled==true or type(option.disabled)=='function'and option.disabled()
-            if option.heading then b:Disable();b:GetFontString():SetTextColor(1,.82,.48)
-            elseif disabled then b:Disable();b:GetFontString():SetTextColor(.55,.56,.58)
-            else b:Enable();b:GetFontString():SetTextColor(.93,.94,.95)end
+            if option.heading then b:Disable();caption:SetTextColor(unpack(GOLD))
+            elseif disabled then b:Disable();caption:SetTextColor(unpack(MUTED))
+            else b:Enable();caption:SetTextColor(unpack(INK))end
             b:SetScript('OnClick',not option.heading and function()E.HideChoiceMenu();choices.choose(option.value)end or nil);b:Show()
         end
         for i=count+1,#choices.buttons do choices.buttons[i]:Hide()end
@@ -514,7 +539,6 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
     choices:Show();return choices
 end
 local footerHints={
-    [1]='Use Module setup to choose features for the active profile.',
     [3]='Enemy buffs and debuffs have separate filters, positions, and icon controls.',
     [4]='Preview compact and expanded unit frames, including healing and absorbs.',
     [5]='Set separate rules for aura rows, missing buffs, and active buffs and procs.',
@@ -589,10 +613,8 @@ local function checkButton(parent)
 end
 local function editBox(parent,width,height)
     local edit=CreateFrame('EditBox',nil,parent)
-    edit:SetSize(width,height);edit:SetAutoFocus(false);font(edit,10)
-    -- The native field's bevel puts the optical center below its top edge.
-    edit:SetTextColor(1,1,1,1);edit:SetTextInsets(8,8,2,0);edit:SetJustifyH('LEFT');edit:SetJustifyV('MIDDLE')
-    nativeFieldArt(edit)
+    edit:SetSize(width,height);edit:SetAutoFocus(false);font(edit,11)
+    controls.StyleEditBox(edit)
     return trackSearch(parent,edit)
 end
 local sliderThumb=controls.SliderThumb
@@ -739,7 +761,7 @@ local function showModuleHint(window,tab,description)
         setHelpBackdrop(hint)
         local label=hint:CreateFontString(nil,'ARTWORK');hint.label=label
         label:SetPoint('TOPLEFT',hint,'TOPLEFT',10,-7);label:SetWidth(226);label:SetJustifyH('LEFT')
-        if label:SetFont(HELP_FONT,10,'')==false then label:SetFont(selectedFont(),10,'')end
+        if label:SetFont(HELP_FONT,11,'')==false then label:SetFont(selectedFont(),11,'')end
         label:SetTextColor(unpack(HELP_TEXT))
     end
     if E.HideConfigTooltip then E.HideConfigTooltip()end
@@ -762,12 +784,8 @@ local function build()
     f:SetMovable(true)
     f:EnableMouse(true)
     f:RegisterForDrag("LeftButton")
-    if E.CPA and E.CPA.SetBagPanelAppearance then E.CPA.SetBagPanelAppearance(f)
-    else
-        f:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],
-            edgeSize=24,insets={left=8,right=8,top=8,bottom=8}})
-        f:SetBackdropColor(1,1,1,1)
-    end
+    if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'window',1)
+    else controls.StyleField(f)end
     local w = EpochModsStormscionDB.window or {}
     local valid = {CENTER=true,TOP=true,BOTTOM=true,LEFT=true,RIGHT=true,TOPLEFT=true,
         TOPRIGHT=true,BOTTOMLEFT=true,BOTTOMRIGHT=true}
@@ -786,7 +804,7 @@ local function build()
         if self.UnregisterEvent then self:UnregisterEvent('MODIFIER_STATE_CHANGED')end
         stopMoving(self);hideModuleHint(self);E.HideChoiceMenu();if E.HideSpellSearch then E.HideSpellSearch()end
     end)
-    text(f, "Storm UI", 18, -16, 16, 170)
+    text(f, "Storm UI", 18, -13, 18, 170)
     local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
     close:SetPoint("TOPRIGHT", f, "TOPRIGHT", -3, -3)
     close:SetScript("OnClick", function() f:Hide() end)
@@ -893,10 +911,10 @@ local function build()
                     tab.label:SetTextColor(1,.90,.64)
                 elseif status=='Off' then
                     tab.background:SetVertexColor(.23,.23,.24,.72)
-                    tab.label:SetTextColor(.74,.75,.77)
+                    tab.label:SetTextColor(unpack(MUTED))
                 else
                     tab.background:SetVertexColor(.10,.14,.17,.72)
-                    tab.label:SetTextColor(.90,.91,.92)
+                    tab.label:SetTextColor(unpack(INK))
                 end
             end
         end
@@ -971,73 +989,77 @@ local function build()
     searchGroup(general,'Profiles')
     if E.BuildProfileControls then E.BuildProfileControls(general)
     else text(general, 'Interface and module settings', 0, -4, 13)end
-    generalSample(-153)
+    generalSample(-136)
     searchGroup(general,'Window and minimap')
-    heading(general,'Access and window',nil,8,-164)
     local center = button(general, "Center window", nil, function()
         f:ClearAllPoints(); f:SetPoint("CENTER", UIParent, "CENTER", 0, 0); savePosition(f)
     end)
-    center:SetPoint("TOPLEFT", general, "TOPLEFT", 370, -187)
+    center:SetPoint("TOPLEFT", general, "TOPLEFT", 290, -230)
     general.center = center
-    general.minimap = checkbox(general, 'Show minimap button', -190,
+    general.minimap = checkbox(general, 'Show minimap button', -234,
         not (EpochModsStormscionDB.minimap and EpochModsStormscionDB.minimap.hide), function(value)
             if E.SetMinimapShown then E.SetMinimapShown(value)
             else
                 EpochModsStormscionDB.minimap=EpochModsStormscionDB.minimap or {}
                 EpochModsStormscionDB.minimap.hide=not value
             end
-            if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Window and minimap')end
         end)
-    general.minimap:ClearAllPoints();general.minimap:SetPoint('TOPLEFT',general,'TOPLEFT',8,-190)
-    general.minimap.label:ClearAllPoints();general.minimap.label:SetPoint('TOPLEFT',general,'TOPLEFT',32,-191)
+    general.minimap:ClearAllPoints();general.minimap:SetPoint('TOPLEFT',general,'TOPLEFT',8,-234)
+    general.minimap.label:ClearAllPoints();general.minimap.label:SetPoint('TOPLEFT',general,'TOPLEFT',32,-234)
+    general.minimap.label:SetSize(250,16);general.minimap.label:SetJustifyV('MIDDLE')
     general.diagnostics=button(general,'Diagnostics...',nil,function()if E.OpenDiagnostics then E.OpenDiagnostics()end end)
-    general.diagnostics:SetPoint('TOPLEFT',general,'TOPLEFT',526,-187)
+    general.diagnostics:SetPoint('TOPLEFT',general,'TOPLEFT',430,-230)
     E.ConfigWidgets.tip(general.diagnostics,'Opens preview simulators, test controls and optional performance sampling. Diagnostics remain off until explicitly enabled.')
-    generalSample(-218)
+    local shortcut=text(general,'Type /ss to open Storm UI settings.',8,-263,11,420)
+    shortcut:SetTextColor(unpack(MUTED))
     if E.fontChoices then
         searchGroup(general,'Interface font')
-        heading(general,'Interface font',nil,8,-232)
         local options={};for _,choice in ipairs(E.fontChoices)do options[#options+1]={value=choice.id,label=choice.label}end
         general.fontChoice=dropdown(general,'',340,function(self)
             local selected=EpochModsStormscionDB.pendingUIFont or E.GetUIFont().id
             E.ResourceChoiceMenu(self,options,selected,function(id)E.SetUIFont(id)end)
         end)
-        general.fontChoice.options=options;general.fontChoice:SetPoint('TOPLEFT',general,'TOPLEFT',8,-254)
+        general.fontChoice.options=options;general.fontChoice:SetPoint('TOPLEFT',general,'TOPLEFT',8,-292)
         E.ConfigWidgets.tip(general.fontChoice,'Selects the account-wide interface font while preserving text sizes. Fully exit and restart WoW to apply a different font; Reload UI alone does not apply it.')
-        local statusY=-254
-        general.fontStatus=text(general,'',370,statusY,10,332);general.fontStatus:SetHeight(32)
+        general.fontStatus=text(general,'',370,-292,11,332);general.fontStatus:SetHeight(24);general.fontStatus:SetJustifyV('MIDDLE')
+        general.fontStatus:SetTextColor(unpack(MUTED))
         f.RefreshFontChoices=function()
             local current=E.GetUIFont()
             local selected=EpochModsStormscionDB and EpochModsStormscionDB.pendingUIFont or current.id
             local pending
-            for i,choice in ipairs(E.fontChoices)do
-                if choice.id==selected then pending=choice.label end
+            if selected~=current.id then
+                for _,choice in ipairs(E.fontChoices)do
+                    if choice.id==selected then pending=choice.label;break end
+                end
             end
             general.fontChoice:SetText(pending or current.label)
-            general.fontStatus:SetText('Active: '..current.label..(selected~=current.id and (' | After restart: '..pending) or ''))
+            general.fontStatus:SetText(pending and ('Current font: '..current.label) or '')
             if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Interface font')end
         end
         f.RefreshFontChoices()
-        generalSample(-288)
+        generalSample(-322)
     end
     searchGroup(general,'Configuration scale')
-    heading(general,'Configuration scale (%)',nil,8,-302)
+    heading(general,'Configuration scale (%)',nil,8,-416)
     local scaleSlider=controls.Slider(general,nil,10,20);general.configScale=scaleSlider
-    scaleSlider:SetSize(540,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-326)
+    scaleSlider:SetSize(298,20);scaleSlider:SetPoint('TOPLEFT',general,'TOPLEFT',8,-440)
     scaleSlider:SetMinMaxValues(SCALE_MIN,SCALE_MAX);scaleSlider:SetValueStep(1)
     trackSearch(general,scaleSlider,'Config UI scale (%)')
-    local scaleEdit=editBox(general,76,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',568,-323)
+    local scaleEdit=editBox(general,64,26);general.configScaleEdit=scaleEdit;scaleEdit:SetPoint('TOPLEFT',general,'TOPLEFT',318,-437)
     E.ConfigWidgets.tip(scaleSlider,'Drag from 50% to 100%, then release to resize Storm UI configuration windows.')
     E.ConfigWidgets.tip(scaleEdit,'Enter a configuration-window scale from 50% to 100%, then press Enter.')
     local trackingScale
+    local function showScale(value)
+        scaleEdit:SetText(tostring(value))
+        controls.ClearNumericError(scaleEdit)
+    end
     local function refreshScale()
         if trackingScale then return end
-        local value=E.GetConfigScalePercent();scaleSlider:SetValue(value);scaleEdit:SetText(tostring(value))
-        if E.RefreshGeneralSample then E.RefreshGeneralSample(general,'Configuration scale')end
+        local value=E.GetConfigScalePercent();scaleSlider:SetValue(value);showScale(value)
     end
     f.RefreshScaleControls=refreshScale
     -- Resizing the slider while WoW is tracking the cursor changes the value under it.
-    scaleSlider:SetScript('OnValueChanged',function(_,value)scaleEdit:SetText(tostring(clampScalePercent(value)))end)
+    scaleSlider:SetScript('OnValueChanged',function(_,value)showScale(clampScalePercent(value))end)
     controls.BindSliderRelease(scaleSlider,function()trackingScale=true end,function(slider,apply)
         trackingScale=nil
         if apply then E.SetConfigScalePercent(slider:GetValue())else refreshScale()end
@@ -1048,15 +1070,14 @@ local function build()
     local resetScale=resetButton(general,'Reset the configuration window scale to 67%.',function()E.SetConfigScalePercent(SCALE_DEFAULT)end)
     resetScale:SetPoint('LEFT',scaleEdit,'RIGHT',6,0)
     refreshScale()
-    generalSample(-356)
     general.searchCapture=nil
-    f.footerHint=text(f,'',0,0,10,f.scroll:GetWidth()-130)
+    f.footerHint=text(f,'',0,0,11,f.scroll:GetWidth()-130)
     f.footerHint:ClearAllPoints();f.footerHint:SetPoint('BOTTOMLEFT',f.scroll,'BOTTOMLEFT',6,-35)
-    f.footerHint:SetHeight(15);f.footerHint:SetJustifyV('MIDDLE');f.footerHint:SetTextColor(.68,.70,.74)
+    f.footerHint:SetHeight(15);f.footerHint:SetJustifyV('MIDDLE');f.footerHint:SetTextColor(unpack(MUTED))
     f.footerVersion=text(f,E.version and('v'..E.version)or'',0,0,10,140)
     f.footerVersion:ClearAllPoints();f.footerVersion:SetPoint('BOTTOMRIGHT',f,'BOTTOMRIGHT',-18,15)
     f.footerVersion:SetHeight(15);f.footerVersion:SetJustifyH('RIGHT');f.footerVersion:SetJustifyV('MIDDLE')
-    f.footerVersion:SetTextColor(.60,.62,.66)
+    f.footerVersion:SetTextColor(unpack(MUTED))
     f.reload = button(f, "Reload UI", nil, function()
         if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before reloading.');return end
         -- Always check at the actual click as well as updating the disabled UI.
@@ -1222,7 +1243,7 @@ local function showConfigTooltip(owner)
     end
     local ok=spellID and pcall(tooltip.SetHyperlink,tooltip,'spell:'..spellID)
     if not ok then
-        if line then line:SetFont(HELP_FONT,10,'')end
+        if line and line:SetFont(HELP_FONT,11,'')==false then line:SetFont(selectedFont(),11,'')end
         tooltip:SetText(label or'No spell selected.',HELP_TEXT[1],HELP_TEXT[2],HELP_TEXT[3],1,true)
         setHelpBackdrop(tooltip)
         tooltip.helpStyled=true
@@ -1760,7 +1781,7 @@ local function makeControl(page,module,field)
             local formatted=string.format((field.step or 1)<1 and'%.2f'or'%.0f',v)
             if formatted=='-0'or formatted=='-0.00'then formatted=formatted:sub(2)end
             edit:SetText(formatted);controls.ClearNumericError(edit);syncing=false
-            label:SetText(field.suffix or caption);label:SetTextColor(.9,.91,.92,1)
+            label:SetText(field.suffix or caption);label:SetTextColor(unpack(INK))
             if slider and field.valueLabels then local name=field.valueLabels[v];row.numeric.caption=caption..(name and(': '..name)or'');if row.numeric.mode=='normal'then label:SetText(row.numeric.caption)end end
             displayed,key=v,field.key
         end
@@ -1844,7 +1865,7 @@ local function makeControl(page,module,field)
             tip(picker,'Choose a color or enter a hex value in the field. Cancel restores the previous color.')
         end
         row.refresh=function()
-            label:SetText(field.label);label:SetTextColor(.9,.91,.92,1)
+            label:SetText(field.label);label:SetTextColor(unpack(INK))
             edit:SetText(tostring(value()or''))
             if row.hexPicker then local r,g,b=hexRGB(value());row.hexPicker:SetBackdropColor(r,g,b,1)end
             if row.spellIcon then
@@ -1923,7 +1944,7 @@ local function sectionHeader(page,title,width,collapsible,icon,coords)
     width=width or 704
     local h=CreateFrame(collapsible and'Button'or'Frame',nil,page);h:SetSize(width,22)
     h.labelX=coords and 22 or 4
-    h.label=text(h,title,h.labelX,-3,11,width-h.labelX-(collapsible and 29 or 6));h.label:SetTextColor(.85,.76,.45,1);h.label:SetHeight(18)
+    h.label=text(h,title,h.labelX,-3,12,width-h.labelX-(collapsible and 29 or 6));h.label:SetTextColor(unpack(GOLD));h.label:SetHeight(18)
     if coords then
         local art=h:CreateTexture(nil,'ARTWORK');art:SetSize(14,14);art:SetPoint('TOPLEFT',h,'TOPLEFT',4,-3)
         art:SetTexture(icon);art:SetTexCoord(unpack(coords));h.classIcon=art
@@ -2937,17 +2958,39 @@ local function auras(view,section,get)
 end
 local function healing(view,section)
  local shared=lookup('healing',view)
- local function sharedColor(kind)
-  local fallback=kind=='hot'and{.3,1,.4}or{.1,1,.2}
-  return rgba(shared(kind=='hot'and'hotColor'or'directColor',fallback),colors.green)
+ local unit=lookup('playerframe',view);local hud=lookup('resources',view);local groupSettings=lookup('groupFrames',view)
+ local function sharedPalette(kind)
+  local tint=rgba(shared(kind..'Color'),kind=='hot'and{.3,1,.4}or{.1,1,.2})
+  return tint,clamp(shared('opacity'),0,100,35)/100
+ end
+ local function resourcePalette(kind)
+  local health=rgba(hud('health.color'),{.1,1,.2})
+  local tint=kind=='hot'and rgba(hud('lanes.hotColor'),{.3,1,.4})or health
+  return tint,clamp(hud('healPredictionOpacity'),0,100,35)/100*(health[4]or 1)
+ end
+ local function nativePalette(kind)
+  if not view.savedSampleProfile and E.NativeHealPrediction and E.NativeHealPrediction.Palette then
+   return E.NativeHealPrediction.Palette(kind)
+  end
+  if unit('nativeHealPrediction.sharedStyle',false)then return sharedPalette(kind)end
+  if unit('nativeHealPrediction.matchResources',false)then return resourcePalette(kind)end
+  return rgba(unit('nativeHealPrediction.'..kind..'Color'),{.1,1,.2}),clamp(unit('nativeHealPrediction.opacity'),0,100,30)/100
+ end
+ local function shieldPalette()
+  local tint=unit('priestAbsorbSchoolColor',true)and colors.gold or rgba(unit('priestAbsorbColor'),colors.gold)
+  local texture=E.PlayerFrame and E.PlayerFrame.ShieldFillTexture and E.PlayerFrame.ShieldFillTexture()
+  return tint,clamp(unit('priestAbsorbOpacity'),0,100,70)/100,texture
+ end
+ local function hotAccent(meter,x,width,height,tint,alpha)
+  local inset=math.floor(height/4)
+  accent(meter,x,inset,width,height-2*inset,tint,status,alpha,true)
  end
  if section.title=='Healing / Absorbs'then
   top(view,'Health overlays')
-  local unit=lookup('playerframe',view)
   local heal=unit('nativeHealPrediction.enabled',true)
   local width=math.min(view.featureZoom and view:GetWidth()or 254,view:GetWidth()-138)
   local rows={
-   {'Incoming heal',heal and unit('nativeHealPrediction.direct',true),'direct'},
+   {'Direct heal',heal and unit('nativeHealPrediction.direct',true),'direct'},
    {'Healing over time',heal and unit('nativeHealPrediction.hots',true),'hot'},
    {'Absorb shield',unit('priestAbsorbPlayer',true),'shield'},
   }
@@ -2957,16 +3000,9 @@ local function healing(view,section)
    local meter=bar(view,122,y,width,14,.54,colors.green)
    if row[2]then
     local tint,alpha,texture
-    if row[3]=='shield'then
-     tint=unit('priestAbsorbSchoolColor',true)and colors.gold or rgba(unit('priestAbsorbColor'),colors.gold)
-     alpha=unit('priestAbsorbOpacity',70)/100
-     if E.PlayerFrame and E.PlayerFrame.ShieldFillTexture then texture=E.PlayerFrame.ShieldFillTexture()end
-    elseif unit('nativeHealPrediction.sharedStyle',false)then
-     tint,alpha=sharedColor(row[3]),shared('opacity',35)/100
-    elseif E.NativeHealPrediction and E.NativeHealPrediction.Palette then
-     tint,alpha=E.NativeHealPrediction.Palette(row[3])
-    else tint,alpha=rgba(unit('nativeHealPrediction.'..row[3]..'Color'),colors.green),.50 end
-    accent(meter,width*.54,0,width*(i==2 and .15 or .29),14,tint,texture,alpha)
+    if row[3]=='shield'then tint,alpha,texture=shieldPalette()else tint,alpha=nativePalette(row[3])end
+    if row[3]=='hot'then hotAccent(meter,width*.54,width*.15,14,tint,alpha)
+    else accent(meter,width*.54,0,width*.29,14,tint,texture,alpha)end
    else text(view,'Off',124,y,50,9,colors.muted)end
   end
   return
@@ -2974,43 +3010,46 @@ local function healing(view,section)
  local shield=section.title=='Unit frame shields'
  local resource=section.title=='Resources healing'
  local group=section.title=='Group frame healing'
- local unit=lookup('playerframe',view);local hud=lookup('resources',view);local groupSettings=lookup('groupFrames',view)
- local enabled=shield and unit('priestAbsorbPlayer',true)or not shield and (resource and hud('healPrediction',true)or not resource and unit('nativeHealPrediction.enabled',true))
- local opacity=shield and unit('priestAbsorbOpacity',70)or(resource and hud('healPredictionOpacity',30)or unit('nativeHealPrediction.opacity',30))
- local fill=shield and(unit('priestAbsorbSchoolColor',true)and colors.gold or rgba(unit('priestAbsorbColor'),colors.gold))or rgba(unit('nativeHealPrediction.directColor'),colors.green)
- if not shield and(resource or unit('nativeHealPrediction.matchResources',false))then fill=rgba(hud('health.color'),colors.green)end
- top(view,shield and'Active shield'or'Incoming healing')
- local useShared=not shield and (group and groupSettings('healSharedStyle',false)
-  or resource and hud('healPredictionSharedStyle',false)
-  or not group and not resource and unit('nativeHealPrediction.sharedStyle',false))
- if group then
+ local sharedAppearance=section.title=='Shared healing appearance'
+ local enabled,palette
+ if shield then enabled,palette=unit('priestAbsorbPlayer',true),shieldPalette
+ elseif resource then
+  enabled=hud('healPrediction',true)
+  palette=hud('healPredictionSharedStyle',false)and sharedPalette or resourcePalette
+ elseif group then
   enabled=groupSettings('showHeals',true)
-  fill=rgba(groupSettings('healColor',{.30,1,.43}),colors.green)
-  opacity=groupSettings('healOpacity',43)
- end
- if useShared then fill,opacity=sharedColor('direct'),shared('opacity',35)end
+  if groupSettings('healSharedStyle',false)then palette=sharedPalette
+  else palette=function()return rgba(groupSettings('healColor'),{.30,1,.43}),clamp(groupSettings('healOpacity'),0,100,43)/100 end end
+ elseif sharedAppearance then enabled,palette=true,sharedPalette
+ else enabled,palette=unit('nativeHealPrediction.enabled',true),nativePalette end
+ top(view,shield and'Active shield'or'Incoming healing')
  local width=math.min(view:GetWidth()-40,view.featureZoom and view:GetWidth()or 260)
  local height=view.featureZoom and 31 or 21
  local meter=bar(view,20,46,width,height,.56,colors.green)
- if enabled then
-  local direct=resource or group or unit('nativeHealPrediction.direct',true)
-  local hot=not shield and not resource and not group and unit('nativeHealPrediction.hots',true)
-  local a=clamp(opacity,0,100,30)/100
-  local offset=width*.56
-  if shield or direct then
-   local texture=shield and E.PlayerFrame and E.PlayerFrame.ShieldFillTexture and E.PlayerFrame.ShieldFillTexture()
-   local size=width*(hot and .17 or .24)
-   accent(meter,offset,0,size,height,fill,texture,a)
-   offset=offset+size
-  end
-  if hot then
-   local hotColor=useShared and sharedColor('hot')or rgba(unit('nativeHealPrediction.hotColor'),colors.green)
-   if E.NativeHealPrediction and E.NativeHealPrediction.Palette then hotColor,a=E.NativeHealPrediction.Palette('hot')end
-   accent(meter,offset,0,width*.12,height,hotColor,status,a,true)
+ local direct=enabled and (shield or resource or group or sharedAppearance or unit('nativeHealPrediction.direct',true))
+ local hot=enabled and not(shield or resource or group)and(sharedAppearance or unit('nativeHealPrediction.hots',true))
+ local offset=width*.56
+ local legendY=46+height+6
+ if direct then
+  local tint,alpha,texture=palette('direct')
+  local size=width*(hot and .17 or .24)
+  accent(meter,offset,0,size,height,tint,texture,alpha)
+  offset=offset+size
+  if not shield then
+   paint(view,20,legendY+3,11,10,tint,nil,nil,alpha)
+   text(view,'Direct heal',36,legendY,67,9)
   end
  end
+ if hot then
+  local tint,alpha=palette('hot')
+  hotAccent(meter,offset,width*.12,height,tint,alpha)
+  local x=direct and 108 or 20
+  paint(view,x,legendY+5,11,6,tint,status,nil,alpha)
+  text(view,'Healing over time',x+16,legendY,103,9)
+ end
  text(view,'56%',20,46+(height-16)/2,width*.53,12,colors.ink,'CENTER')
- foot(view,enabled and(shield and'Shield extends from current health.'or'Faded fill shows the predicted gain.')or'This overlay is disabled.')
+ if shield and enabled then foot(view,'Shield extends from current health.')
+ elseif not(direct or hot)then foot(view,'This overlay is disabled.')end
 end
 -- Use the same 64-phase atlas as the nameplate renderer. A frozen sample
 -- never starts a native cooldown timer and playback uses the sample clock.
@@ -3419,13 +3458,23 @@ local function questing(view,section)
   draw('zone',16,mapWidth);draw('minimap',26+mapWidth,mapWidth)
  else draw(section.id=='quest_minimap'and'minimap'or'zone',16,math.min(155,width*.44),true)end
 end
+local raidPreviewChoices={
+ {value=10,label='10-player raid'},
+ {value=20,label='20-player raid'},
+ {value=25,label='25-player raid'},
+ {value=40,label='40-player raid'},
+}
+E.RaidPreviewChoices=raidPreviewChoices
+local function raidPreviewSection(section)
+ return section and(section.id=='group_raid_tiles'or section.id=='group_raid_text')
+end
 local function groupSample(view,section,get)
  local tiles=section.id=='group_raid_tiles'
- local raid=tiles or section.id=='group_raid_text'
+ local raid=raidPreviewSection(section)
  local missing=view.sampleScene=='missing'
  if raid and E.GroupFramesLoader and
   E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,'raid')then
-  top(view,'20-player raid preview')
+  top(view,(view.raidPreviewSize or 20)..'-player raid preview')
   return
  end
  top(view,raid and'Raid frames'or section.id=='group_party_text'and'Party frames'or missing and'Missing group buff'or'Incoming party healing')
@@ -3541,7 +3590,8 @@ local cooldownScenes={'active','combat','expiry'}
 local inspectors=setmetatable({},{__mode='k'})
 local function inspectorRender(inspector)
  local sample=inspector.sample
- sample.sampleScene=inspector.scene~='default'and inspector.scene or nil
+ if inspector.raidPreview then sample.raidPreviewSize=inspector.scene end
+ sample.sampleScene=not inspector.raidPreview and inspector.scene~='default'and inspector.scene or nil
  sample.savedSampleProfile=inspector.original and inspector.snapshot or nil
  sample.sampleCompare=inspector.snapshot~=nil
  sample.sampleClock=inspector.elapsed
@@ -3600,7 +3650,9 @@ function E.DisplayConfigInspector(inspector,module,section,snapshot)
  if inspector.module~=module or inspector.sectionID~=id or inspector.snapshot~=snapshot then
   stopInspector(inspector)
   inspector.module,inspector.sectionID,inspector.snapshot=module,id,snapshot
-  inspector.scenes=scenes[module];inspector.scene=inspector.scenes and inspector.scenes[1].value
+  inspector.raidPreview=module=='groupFrames'and raidPreviewSection(section)
+  inspector.scenes=inspector.raidPreview and raidPreviewChoices or scenes[module]
+  inspector.scene=inspector.raidPreview and(inspector.sample.raidPreviewSize or 20)or inspector.scenes and inspector.scenes[1].value
   inspector.nextCooldownScene=1
   inspector.original=nil;inspector.compare:SetText('Show current')
  end
@@ -13307,9 +13359,9 @@ local function confirmation(kind,name)
  if not confirm then
   local f=CreateFrame('Frame','StormUIProfileConfirm',UIParent);confirm=f;E.profileConfirm=f
   f:SetSize(420,158);f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetFrameStrata('FULLSCREEN_DIALOG');f:EnableMouse(true);f:SetClampedToScreen(true)
-  f:SetBackdrop({bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],tile=true,tileSize=32,edgeSize=24,insets={left=6,right=6,top=6,bottom=6}})
-  f.title=W.text(f,'',20,-18,13,380);f.title:SetHeight(20)
-  f.message=W.text(f,'',20,-45,11,380);f.message:SetHeight(58)
+  E.UIControls.StyleField(f)
+  f.title=W.heading(f,'',nil,20,-16,14);f.title:SetWidth(380)
+  f.message=W.text(f,'',20,-45,12,380);f.message:SetHeight(62)
   f.yes=W.button(f,'Yes',nil,function()
    local request=f.request;cancelConfirm();if not request then return end
    local active,shared,who=P.Info()
@@ -13349,73 +13401,80 @@ local function choose(anchor,mode)
   if mode=='delete'then confirmation('delete',name)else status((mode=='copy'and P.CopyFrom or P.Select)(name))end
  end)
 end
-function E.BuildProfileControls(page)
- W.heading(page,'Profiles',nil,8,-4)
- page.profileSearchGroup=page.searchCapture
- W.text(page,'Active profile',8,-30,10,100):SetHeight(20)
- page.profile=W.dropdown(page,'',360,function(self)choose(self,'select')end);page.profile:SetPoint('TOPLEFT',page,'TOPLEFT',112,-25)
- page.profile:GetFontString():SetWidth(328);page.profile:GetFontString():SetHeight(18)
- page.sharedProfile=W.checkbox(page,'Shared profile',-28,false,function(value)status(P.UseShared(value))end)
- page.sharedProfile:ClearAllPoints();page.sharedProfile:SetPoint('TOPLEFT',page,'TOPLEFT',490,-28)
- page.sharedProfile.label:ClearAllPoints();page.sharedProfile.label:SetPoint('TOPLEFT',page,'TOPLEFT',514,-29);page.sharedProfile.label:SetWidth(188)
- page.profileStatus=W.text(page,'',8,-122,10,570);page.profileStatus:SetHeight(18)
- local edit=W.editBox(page,260,26);page.profileName=edit;edit:SetPoint('TOPLEFT',page,'TOPLEFT',8,-58)
- edit:SetScript('OnEnterPressed',function(self)
-  if not P.draft then status(P.New(self:GetText()))end
-  self:ClearFocus()
- end)
- edit:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
- local function action(key,label,width,x,y,fn,choice)local b=(choice and W.dropdown or W.button)(page,label,width,fn);b:SetPoint('TOPLEFT',page,'TOPLEFT',x,y);page[key]=b;return b end
- action('newProfile','New',80,278,-59,function()status(P.New(edit:GetText()))end)
- action('renameProfile','Rename',80,368,-59,function()status(P.Rename(edit:GetText()))end)
- action('copyProfile','Copy from...',118,458,-59,function(self)choose(self,'copy')end,true)
- action('deleteProfile','Delete...',114,588,-59,function(self)choose(self,'delete')end,true)
- action('setup','Open setup',112,8,-90,function()E.OpenSetup()end)
- action('resetProfile','Reset setup',118,128,-90,function()confirmation('reset')end)
- action('resetBackups','Setup backups',141,254,-90,function(self)
-  local backups=P.ResetBackups()
-  E.ResourceChoiceMenu(self,backups,nil,function(index)
-   for _,backup in ipairs(backups)do if backup.value==index then return confirmation('restore',backup)end end
-  end)
- end,true)
- action('undoProfile','Undo',72,403,-90,function()status(P.Undo())end)
- action('saveSetup','Save setup',112,592,-121,function()status(P.SaveCustom())end)
- if E.CreateFocusChoice then
-  local card=E.CreateFocusChoice(page,222,35,true);page.customSetup=card
-  card:SetPoint('TOPLEFT',page,'TOPLEFT',482,-85);card.uiLabel='Custom last saved setup'
-  card:SetScript('OnClick',function()
-   local stamp,revision=P.LastCustom()
-   if revision and not P.draft then confirmation('custom',{label=stamp,value=revision})end
-  end)
-  if page.searchCapture then
-   page.searchCapture.controls[#page.searchCapture.controls+1]=card
-  end
-  W.tip(card,'Restores the last custom settings saved for this character. Configuration edits are saved when you close settings or lock a layout.')
+local function recover(anchor)
+ if P.draft then return end
+ local backups=P.ResetBackups()
+ local options={{value='reset',label='Reset setup…'}}
+ if #backups>0 then
+  options[#options+1]={heading=true,label='Restore a setup backup'}
+  for _,backup in ipairs(backups)do options[#options+1]={value=backup,label=backup.label}end
  end
+ E.ResourceChoiceMenu(anchor,options,nil,function(value)
+  if P.draft then return end
+  if value=='reset'then confirmation('reset')else confirmation('restore',value)end
+ end)
+end
+function E.BuildProfileControls(page)
+ page.profileSearchGroup=page.searchCapture
+ if page.searchCapture then page.searchCapture.searchText='Last saved Custom checkpoint reset setup restore backup undo' end
+ local function label(caption,y)
+  local text=W.text(page,caption,8,y,11,100)
+  text:SetHeight(24);text:SetJustifyV('MIDDLE')
+ end
+ label('Active profile',-8)
+ page.profile=W.dropdown(page,'',340,function(self)choose(self,'select')end);page.profile:SetPoint('TOPLEFT',page,'TOPLEFT',112,-8)
+ page.sharedProfile=W.checkbox(page,'Use shared profile',-12,false,function(value)status(P.UseShared(value))end)
+ page.sharedProfile:ClearAllPoints();page.sharedProfile:SetPoint('TOPLEFT',page,'TOPLEFT',468,-12)
+ page.sharedProfile.label:ClearAllPoints();page.sharedProfile.label:SetPoint('TOPLEFT',page,'TOPLEFT',490,-12)
+ page.sharedProfile.label:SetSize(212,16);page.sharedProfile.label:SetJustifyV('MIDDLE')
+ label('Profile name',-40)
+ local edit=W.editBox(page,192,24);page.profileName=edit;edit:SetPoint('TOPLEFT',page,'TOPLEFT',112,-40)
+ local function nameAction(operation)
+  if P.draft then return end
+  if status(operation(edit:GetText()))then edit:SetText('');edit:ClearFocus()end
+ end
+ edit:SetScript('OnEnterPressed',function()
+  nameAction(P.New)
+ end)
+ edit:SetScript('OnEscapePressed',function(self)self:SetText('');self:ClearFocus()end)
+ local function action(key,label,width,x,y,fn,choice)local b=(choice and W.dropdown or W.button)(page,label,width,fn);b:SetPoint('TOPLEFT',page,'TOPLEFT',x,y);page[key]=b;return b end
+ action('newProfile','New',72,314,-40,function()nameAction(P.New)end)
+ action('renameProfile','Rename',80,394,-40,function()nameAction(P.Rename)end)
+ action('copyProfile','Copy from…',110,482,-40,function(self)choose(self,'copy')end,true)
+ action('deleteProfile','Delete…',96,600,-40,function(self)choose(self,'delete')end,true)
+ action('setup','Open setup',112,8,-78,function()E.OpenSetup()end)
+ action('saveSetup','Save setup',104,128,-78,function()status(P.SaveCustom())end)
+ action('customSetup','Restore saved setup',144,240,-78,function()
+  local stamp,revision=P.LastCustom()
+  if revision and not P.draft then confirmation('custom',{label=stamp,value=revision})end
+ end)
+ action('recovery','Setup recovery',132,392,-78,recover,true)
+ action('undoProfile','Undo',72,532,-78,function()status(P.Undo())end)
+ page.profileStatus=W.text(page,'',8,-108,11,688);page.profileStatus:SetHeight(18)
  W.tip(edit,'Enter a profile name to create or rename it. Press Enter to create a new profile from the current module settings.')
- local line=page:CreateTexture(nil,'BACKGROUND');line:SetTexture([[Interface\Buttons\WHITE8X8]]);line:SetVertexColor(.25,.35,.4,1)
- line:SetSize(704,1);line:SetPoint('TOPLEFT',page,'TOPLEFT',8,-146)
- if page.searchCapture then page.searchCapture.controls[#page.searchCapture.controls+1]=line end
  W.tip(page.profile,'Selects the active module profile for this character or its shared assignment. Font, minimap button and configuration-window preferences remain account-wide.')
  W.tip(page.sharedProfile,'Uses the shared module profile when checked. Uncheck to use the character profile. Account font and configuration preferences are always shared.')
  W.tip(page.copyProfile,'Choose another profile to copy over this one. Undo restores the previous module settings.')
  W.tip(page.deleteProfile,'Choose an unused profile, then confirm Yes or No. Active, assigned and Undo-retained profiles cannot be deleted.')
  W.tip(page.setup,'Open setup for this profile. Finish saves the draft. Cancel discards changes made in setup.')
- W.tip(page.resetProfile,'Save a timestamped copy of this profile, then reopen setup with Basic settings. Choose Yes to continue or No to keep your current setup.')
- W.tip(page.resetBackups,'Restore a timestamped settings backup made by Reset setup. Backups are stored in Storm UI SavedVariables.')
+ W.tip(page.recovery,'Reset setup with a timestamped backup, or restore a backup from an earlier reset.')
  W.tip(page.saveSetup,'Save the current profile settings to this character’s Custom setup checkpoint.')
+ W.tip(page.customSetup,'Restore this character’s last saved Custom setup. Storm UI also saves edits when you close settings or lock a layout.')
  W.tip(page.undoProfile,'Restores the module profile state saved before the most recent profile operation.')
 end
 function E.RefreshProfileControls()
  local f=E.configWindow;local page=f and f.pages[1];if not page or not page.profile then return end
- local name,shared,who=P.Info()
- page.profile:SetText((shared and'Shared: 'or'Character: ')..tostring(name or'Loading'))
+ local name,shared=P.Info()
+ page.profile:SetText(name or'Loading…')
  local checked=shared
  if P.pending and P.pending[1]=='shared'then checked=P.pending[2]end
  page.sharedProfile:SetChecked(checked)
  local drafting=not not P.draft
- page.profileStatus:SetText(drafting and'Finish or cancel setup to manage profiles.'or P.pending and'Profile change queued until combat ends.'or('Character: '..tostring(who)..(shared and' | Shared settings'or' | Personal settings')))
- for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile'})do
+ local stamp=P.LastCustom()
+ page.profileStatus:SetText(drafting and'Finish or cancel setup to manage profiles.'
+  or P.pending and'Profile change queued until combat ends.'
+  or stamp and ('Setup last saved '..stamp) or 'No saved setup for this character.')
+ for _,key in ipairs({'profile','sharedProfile','newProfile','renameProfile','copyProfile','deleteProfile','recovery'})do
   if drafting then page[key]:Disable()else page[key]:Enable()end
  end
  page.profileName:EnableMouse(not drafting);page.profileName:SetAlpha(drafting and .55 or 1)
@@ -13423,20 +13482,7 @@ function E.RefreshProfileControls()
  page.setup:SetText(drafting and'Back to setup'or'Open setup')
  if name and not drafting and not P.pending then page.saveSetup:Enable()else page.saveSetup:Disable()end
  if not drafting and P.CanUndo()then page.undoProfile:Enable()else page.undoProfile:Disable()end
- if not P.draft and #P.ResetBackups()>0 then page.resetBackups:Enable()else page.resetBackups:Disable()end
- if P.draft then page.resetProfile:Disable()else page.resetProfile:Enable()end
- local card=page.customSetup
- if card then
-  local stamp=P.LastCustom()
-  local class=UnitClass and select(2,UnitClass('player'))
-  local coords=class and CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class]
-  E.SetFocusChoice(card,'Custom',coords and [[Interface\Glues\CharacterCreate\UI-CharacterCreate-Classes]]or'INV_Misc_Book_11',
-   stamp and ('Last saved  '..stamp)or'No custom edits saved',false,coords)
-  if SetPortraitTexture and UnitExists and UnitExists('player')then
-   card.art:SetTexCoord(0,1,0,1);SetPortraitTexture(card.art,'player')
-  end
-  if not P.draft and stamp then card:Enable()else card:Disable()end
- end
+ if not drafting and stamp then page.customSetup:Enable()else page.customSetup:Disable()end
  if page.generalSamples and E.RefreshGeneralSample then E.RefreshGeneralSample(page,'Profiles')end
 end
 E.OnProfileApplied=function()
@@ -14355,6 +14401,18 @@ end
 local function cornerOffset(d,factor)
  return d.width*(factor-1)/2,-d.height*(factor-1)/2
 end
+local function nudge(h,dx,dy)
+ if h.capture then h.capture()end
+ local ok,message=h.save(dx,dy,1,true)
+ if ok==false then
+  if message then E.Print(message)end
+  return
+ end
+ h.geometryTouched=true
+ S.previewMoved=true
+ if h.apply then h.apply()end
+ if E.QueueLayoutMoverOrder then E.QueueLayoutMoverOrder()end
+end
 local function finishDrag(h)
  local d=h.drag;if not d then return end
  h.drag=nil;h:SetScript('OnUpdate',nil)
@@ -14460,6 +14518,11 @@ local function add(target,label,scale,save,apply,low,high,cosmetic,module,indepe
   end
  end
  h.scale,h.save,h.apply,h.low,h.high=scale,save,apply,low or .25,high or 2
+ h.nudge=nudge
+ -- Only dim standalone samples. Live Blizzard frames and borrowed bag buttons stay untouched.
+ if module=='nearby'or module=='combatMeter'or module=='displays'or module=='questing'or module=='itemrack'or module=='auras'or module=='nameplates'then
+  h.previewFrame=target
+ end
  h.label:SetText(label);h.module=module
  if E.TrackLayoutMover then E.TrackLayoutMover(h,h.label,module)end
  if E.PaintMover then E.PaintMover(h,h.label,module)end
@@ -15279,11 +15342,13 @@ local function attachHorizontalTimers()
  for _,entry in ipairs(H.entries)do
   local id=entry.id;local bar=H.bars[id]
   if bar and H.Replaces(entry.source)then
-   local function save(_,_,factor)
+   local function save(dx,dy,factor,keyboard)
     local x,y=bar:GetCenter();local px,py=UIParent:GetCenter()
     if not x or not px then return false,'Bar position is unavailable.'end
     local relative=bar:GetEffectiveScale()/uiScale()
-    H.SetPosition(id,x*relative-px,y*relative-py,H.Scale(id)*factor)
+    x,y=x*relative-px,y*relative-py
+    if keyboard then x,y=x+dx/uiScale(),y+dy/uiScale()end
+    H.SetPosition(id,x,y,H.Scale(id)*factor)
     return true
    end
    local h=add(bar,entry.title,function()return H.Scale(id)end,save,H.Apply,.5,2,nil,'resources')
@@ -15407,6 +15472,99 @@ local function attachCombatTimers()
  end
  return first
 end
+local focusButton,bindingOwner,arrowsBound
+local arrows={{'UP',0,1},{'DOWN',0,-1},{'LEFT',-1,0},{'RIGHT',1,0}}
+local function nudgeTarget()
+ if not S.active or not S.layoutEditing or S.bindingLayout or InCombatLockdown()then return end
+ if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()then return end
+ if ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()then return end
+ local h=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
+ if h and h.nudge and not h.drag and not h.dragging then return h end
+end
+local function clearArrowBindings()
+ if not arrowsBound then return end
+ -- The secure combat state clears the overrides once protected calls are locked.
+ if not InCombatLockdown()then ClearOverrideBindings(bindingOwner)end
+ arrowsBound=nil
+end
+local function createArrowBindings()
+ bindingOwner=CreateFrame('Frame',nil,UIParent,'SecureHandlerStateTemplate')
+ bindingOwner:SetAttribute('_onstate-combat',[[if newstate=='locked' then self:ClearBindings() end]])
+ RegisterStateDriver(bindingOwner,'combat','[combat] locked; ready')
+ for _,arrow in ipairs(arrows)do
+  local button=CreateFrame('Button','StormUIArrangeNudge'..arrow[1],bindingOwner)
+  button:RegisterForClicks('LeftButtonDown')
+  button:SetScript('OnClick',function()
+   local h=nudgeTarget();if not h then return end
+   local step=(E.CPA.IsClientFlag(IsShiftKeyDown())and 10 or 1)*uiScale()
+   h:nudge(arrow[2]*step,arrow[3]*step)
+  end)
+  button:Hide()
+ end
+end
+local function updateArrowBindings()
+ if not nudgeTarget()then clearArrowBindings();return end
+ if arrowsBound or not (SetOverrideBindingClick and ClearOverrideBindings and RegisterStateDriver)then return end
+ if not bindingOwner then createArrowBindings()end
+ for _,arrow in ipairs(arrows)do
+  local key=arrow[1]
+  local name='StormUIArrangeNudge'..key
+  SetOverrideBindingClick(bindingOwner,false,key,name,'LeftButton')
+  SetOverrideBindingClick(bindingOwner,false,'SHIFT-'..key,name,'LeftButton')
+ end
+ arrowsBound=true
+end
+function S.RefreshFocus()
+ local f=S.previewBack
+ if not focusButton or not f then return end
+ local selected=E.GetSelectedLayoutMover()
+ focusButton:SetText(S.focused and 'Show all'or 'Focus')
+ if f.focusName then
+  if S.focused then
+   f.focusName:SetText(selected and E.LayoutMoverTitle()or 'Choose a frame')
+   f.moveHint:Hide();f.focusName:Show()
+   for _,tab in ipairs(f.filters)do tab:Hide()end
+   f.bind:Hide();f.addBar:Hide()
+   local right=f.cancel:IsShown()and f.cancel or f.settings:IsShown()and f.settings
+   local width=f.back:GetWidth()+(right and right:GetWidth()+4 or 0)
+   f.back:ClearAllPoints();f.back:SetPoint('TOPLEFT',f,'TOPLEFT',(f:GetWidth()-width)/2,-5)
+   if right then right:ClearAllPoints();right:SetPoint('LEFT',f.back,'RIGHT',4,0)end
+  else f.focusName:Hide()end
+ end
+end
+function S.LeaveFocus()
+ if not S.focused then return false end
+ S.focused=nil
+ E.SetLayoutMoverFocus(false)
+ S.RefreshFocus()
+ local f=S.previewBack
+ if f and f:IsShown()and S.layoutEditing and f.focusName and focusButton:IsShown()then S.ShowPreviewBack(f.feature)end
+ return true
+end
+function S.ToggleFocus()
+ if not S.layoutEditing or InCombatLockdown()or not focusButton or not focusButton:IsVisible()then return end
+ if S.LeaveFocus()then return end
+ S.focused=true
+ E.SetLayoutMoverFocus(true)
+ S.RefreshFocus()
+end
+local function showArrangeTools()
+ local W,toolbar=E.ConfigWidgets,S.previewBack
+ if not (toolbar and W and E.SetLayoutMoverFocus)then return end
+ if not focusButton then
+  focusButton=W.button(toolbar,'Focus',76,S.ToggleFocus)
+  focusButton:SetPoint('BOTTOMRIGHT',toolbar,'BOTTOMRIGHT',-6,5)
+  focusButton:SetScript('OnUpdate',updateArrowBindings)
+  focusButton:HookScript('OnHide',function()
+   clearArrowBindings()
+   S.LeaveFocus()
+  end)
+  if W.tip then W.tip(focusButton,'Alt-click a frame to isolate it or return to all frames. Arrow keys move one pixel. Hold Shift for ten. Escape leaves focus after closing settings.')end
+ end
+ focusButton:Show()
+ S.RefreshFocus()
+ updateArrowBindings()
+end
 function S.Arrange(feature)
  if not S.active or InCombatLockdown()then return false,'Arrange setup outside combat.'end
  local trackerKey=trackerFeatures[feature]
@@ -15492,6 +15650,7 @@ function S.Arrange(feature)
  end
  if feature and not shown then S.EndLayout();return false,problem or'This feature has no layout sample available.'end
  S.ShowPreviewBack(feature=='combatText'and feature or nil)
+ showArrangeTools()
  if groups and S.previewBack then groups.AnchorArrangement(S.previewBack)end
  return true
 end
@@ -15505,6 +15664,7 @@ function S.SetArrangementFilter(scope)
 end
 function S.EndLayout(keepArrangement)
  local I=E.Interface
+ if focusButton then focusButton:Hide()end
  if S.layoutEditing then E.CPA.CloseArrangementPanel()end
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
@@ -15636,11 +15796,19 @@ function S.AttachPreview(kind)
    local target=V.samples[unit];local name=unit=='player'and'PlayerFrame'or unit=='target'and'TargetFrame'or'TargetFrameToT'
    if nativeFrame(name)then
     local h=colored(target,unit..' - move / scale',function()local m=S.moves[name];return m and m.factor or 1 end,
-     function(dx,dy,f)
+     function(dx,dy,f,keyboard)
       local ok,message=S.StageNative(name,dx,dy,f)
       if ok then
        target:SetScale(target:GetScale()*f)
        local p={};for i=1,target:GetNumPoints()do p[i]={target:GetPoint(i)}end
+       if keyboard then
+        local scale=target:GetEffectiveScale()
+        target:ClearAllPoints()
+        for _,point in ipairs(p)do
+         point[4],point[5]=(point[4]or 0)+dx/scale,(point[5]or 0)+dy/scale
+         target:SetPoint(unpack(point,1,5))
+        end
+       end
        S.moves[name].sample={points=p,scale=target:GetScale()}
       end
       return ok,message
@@ -15729,6 +15897,7 @@ function S.AttachPreview(kind)
   if rec then local s=E.Settings('nameplates');local h=colored(rec.plate,'Nameplate',function()return(s.npScalePercent or 57.5)/100 end,
    function(_,_,f)s.npScalePercent=math.max(20,math.min(150,(s.npScalePercent or 57.5)*f))end,function()N.ApplySettings();S.AttachPreview(kind)end,.2,1.5,nil,true)
    local movers={h}
+   h.nudge=nil
    h.restore=true
    h.settingsModule='nameplates';h.visibilitySubject='sample'
    guideVisibility(h,'Nameplate',S.nameplateSampleHidden,function(hidden)
@@ -15767,10 +15936,14 @@ function S.AttachPreview(kind)
  elseif kind=='alerts'then
   local A=E.Alerts;local f=A.controller and A.controller.frame
   if f then local cfg=A.Settings().loc
-   local h=colored(f,'Loss of Control',function()return cfg.frameScale or 1 end,function(dx,dy,factor)
+   local h=colored(f,'Loss of Control',function()return cfg.frameScale or 1 end,function(dx,dy,factor,keyboard)
     if factor~=1 then cfg.frameScale=math.max(.25,math.min(2,(cfg.frameScale or 1)*factor))
     else
      local p,_,rp,x,y=f:GetPoint(1)
+     if keyboard then
+      local scale=f:GetEffectiveScale()
+      x,y=(x or 0)+dx/scale,(y or 0)+dy/scale
+     end
      cfg.framePoint,cfg.frameRelative,cfg.frameX,cfg.frameY=p,rp,x,y
     end
    end,function()A.ApplySettings();A.Preview(true);S.AttachPreview(kind)end,.25,2,nil,true)
@@ -15780,7 +15953,8 @@ function S.AttachPreview(kind)
    end
   end
  elseif kind=='cooldowns'and E.Cooldowns.preview then
-  local f=E.Cooldowns.preview;local h=colored(f,'Sample only; action / gear layout stays with its owner',function()return 1 end,function()end,nil,.25,2,true);h.restore=true
+  local f=E.Cooldowns.preview;local h=colored(f,'Sample only; action / gear layout stays with its owner',function()return 1 end,function()end,nil,.25,2,true)
+  h.nudge=nil;h.restore=true
  end
 end
 end
@@ -15814,6 +15988,21 @@ local function arrangeButton(parent,width,hint)
  local button=W.button(parent,'Arrange frames',width,function()result(S.StartArrangement())end)
  tooltip(button,hint)
  return button
+end
+function S.ReviewSummary(section)
+ local lines,seen={},{}
+ for _,change in ipairs(section.changes)do
+  local id=change.path[1]
+  if not seen[id]then
+   local title=id=='conditionalColors'and 'Spell colors'or itemLabel({id=id})
+   lines[#lines+1]=title
+   seen[id]=#lines
+  end
+  if change.path[2]=='enabled'and #change.path==2 then
+   lines[seen[id]]=lines[seen[id]]..(change.value and ' · On'or ' · Off')
+  end
+ end
+ return #lines>0 and table.concat(lines,'\n')or 'Already matches your settings.'
 end
 local function showPresetReview(owner,mode)
  local panel=owner.presetReview
@@ -15865,6 +16054,7 @@ local function showPresetReview(owner,mode)
     local label=('%s  ·  %d changes'):format(section.label,count)
     if section.preserved>0 then label=label..('  ·  %d kept'):format(section.preserved)end
     row.label:SetText(label)
+    tooltip(row,S.ReviewSummary(section))
     enable(row,count>0)
     row:SetChecked(count>0 and panel.sections[section.id])
     any=any or count>0 and panel.sections[section.id]
@@ -16074,6 +16264,7 @@ function S.ShowPreviewBack(id)
   local f=CreateFrame('Frame',nil,UIParent);S.previewBack=f;f:SetWidth(TOOLBAR_WIDTH);f:SetPoint('TOP',UIParent,'TOP',0,-16);f:SetFrameStrata('FULLSCREEN_DIALOG')
   E.CPA.SetArrangementPanelAppearance(f)
   E.CPA.RegisterEscapeWindow(f,function(self)
+   if S.LeaveFocus and S.LeaveFocus()then return end
    if S.active then S.Cancel(false)else self:Hide()end
   end)
   local back=W.button(f,'Back to setup',104,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
@@ -16103,8 +16294,17 @@ function S.ShowPreviewBack(id)
   f.help=CreateFrame('Button',nil,f)
   f.help:SetSize(20,22);f.help:SetPoint('TOPRIGHT',f,'TOPRIGHT',-4,-5)
   f.help:SetNormalFontObject(GameFontNormal);f.help:SetHighlightFontObject(GameFontHighlight);f.help:SetText('?')
+  f.focusName=W.dropdown(f,'Choose frame',282,function(anchor)
+   E.ResourceChoiceMenu(anchor,E.LayoutMoverChoices(),E.GetSelectedLayoutMover(),function(frame)
+    if S.focused and frame:IsVisible()and not InCombatLockdown()then E.SelectLayoutMover(frame)end
+   end)
+  end)
+  f.focusName:SetHeight(22);f.focusName:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',9,5);f.focusName:Hide()
+  W.tip(f.focusName,'Switch frames without leaving focus. Use arrows to move, or Shift and arrows for ten pixels.')
+  f.moveHint=W.text(f,'Alt-click to focus   ·   Arrows to move',12,-34,11,278)
+  f.moveHint:Hide()
   f.filters={}
-  for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Party & Raid'},{'combatText','Combat text'},{'native','Blizzard'}})do
+  for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Groups'},{'combatText','Combat text'},{'native','Blizzard'}})do
    local tab=CreateFrame('Button',nil,f)
    tab.scope=entry[1];tab:SetNormalFontObject(GameFontHighlightSmall);tab:SetText(entry[2])
    tab:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
@@ -16134,7 +16334,7 @@ function S.ShowPreviewBack(id)
  place(toolbar.cancel,right==toolbar.cancel)
  place(toolbar.settings,right==toolbar.settings)
  toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-5)
- toolbar:SetHeight(S.layoutOverview and 57 or 32)
+ toolbar:SetHeight(S.layoutEditing and 57 or 32)
  local count=0
  for _,tab in ipairs(toolbar.filters)do
   local available=(tab.scope~='groupFrames'or E.GroupFramesLoader and E.GroupFramesLoader.Available())
@@ -16145,14 +16345,19 @@ function S.ShowPreviewBack(id)
  for _,tab in ipairs(toolbar.filters)do
   if tab:IsShown()then
    local active=tab.scope==(S.arrangementScope or 'storm')
-   local span=(TOOLBAR_WIDTH-12)/count
+   local span=(TOOLBAR_WIDTH-92)/count
    tab:ClearAllPoints();tab:SetSize(span,22);tab:SetPoint('TOPLEFT',toolbar,'TOPLEFT',x,-29)
    tab:SetNormalFontObject(active and GameFontNormalSmall or GameFontHighlightSmall)
    if active then tab.line:Show()else tab.line:Hide()end
    x=x+span
   end
  end
- W.tip(toolbar.help,S.layoutEditing and 'Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
+ if S.layoutEditing and not S.layoutOverview then
+  toolbar.moveHint:Show()
+ else toolbar.moveHint:Hide()end
+ toolbar.focusName:Hide()
+ if S.focused and S.RefreshFocus then S.RefreshFocus()end
+ W.tip(toolbar.help,S.layoutEditing and 'Alt-click to focus. Arrows move one pixel, Shift moves ten. Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
   or id=='healing'and'Healing and absorb overlays use your draft colors.'
   or id=='bags'and'Drag to move. Scroll to scale. Drag the corner to change columns.'
   or id=='characterStats'and'The live stats panel docks to your character sheet.'
@@ -16231,7 +16436,21 @@ local function subsequence(query,word)
  for i=1,#word do if word:byte(i)==query:byte(at)then at=at+1;if at>#query then return true end end end
  return false
 end
-local aliases={hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
+local function favoriteID(group,entry)
+ return entry.settingID or table.concat({group.module or group.title,entry.detail or '',entry.label},'/')
+end
+local function favorite(group,entry)
+ local db=EpochModsStormscionDB
+ return db and db.favoriteSettings and db.favoriteSettings[favoriteID(group,entry)]
+end
+function S.ToggleFavorite(group,entry)
+ local db=EpochModsStormscionDB
+ if not db or not entry then return end
+ db.favoriteSettings=db.favoriteSettings or {}
+ db.favoriteSettings[favoriteID(group,entry)]=not favorite(group,entry)or nil
+ S.RefreshResults()
+end
+local aliases={dots={'debuffs'},aggro={'threat'},oom={'mana'},ah={'auction'},hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
 local function tokens(query)
  local words={}
  for word in query:gmatch('%S+')do words[#words+1]=word end
@@ -16441,7 +16660,10 @@ local function resultRow(panel)
   label:SetHeight(height);label:SetJustifyV('MIDDLE')
   if label.SetWordWrap then label:SetWordWrap(false)end
  end
- row:SetScript('OnClick',function(self)activate(self.group,self.entry)end)
+ row:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ row:SetScript('OnClick',function(self,button)
+  if button=='RightButton'then S.ToggleFavorite(self.group,self.entry)else activate(self.group,self.entry)end
+ end)
  return row
 end
 local function render(f)
@@ -16456,6 +16678,7 @@ local function render(f)
  end
  local words=tokens(S.query)
  local matches,bestBySetting,cache={},{},{}
+ local starred=S.query=='favorites'or S.query=='favourites'or S.query=='starred'
  local modulesOnly=S.query=='module'or S.query=='modules'
  local contextOnly=false
  for _,group in ipairs(S.index)do
@@ -16466,7 +16689,9 @@ local function render(f)
   for _,entry in ipairs(group.entries)do
    local include=not modulesOnly and not contextOnly
      or entry.destination and (modulesOnly and entry.master or contextOnly and group.context==S.query)
-   local weight=include and score(entry,words,S.query,cache)
+   local weight
+   if starred then weight=favorite(group,entry)and 1
+   elseif include then weight=score(entry,words,S.query,cache)end
    if weight and (not entry.sectionVisible or entry.sectionVisible())
      and E.ConfigFieldVisible(entry.owner or group.module,entry.field)then
     local result={group=group,entry=entry,score=weight,status=status,order=#matches+1}
@@ -16504,7 +16729,7 @@ local function render(f)
    local status,off=result.status,result.status=='Off'
    local state=(entry.destination or off)and status
    row.group,row.entry=group,entry
-   row.label:SetText(entry.label)
+   row.label:SetText((favorite(group,entry)and '|cffffcc44*|r 'or '')..entry.label)
    if entry.destination then row.label:SetTextColor(.95,.86,.66)
    else row.label:SetTextColor(.90,.91,.92)end
    E.PaintConfigModuleIcon(row.moduleMark,entry.destination and status)
@@ -16512,7 +16737,7 @@ local function render(f)
    row.section:SetTextColor(off and .80 or .66,off and .68 or .72,off and .51 or .79)
    local help=entry.label..'\n'..breadcrumb
    if state then help=help..' · '..state end
-   U.Tip(row,help)
+   U.Tip(row,help..'\nRight-click to '..(favorite(group,entry)and 'remove from'or 'add to')..' favorites.')
    row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y);row:Show()
    y=y-28
   end
@@ -16559,7 +16784,7 @@ local function attach()
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Search sections, modules, and settings. Enter opens the first match. Escape clears the search.')
+ U.Tip(edit,'Right-click a result to save it. Search for favorites to find saved settings. Enter opens the first match. Escape clears search.')
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
    local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]

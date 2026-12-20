@@ -28,6 +28,21 @@ local function arrangeButton(parent,width,hint)
  tooltip(button,hint)
  return button
 end
+function S.ReviewSummary(section)
+ local lines,seen={},{}
+ for _,change in ipairs(section.changes)do
+  local id=change.path[1]
+  if not seen[id]then
+   local title=id=='conditionalColors'and 'Spell colors'or itemLabel({id=id})
+   lines[#lines+1]=title
+   seen[id]=#lines
+  end
+  if change.path[2]=='enabled'and #change.path==2 then
+   lines[seen[id]]=lines[seen[id]]..(change.value and ' · On'or ' · Off')
+  end
+ end
+ return #lines>0 and table.concat(lines,'\n')or 'Already matches your settings.'
+end
 local function showPresetReview(owner,mode)
  local panel=owner.presetReview
  if not panel then
@@ -78,6 +93,7 @@ local function showPresetReview(owner,mode)
     local label=('%s  ·  %d changes'):format(section.label,count)
     if section.preserved>0 then label=label..('  ·  %d kept'):format(section.preserved)end
     row.label:SetText(label)
+    tooltip(row,S.ReviewSummary(section))
     enable(row,count>0)
     row:SetChecked(count>0 and panel.sections[section.id])
     any=any or count>0 and panel.sections[section.id]
@@ -287,6 +303,7 @@ function S.ShowPreviewBack(id)
   local f=CreateFrame('Frame',nil,UIParent);S.previewBack=f;f:SetWidth(TOOLBAR_WIDTH);f:SetPoint('TOP',UIParent,'TOP',0,-16);f:SetFrameStrata('FULLSCREEN_DIALOG')
   E.CPA.SetArrangementPanelAppearance(f)
   E.CPA.RegisterEscapeWindow(f,function(self)
+   if S.LeaveFocus and S.LeaveFocus()then return end
    if S.active then S.Cancel(false)else self:Hide()end
   end)
   local back=W.button(f,'Back to setup',104,function()if S.globalLayout then result(S.Finish())else E.OpenSetup()end end);f.back=back
@@ -316,8 +333,17 @@ function S.ShowPreviewBack(id)
   f.help=CreateFrame('Button',nil,f)
   f.help:SetSize(20,22);f.help:SetPoint('TOPRIGHT',f,'TOPRIGHT',-4,-5)
   f.help:SetNormalFontObject(GameFontNormal);f.help:SetHighlightFontObject(GameFontHighlight);f.help:SetText('?')
+  f.focusName=W.dropdown(f,'Choose frame',282,function(anchor)
+   E.ResourceChoiceMenu(anchor,E.LayoutMoverChoices(),E.GetSelectedLayoutMover(),function(frame)
+    if S.focused and frame:IsVisible()and not InCombatLockdown()then E.SelectLayoutMover(frame)end
+   end)
+  end)
+  f.focusName:SetHeight(22);f.focusName:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',9,5);f.focusName:Hide()
+  W.tip(f.focusName,'Switch frames without leaving focus. Use arrows to move, or Shift and arrows for ten pixels.')
+  f.moveHint=W.text(f,'Alt-click to focus   ·   Arrows to move',12,-34,11,278)
+  f.moveHint:Hide()
   f.filters={}
-  for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Party & Raid'},{'combatText','Combat text'},{'native','Blizzard'}})do
+  for _,entry in ipairs({{'storm','Storm UI'},{'groupFrames','Groups'},{'combatText','Combat text'},{'native','Blizzard'}})do
    local tab=CreateFrame('Button',nil,f)
    tab.scope=entry[1];tab:SetNormalFontObject(GameFontHighlightSmall);tab:SetText(entry[2])
    tab:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
@@ -347,7 +373,7 @@ function S.ShowPreviewBack(id)
  place(toolbar.cancel,right==toolbar.cancel)
  place(toolbar.settings,right==toolbar.settings)
  toolbar.back:ClearAllPoints();toolbar.back:SetPoint('TOPLEFT',toolbar,'TOPLEFT',(TOOLBAR_WIDTH-width)/2,-5)
- toolbar:SetHeight(S.layoutOverview and 57 or 32)
+ toolbar:SetHeight(S.layoutEditing and 57 or 32)
  local count=0
  for _,tab in ipairs(toolbar.filters)do
   local available=(tab.scope~='groupFrames'or E.GroupFramesLoader and E.GroupFramesLoader.Available())
@@ -358,14 +384,19 @@ function S.ShowPreviewBack(id)
  for _,tab in ipairs(toolbar.filters)do
   if tab:IsShown()then
    local active=tab.scope==(S.arrangementScope or 'storm')
-   local span=(TOOLBAR_WIDTH-12)/count
+   local span=(TOOLBAR_WIDTH-92)/count
    tab:ClearAllPoints();tab:SetSize(span,22);tab:SetPoint('TOPLEFT',toolbar,'TOPLEFT',x,-29)
    tab:SetNormalFontObject(active and GameFontNormalSmall or GameFontHighlightSmall)
    if active then tab.line:Show()else tab.line:Hide()end
    x=x+span
   end
  end
- W.tip(toolbar.help,S.layoutEditing and 'Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
+ if S.layoutEditing and not S.layoutOverview then
+  toolbar.moveHint:Show()
+ else toolbar.moveHint:Hide()end
+ toolbar.focusName:Hide()
+ if S.focused and S.RefreshFocus then S.RefreshFocus()end
+ W.tip(toolbar.help,S.layoutEditing and 'Alt-click to focus. Arrows move one pixel, Shift moves ten. Drag the grip to move this toolbar. Drag a frame to move it, scroll to scale, or drag a corner to resize. Click for settings, right-click to show or hide. Hold Shift when dropping to skip snapping.'
   or id=='healing'and'Healing and absorb overlays use your draft colors.'
   or id=='bags'and'Drag to move. Scroll to scale. Drag the corner to change columns.'
   or id=='characterStats'and'The live stats panel docks to your character sheet.'

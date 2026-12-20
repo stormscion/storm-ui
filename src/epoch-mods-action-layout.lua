@@ -440,6 +440,7 @@ local function stopDrag()
  dragTick()
  moving=nil
  local group,host=drag.group,drag.host
+ drag.frame.drag=nil
  drag.frame:SetScript('OnUpdate',nil)
  if InCombatLockdown()then return end
  local x,y=offset(host)
@@ -538,11 +539,19 @@ local function buildMover(group)
  frame.text:SetPoint('BOTTOM',frame,'TOP',0,1);frame.text:SetText(group.label)
  frame:RegisterForDrag('LeftButton');frame:RegisterForClicks('LeftButtonUp','RightButtonUp')
  frame:EnableMouseWheel(true)
+ function frame:nudge(dx,dy)
+  if InCombatLockdown()or moving or self.drag or not self:IsShown()or not enabled()or (dx==0 and dy==0)then return end
+  local x,y=offset(self)
+  if not x or not prepare(group,self)then return end
+  local uiScale=UIParent:GetEffectiveScale()
+  C.Set('interface','actionLayout.'..group.id..'.position',{x=x+dx/uiScale,y=y+dy/uiScale})
+  applyGroup(group,true);refreshMovers();selectBar(group)
+ end
  frame:SetScript('OnMouseDown',function(self,button)
   if button=='LeftButton'then self.grabX,self.grabY=cursorOffset()end
  end)
  frame:SetScript('OnDragStart',function(self)
-  if InCombatLockdown()or moving then return end
+  if InCombatLockdown()or moving or self.drag then return end
   if E.SelectLayoutMover then E.SelectLayoutMover(self)end
   local cx,cy=self.grabX,self.grabY
   self.grabX,self.grabY=nil,nil
@@ -559,6 +568,7 @@ local function buildMover(group)
    if movedX then x,y=x+bx-movedX,y+by-movedY end
   end
   moving={group=group,host=host,frame=self,x=x-cx,y=y-cy}
+  self.drag=true
   self:ClearAllPoints();self:SetAllPoints(host)
   self:SetScript('OnUpdate',dragTick);dragTick()
   selectBar(group)
@@ -588,8 +598,12 @@ local function buildMover(group)
   local art=grip:CreateTexture(nil,'OVERLAY');art:SetAllPoints(grip)
   art:SetTexture([[Interface\ChatFrame\UI-ChatIM-SizeGrabber-Up]])
   grip:RegisterForDrag('LeftButton')
+  local function stopResize(self)
+   if not self:GetScript('OnUpdate')then return end
+   frame.drag=nil;self:SetScript('OnUpdate',nil)
+  end
   grip:SetScript('OnDragStart',function(self)
-   if InCombatLockdown()or moving or not prepare(group,frame)then return end
+   if InCombatLockdown()or moving or frame.drag or not prepare(group,frame)then return end
    if E.SelectLayoutMover then E.SelectLayoutMover(frame)end
    local s=groupSettings(group)
    local maximum=math.min(s.count or group.count or #group.names,group.count or #group.names)
@@ -598,8 +612,9 @@ local function buildMover(group)
    local x,y=cursorOffset()
    local pitch=(vertical and frame:GetHeight()or frame:GetWidth())/across
    if not x or pitch<=0 then return end
+   frame.drag=true
    self:SetScript('OnUpdate',function()
-    if InCombatLockdown()or not frame:IsShown()then self:SetScript('OnUpdate',nil);return end
+    if InCombatLockdown()or not frame:IsShown()then stopResize(self);return end
     local cx,cy=cursorOffset()
     if not cx then return end
     local distance=vertical and y-cy or cx-x
@@ -612,8 +627,8 @@ local function buildMover(group)
    end)
    selectBar(group)
   end)
-  grip:SetScript('OnDragStop',function(self)self:SetScript('OnUpdate',nil)end)
-  grip:SetScript('OnHide',function(self)self:SetScript('OnUpdate',nil)end)
+  grip:SetScript('OnDragStop',stopResize)
+  grip:SetScript('OnHide',stopResize)
   grip:SetScript('OnClick',function()
    if InCombatLockdown()then return end
    if E.SelectLayoutMover then E.SelectLayoutMover(frame)end

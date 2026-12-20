@@ -43,6 +43,8 @@ option('texture','Bar texture','select',1,C.BarTextureNames)
 fields[#fields+1]={type='action',module='auras',label='Arrange timers',toolbar=true,arrange='tracker_combatTimers',
  tooltip='Move each enabled display independently. Click it to adjust scale, dimensions and the number of timers.',
  visible=function()local s=T.Settings();return s.dots.mode>1 or s.buffs.mode>1 or s.cooldowns.mode>1 end}
+fields[#fields+1]={type='action',module='auras',label='Share timer layout',action=function()return T.OpenSharing()end,
+ tooltip='Copy or import timer positions, sizes and display modes. Preview changes before applying them.'}
 local sections=C.schemas.auraTrackers.sections
 sections[#sections+1]={id='tracker_combatTimers',title='Combat timers',collapsible=false,fields=fields}
 
@@ -62,10 +64,16 @@ local catalog={
 }
 local resets={[14185]={5277,1856},[11958]={45438,12472},[23989]={19263,3045,34490}}
 local spells,byName,observed,schools={},{},{},{}
+-- Project Epoch uses the tuple API. Keep the table-shaped fallback local to spell metadata.
+function E.ReadSpellInfo(id)
+ if GetSpellInfo then return GetSpellInfo(id)end
+ local info=C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(id)
+ if info then return info.name,nil,info.iconID end
+end
 local function indexSpells()
  if next(spells)then return end
  for _,data in ipairs(catalog)do
-  local name,_,art=GetSpellInfo(data[1])
+  local name,_,art=E.ReadSpellInfo(data[1])
   if name then
    data.art=art;spells[data[1]]=data;byName[name]=data
   end
@@ -161,7 +169,7 @@ local function combat(_,event,source,sourceName,sourceFlags,dest,destName,destFl
   local known=watched.dots[dest..':'..name]
   local now=GetTime()
   if not known or known.estimate or known.expires-now<known.duration-.3 then
-   local _,_,art=GetSpellInfo(id)
+   local _,_,art=E.ReadSpellInfo(id)
    put('dots',dest,destName,id,name,art,observed[id],now+observed[id],true)
   end
   return
@@ -173,7 +181,7 @@ local function combat(_,event,source,sourceName,sourceFlags,dest,destName,destFl
   local reset=resets[data[1]]
   if reset then
    for _,other in ipairs(reset)do
-    local spell=GetSpellInfo(other)
+    local spell=E.ReadSpellInfo(other)
     if spell then remove('cooldowns',source..':'..spell)end
    end
   end
@@ -401,7 +409,7 @@ end
 local function sample(f,key,settings)
  wipe(f.list)
  for i,item in ipairs(samples[key])do
-  local name,_,art=GetSpellInfo(item[1])
+  local name,_,art=E.ReadSpellInfo(item[1])
   f.list[i]={spell=item[1],name=name or 'Spell',unit=i==1 and 'Vale'or 'Nyx',art=art,duration=item[2],remaining=item[3],estimate=key=='cooldowns'}
  end
  if settings[key].mode==4 then table.sort(f.list,byTime)end

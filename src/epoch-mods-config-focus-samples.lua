@@ -386,17 +386,39 @@ local function auras(view,section,get)
 end
 local function healing(view,section)
  local shared=lookup('healing',view)
- local function sharedColor(kind)
-  local fallback=kind=='hot'and{.3,1,.4}or{.1,1,.2}
-  return rgba(shared(kind=='hot'and'hotColor'or'directColor',fallback),colors.green)
+ local unit=lookup('playerframe',view);local hud=lookup('resources',view);local groupSettings=lookup('groupFrames',view)
+ local function sharedPalette(kind)
+  local tint=rgba(shared(kind..'Color'),kind=='hot'and{.3,1,.4}or{.1,1,.2})
+  return tint,clamp(shared('opacity'),0,100,35)/100
+ end
+ local function resourcePalette(kind)
+  local health=rgba(hud('health.color'),{.1,1,.2})
+  local tint=kind=='hot'and rgba(hud('lanes.hotColor'),{.3,1,.4})or health
+  return tint,clamp(hud('healPredictionOpacity'),0,100,35)/100*(health[4]or 1)
+ end
+ local function nativePalette(kind)
+  if not view.savedSampleProfile and E.NativeHealPrediction and E.NativeHealPrediction.Palette then
+   return E.NativeHealPrediction.Palette(kind)
+  end
+  if unit('nativeHealPrediction.sharedStyle',false)then return sharedPalette(kind)end
+  if unit('nativeHealPrediction.matchResources',false)then return resourcePalette(kind)end
+  return rgba(unit('nativeHealPrediction.'..kind..'Color'),{.1,1,.2}),clamp(unit('nativeHealPrediction.opacity'),0,100,30)/100
+ end
+ local function shieldPalette()
+  local tint=unit('priestAbsorbSchoolColor',true)and colors.gold or rgba(unit('priestAbsorbColor'),colors.gold)
+  local texture=E.PlayerFrame and E.PlayerFrame.ShieldFillTexture and E.PlayerFrame.ShieldFillTexture()
+  return tint,clamp(unit('priestAbsorbOpacity'),0,100,70)/100,texture
+ end
+ local function hotAccent(meter,x,width,height,tint,alpha)
+  local inset=math.floor(height/4)
+  accent(meter,x,inset,width,height-2*inset,tint,status,alpha,true)
  end
  if section.title=='Healing / Absorbs'then
   top(view,'Health overlays')
-  local unit=lookup('playerframe',view)
   local heal=unit('nativeHealPrediction.enabled',true)
   local width=math.min(view.featureZoom and view:GetWidth()or 254,view:GetWidth()-138)
   local rows={
-   {'Incoming heal',heal and unit('nativeHealPrediction.direct',true),'direct'},
+   {'Direct heal',heal and unit('nativeHealPrediction.direct',true),'direct'},
    {'Healing over time',heal and unit('nativeHealPrediction.hots',true),'hot'},
    {'Absorb shield',unit('priestAbsorbPlayer',true),'shield'},
   }
@@ -406,16 +428,9 @@ local function healing(view,section)
    local meter=bar(view,122,y,width,14,.54,colors.green)
    if row[2]then
     local tint,alpha,texture
-    if row[3]=='shield'then
-     tint=unit('priestAbsorbSchoolColor',true)and colors.gold or rgba(unit('priestAbsorbColor'),colors.gold)
-     alpha=unit('priestAbsorbOpacity',70)/100
-     if E.PlayerFrame and E.PlayerFrame.ShieldFillTexture then texture=E.PlayerFrame.ShieldFillTexture()end
-    elseif unit('nativeHealPrediction.sharedStyle',false)then
-     tint,alpha=sharedColor(row[3]),shared('opacity',35)/100
-    elseif E.NativeHealPrediction and E.NativeHealPrediction.Palette then
-     tint,alpha=E.NativeHealPrediction.Palette(row[3])
-    else tint,alpha=rgba(unit('nativeHealPrediction.'..row[3]..'Color'),colors.green),.50 end
-    accent(meter,width*.54,0,width*(i==2 and .15 or .29),14,tint,texture,alpha)
+    if row[3]=='shield'then tint,alpha,texture=shieldPalette()else tint,alpha=nativePalette(row[3])end
+    if row[3]=='hot'then hotAccent(meter,width*.54,width*.15,14,tint,alpha)
+    else accent(meter,width*.54,0,width*.29,14,tint,texture,alpha)end
    else text(view,'Off',124,y,50,9,colors.muted)end
   end
   return
@@ -423,43 +438,46 @@ local function healing(view,section)
  local shield=section.title=='Unit frame shields'
  local resource=section.title=='Resources healing'
  local group=section.title=='Group frame healing'
- local unit=lookup('playerframe',view);local hud=lookup('resources',view);local groupSettings=lookup('groupFrames',view)
- local enabled=shield and unit('priestAbsorbPlayer',true)or not shield and (resource and hud('healPrediction',true)or not resource and unit('nativeHealPrediction.enabled',true))
- local opacity=shield and unit('priestAbsorbOpacity',70)or(resource and hud('healPredictionOpacity',30)or unit('nativeHealPrediction.opacity',30))
- local fill=shield and(unit('priestAbsorbSchoolColor',true)and colors.gold or rgba(unit('priestAbsorbColor'),colors.gold))or rgba(unit('nativeHealPrediction.directColor'),colors.green)
- if not shield and(resource or unit('nativeHealPrediction.matchResources',false))then fill=rgba(hud('health.color'),colors.green)end
- top(view,shield and'Active shield'or'Incoming healing')
- local useShared=not shield and (group and groupSettings('healSharedStyle',false)
-  or resource and hud('healPredictionSharedStyle',false)
-  or not group and not resource and unit('nativeHealPrediction.sharedStyle',false))
- if group then
+ local sharedAppearance=section.title=='Shared healing appearance'
+ local enabled,palette
+ if shield then enabled,palette=unit('priestAbsorbPlayer',true),shieldPalette
+ elseif resource then
+  enabled=hud('healPrediction',true)
+  palette=hud('healPredictionSharedStyle',false)and sharedPalette or resourcePalette
+ elseif group then
   enabled=groupSettings('showHeals',true)
-  fill=rgba(groupSettings('healColor',{.30,1,.43}),colors.green)
-  opacity=groupSettings('healOpacity',43)
- end
- if useShared then fill,opacity=sharedColor('direct'),shared('opacity',35)end
+  if groupSettings('healSharedStyle',false)then palette=sharedPalette
+  else palette=function()return rgba(groupSettings('healColor'),{.30,1,.43}),clamp(groupSettings('healOpacity'),0,100,43)/100 end end
+ elseif sharedAppearance then enabled,palette=true,sharedPalette
+ else enabled,palette=unit('nativeHealPrediction.enabled',true),nativePalette end
+ top(view,shield and'Active shield'or'Incoming healing')
  local width=math.min(view:GetWidth()-40,view.featureZoom and view:GetWidth()or 260)
  local height=view.featureZoom and 31 or 21
  local meter=bar(view,20,46,width,height,.56,colors.green)
- if enabled then
-  local direct=resource or group or unit('nativeHealPrediction.direct',true)
-  local hot=not shield and not resource and not group and unit('nativeHealPrediction.hots',true)
-  local a=clamp(opacity,0,100,30)/100
-  local offset=width*.56
-  if shield or direct then
-   local texture=shield and E.PlayerFrame and E.PlayerFrame.ShieldFillTexture and E.PlayerFrame.ShieldFillTexture()
-   local size=width*(hot and .17 or .24)
-   accent(meter,offset,0,size,height,fill,texture,a)
-   offset=offset+size
-  end
-  if hot then
-   local hotColor=useShared and sharedColor('hot')or rgba(unit('nativeHealPrediction.hotColor'),colors.green)
-   if E.NativeHealPrediction and E.NativeHealPrediction.Palette then hotColor,a=E.NativeHealPrediction.Palette('hot')end
-   accent(meter,offset,0,width*.12,height,hotColor,status,a,true)
+ local direct=enabled and (shield or resource or group or sharedAppearance or unit('nativeHealPrediction.direct',true))
+ local hot=enabled and not(shield or resource or group)and(sharedAppearance or unit('nativeHealPrediction.hots',true))
+ local offset=width*.56
+ local legendY=46+height+6
+ if direct then
+  local tint,alpha,texture=palette('direct')
+  local size=width*(hot and .17 or .24)
+  accent(meter,offset,0,size,height,tint,texture,alpha)
+  offset=offset+size
+  if not shield then
+   paint(view,20,legendY+3,11,10,tint,nil,nil,alpha)
+   text(view,'Direct heal',36,legendY,67,9)
   end
  end
+ if hot then
+  local tint,alpha=palette('hot')
+  hotAccent(meter,offset,width*.12,height,tint,alpha)
+  local x=direct and 108 or 20
+  paint(view,x,legendY+5,11,6,tint,status,nil,alpha)
+  text(view,'Healing over time',x+16,legendY,103,9)
+ end
  text(view,'56%',20,46+(height-16)/2,width*.53,12,colors.ink,'CENTER')
- foot(view,enabled and(shield and'Shield extends from current health.'or'Faded fill shows the predicted gain.')or'This overlay is disabled.')
+ if shield and enabled then foot(view,'Shield extends from current health.')
+ elseif not(direct or hot)then foot(view,'This overlay is disabled.')end
 end
 -- Use the same 64-phase atlas as the nameplate renderer. A frozen sample
 -- never starts a native cooldown timer and playback uses the sample clock.
@@ -868,13 +886,23 @@ local function questing(view,section)
   draw('zone',16,mapWidth);draw('minimap',26+mapWidth,mapWidth)
  else draw(section.id=='quest_minimap'and'minimap'or'zone',16,math.min(155,width*.44),true)end
 end
+local raidPreviewChoices={
+ {value=10,label='10-player raid'},
+ {value=20,label='20-player raid'},
+ {value=25,label='25-player raid'},
+ {value=40,label='40-player raid'},
+}
+E.RaidPreviewChoices=raidPreviewChoices
+local function raidPreviewSection(section)
+ return section and(section.id=='group_raid_tiles'or section.id=='group_raid_text')
+end
 local function groupSample(view,section,get)
  local tiles=section.id=='group_raid_tiles'
- local raid=tiles or section.id=='group_raid_text'
+ local raid=raidPreviewSection(section)
  local missing=view.sampleScene=='missing'
  if raid and E.GroupFramesLoader and
   E.GroupFramesLoader.RenderPreview(view,tiles and'healingTiles'or view.sampleScene,view.savedSampleProfile,'raid')then
-  top(view,'20-player raid preview')
+  top(view,(view.raidPreviewSize or 20)..'-player raid preview')
   return
  end
  top(view,raid and'Raid frames'or section.id=='group_party_text'and'Party frames'or missing and'Missing group buff'or'Incoming party healing')
@@ -990,7 +1018,8 @@ local cooldownScenes={'active','combat','expiry'}
 local inspectors=setmetatable({},{__mode='k'})
 local function inspectorRender(inspector)
  local sample=inspector.sample
- sample.sampleScene=inspector.scene~='default'and inspector.scene or nil
+ if inspector.raidPreview then sample.raidPreviewSize=inspector.scene end
+ sample.sampleScene=not inspector.raidPreview and inspector.scene~='default'and inspector.scene or nil
  sample.savedSampleProfile=inspector.original and inspector.snapshot or nil
  sample.sampleCompare=inspector.snapshot~=nil
  sample.sampleClock=inspector.elapsed
@@ -1049,7 +1078,9 @@ function E.DisplayConfigInspector(inspector,module,section,snapshot)
  if inspector.module~=module or inspector.sectionID~=id or inspector.snapshot~=snapshot then
   stopInspector(inspector)
   inspector.module,inspector.sectionID,inspector.snapshot=module,id,snapshot
-  inspector.scenes=scenes[module];inspector.scene=inspector.scenes and inspector.scenes[1].value
+  inspector.raidPreview=module=='groupFrames'and raidPreviewSection(section)
+  inspector.scenes=inspector.raidPreview and raidPreviewChoices or scenes[module]
+  inspector.scene=inspector.raidPreview and(inspector.sample.raidPreviewSize or 20)or inspector.scenes and inspector.scenes[1].value
   inspector.nextCooldownScene=1
   inspector.original=nil;inspector.compare:SetText('Show current')
  end

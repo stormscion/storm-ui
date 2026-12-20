@@ -26,7 +26,21 @@ local function subsequence(query,word)
  for i=1,#word do if word:byte(i)==query:byte(at)then at=at+1;if at>#query then return true end end end
  return false
 end
-local aliases={hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
+local function favoriteID(group,entry)
+ return entry.settingID or table.concat({group.module or group.title,entry.detail or '',entry.label},'/')
+end
+local function favorite(group,entry)
+ local db=EpochModsStormscionDB
+ return db and db.favoriteSettings and db.favoriteSettings[favoriteID(group,entry)]
+end
+function S.ToggleFavorite(group,entry)
+ local db=EpochModsStormscionDB
+ if not db or not entry then return end
+ db.favoriteSettings=db.favoriteSettings or {}
+ db.favoriteSettings[favoriteID(group,entry)]=not favorite(group,entry)or nil
+ S.RefreshResults()
+end
+local aliases={dots={'debuffs'},aggro={'threat'},oom={'mana'},ah={'auction'},hp={'health'},mp={'mana'},fsr={'five','second'},pws={'shield'},sweep={'swipe'},shading={'swipe'}}
 local function tokens(query)
  local words={}
  for word in query:gmatch('%S+')do words[#words+1]=word end
@@ -236,7 +250,10 @@ local function resultRow(panel)
   label:SetHeight(height);label:SetJustifyV('MIDDLE')
   if label.SetWordWrap then label:SetWordWrap(false)end
  end
- row:SetScript('OnClick',function(self)activate(self.group,self.entry)end)
+ row:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ row:SetScript('OnClick',function(self,button)
+  if button=='RightButton'then S.ToggleFavorite(self.group,self.entry)else activate(self.group,self.entry)end
+ end)
  return row
 end
 local function render(f)
@@ -251,6 +268,7 @@ local function render(f)
  end
  local words=tokens(S.query)
  local matches,bestBySetting,cache={},{},{}
+ local starred=S.query=='favorites'or S.query=='favourites'or S.query=='starred'
  local modulesOnly=S.query=='module'or S.query=='modules'
  local contextOnly=false
  for _,group in ipairs(S.index)do
@@ -261,7 +279,9 @@ local function render(f)
   for _,entry in ipairs(group.entries)do
    local include=not modulesOnly and not contextOnly
      or entry.destination and (modulesOnly and entry.master or contextOnly and group.context==S.query)
-   local weight=include and score(entry,words,S.query,cache)
+   local weight
+   if starred then weight=favorite(group,entry)and 1
+   elseif include then weight=score(entry,words,S.query,cache)end
    if weight and (not entry.sectionVisible or entry.sectionVisible())
      and E.ConfigFieldVisible(entry.owner or group.module,entry.field)then
     local result={group=group,entry=entry,score=weight,status=status,order=#matches+1}
@@ -299,7 +319,7 @@ local function render(f)
    local status,off=result.status,result.status=='Off'
    local state=(entry.destination or off)and status
    row.group,row.entry=group,entry
-   row.label:SetText(entry.label)
+   row.label:SetText((favorite(group,entry)and '|cffffcc44*|r 'or '')..entry.label)
    if entry.destination then row.label:SetTextColor(.95,.86,.66)
    else row.label:SetTextColor(.90,.91,.92)end
    E.PaintConfigModuleIcon(row.moduleMark,entry.destination and status)
@@ -307,7 +327,7 @@ local function render(f)
    row.section:SetTextColor(off and .80 or .66,off and .68 or .72,off and .51 or .79)
    local help=entry.label..'\n'..breadcrumb
    if state then help=help..' · '..state end
-   U.Tip(row,help)
+   U.Tip(row,help..'\nRight-click to '..(favorite(group,entry)and 'remove from'or 'add to')..' favorites.')
    row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y);row:Show()
    y=y-28
   end
@@ -354,7 +374,7 @@ local function attach()
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Search sections, modules, and settings. Enter opens the first match. Escape clears the search.')
+ U.Tip(edit,'Right-click a result to save it. Search for favorites to find saved settings. Enter opens the first match. Escape clears search.')
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
    local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]

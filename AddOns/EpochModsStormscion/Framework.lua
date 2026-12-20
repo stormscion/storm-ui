@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='7.1.0'}
+EpochModsStormscion = {version='7.2.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface

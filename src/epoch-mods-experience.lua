@@ -175,6 +175,19 @@ end
 local function dragHandle(widget,anchor,key)
  widget:SetClampedToScreen(true);widget:SetMovable(true)
  local mover=CreateFrame('Button',nil,UIParent)
+ local function savePosition(dx,dy)
+  local x,y=widget:GetCenter();local cx,cy=anchor:GetCenter()
+  if not (x and cx)then return end
+  local scale,anchorScale=widget:GetEffectiveScale(),anchor:GetEffectiveScale()
+  local pos={x=(x*scale-cx*anchorScale+dx)/scale,y=(y*scale-cy*anchorScale+dy)/scale}
+  C.Set('interface','experience.'..key,pos)
+  if key=='position'then I.RefreshXPAnchor()
+  else widget:ClearAllPoints();widget:SetPoint('CENTER',anchor,'CENTER',pos.x,pos.y)end
+ end
+ function mover:nudge(dx,dy)
+  if InCombatLockdown()or self.drag or not self:IsShown()or (dx==0 and dy==0)then return end
+  savePosition(dx,dy)
+ end
  mover:SetPoint('TOPLEFT',widget,'TOPLEFT');mover:SetPoint('BOTTOMRIGHT',widget,'BOTTOMRIGHT')
  mover:SetFrameStrata('DIALOG');mover:SetFrameLevel(widget:GetFrameLevel()+8);mover:EnableMouse(true)
  if key=='position'then
@@ -186,13 +199,6 @@ local function dragHandle(widget,anchor,key)
  end
  mover:SetBackdropColor(.20,.10,.28,.12)
  help(mover)
- if E.TrackLayoutMover then
-  local label=mover:CreateFontString(nil,'OVERLAY');C.Font(label,10,'OUTLINE')
-  label:SetPoint('BOTTOM',mover,'TOP',0,3)
-  mover.title=key=='position'and'Experience bar'or'Experience readout';mover.titleText=label
-  label:SetText(mover.title)
-  E.TrackLayoutMover(mover,label,'experience')
- end
  mover:RegisterForDrag('LeftButton')
  mover:RegisterForClicks('LeftButtonUp','RightButtonUp')
  mover:SetScript('OnClick',function(_,button)
@@ -203,22 +209,34 @@ local function dragHandle(widget,anchor,key)
    if editor and editor:IsShown()then editor.refresh()end
   elseif key=='position'then I.OpenXPEditor(mover)end
  end)
- mover:SetScript('OnDragStart',function()
-  if InCombatLockdown()then return end
+ mover:SetScript('OnDragStart',function(self)
+  if InCombatLockdown()or self.drag then return end
+  self.drag=true
   if key=='position'then movingXP=true end
   widget:StartMoving()
  end)
- mover:SetScript('OnDragStop',function()
+ local function stopDrag(self)
+  if not self.drag then return end
+  self.drag=nil
   widget:StopMovingOrSizing()
   if key=='position'then movingXP=nil;anchorX,anchorY=nil,nil end
-  if InCombatLockdown()then return end
-  local x,y=widget:GetCenter();local cx,cy=anchor:GetCenter()
-  if not (x and cx)then return end
-  local ratio=widget:GetEffectiveScale()/anchor:GetEffectiveScale()
-  local pos={x=x*ratio-cx,y=y*ratio-cy}
-  C.Set('interface','experience.'..key,pos)
-  widget:ClearAllPoints();widget:SetPoint('CENTER',anchor,'CENTER',pos.x,pos.y)
+  return true
+ end
+ mover:SetScript('OnDragStop',function(self)
+  if stopDrag(self)and not InCombatLockdown()then savePosition(0,0)end
  end)
+ mover:HookScript('OnShow',function(self)self.previewFrame=widget end)
+ mover:HookScript('OnHide',function(self)
+  self.previewFrame=nil
+  if stopDrag(self)and key=='position'then I.RefreshXPAnchor()end
+ end)
+ if E.TrackLayoutMover then
+  local label=mover:CreateFontString(nil,'OVERLAY');C.Font(label,10,'OUTLINE')
+  label:SetPoint('BOTTOM',mover,'TOP',0,3)
+  mover.title=key=='position'and'Experience bar'or'Experience readout';mover.titleText=label
+  label:SetText(mover.title)
+  E.TrackLayoutMover(mover,label,'experience')
+ end
  mover:Hide()
  return mover
 end
@@ -467,7 +485,7 @@ local function placeReadout(inCircle,name,nameOffset)
   readout.text:SetTextColor(1,.82,0,1)
  elseif name then
   readout:SetSize(47,13);readout:SetPoint('LEFT',name,'CENTER',nameOffset,0)
-  if readoutHandle:IsShown()then readout:StopMovingOrSizing();readoutHandle:Hide()end
+  readoutHandle:Hide()
  elseif pos.x and pos.y then
   readout:SetSize(47,13);readout:SetPoint('CENTER',PlayerFrame,'CENTER',pos.x,pos.y)
  else
@@ -606,7 +624,10 @@ update=function(event,announcedLevel)
  xpAvailable=visible and not hidden
  trackKills(xpAvailable)
  local rested=(GetXPExhaustion and GetXPExhaustion())or 0
- frame:SetAlpha(hidden and 0 or get('opacity',100)/100);bar:EnableMouse(not hidden)
+ -- Keep the Arrange focus alpha through routine XP updates.
+ local opacity=hidden and 0 or get('opacity',100)/100
+ if frame.xpOpacity~=opacity then frame.xpOpacity=opacity;frame:SetAlpha(opacity)end
+ bar:EnableMouse(not hidden)
  local showXP=mode==2 and not not ((visible and not hidden)or editingXP)
  local showReputation=updateReputation(showXP,hidden)
  if showXP then bar:Show()else bar:Hide()end
@@ -695,7 +716,7 @@ local function apply()
   create();driver=CreateFrame('Frame');driver:SetScript('OnEvent',onEvent)
  end
  for _,event in ipairs(events)do driver:RegisterEvent(event)end
- updateBarSize();frame:SetAlpha(get('opacity',100)/100)
+ updateBarSize()
  I.RefreshXPAnchor()
  if mode==2 then updateBarColors()end
  if mode~=2 then handle:Hide();if editor then editor:Hide()end end
@@ -718,18 +739,13 @@ function I.ToggleXPPosition()
  else I.SetSetupXPMover(not mover:IsShown())end
 end
 function I.SetSetupXPMover(value)
- if not value and readoutHandle and readoutHandle:IsShown()then
-  readout:StopMovingOrSizing();readoutHandle:Hide()
- end
+ if not value and readoutHandle then readoutHandle:Hide()end
  if mode==3 and not useCircle and not expandedPlayerName()and readoutHandle then
   if value then readoutHandle:Show()end
   return not not value
  end
  if not frame or mode~=2 then return false end
  editingXP=not not value
- if not editingXP and movingXP then
-  frame:StopMovingOrSizing();movingXP=nil;anchorX,anchorY=nil,nil;I.RefreshXPAnchor()
- end
  if editingXP then handle:Show()else handle:Hide();if editor then editor:Hide()end end
  update()
  return editingXP

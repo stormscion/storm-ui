@@ -265,6 +265,18 @@ end
 local function cornerOffset(d,factor)
  return d.width*(factor-1)/2,-d.height*(factor-1)/2
 end
+local function nudge(h,dx,dy)
+ if h.capture then h.capture()end
+ local ok,message=h.save(dx,dy,1,true)
+ if ok==false then
+  if message then E.Print(message)end
+  return
+ end
+ h.geometryTouched=true
+ S.previewMoved=true
+ if h.apply then h.apply()end
+ if E.QueueLayoutMoverOrder then E.QueueLayoutMoverOrder()end
+end
 local function finishDrag(h)
  local d=h.drag;if not d then return end
  h.drag=nil;h:SetScript('OnUpdate',nil)
@@ -370,6 +382,11 @@ local function add(target,label,scale,save,apply,low,high,cosmetic,module,indepe
   end
  end
  h.scale,h.save,h.apply,h.low,h.high=scale,save,apply,low or .25,high or 2
+ h.nudge=nudge
+ -- Only dim standalone samples. Live Blizzard frames and borrowed bag buttons stay untouched.
+ if module=='nearby'or module=='combatMeter'or module=='displays'or module=='questing'or module=='itemrack'or module=='auras'or module=='nameplates'then
+  h.previewFrame=target
+ end
  h.label:SetText(label);h.module=module
  if E.TrackLayoutMover then E.TrackLayoutMover(h,h.label,module)end
  if E.PaintMover then E.PaintMover(h,h.label,module)end
@@ -1189,11 +1206,13 @@ local function attachHorizontalTimers()
  for _,entry in ipairs(H.entries)do
   local id=entry.id;local bar=H.bars[id]
   if bar and H.Replaces(entry.source)then
-   local function save(_,_,factor)
+   local function save(dx,dy,factor,keyboard)
     local x,y=bar:GetCenter();local px,py=UIParent:GetCenter()
     if not x or not px then return false,'Bar position is unavailable.'end
     local relative=bar:GetEffectiveScale()/uiScale()
-    H.SetPosition(id,x*relative-px,y*relative-py,H.Scale(id)*factor)
+    x,y=x*relative-px,y*relative-py
+    if keyboard then x,y=x+dx/uiScale(),y+dy/uiScale()end
+    H.SetPosition(id,x,y,H.Scale(id)*factor)
     return true
    end
    local h=add(bar,entry.title,function()return H.Scale(id)end,save,H.Apply,.5,2,nil,'resources')
@@ -1317,6 +1336,99 @@ local function attachCombatTimers()
  end
  return first
 end
+local focusButton,bindingOwner,arrowsBound
+local arrows={{'UP',0,1},{'DOWN',0,-1},{'LEFT',-1,0},{'RIGHT',1,0}}
+local function nudgeTarget()
+ if not S.active or not S.layoutEditing or S.bindingLayout or InCombatLockdown()then return end
+ if GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()then return end
+ if ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()then return end
+ local h=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
+ if h and h.nudge and not h.drag and not h.dragging then return h end
+end
+local function clearArrowBindings()
+ if not arrowsBound then return end
+ -- The secure combat state clears the overrides once protected calls are locked.
+ if not InCombatLockdown()then ClearOverrideBindings(bindingOwner)end
+ arrowsBound=nil
+end
+local function createArrowBindings()
+ bindingOwner=CreateFrame('Frame',nil,UIParent,'SecureHandlerStateTemplate')
+ bindingOwner:SetAttribute('_onstate-combat',[[if newstate=='locked' then self:ClearBindings() end]])
+ RegisterStateDriver(bindingOwner,'combat','[combat] locked; ready')
+ for _,arrow in ipairs(arrows)do
+  local button=CreateFrame('Button','StormUIArrangeNudge'..arrow[1],bindingOwner)
+  button:RegisterForClicks('LeftButtonDown')
+  button:SetScript('OnClick',function()
+   local h=nudgeTarget();if not h then return end
+   local step=(E.CPA.IsClientFlag(IsShiftKeyDown())and 10 or 1)*uiScale()
+   h:nudge(arrow[2]*step,arrow[3]*step)
+  end)
+  button:Hide()
+ end
+end
+local function updateArrowBindings()
+ if not nudgeTarget()then clearArrowBindings();return end
+ if arrowsBound or not (SetOverrideBindingClick and ClearOverrideBindings and RegisterStateDriver)then return end
+ if not bindingOwner then createArrowBindings()end
+ for _,arrow in ipairs(arrows)do
+  local key=arrow[1]
+  local name='StormUIArrangeNudge'..key
+  SetOverrideBindingClick(bindingOwner,false,key,name,'LeftButton')
+  SetOverrideBindingClick(bindingOwner,false,'SHIFT-'..key,name,'LeftButton')
+ end
+ arrowsBound=true
+end
+function S.RefreshFocus()
+ local f=S.previewBack
+ if not focusButton or not f then return end
+ local selected=E.GetSelectedLayoutMover()
+ focusButton:SetText(S.focused and 'Show all'or 'Focus')
+ if f.focusName then
+  if S.focused then
+   f.focusName:SetText(selected and E.LayoutMoverTitle()or 'Choose a frame')
+   f.moveHint:Hide();f.focusName:Show()
+   for _,tab in ipairs(f.filters)do tab:Hide()end
+   f.bind:Hide();f.addBar:Hide()
+   local right=f.cancel:IsShown()and f.cancel or f.settings:IsShown()and f.settings
+   local width=f.back:GetWidth()+(right and right:GetWidth()+4 or 0)
+   f.back:ClearAllPoints();f.back:SetPoint('TOPLEFT',f,'TOPLEFT',(f:GetWidth()-width)/2,-5)
+   if right then right:ClearAllPoints();right:SetPoint('LEFT',f.back,'RIGHT',4,0)end
+  else f.focusName:Hide()end
+ end
+end
+function S.LeaveFocus()
+ if not S.focused then return false end
+ S.focused=nil
+ E.SetLayoutMoverFocus(false)
+ S.RefreshFocus()
+ local f=S.previewBack
+ if f and f:IsShown()and S.layoutEditing and f.focusName and focusButton:IsShown()then S.ShowPreviewBack(f.feature)end
+ return true
+end
+function S.ToggleFocus()
+ if not S.layoutEditing or InCombatLockdown()or not focusButton or not focusButton:IsVisible()then return end
+ if S.LeaveFocus()then return end
+ S.focused=true
+ E.SetLayoutMoverFocus(true)
+ S.RefreshFocus()
+end
+local function showArrangeTools()
+ local W,toolbar=E.ConfigWidgets,S.previewBack
+ if not (toolbar and W and E.SetLayoutMoverFocus)then return end
+ if not focusButton then
+  focusButton=W.button(toolbar,'Focus',76,S.ToggleFocus)
+  focusButton:SetPoint('BOTTOMRIGHT',toolbar,'BOTTOMRIGHT',-6,5)
+  focusButton:SetScript('OnUpdate',updateArrowBindings)
+  focusButton:HookScript('OnHide',function()
+   clearArrowBindings()
+   S.LeaveFocus()
+  end)
+  if W.tip then W.tip(focusButton,'Alt-click a frame to isolate it or return to all frames. Arrow keys move one pixel. Hold Shift for ten. Escape leaves focus after closing settings.')end
+ end
+ focusButton:Show()
+ S.RefreshFocus()
+ updateArrowBindings()
+end
 function S.Arrange(feature)
  if not S.active or InCombatLockdown()then return false,'Arrange setup outside combat.'end
  local trackerKey=trackerFeatures[feature]
@@ -1402,6 +1514,7 @@ function S.Arrange(feature)
  end
  if feature and not shown then S.EndLayout();return false,problem or'This feature has no layout sample available.'end
  S.ShowPreviewBack(feature=='combatText'and feature or nil)
+ showArrangeTools()
  if groups and S.previewBack then groups.AnchorArrangement(S.previewBack)end
  return true
 end
@@ -1415,6 +1528,7 @@ function S.SetArrangementFilter(scope)
 end
 function S.EndLayout(keepArrangement)
  local I=E.Interface
+ if focusButton then focusButton:Hide()end
  if S.layoutEditing then E.CPA.CloseArrangementPanel()end
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
@@ -1546,11 +1660,19 @@ function S.AttachPreview(kind)
    local target=V.samples[unit];local name=unit=='player'and'PlayerFrame'or unit=='target'and'TargetFrame'or'TargetFrameToT'
    if nativeFrame(name)then
     local h=colored(target,unit..' - move / scale',function()local m=S.moves[name];return m and m.factor or 1 end,
-     function(dx,dy,f)
+     function(dx,dy,f,keyboard)
       local ok,message=S.StageNative(name,dx,dy,f)
       if ok then
        target:SetScale(target:GetScale()*f)
        local p={};for i=1,target:GetNumPoints()do p[i]={target:GetPoint(i)}end
+       if keyboard then
+        local scale=target:GetEffectiveScale()
+        target:ClearAllPoints()
+        for _,point in ipairs(p)do
+         point[4],point[5]=(point[4]or 0)+dx/scale,(point[5]or 0)+dy/scale
+         target:SetPoint(unpack(point,1,5))
+        end
+       end
        S.moves[name].sample={points=p,scale=target:GetScale()}
       end
       return ok,message
@@ -1639,6 +1761,7 @@ function S.AttachPreview(kind)
   if rec then local s=E.Settings('nameplates');local h=colored(rec.plate,'Nameplate',function()return(s.npScalePercent or 57.5)/100 end,
    function(_,_,f)s.npScalePercent=math.max(20,math.min(150,(s.npScalePercent or 57.5)*f))end,function()N.ApplySettings();S.AttachPreview(kind)end,.2,1.5,nil,true)
    local movers={h}
+   h.nudge=nil
    h.restore=true
    h.settingsModule='nameplates';h.visibilitySubject='sample'
    guideVisibility(h,'Nameplate',S.nameplateSampleHidden,function(hidden)
@@ -1677,10 +1800,14 @@ function S.AttachPreview(kind)
  elseif kind=='alerts'then
   local A=E.Alerts;local f=A.controller and A.controller.frame
   if f then local cfg=A.Settings().loc
-   local h=colored(f,'Loss of Control',function()return cfg.frameScale or 1 end,function(dx,dy,factor)
+   local h=colored(f,'Loss of Control',function()return cfg.frameScale or 1 end,function(dx,dy,factor,keyboard)
     if factor~=1 then cfg.frameScale=math.max(.25,math.min(2,(cfg.frameScale or 1)*factor))
     else
      local p,_,rp,x,y=f:GetPoint(1)
+     if keyboard then
+      local scale=f:GetEffectiveScale()
+      x,y=(x or 0)+dx/scale,(y or 0)+dy/scale
+     end
      cfg.framePoint,cfg.frameRelative,cfg.frameX,cfg.frameY=p,rp,x,y
     end
    end,function()A.ApplySettings();A.Preview(true);S.AttachPreview(kind)end,.25,2,nil,true)
@@ -1690,7 +1817,8 @@ function S.AttachPreview(kind)
    end
   end
  elseif kind=='cooldowns'and E.Cooldowns.preview then
-  local f=E.Cooldowns.preview;local h=colored(f,'Sample only; action / gear layout stays with its owner',function()return 1 end,function()end,nil,.25,2,true);h.restore=true
+  local f=E.Cooldowns.preview;local h=colored(f,'Sample only; action / gear layout stays with its owner',function()return 1 end,function()end,nil,.25,2,true)
+  h.nudge=nil;h.restore=true
  end
 end
 end

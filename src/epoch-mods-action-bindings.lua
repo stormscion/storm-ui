@@ -20,7 +20,7 @@ bindings.StormUIProwlButton=bars[1]
 local modifierKeys={LSHIFT=true,RSHIFT=true,LALT=true,RALT=true,LCTRL=true,RCTRL=true,
  SHIFT=true,ALT=true,CTRL=true,UNKNOWN=true}
 local banner,halo,target,command,label,restoreConfig,restoreLayout
-local hiddenPanel
+local hiddenPanel,pending
 local emptySlots={}
 local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
  'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
@@ -74,6 +74,10 @@ local function updateTarget()
         end
     end
     if nextTarget==target and nextCommand==command then return end
+    if pending then
+        pending=nil
+        banner.message:SetText(instruction);banner.message:SetTextColor(.88,.91,.94)
+    end
     target,command,label=nextTarget,nextCommand,nextLabel
     banner:EnableKeyboard(target~=nil)
     if target then
@@ -189,11 +193,29 @@ local function use(key)
     if not key or modifierKeys[key] or InCombatLockdown()then return end
     updateTarget()
     if not command then return end
-    if IsShiftKeyDown()then key='SHIFT-'..key end
-    if IsControlKeyDown()then key='CTRL-'..key end
-    if IsAltKeyDown()then key='ALT-'..key end
     local bindingSet=GetCurrentBindingSet()
+    local confirm=pending and key==pending.confirm
+    local raw=key
+    if confirm then
+        key=pending.key
+    else
+        if IsShiftKeyDown()then key='SHIFT-'..key end
+        if IsControlKeyDown()then key='CTRL-'..key end
+        if IsAltKeyDown()then key='ALT-'..key end
+    end
     local previous=GetBindingAction and GetBindingAction(key)
+    if confirm and (previous~=pending.previous or bindingSet~=pending.set)then
+        pending=nil;banner.message:SetText('Binding changed. Choose the key again.');return
+    end
+    pending=nil
+    if not confirm and previous and previous~='' and previous~='NONE' and previous~=command then
+        local accept=raw=='ENTER' and 'SPACE' or 'ENTER'
+        pending={key=key,previous=previous,set=bindingSet,confirm=accept}
+        local old=_G['BINDING_NAME_'..previous] or previous
+        banner.message:SetText(key..' replaces '..old..'. '..accept..' to confirm.')
+        banner.message:SetTextColor(1,.75,.26)
+        return
+    end
     local assigned=(bindingSet==1 or bindingSet==2) and SetBinding(key,command)
     local saved=false
     if assigned then
@@ -216,14 +238,14 @@ end
 local function build()
     banner=CreateFrame('Frame','StormUIQuickBinding',UIParent)
     banner:SetFrameStrata('DIALOG');banner:SetFrameLevel(46)
-    banner:SetSize(355,56);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
+    banner:SetSize(400,66);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
     banner:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
     banner:SetBackdropColor(.045,.055,.07,.94);banner:SetBackdropBorderColor(.45,.54,.59,1)
     local title=banner:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',banner,'TOPLEFT',12,-7);C.Font(title,13,'OUTLINE')
     title:SetText('Bind Mode');title:SetTextColor(1,.84,.5)
     local message=banner:CreateFontString(nil,'OVERLAY')
-    message:SetPoint('BOTTOMLEFT',banner,'BOTTOMLEFT',12,9);message:SetWidth(282)
+    message:SetPoint('BOTTOMLEFT',banner,'BOTTOMLEFT',12,9);message:SetWidth(376)
     message:SetJustifyH('LEFT');C.Font(message,10,'OUTLINE');banner.message=message
     local done=CreateFrame('Button',nil,banner,'UIPanelButtonTemplate')
     done:SetSize(48,23);done:SetPoint('TOPRIGHT',banner,'TOPRIGHT',-8,-6);done:SetText('Done')
@@ -244,6 +266,7 @@ local function build()
         else self.refreshSlots=true end
     end)
     banner:SetScript('OnHide',function(self)
+        pending=nil
         halo:Hide();self:EnableKeyboard(false);self:SetScript('OnUpdate',nil)
         if hiddenPanel then hiddenPanel:Hide()end
         for i=#emptySlots,1,-1 do emptySlots[i]=nil end

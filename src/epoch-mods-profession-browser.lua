@@ -1,4 +1,4 @@
--- Native crafting and trainer search, recipe pricing, and an unlearned recipe catalogue.
+-- Crafting and trainer search, recipe pricing, and recipe discovery.
 do
 local E=EpochModsStormscion
 local P=E.Interface and E.Interface.Professions
@@ -35,14 +35,21 @@ end
 
 local function skillKey(name)
  if not name then return end
+ if name==GetSpellInfo(2575)then return 186 end -- Mining on the Skills tab.
  for key,spell in pairs(keys)do if GetSpellInfo(spell)==name then return key end end
 end
 
+local retryAfter,loadReason
 local function data()
  if E.ProfessionRecipes then return E.ProfessionRecipes end
- local reason
- if LoadAddOn then local _,failure=LoadAddOn('StormUIProfessionData');reason=failure end
- return E.ProfessionRecipes,reason
+ local now=GetTime and GetTime()
+ if now and retryAfter and now<retryAfter then return nil,loadReason end
+ if LoadAddOn and not InCombatLockdown()then
+  local _,failure=LoadAddOn('StormUIProfessionData')
+  loadReason=failure
+  retryAfter=now and now+15
+ end
+ return E.ProfessionRecipes,loadReason
 end
 
 local function allHeaders(state,fn)
@@ -169,6 +176,7 @@ local function makeList(parent,priceColumns,catalogue)
    row.result=entry and entry.result
    if entry then
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
+    if entry.markColor then row.right:SetTextColor(unpack(entry.markColor))end
     if row.cost then
      row.cost:SetText(entry.costLabel or'')
      if entry.header then
@@ -728,28 +736,52 @@ local function recipeProfit(row)
  return profitText(result)
 end
 
--- Index the catalogue once, on demand. Recipe scrolls use the plan ID,
--- not the ID of the item they teach the player to make.
-local plans
+-- Index by the item that teaches the recipe. An ambiguous plan has no reliable match.
+local plans,planSource
+local function isRecipeItem(item)
+ local class=GetItemInfo and select(6,GetItemInfo(item))
+ return class and (class=='Recipe'or class==ITEM_CLASS_RECIPE or class==select(6,GetItemInfo(7288))),class
+end
+local function planFor(item)
+ local source=E.ProfessionRecipes
+ if not source then return end
+ if source~=planSource then
+  planSource=source;plans={}
+  for _,recipes in pairs(source)do
+   for _,row in ipairs(recipes)do
+    local plan=row[7]
+    if plan>0 then
+     local previous=plans[plan]
+     if previous==nil or previous and previous[1]==row[1]then plans[plan]=row
+     else plans[plan]=false end
+    end
+   end
+  end
+ end
+ return plans[item]
+end
+
+local function lookupPlan(item,link)
+ local row=planFor(item)
+ if row~=nil then return row,true end
+ local recipe,class=isRecipeItem(link)
+ return nil,recipe,class
+end
+local function findPlan(item,link)
+ local row,recipe=lookupPlan(item,link)
+ if recipe and not E.ProfessionRecipes and not InCombatLockdown()then
+  if data()then row=planFor(item)end
+ end
+ return row,recipe
+end
+
 local function planTip(tip)
  if tip.stormRecipeProfit or not pricingEnabled()then return end
  local _,link=tip:GetItem()
  local item=link and tonumber(link:match('item:(%d+)'))
  if not item then return end
- if not plans then
-  if not E.ProfessionRecipes then
-   local class=select(6,GetItemInfo(link))
-   if not class or (class~='Recipe'and class~=ITEM_CLASS_RECIPE and class~=select(6,GetItemInfo(7288)))then return end
-   if InCombatLockdown()then return end
-  end
-  local source=data()
-  if not source then return end
-  plans={}
-  for _,recipes in pairs(source)do
-   for _,row in ipairs(recipes)do if row[7]>0 then plans[row[7]]=row end end
-  end
- end
- local row=plans[item]
+ local row
+ if E.ProfessionRecipes then row=planFor(item)else row=findPlan(item,link)end
  if not row then return end
  local profit=recipeProfit(row)
  if profit then tip.stormRecipeProfit=true;tip:AddLine(profit,1,1,1,true)end
@@ -761,6 +793,103 @@ local function hookPlanTip(tip)
 end
 hookPlanTip(GameTooltip)
 hookPlanTip(ItemRefTooltip)
+
+local recipeStatuses={
+ learned={mark='[L]',label='Learned',color=canLearn},
+ owned={mark='[O]',label='Already owned',color={.55,.82,1}},
+ missing={mark='[M]',label='Missing',color=gold},
+ skill={mark='[S]',label='Insufficient skill',color={1,.55,.4}},
+ unknown={mark='[?]',label='Status unknown',color=locked},
+}
+local function ownTradeSkill()
+ return TradeSkillFrame and TradeSkillFrame:IsVisible()and GetTradeSkillLine
+  and not (IsTradeSkillLinked and IsTradeSkillLinked())
+end
+local function professionName(key)
+ local spell=key==186 and 2575 or keys[key]
+ return spell and GetSpellInfo(spell)
+end
+local function playerProfessions()
+ local ranks={}
+ if GetNumSkillLines and GetSkillLineInfo then
+  for index=1,GetNumSkillLines()do
+   local name,header,_,rank=GetSkillLineInfo(index)
+   if not (header==true or header==1)and type(rank)=='number'and rank>0 then
+    local key=skillKey(name)
+    if key then ranks[key]=rank end
+   end
+  end
+ end
+ if ownTradeSkill()then
+  local name,rank=GetTradeSkillLine()
+  local key=skillKey(name)
+  if key and type(rank)=='number'and rank>0 then ranks[key]=rank end
+ end
+ return ranks
+end
+local nativeLearned={}
+local merchantButton,merchantPane
+local function recipeStatus(row,item,ranks)
+ if nativeLearned[item]then return recipeStatuses.learned end
+ if not row then return recipeStatuses.unknown end
+ local spell,skill,required=row[1],row[2],row[3]
+ if IsSpellKnown and IsSpellKnown(spell)then return recipeStatuses.learned end
+ local count=GetItemCount and GetItemCount(item,true)
+ if type(count)=='number'and count>0 then return recipeStatuses.owned end
+ local rank=ranks[skill]
+ if required>0 and rank and rank<required then return recipeStatuses.skill end
+ if required>0 and rank and count==0 and IsSpellKnown and GetSpellInfo(spell)then return recipeStatuses.missing end
+ return recipeStatuses.unknown
+end
+local function statusLine(tip,status,row)
+ local skill=row and professionName(row[2])
+ local requirement=skill and (row[3]>0 and (' · %s (%d)'):format(skill,row[3])or ' · '..skill)or ''
+ local color=status.color
+ tip:AddLine(status.mark..' '..status.label..requirement,color[1],color[2],color[3],true)
+end
+
+local function addRecipeStatus(tip,link,owned)
+ if tip.stormRecipeStatus or not catalogueEnabled()or type(link)~='string'or tip:NumLines()==0 then return end
+ local item=tonumber(link:match('item:(%d+)'))
+ if not item then return end
+ local row,recipe=findPlan(item,link)
+ if not row and not recipe then return end
+ local status=recipeStatus(row,item,playerProfessions())
+ if row and owned and status~=recipeStatuses.learned then status=recipeStatuses.owned end
+ -- The native tooltip can confirm learned recipes even when the spellbook is incomplete.
+ if ITEM_SPELL_KNOWN and tip.GetName then
+  local name=tip:GetName()
+  for index=2,name and tip:NumLines()or 0 do
+   local line=_G[name..'TextLeft'..index]
+   if line and line:GetText()==ITEM_SPELL_KNOWN then
+    status=recipeStatuses.learned
+    if not nativeLearned[item]then
+     nativeLearned[item]=true
+     if merchantPane and merchantPane:IsVisible()then merchantPane:RefreshSoon()end
+    end
+    break
+   end
+  end
+ end
+ tip.stormRecipeStatus=true
+ statusLine(tip,status,row)
+ tip:Show()
+end
+if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
+ local function clearStatus(tip)tip.stormRecipeStatus=nil end
+ GameTooltip:HookScript('OnTooltipCleared',clearStatus)
+ GameTooltip:HookScript('OnHide',clearStatus)
+ if GameTooltip.SetBagItem then
+  hooksecurefunc(GameTooltip,'SetBagItem',function(tip,bag,slot)
+   if GetContainerItemLink then addRecipeStatus(tip,GetContainerItemLink(bag,slot),true)end
+  end)
+ end
+ if GameTooltip.SetMerchantItem then
+  hooksecurefunc(GameTooltip,'SetMerchantItem',function(tip,index)
+   if GetMerchantItemLink then addRecipeStatus(tip,GetMerchantItemLink(index))end
+  end)
+ end
+end
 
 local function recipeTip(button,entry)
  local row=entry.recipe
@@ -1492,7 +1621,125 @@ local function prepare(state)
  end
 end
 
+local merchantEvents={'MERCHANT_UPDATE','BAG_UPDATE','SKILL_LINES_CHANGED','SPELLS_CHANGED','GET_ITEM_INFO_RECEIVED'}
+
+local function merchantRecipeTip(button,entry)
+ if GetMerchantItemLink(entry.index)~=entry.link then clearTip(button);return end
+ hoveredRecipe=button
+ GameTooltip:SetOwner(button,'ANCHOR_RIGHT')
+ GameTooltip:ClearLines()
+ if GameTooltip.SetMerchantItem then GameTooltip:SetMerchantItem(entry.index)
+ else GameTooltip:SetHyperlink(entry.link)end
+ if GameTooltip:NumLines()==0 then GameTooltip:AddLine(entry.label,1,.82,.35)end
+ if not GameTooltip.stormRecipeStatus then statusLine(GameTooltip,entry.status,entry.plan)end
+ GameTooltip:Show()
+end
+
+local function filterMerchantRecipes(pane)
+ local matches={}
+ for _,entry in ipairs(pane.stock or {})do
+  if (not pane.mine:GetChecked()or entry.mine)and queryMatches(pane.query,entry.label,entry.skill,entry.status.label)then
+   matches[#matches+1]=entry
+  end
+ end
+ local message='No recipes at this merchant.'
+ if pane.incomplete or next(pane.pending or {})then message='Waiting for merchant item data…'
+ elseif pane.query~=''or pane.mine:GetChecked()then message='No matching recipes.'end
+ pane.list:Refresh(matches,message)
+end
+local function refreshMerchantRecipes(pane)
+ if not pane:IsVisible()then return end
+ local entries,pending,ranks={},{},playerProfessions()
+ local incomplete
+ if not E.ProfessionRecipes and not InCombatLockdown()then data()end
+ for index=1,GetMerchantNumItems()or 0 do
+  local link=GetMerchantItemLink(index)
+  local item=link and tonumber(link:match('item:(%d+)'))
+  if not link then incomplete=true end
+  if item then
+   local row,recipe,class=lookupPlan(item,link)
+   if recipe then
+    local name,_,_,_,stock=GetMerchantItemInfo(index)
+    local label=name or link:match('%[([^%]]+)%]')or ('Item %d'):format(item)
+    local skill=row and professionName(row[2])or ''
+    local status=recipeStatus(row,item,ranks)
+    if stock==0 then label=label..' (sold out)'end
+    entries[#entries+1]={label=label,detail=status.mark,markColor=status.color,color=ordinary,
+     skill=skill,mine=row and ranks[row[2]],index=index,status=status,plan=row,link=link,tip=merchantRecipeTip}
+   elseif not class and not recipe then pending[item]=true end
+  end
+ end
+ pane.stock,pane.pending,pane.incomplete=entries,pending,incomplete
+ filterMerchantRecipes(pane)
+end
+
+local function openMerchantRecipes()
+ if not merchantPane then
+  local pane=CreateFrame('Frame',nil,MerchantFrame)
+  merchantPane=pane;pane.query=''
+  pane:SetSize(303,294);pane:SetPoint('TOPLEFT',merchantButton,'BOTTOMLEFT',0,-4)
+  pane:SetClampedToScreen(true);pane:EnableMouse(true);pane:SetFrameLevel(MerchantFrame:GetFrameLevel()+12)
+  E.CPA.SetPanelAppearance(pane,'window')
+  local title=pane:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  title:SetPoint('TOPLEFT',14,-14);title:SetText('Vendor recipes')
+  local close=CreateFrame('Button',nil,pane,'UIPanelCloseButton')
+  close:SetPoint('TOPRIGHT',-3,-3);close:SetScript('OnClick',function()pane:Hide()end)
+  pane.search=newSearch(pane,'Recipe or profession',function(query)
+   pane.query=query;pane.list:ResetScroll();filterMerchantRecipes(pane)
+  end)
+  pane.search:SetPoint('TOPLEFT',14,-34);pane.search:SetWidth(151)
+  pane.mine=CreateFrame('CheckButton',nil,pane,'UICheckButtonTemplate')
+  pane.mine:SetSize(22,22);pane.mine:SetPoint('LEFT',pane.search,'RIGHT',7,0)
+  local filter=pane:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  filter:SetPoint('LEFT',pane.mine,'RIGHT',1,0);filter:SetText('My professions')
+  pane.mine:SetHitRectInsets(0,-filter:GetStringWidth(),0,0)
+  pane.mine:SetScript('OnClick',function()pane.list:ResetScroll();filterMerchantRecipes(pane)end)
+  local legend=pane:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  legend:SetPoint('BOTTOMLEFT',14,11);legend:SetPoint('BOTTOMRIGHT',-14,11)
+  legend:SetJustifyH('LEFT')
+  legend:SetText('[L] Learned  [O] Already owned  [M] Missing\n[S] Insufficient skill  [?] Status unknown')
+  pane.list=makeList(pane,false,true);pane.list:SetSize(279,192);pane.list:SetPoint('TOPLEFT',12,-58);pane.list:Show()
+  function pane:RefreshSoon()
+   self:SetScript('OnUpdate',function(frame)
+    frame:SetScript('OnUpdate',nil);refreshMerchantRecipes(frame)
+   end)
+  end
+  pane:SetScript('OnEvent',function(self,event,item,success)
+   if event=='GET_ITEM_INFO_RECEIVED'and (success==false or not(self.incomplete or self.pending[item]))then return end
+   self:RefreshSoon()
+  end)
+  pane:SetScript('OnHide',function(self)
+   for _,event in ipairs(merchantEvents)do self:UnregisterEvent(event)end
+   self:SetScript('OnUpdate',nil);self.search:ClearFocus();self.stock=nil
+  end)
+  E.CPA.RegisterEscapeWindow(pane)
+  pane:Hide()
+ end
+ if merchantPane:IsShown()then merchantPane:Hide();return end
+ merchantPane:Show()
+ refreshMerchantRecipes(merchantPane)
+ for _,event in ipairs(merchantEvents)do merchantPane:RegisterEvent(event)end
+end
+
+local function applyMerchantRecipes()
+ local visible=catalogueEnabled()and MerchantFrame and MerchantFrame:IsVisible()
+ if visible and not merchantButton and GetMerchantNumItems and GetMerchantItemLink and GetMerchantItemInfo then
+  merchantButton=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
+  merchantButton:SetSize(112,20);merchantButton:SetPoint('TOPLEFT',MerchantFrame,'TOPRIGHT',-16,-12)
+  merchantButton:SetClampedToScreen(true);merchantButton:SetText('Vendor recipes')
+  merchantButton:SetScript('OnClick',openMerchantRecipes)
+ end
+ if merchantButton then
+  if visible then merchantButton:Show()
+  else
+   if merchantPane then merchantPane:Hide()end
+   merchantButton:Hide()
+  end
+ end
+end
+
 function B.Apply()
+ applyMerchantRecipes()
  for _,state in pairs(configs)do
   local catalogue=state==configs.craft and catalogueEnabled()
   if enabled(state)or catalogue or state==configs.craft and E.ModuleEnabled('interface')
@@ -1546,8 +1793,19 @@ P.ApplySettings=function(...)
  if not InCombatLockdown()then B.Apply()end
 end
 local driver=CreateFrame('Frame')
+if MerchantFrame and MerchantFrame.HookScript then MerchantFrame:HookScript('OnShow',applyMerchantRecipes)end
 driver:RegisterEvent('ADDON_LOADED')
-driver:SetScript('OnEvent',function(_,_,name)
- if name=='Blizzard_TradeSkillUI'or name=='Blizzard_TrainerUI'then B.Apply()end
+driver:RegisterEvent('MERCHANT_SHOW')
+driver:RegisterEvent('MERCHANT_CLOSED')
+driver:RegisterEvent('SKILL_LINES_CHANGED')
+driver:RegisterEvent('SPELLS_CHANGED')
+driver:SetScript('OnEvent',function(_,event,name)
+ if event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'then
+  if next(nativeLearned)then nativeLearned={}end
+ elseif event=='MERCHANT_SHOW'then applyMerchantRecipes()
+ elseif event=='MERCHANT_CLOSED'then
+  if merchantPane then merchantPane:Hide()end
+  if merchantButton then merchantButton:Hide()end
+ elseif name=='Blizzard_TradeSkillUI'or name=='Blizzard_TrainerUI'then B.Apply()end
 end)
 end

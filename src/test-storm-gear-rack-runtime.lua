@@ -126,6 +126,25 @@ do
  focus=empty;T.shift=false
  binder:Fire('OnUpdate',.05);binder:Fire('OnKeyDown','R')
  assert(T.nativeBindings.R=='CLICK StormUITrinket14:LeftButton','an empty slot can be bound before equipping a trinket')
+ T.nativeBindings.F='ASSISTTARGET'
+ binder:Fire('OnKeyDown','F');binder:Fire('OnKeyDown','F')
+ assert(T.nativeBindings.F=='ASSISTTARGET'and binder.message.text:find('ASSISTTARGET'))
+ binder:Fire('OnKeyDown','ENTER')
+ assert(T.nativeBindings.F==T.nativeBindings.R)
+ T.nativeBindings.G='JUMP';binder:Fire('OnKeyDown','G')
+ T.nativeBindings.G='SITSTAND';binder:Fire('OnKeyDown','ENTER')
+ assert(T.nativeBindings.G=='SITSTAND','a stale confirmation cannot replace a changed binding')
+ local halo
+ for _,f in ipairs(T.frames)do if f:GetScript('OnMouseWheel')and f:IsShown()then halo=f end end
+ T.nativeBindings['CTRL-MOUSEWHEELUP']='CAMERAZOOMIN'
+ T.control=true;halo:Fire('OnMouseWheel',1);T.control=nil
+ assert(T.nativeBindings['CTRL-MOUSEWHEELUP']=='CAMERAZOOMIN')
+ binder:Fire('OnKeyDown','ENTER')
+ assert(T.nativeBindings['CTRL-MOUSEWHEELUP']==T.nativeBindings.R)
+ T.nativeBindings.ENTER='OPENCHAT'
+ binder:Fire('OnKeyDown','ENTER')
+ assert(T.nativeBindings.ENTER=='OPENCHAT')
+ binder:Fire('OnKeyDown','SPACE');assert(T.nativeBindings.ENTER==T.nativeBindings.R)
  T.combat=true;binder:Fire('OnEvent','PLAYER_REGEN_DISABLED');T.combat=false
  assert(not binder:IsShown()and not binder.keyboard)
  T.E.Interface,T.E.ModuleEnabled,T.spells,T.nativeBindings=nil,nil,nil,nil

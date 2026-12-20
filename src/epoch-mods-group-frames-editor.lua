@@ -46,11 +46,12 @@ local function action(f,label,width,x,y,callback)
  local b=widgets().button(f,label,width,callback);b:SetPoint('TOPLEFT',f,'TOPLEFT',x,y);return b
 end
 local mockNames={'Alyra','Brennan','Liora','Dorian','Mira','Arlen','Seren','Kara','Soren','Neth',
- 'Vessa','Ilyan','Talia','Renn','Maelis','Rowan','Nessa','Eryn','Cassia','Bram'}
+ 'Vessa','Ilyan','Talia','Renn','Maelis','Rowan','Nessa','Eryn','Cassia','Bram',
+ 'Elara','Garran','Neris','Theo','Rhea','Varen','Isla','Briar','Toren','Lysa',
+ 'Cerys','Tamsin','Marek','Fenna','Kellan','Oren','Sylva','Riven','Maren','Tess'}
 local mockClass={'WARRIOR','PRIEST','DRUID','MAGE','ROGUE','PALADIN','HUNTER','SHAMAN','WARLOCK','WARRIOR',
  'PALADIN','DEATHKNIGHT','DRUID','MAGE','ROGUE','PRIEST','PALADIN','SHAMAN','HUNTER','WARLOCK'}
-local raidGroupSize,raidGroupCount=5,4
-local raidSize=raidGroupSize*raidGroupCount
+local raidGroupSize=5
 local raidStates={
  [1]={hp=680,mark=1},[2]={hp=1090,shield=380},[3]={target=false},
  [7]={hp=0,offline=true},[8]={hp=1200,info='|cff79e28aReady|r',ready='ready'},
@@ -93,7 +94,8 @@ local function previewHots(opts,now,frozen,raid)
  return hots
 end
 local function sample(now,i,opts,hots,role,selfIndex,raid)
- local values={hp=math.max(250,1000-i*57),max=1200,name=mockNames[i],class=mockClass[i],
+ local hp=i<=20 and math.max(250,1000-i*57) or 1200-i%7*125
+ local values={hp=hp,max=1200,name=mockNames[i],class=mockClass[(i-1)%#mockClass+1],
   power=475,powerMax=500,powerType=i==1 and 1 or 0,heal=i==1 and 400 or 0,shield=i==2 and 220 or 0,
   aggro=i==1,dispel=i==1 and 'Magic' or nil,target=i==3,inRange=i~=5,
   combat=i==1}
@@ -107,7 +109,7 @@ local function sample(now,i,opts,hots,role,selfIndex,raid)
  end
  if i==1 then
   values.defensive={{icon=sampleDefensive,kind='defensive',duration=12,expires=now+7}}
-  values.hot=hots
+  if not raid then values.hot=hots end
  end
  if role==4 then
   values.expectedTank=i==1 or i==10
@@ -125,7 +127,7 @@ local function sample(now,i,opts,hots,role,selfIndex,raid)
  if raid then
   for key,value in pairs(raidStates[i] or {})do values[key]=value end
   if i==1 and role~=3 and opts.threatBar then values.threat=88 end
-  if i==13 or i==16 then
+  if i==6 or i==13 or i==16 then
    values.hot=hots
    if i==13 and opts.showRoles then values.role='healer' end
   elseif i==14 then
@@ -143,6 +145,9 @@ local function gridGeometry(width,height,gap,groupGap,horizontal,groupsVertical,
  local groupX=groupsVertical and 0 or groupWidth+groupGap
  local groupY=groupsVertical and groupHeight+groupGap or 0
  return xStep,yStep,groupX,groupY,groupWidth+groupX*(groups-1),groupHeight+groupY*(groups-1)
+end
+local function fitScale(width,height,availableWidth,availableHeight,scale)
+ return math.min(scale,math.max(1,availableWidth)/width,math.max(1,availableHeight)/height)
 end
 local function sampleOffset(index,members,xStep,yStep,groupX,groupY)
  local member,group=(index-1)%members,math.floor((index-1)/members)
@@ -172,12 +177,12 @@ function G.RenderConfigEmbedded(view,scene,profile,context)
  local count,width=3,math.min(145,math.floor((view:GetWidth()-40)/3))
  local members,xStep,yStep,groupX,groupY=count,width+6,0,0,0
  if raid then
-  count,width,members=raidSize,layout.width,raidGroupSize
+  count,width,members=view.raidPreviewSize or 20,layout.width,raidGroupSize
   local gridWidth,gridHeight
   xStep,yStep,groupX,groupY,gridWidth,gridHeight=gridGeometry(width,height,layout.gap,layout.groupGap,
-   layout.horizontal,layout.groupsVertical,members,raidGroupCount)
+   layout.horizontal,layout.groupsVertical,members,count/members)
   local top,availableHeight=26,math.max(1,view:GetHeight()-34)
-  local fit=math.min(1,math.max(1,view:GetWidth()-28)/gridWidth,availableHeight/gridHeight)
+  local fit=fitScale(gridWidth,gridHeight,view:GetWidth()-28,availableHeight,1)
   grid:SetSize(gridWidth,gridHeight);grid:SetScale(fit)
   grid:SetPoint('CENTER',container,'TOP',0,-(top+availableHeight/2)/fit)
  else
@@ -194,7 +199,7 @@ function G.RenderConfigEmbedded(view,scene,profile,context)
   frame:SetSize(width,height);frame:ClearAllPoints()
   frame:SetPoint('TOPLEFT',grid,'TOPLEFT',x,y)
   G.Style(frame.art,width,nil,powerHeight,layout.barTexture,raid and layout or nil)
-  local model=sample(now,i,options,hots,role,raid and raidSize or 1,raid)
+  local model=sample(now,i,options,hots,role,raid and count or 1,raid)
   if role==4 and i==3 and not raid then
    model.name,model.hp,model.dead,model.target=mockNames[5],890,nil,nil
    model.class,model.threatStatus=mockClass[5],1
@@ -267,8 +272,8 @@ local function editLocation(frame,layout)
   layout.y=math.floor(layout.y+(top-frame.dragTop)/frame.liveScale+.5)
  else
   local scale=UIParent:GetEffectiveScale()/frame:GetEffectiveScale()
-  layout.x=math.floor((left+moverInset)/scale-UIParent:GetLeft()+.5)
-  layout.y=math.floor((top-moverInset)/scale-UIParent:GetTop()+.5)
+  layout.x=math.floor(left+moverInset-UIParent:GetLeft()*scale+.5)
+  layout.y=math.floor(top-moverInset-UIParent:GetTop()*scale+.5)
  end
 end
 local function mover(label,lookup,tanks)
@@ -296,6 +301,17 @@ local function mover(label,lookup,tanks)
  f:SetScript('OnHide',function(self)
   stopDragging(self);closeMoverMenu(self);self.dragLeft,self.dragTop=nil,nil
  end)
+ function f:nudge(dx,dy)
+  if not draft or self.dragging or not self:IsVisible()or InCombatLockdown()then return end
+  local layout=lookup()
+  -- The live outline is unscaled, but the group anchor uses the live root's scale.
+  local scale=self.liveScale and UIParent:GetEffectiveScale()*self.liveScale or self:GetEffectiveScale()
+  layout.x,layout.y=layout.x+dx/scale,layout.y+dy/scale
+  if draft.live then
+   G.SetArrangementLayout(draft);G.UpdateArrangementBounds()
+  else position(self,layout.x,layout.y)end
+  if E.QueueLayoutMoverOrder then E.QueueLayoutMoverOrder()end
+ end
  f:EnableMouseWheel(true)
  f:SetScript('OnMouseWheel',function(_,steps)
   if not draft or InCombatLockdown()then return end
@@ -317,7 +333,6 @@ local function mover(label,lookup,tanks)
  end
  f.apply=refresh
  f.settingsModule,f.settingsSection='groupFrames','group_layout'
- if E.TrackLayoutMover then E.TrackLayoutMover(f,f.title,'groupFrames')end
  f:SetScript('OnClick',function(self,button)
   if not draft or self.dragging or InCombatLockdown()then return end
   if button=='RightButton'and E.Setup and E.Setup.ToggleMoverMenu then
@@ -329,6 +344,7 @@ local function mover(label,lookup,tanks)
    C.ShowArrangementPanel(arrange.options,self)
   end
  end)
+ if E.TrackLayoutMover then E.TrackLayoutMover(f,f.title,'groupFrames')end
  return f
 end
 local function field(panel,label,key,y)
@@ -448,13 +464,14 @@ local function tickPreview(self,elapsed)
  for bar in pairs(self.threatTargets)do G.PaintThreatBar(bar,value)end
 end
 local function renderSamples(frame,l,raid,opts,role,hots,now)
- local count=raid and raidSize or (l.showSelf and 5 or 4)
+ local count=raid and draft.raidPreviewSize or (l.showSelf and 5 or 4)
  local members=raid and raidGroupSize or count
  local height,powerHeight=l.height,nil
  if not raid then height,powerHeight=G.PartyGeometry(l)end
  local dx,dy,gx,gy,regionW,regionH=gridGeometry(l.width,height,l.gap,l.groupGap or 0,l.horizontal,
-  l.groupsVertical,members,raid and raidGroupCount or 1)
+  l.groupsVertical,members,count/members)
  local separateTank=raid and l.tanks and not l.keepTanks
+ local selfIndex=raid and count or 1
  for i=1,count do
   local holder=previewTiles[i]
   if not holder then holder=CreateFrame('Frame',nil,frame);holder.art=G.Tile(holder);previewTiles[i]=holder end
@@ -462,7 +479,6 @@ local function renderSamples(frame,l,raid,opts,role,hots,now)
   holder:ClearAllPoints()
   holder:SetPoint('TOPLEFT',frame,'TOPLEFT',moverInset+x,-moverInset+y)
   holder:SetSize(l.width,height);G.Style(holder.art,l.width,nil,powerHeight,l.barTexture,raid and l or nil)
-  local selfIndex=raid and raidSize or 1
   local model=sample(now,i,opts,hots,role,l.showSelf and selfIndex or nil,raid)
   if l.showSelf and i==selfIndex then model.name=UnitName('player');model.class=select(2,UnitClass('player'))end
   G.Paint(holder.art,model,opts,raid and 'raid'or 'party',role,now)
@@ -472,7 +488,10 @@ local function renderSamples(frame,l,raid,opts,role,hots,now)
   if shown and holder.art.personalThreat:IsShown()then arrange.threatTargets[holder.art.personalThreat]=true end
  end
  for i=count+1,#previewTiles do previewTiles[i]:Hide()end
- frame:SetSize(regionW+2*moverInset,regionH+2*moverInset)
+ local width,height=regionW+2*moverInset,regionH+2*moverInset
+ local scale=l.scale/100
+ if raid then scale=fitScale(width,height,UIParent:GetWidth()-16,UIParent:GetHeight()-32,scale)end
+ frame:SetScale(scale);frame:SetSize(width,height)
 end
 local function liveBounds(frame,group)
  if frame.dragging then return end
@@ -504,6 +523,10 @@ local function renderTankSamples(t,l,opts,role,hots,now)
   if draft.preview and f.art.hotAura then arrange.hotTargets[f.art]=f.art.hotAura end
  end
 end
+local function fitArrangementToolbar()
+ local scale=math.min(arrange.toolbarScale,math.max(1,UIParent:GetWidth()-16)/arrange:GetWidth())
+ arrange:SetScale(scale);arrange.options:SetScale(scale)
+end
 function G.UpdateArrangementBounds()
  if not draft or InCombatLockdown()then return end
  if arrange.options:IsShown()then updateLayoutStatus(arrange.options)end
@@ -527,6 +550,13 @@ refresh=function()
  else arrange.raid:UnlockHighlight();arrange.party:LockHighlight()end
  arrange.preview:SetText(draft.live and 'Live frames' or draft.preview and 'Preview on' or 'Preview off')
  if draft.live then arrange.preview:Disable()else arrange.preview:Enable()end
+ local chooseSize=raid and not draft.live
+ arrange:SetWidth((draft.shared and 397 or 600)+(chooseSize and 114 or 0))
+ fitArrangementToolbar()
+ G.Show(arrange.raidSize,chooseSize)
+ arrange.raidSize:SetText(draft.raidPreviewSize..'-player raid')
+ arrange.lock:ClearAllPoints();arrange.lock:SetPoint('TOPLEFT',arrange,'TOPLEFT',chooseSize and 503 or 389,-11)
+ arrange.cancel:ClearAllPoints();arrange.cancel:SetPoint('TOPLEFT',arrange,'TOPLEFT',chooseSize and 610 or 496,-11)
  arrange.self:SetText(l.showSelf and 'Self shown' or 'Self hidden')
  arrange.mover.title:SetText(raid and 'Raid group' or 'Party group')
  wipe(arrange.hotTargets);wipe(arrange.threatTargets)
@@ -539,7 +569,7 @@ refresh=function()
   G.UpdateArrangementBounds()
  else
   arrange.mover.liveScale,t.liveScale=nil,nil
-  position(arrange.mover,raw.x,raw.y);arrange.mover:SetScale(raw.scale/100)
+  position(arrange.mover,raw.x,raw.y)
   local now=GetTime()
   local hots=draft.preview and previewHots(cfg,now,false,raid)
   renderSamples(arrange.mover,l,raid,cfg,role,hots,now);arrange.mover:Show()
@@ -599,7 +629,7 @@ function G.OpenArrange(shared)
  draft={shared=shared,party=shared and cfg.party or C.Copy(cfg.party),raid=shared and cfg.raid or C.Copy(cfg.raid),
   tanks=shared and cfg.tanks or C.Copy(cfg.tanks),
   context=setup and setup.groupArrangeContext or(G.Context()=='raid'and'raid'or'party'),
-  preview=not setup or setup.groupPreview~=false,previewStart=GetTime()}
+  raidPreviewSize=20,preview=not setup or setup.groupPreview~=false,previewStart=GetTime()}
  if not arrange then
   local f=window('StormUIGroupArrange',600,65,true);arrange=f;f:SetPoint('TOP',UIParent,'TOP',0,-12)
   f.hotTargets={};f.threatTargets={};f.hotElapsed=0
@@ -610,6 +640,15 @@ function G.OpenArrange(shared)
    if not draft or InCombatLockdown()then return end
    setArrangementOption('showSelf',not draftLayout().showSelf);refresh()
   end)
+  f.raidSize=widgets().dropdown(f,'',108,function(button)
+   if not draft or draft.context~='raid'or draft.live or InCombatLockdown()then return end
+   local current=draft
+   E.ResourceChoiceMenu(button,E.RaidPreviewChoices,draft.raidPreviewSize,function(value)
+    if draft~=current or draft.context~='raid'or draft.live or InCombatLockdown()then return end
+    draft.raidPreviewSize=value;draft.preview=true;refresh()
+   end)
+  end)
+  f.raidSize:SetPoint('TOPLEFT',f,'TOPLEFT',389,-11)
   f.lock=action(f,'Lock layout',101,389,-11,function()finish(true)end)
   f.cancel=action(f,'Cancel',83,496,-11,function()finish(false)end)
   f.hint=widgets().text(f,'Drag to move. Scroll to scale. Right-click for quick layout controls.',13,-41,10,574)
@@ -620,11 +659,16 @@ function G.OpenArrange(shared)
   f.threatDemo.bar=G.CreateThreatBar(f.threatDemo,f.threatDemo,4)
   f.threatDemo:Hide()
   f.mover=mover('Party group',function()return draft[draft.context]end)
+  f.mover.previewFrame=f.threatDemo
   f.tankMover=mover('Assigned tanks',function()return draft.tanks end,true)
   f.tankMover.samples={}
   f.options=makeOptions()
   f:RegisterEvent('PLAYER_REGEN_DISABLED')
-  f:SetScript('OnEvent',function()finish(false)end)
+  f:RegisterEvent('DISPLAY_SIZE_CHANGED');f:RegisterEvent('UI_SCALE_CHANGED')
+  f:SetScript('OnEvent',function(_,event)
+   if event=='PLAYER_REGEN_DISABLED'then finish(false)
+   elseif draft and draft.context=='raid'and not draft.live and not f.mover.dragging then refresh()end
+  end)
   C.RegisterEscapeWindow(f,function()
    if draft and draft.shared then E.Setup.Cancel(false)else finish(false)end
   end)
@@ -639,13 +683,13 @@ function G.OpenArrange(shared)
  closeEditor()
  arrange:SetSize(shared and 397 or 600,shared and 43 or 65)
  G.Show(arrange.lock,not shared);G.Show(arrange.cancel,not shared);G.Show(arrange.hint,not shared)
- arrange:ClearAllPoints();arrange:SetPoint('TOP',UIParent,'TOP',0,-12);arrange:SetScale(1);arrange.options:SetScale(1)
+ arrange:ClearAllPoints();arrange:SetPoint('TOP',UIParent,'TOP',0,-12);arrange.toolbarScale=1
  refresh();arrange:Show();return true
 end
 function G.AnchorArrangement(toolbar)
  if not draft or not draft.shared then return end
  arrange:ClearAllPoints();arrange:SetPoint('TOP',toolbar,'BOTTOM',0,-6)
- local scale=toolbar:GetScale();arrange:SetScale(scale);arrange.options:SetScale(scale)
+ arrange.toolbarScale=toolbar:GetScale();fitArrangementToolbar()
 end
 function G.CloseArrangement()
  if not draft or not draft.shared then return end
