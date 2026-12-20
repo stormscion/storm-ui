@@ -176,34 +176,12 @@ local function sliceAt(x,y,dead,edge,count,rotation)
  local angle=math.deg(math.atan2(x,y))-rotation
  return math.floor((angle/(360/count)+.5)%count)+1
 end
-local schoolColors={[1]={.9,.72,.48},[2]={1,.85,.29},[4]={1,.32,.16},[8]={.37,.91,.48},
- [16]={.36,.78,1},[32]={.69,.4,.94},[64]={.93,.5,.91},[128]={.94,.7,.44}}
 local actionColors={item={.32,.8,.74},macro={.61,.65,.94},mark={1,.76,.34},poison={.47,.82,.38}}
 local neutral={.65,.73,.83}
-local function spellStyle(id)
- local data=E.RadialSpellSchools
- if not data or type(id)~='number'or id<1 then return 0 end
- local chunk=data.chunks[math.floor(id/data.size)]
- if not chunk then return 0 end
- local offset=id%data.size+1
- local symbol=chunk:sub(offset,offset)
- local slot=symbol~=''and data.symbols:find(symbol,1,true)
- return slot and data.masks[slot]or 0,slot and data.gcdFrom and slot>=data.gcdFrom
-end
+local spellStyle=E.SpellStyle
 local function actionColor(action)
  if action.kind~='spell'then return unpack(actionColors[action.kind] or neutral)end
- local mask=spellStyle(action.id)
- if schoolColors[mask]then return unpack(schoolColors[mask])end
- local r,g,b,count=0,0,0,0
- for bit=0,6 do
-  local component=2^bit
-  if math.floor(mask/component)%2==1 then
-   local color=schoolColors[component]
-   r,g,b,count=r+color[1],g+color[2],b+color[3],count+1
-  end
- end
- if count>0 then return r/count,g/count,b/count end
- return unpack(neutral)
+ return unpack(E.SpellSchoolTint(spellStyle(action.id))or neutral)
 end
 local function selectionBorder(view,tile,r,g,b)
  local border=view.selectionBorder

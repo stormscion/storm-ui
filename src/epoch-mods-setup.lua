@@ -6,11 +6,11 @@ if not P then return end
 local S={active=false,moves={}};E.Setup=S
 S.presets={
  {id='basic',name='Basic',summary='Quality of life',icon='INV_Misc_Book_11',
-  tooltip='Keeps Blizzard’s interface and adds bag and quest search, map coordinates, and chat shortcuts.'},
+  tooltip='Keeps Blizzard’s layout with bag and quest search, map coordinates and chat copy. No extra combat timers.'},
  {id='balanced',name='Balanced',summary='Class-aware tracking',icon='Spell_Nature_FarSight',
-  tooltip='Keeps Blizzard’s bars and aura rows and adds class trackers, cooldown numbers, and control alerts.'},
+  tooltip='Adds school-colored target debuffs, range, nearby alerts and tank threat colors. Keeps Blizzard’s bars.'},
  {id='enhanced',name='Enhanced',summary='Full visual suite',icon='Spell_Holy_SurgeOfLight',
-  tooltip='Adds custom bars, expanded frames with animated portraits, a Resources HUD, unified bags, and group and map tools.'},
+  tooltip='Adds a multi-target timeline, enemy buffs and cooldowns, animated portraits, categorized bags and group tools.'},
 }
 S.items={
  {id='general',name='General conveniences',page='gameplay',tab=8,note='Gameplay, chat and interface utilities.'},

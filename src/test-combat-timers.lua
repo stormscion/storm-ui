@@ -3,7 +3,7 @@ local E=fixture.E
 local F=getmetatable(UIParent).__index
 function F:SetWordWrap()end
 function F:SetMinMaxValues()end
-function F:SetStatusBarColor()end
+function F:SetStatusBarColor(...)self.tint={...}end
 function F:SetStatusBarTexture(texture)self.barTexture=texture end
 function F:SetValue(value)self.value=value end
 function F:SetCooldown(start,duration)self.duration=duration end
@@ -29,10 +29,15 @@ function E.ModuleEnabled()return a.enabled end
 E.PlayerAuras={FormatDuration=function(s)return math.ceil(s)..'s'end}
 E.CPA.schemas.auraTrackers={sections={}}
 local before=#fixture.frames
+dofile('epoch-mods-radial-school-data.lua')
+dofile('epoch-mods-spell-school.lua')
+assert(E.SpellStyle(172)==32 and E.SpellStyle(45438)==16)
+assert(E.SpellSchoolTint(20)[2]==(.32+.78)/2 and not E.SpellSchoolTint(0))
 dofile('cpa-combat-timers.lua')
 local T=E.PlayerAuras.CombatTimers
 T.Apply();assert(#fixture.frames==before)
 local cfg=T.Settings()
+assert(cfg.dots.schoolColors and cfg.buffs.schoolColors)
 cfg.dots.mode=2;cfg.buffs.mode=2;cfg.cooldowns.mode=3
 debuffs.A={{'Corruption','','icon',1,'Magic',18,28,'player',false,false,172},{'Curse','','icon',1,'Magic',20,30,'party1'}}
 T.Apply()
@@ -44,6 +49,7 @@ local function log(kind,src,flag,dest,id)
 end
 local dots=T.frames.dots
 assert(dots.count==1 and dots.rows[1].title.text=='Corruption · Mob A')
+assert(dots.rows[1].bar.tint[1]==.69 and dots.rows[1].borderColor[2]==.4)
 fixture.clock=19;tick()
 assert(dots.rows[1].time.text=='9s'and dots.rows[1].bar.value==.5)
 units.target='B';event('PLAYER_TARGET_CHANGED')
@@ -64,7 +70,14 @@ local buff=T.frames.buffs
 assert(buff.rows[1].time.text=='~15s')
 buffs.B={{'Evasion','','icon',1,'',12,26,'target'}}
 event('UNIT_AURA','target')
-assert(buff.rows[1].time.text=='7s')
+assert(buff.rows[1].time.text=='7s'and buff.rows[1].bar.tint[1]==.9)
+cfg.dots.schoolColors=false;T.Apply()
+assert(dots.rows[1].bar.tint[1]==.52 and buff.rows[1].bar.tint[1]==.9)
+cfg.dots.schoolColors=true;cfg.buffs.schoolColors=false;T.Apply()
+assert(dots.rows[1].bar.tint[1]==.69 and buff.rows[1].bar.tint[1]==.79)
+cfg.buffs.schoolColors=true
+event('COMBAT_LOG_EVENT_UNFILTERED',GetTime(),'SPELL_AURA_APPLIED','B','B',0x548,'B','B',0x548,5277,'Evasion',16,'BUFF')
+assert(buff.rows[1].bar.tint[1]==.36 and cd.rows[1].borderColor[1]==.23)
 cfg.cooldowns.mode=2;T.Apply()
 local oldBuff,oldDebuff=UnitBuff,UnitDebuff
 UnitBuff=function()error('animation must not rescan buffs')end
@@ -97,6 +110,7 @@ cfg.dots.mode=4;cfg.horizon=2;cfg.time=true
 debuffs.A={{'Curse','','icon',1,'Magic',20,46,'player',false,false,980},
  {'Corruption','','icon',1,'Magic',18,46,'player',false,false,172}}
 T.Apply()
+assert(dots.rows[1].stem.color[1]==.69 and dots.rows[1].borderColor[1]==.69)
 assert(dots.axis.span==30 and dots:GetWidth()==320 and dots.axis.depth==2)
 local x=dots.rows[1].x
 assert(dots.rows[2].x==x and dots.rows[2].lane==2 and dots.rows[2].stem:IsShown())
@@ -108,6 +122,12 @@ assert(dots.rows[1].x<near and dots.rows[2].lane==2,'timeline moves between text
 cfg.dots.mode=2;T.Apply()
 assert(not dots.axis:IsShown()and not dots.rows[2].stem:IsShown()and dots:GetWidth()==206)
 fixture.clock=47;tick()
+event('COMBAT_LOG_EVENT_UNFILTERED',GetTime(),'SPELL_AURA_APPLIED','me','Me',0,'A','Mob A',0x548,999999,'Epoch Fire',4,'DEBUFF')
+assert(not dots:IsShown(),'a school alone does not invent a timer')
+debuffs.A={{'Epoch Fire','','icon',1,'Magic',6,53,'player',false,false,999999}}
+cfg.dots.mode=3;event('UNIT_AURA','target')
+assert(dots.rows[1].borderColor[2]==.32,'school survives a log event before the first aura scan')
+cfg.dots.mode=2;fixture.clock=54;tick()
 cfg.horizon=1;cfg.buffs.mode=4
 local view=CreateFrame('Frame',nil,UIParent);view:SetSize(400,150)
 assert(T.Embedded(view)=='Enemy buffs'and view.timerSample.axis:IsShown())

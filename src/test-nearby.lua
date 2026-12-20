@@ -127,10 +127,17 @@ controls.Ignored.click();controls.Target.click()
 assert(cfg.watch==''and cfg.ignore=='Skip, Raven')
 controls.Remove.click();assert(cfg.ignore=='Skip')
 N.ToggleMenu();assert(not panel.visible)
-local env=setmetatable({E={ApplyClassDefaults=noop}}, {__index=_G})
+local env=setmetatable({E={ApplyClassDefaults=noop,GearRack={Available=function()return true end}}}, {__index=_G})
 setfenv(assert(loadfile('epoch-mods-setup-policy.lua')),env)()
 for _,mode in ipairs({'basic','balanced','enhanced'})do
  local p=env.E.SetupPreset(mode)
+ local t=p.auras.combatTimers
+ assert(t.dots.schoolColors and t.buffs.schoolColors and p.cooldowns.actionReadyFlash)
+ assert(t.dots.mode==({basic=1,balanced=2,enhanced=4})[mode])
+ assert(t.buffs.mode==(mode=='enhanced'and 2 or 1)and t.cooldowns.mode==(mode=='enhanced'and 3 or 1))
+ assert(t.keep==(mode=='enhanced')and p.itemrack.enabled==(mode=='enhanced'))
+ assert((p.bags.unified.categories==true)==(mode=='enhanced'))
+ assert(p.nameplates.npTankThreat==(mode=='basic'and 1 or 2))
  assert(p.nearby.enabled==(mode~='basic')and p.playerframe.targetRange==(mode~='basic'))
  assert(p.nearby.showList==(mode=='enhanced')and (p.nearby.sound>1)==(mode=='enhanced'))
 end

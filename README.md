@@ -8,7 +8,23 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
-## What's new in 7.0
+## What's new in 7.1
+
+**School colors** are on by default for your debuffs and enemy buffs.
+Under **Spell Tracking → Combat timers**, switch either group back to
+its original color independently. The colors apply to bar fills, icon
+borders and timeline markers. Enemy cooldowns keep their blue color.
+
+| Setup | Combat timers | Other highlights |
+| --- | --- | --- |
+| Basic | Off | Native layout, search and chat copy |
+| Balanced | Up to three of your debuffs on the current target | Target range, nearby alerts and automatic tank threat colors |
+| Enhanced | Multi-target debuff timeline, enemy buff bars and estimated cooldown icons | Animated portraits, categorized bags and Gear Rack when available |
+
+New layouts apply when you choose a setup. You can keep your current
+layout and adjust individual timers instead.
+
+## Highlights from 7.0
 
 - **Combat timelines** show your debuffs, major enemy buffs and estimated
   enemy cooldowns. Choose Timeline, Timer bars or Icons for each group in

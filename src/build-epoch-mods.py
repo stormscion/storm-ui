@@ -103,7 +103,7 @@ with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
                  'epoch-mods-gear-rack-character.lua','epoch-mods-repeat-enchant.lua',
                  'epoch-mods-market-prices.lua','epoch-mods-market-journal.lua',
                  'epoch-mods-auction-house.lua','epoch-mods-auction-sell.lua','epoch-mods-market-tools.lua',
-                 'epoch-mods-radial-school-data.lua','epoch-mods-radial-rings.lua',
+                 'epoch-mods-radial-school-data.lua','epoch-mods-spell-school.lua','epoch-mods-radial-rings.lua',
                  'epoch-mods-questing-loader.lua']:
         if name=='epoch-mods-radial-school-data.lua' and not local_input(name):
             continue

@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='7.0.0'}
+EpochModsStormscion = {version='7.1.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -541,6 +541,14 @@ local function setupLayout(p,enhanced)
  r.parallelY=math.floor(-h*.025)
  local hudRadius=(r.parallelDistance/2+65)*r.parallelScale
  local hudBottom=r.parallelY-112*r.parallelScale
+ local timers=a.combatTimers
+ local edge=math.ceil(hudRadius)+20
+ local space=math.max(200,math.floor(cx-edge-20))
+ timers.dots.timelineWidth=math.min(320,space)
+ timers.dots.x=-edge-(enhanced and timers.dots.timelineWidth or timers.dots.width)
+ timers.dots.y=80
+ timers.buffs.x=edge;timers.buffs.y=84
+ timers.cooldowns.x=edge;timers.cooldowns.y=-4
  local _,playerRight,playerBottom=E.FrameRectInUI(PlayerFrame)
  local targetLeft,targetRight,targetBottom=E.FrameRectInUI(TargetFrame)
  local _,_,totBottom=E.FrameRectInUI(TargetFrameToT)
@@ -605,6 +613,16 @@ function E.SetupPreset(mode,specialization)
  if mode~='basic' and mode~='balanced' and mode~='enhanced'then return end
  local p=E.ConservativeProfile()
  p._stormSetup.preset=mode
+ local enhanced=mode=='enhanced'
+ p.auras.combatTimers={
+  dots={schoolColors=true,mode=enhanced and 4 or mode=='balanced'and 2 or 1,width=190,limit=enhanced and 5 or 3},
+  buffs={schoolColors=true,mode=enhanced and 2 or 1,width=184,limit=3},
+  cooldowns={mode=enhanced and 3 or 1,size=28,limit=5},
+  keep=enhanced,targets=enhanced,
+ }
+ p.itemrack.bagDowngrades=true
+ p.cooldowns.actionReadyFlash=true
+ p.nameplates.npTankThreat=mode=='basic'and 1 or 2
  p.playerframe.targetRange=mode~='basic'
  p.nearby={enabled=mode~='basic',showList=mode=='enhanced',sound=mode=='enhanced'and 2 or 1,players=true,stealth=true,rares=true,quests=true,toast=true}
  p.playerframe.animatedPortraits=mode=='enhanced'and 4 or 1
@@ -616,7 +634,6 @@ function E.SetupPreset(mode,specialization)
   return p
  end
 
- local enhanced=mode=='enhanced'
  p.questing.enabled=enhanced and setupAvailable(E.QuestingLoader)
  p.groupFrames.enabled=enhanced and setupAvailable(E.GroupFramesLoader)
  p.dungeonLoot.enabled=enhanced and setupAvailable(E.DungeonLootLoader)
@@ -642,7 +659,9 @@ function E.SetupPreset(mode,specialization)
   p.minimapControls.enabled=true;p.interface.groupMapPins.mode=1
   p.interface.worldMapDrag=true
   p.combatText.enabled=true
-  p.bags.unified={enabled=true};p.bags.equipmentQualityBorders=true
+  p.bags.unified={enabled=true,categories=true};p.bags.equipmentQualityBorders=true
+  local rack=E.GearRack or E.ItemRackIntegration
+  p.itemrack.enabled=not not (rack and rack.Available and rack.Available())
   p.chat.layout.buttons=true
   p.interface.minimapLayout={enabled=true,square=false,scale=1,cluster=1,point='TOPRIGHT',relative='TOPRIGHT',x=-17,y=-45}
   p.interface.minimapButtons={zoom=true,calendar=true,map=true}

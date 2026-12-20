@@ -3799,7 +3799,7 @@ M.CombatTimers=T
 local labels={dots='My debuffs',buffs='Enemy buffs',cooldowns='Enemy cooldowns'}
 T.labels=labels
 local defaults={horizon=1,icons=true,time=true,names=1,targets=true,keep=true,texture=1,
- dots={mode=1,x=-294,y=86},buffs={mode=1,x=294,y=86},cooldowns={mode=1,x=294,y=-78}}
+ dots={mode=1,schoolColors=true,x=-294,y=86},buffs={mode=1,schoolColors=true,x=294,y=86},cooldowns={mode=1,x=294,y=-78}}
 for _,key in ipairs(T.keys)do
  local d=defaults[key]
  d.timelineWidth=320
@@ -3823,6 +3823,8 @@ local descriptions={
 for _,key in ipairs(T.keys)do
  option(key..'.mode',labels[key],'select',1,{'Off','Timer bars','Icons','Timeline'},descriptions[key])
 end
+option('dots.schoolColors','Color my debuffs by spell school','toggle',true,nil,'Tint bars, icon borders and timeline markers by spell school. Unrecognized spells stay purple.')
+option('buffs.schoolColors','Color enemy buffs by spell school','toggle',true,nil,'Use spell school colors for enemy buffs. Unrecognized spells stay gold.')
 option('horizon','Timeline span','select',1,{'Automatic','30 seconds','1 minute','3 minutes','5 minutes','10 minutes'},
  'Icons travel left toward Now. Automatic uses one minute for effects and five minutes for cooldowns. Longer timers wait at the far edge.')
 option('keep','Keep timers when switching targets','toggle',true,nil,'Keep observed timers until expiration, removal or death. Turn off to display only the current target.')
@@ -3852,7 +3854,7 @@ local catalog={
  {22812,60,12},{5217,30,6},{50334,180,15},{22842,180,10},{29166,180,10},{17116,180,10},
 }
 local resets={[14185]={5277,1856},[11958]={45438,12472},[23989]={19263,3045,34490}}
-local spells,byName,observed={},{},{}
+local spells,byName,observed,schools={},{},{},{}
 local function indexSpells()
  if next(spells)then return end
  for _,data in ipairs(catalog)do
@@ -3882,6 +3884,7 @@ local function put(key,guid,unitName,spell,name,art,duration,expires,estimate,st
   entry={guid=guid,name=name,unit=unitName or '?',spell=spell,art=art}
   list[id]=entry;counts[key]=counts[key]+1
  end
+ if spell and spell~=entry.spell then entry.spell=spell;entry.art=art or entry.art;dirty=true end
  if entry.expires==expires and entry.duration==duration and entry.estimate==estimate and entry.stacks==stacks then return entry end
  entry.duration,entry.expires,entry.estimate,entry.stacks=duration,expires,estimate,stacks
  dirty=true
@@ -3927,7 +3930,12 @@ end
 local function enemyPlayer(flags)
  return flags and bit.band(flags,0x440)==0x440
 end
-local function combat(_,event,source,sourceName,sourceFlags,dest,destName,destFlags,id,name,_,kind)
+local function noteSchool(id,school)
+ if id and id>0 and school and school>0 and schools[id]~=school then
+  schools[id]=school;dirty=true;driver:Show()
+ end
+end
+local function combat(_,event,source,sourceName,sourceFlags,dest,destName,destFlags,id,name,school,kind)
  if event=='UNIT_DIED'or event=='UNIT_DESTROYED'then clearUnit(dest);return end
  if not name then return end
  if event=='SPELL_AURA_REMOVED'then
@@ -3938,7 +3946,9 @@ local function combat(_,event,source,sourceName,sourceFlags,dest,destName,destFl
  end
  local cast=event=='SPELL_CAST_SUCCESS'
  if not cast and event~='SPELL_AURA_APPLIED'and event~='SPELL_AURA_REFRESH'then return end
- if not cast and active.dots and source==player and kind=='DEBUFF'and dest and observed[id]then
+ if not cast and active.dots and source==player and kind=='DEBUFF'and dest then
+  noteSchool(id,school)
+  if not observed[id]then return end
   -- Off-target refreshes have no duration in the log. Use only a duration
   -- previously seen for this exact rank, until a unit scan can correct it.
   local known=watched.dots[dest..':'..name]
@@ -3964,11 +3974,12 @@ local function combat(_,event,source,sourceName,sourceFlags,dest,destName,destFl
  elseif not cast and active.buffs and dest and data[3]and kind=='BUFF'and enemyPlayer(destFlags)then
   local known=watched.buffs[dest..':'..name]
   if not known or known.estimate then put('buffs',dest,destName,id,name,data.art,data[3],now+data[3],true)end
+  noteSchool(id,school)
  end
 end
 
 local colors={dots={.52,.32,.74},buffs={.79,.48,.14},cooldowns={.23,.53,.73}}
-local samples={dots={{172,18,13},{980,24,8},{348,15,4}},buffs={{5277,15,9},{31224,5,3}},cooldowns={{1766,10,6},{5277,180,87},{1856,180,123}}}
+local samples={dots={{172,18,13},{980,24,8},{348,15,4}},buffs={{5277,15,9},{45438,10,3}},cooldowns={{1766,10,6},{5277,180,87},{1856,180,123}}}
 local function short(name)
  local initials=name:gsub('(%S+)%s*',function(word)return word:match('^.[\128-\191]*')end)
  return #initials>1 and name:find(' ')and initials or name
@@ -4059,7 +4070,7 @@ local function prepareAxis(f,key,g,settings,tint)
  end
  a:Show()
  a.size=g.size;a.pitch=g.size+(settings.targets and 16 or 4)
- a.tint=tint;a.depth=0
+ a.depth=0
 end
 local function layout(f,key,settings,list,preview)
  local g=settings[key]
@@ -4081,8 +4092,9 @@ local function layout(f,key,settings,list,preview)
  f:SetAlpha(preview and g.hidden and .45 or 1)
  for i=1,n do
   local v=list[i]
+  local tint=g.schoolColors and E.SpellSchoolTint(schools[v.spell]or E.SpellStyle(v.spell))or colors[key]
   local r=f.rows[i]or newRow(f);f.rows[i]=r
-  r.entry=v;r:EnableMouse(not preview)
+  r.tint=tint;r.entry=v;r:EnableMouse(not preview)
   r:SetSize(width,size)
   r:ClearAllPoints();r.x=nil;r.lane=nil;r.urgent=nil
   if f.timeline then
@@ -4155,7 +4167,7 @@ local function updateRows(f,settings,now)
    if row.urgent~=(left<=3)then
     row.urgent=left<=3
     if row.urgent then row:SetBackdropBorderColor(1,.44,.16,1)
-    else row:SetBackdropBorderColor(unpack(a.tint))end
+    else row:SetBackdropBorderColor(unpack(row.tint))end
    end
   end
   if row.bar:IsShown()then row.bar:SetValue(left/v.duration)end
@@ -4183,7 +4195,7 @@ local function sample(f,key,settings)
  wipe(f.list)
  for i,item in ipairs(samples[key])do
   local name,_,art=GetSpellInfo(item[1])
-  f.list[i]={name=name or 'Spell',unit=i==1 and 'Vale'or 'Nyx',art=art,duration=item[2],remaining=item[3],estimate=key=='cooldowns'}
+  f.list[i]={spell=item[1],name=name or 'Spell',unit=i==1 and 'Vale'or 'Nyx',art=art,duration=item[2],remaining=item[3],estimate=key=='cooldowns'}
  end
  if settings[key].mode==4 then table.sort(f.list,byTime)end
  layout(f,key,settings,f.list,true);updateRows(f,settings,0)
@@ -4271,6 +4283,7 @@ local function tick()
 end
 local function clear()
  wipe(observed)
+ wipe(schools)
  for key,list in pairs(watched)do wipe(list);counts[key]=0 end
  dirty=true
 end

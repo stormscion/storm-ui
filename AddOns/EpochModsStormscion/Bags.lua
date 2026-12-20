@@ -16207,11 +16207,11 @@ if not P then return end
 local S={active=false,moves={}};E.Setup=S
 S.presets={
  {id='basic',name='Basic',summary='Quality of life',icon='INV_Misc_Book_11',
-  tooltip='Keeps Blizzard’s interface and adds bag and quest search, map coordinates, and chat shortcuts.'},
+  tooltip='Keeps Blizzard’s layout with bag and quest search, map coordinates and chat copy. No extra combat timers.'},
  {id='balanced',name='Balanced',summary='Class-aware tracking',icon='Spell_Nature_FarSight',
-  tooltip='Keeps Blizzard’s bars and aura rows and adds class trackers, cooldown numbers, and control alerts.'},
+  tooltip='Adds school-colored target debuffs, range, nearby alerts and tank threat colors. Keeps Blizzard’s bars.'},
  {id='enhanced',name='Enhanced',summary='Full visual suite',icon='Spell_Holy_SurgeOfLight',
-  tooltip='Adds custom bars, expanded frames with animated portraits, a Resources HUD, unified bags, and group and map tools.'},
+  tooltip='Adds a multi-target timeline, enemy buffs and cooldowns, animated portraits, categorized bags and group tools.'},
 }
 S.items={
  {id='general',name='General conveniences',page='gameplay',tab=8,note='Gameplay, chat and interface utilities.'},
@@ -27272,6 +27272,40 @@ EpochModsStormscion.RadialSpellSchools = {
 end)()
 
 ;(function()
+-- Shared by combat timers and radial menus, even when rings are disabled.
+local E=EpochModsStormscion
+local schoolColors={[1]={.9,.72,.48},[2]={1,.85,.29},[4]={1,.32,.16},[8]={.37,.91,.48},
+ [16]={.36,.78,1},[32]={.69,.4,.94},[64]={.93,.5,.91},[128]={.94,.7,.44}}
+function E.SpellStyle(id)
+ local data=E.RadialSpellSchools
+ if not data or type(id)~='number'or id<1 then return 0 end
+ local chunk=data.chunks[math.floor(id/data.size)]
+ if not chunk then return 0 end
+ local offset=id%data.size+1
+ local symbol=chunk:sub(offset,offset)
+ local slot=symbol~=''and data.symbols:find(symbol,1,true)
+ return slot and data.masks[slot]or 0,slot and data.gcdFrom and slot>=data.gcdFrom
+end
+function E.SpellSchoolTint(mask)
+ if not mask or mask<=0 or mask>128 then return end
+ if schoolColors[mask]then return schoolColors[mask]end
+ local r,g,b,count=0,0,0,0
+ for bit=0,6 do
+  local component=2^bit
+  if math.floor(mask/component)%2==1 then
+   local color=schoolColors[component]
+   r,g,b,count=r+color[1],g+color[2],b+color[3],count+1
+  end
+ end
+ if count>0 then
+  schoolColors[mask]={r/count,g/count,b/count}
+  return schoolColors[mask]
+ end
+end
+
+end)()
+
+;(function()
 -- Independent radial action menu for the legacy secure-action API.
 do
 local E=EpochModsStormscion
@@ -27450,34 +27484,12 @@ local function sliceAt(x,y,dead,edge,count,rotation)
  local angle=math.deg(math.atan2(x,y))-rotation
  return math.floor((angle/(360/count)+.5)%count)+1
 end
-local schoolColors={[1]={.9,.72,.48},[2]={1,.85,.29},[4]={1,.32,.16},[8]={.37,.91,.48},
- [16]={.36,.78,1},[32]={.69,.4,.94},[64]={.93,.5,.91},[128]={.94,.7,.44}}
 local actionColors={item={.32,.8,.74},macro={.61,.65,.94},mark={1,.76,.34},poison={.47,.82,.38}}
 local neutral={.65,.73,.83}
-local function spellStyle(id)
- local data=E.RadialSpellSchools
- if not data or type(id)~='number'or id<1 then return 0 end
- local chunk=data.chunks[math.floor(id/data.size)]
- if not chunk then return 0 end
- local offset=id%data.size+1
- local symbol=chunk:sub(offset,offset)
- local slot=symbol~=''and data.symbols:find(symbol,1,true)
- return slot and data.masks[slot]or 0,slot and data.gcdFrom and slot>=data.gcdFrom
-end
+local spellStyle=E.SpellStyle
 local function actionColor(action)
  if action.kind~='spell'then return unpack(actionColors[action.kind] or neutral)end
- local mask=spellStyle(action.id)
- if schoolColors[mask]then return unpack(schoolColors[mask])end
- local r,g,b,count=0,0,0,0
- for bit=0,6 do
-  local component=2^bit
-  if math.floor(mask/component)%2==1 then
-   local color=schoolColors[component]
-   r,g,b,count=r+color[1],g+color[2],b+color[3],count+1
-  end
- end
- if count>0 then return r/count,g/count,b/count end
- return unpack(neutral)
+ return unpack(E.SpellSchoolTint(spellStyle(action.id))or neutral)
 end
 local function selectionBorder(view,tile,r,g,b)
  local border=view.selectionBorder
