@@ -152,6 +152,7 @@ local DEAD_ZONE=.29
 local DEFAULT_DISTANCE=94
 local QUICK_MOVEMENT_SQ=64
 local FADE_IN,FADE_OUT=.27,.37
+local SPELL_TOOLTIP_DELAY=.5
 local ANNULUS=[[Interface\AddOns\EpochModsStormscion\Media\RadialRings\Annulus]]
 local function ringDistance(data)
  local value=tonumber(data.distance)
@@ -291,6 +292,42 @@ local function cursorIn(frame)
  local x,y=GetCursorPosition()
  local scale=frame:GetEffectiveScale()
  return x/scale-cx,y/scale-cy
+end
+local labelMeasure
+local function fitLabel(label,text,width,wrapWidth)
+ label:SetWordWrap(false)
+ if wrapWidth then label:SetWidth(width);label:SetHeight(0)end
+ if not text or text==''or not width or width<=0 then return end
+ local path,size,flags=label:GetFont()
+ if not path or not size then return end
+ if not labelMeasure then
+  labelMeasure=UIParent:CreateFontString(nil,'ARTWORK');labelMeasure:Hide()
+  if labelMeasure.SetNonSpaceWrap then labelMeasure:SetNonSpaceWrap(true)end
+ end
+ local originalSize=size
+ local minSize=math.min(size,8)
+ labelMeasure:SetWidth(0)
+ labelMeasure:SetWordWrap(false)
+ labelMeasure:SetFont(path,size,flags)
+ labelMeasure:SetText(text)
+ if wrapWidth and labelMeasure:GetStringWidth()>width then
+  label:SetWordWrap(true)
+  label:SetWidth(wrapWidth)
+  labelMeasure:SetWidth(wrapWidth)
+  labelMeasure:SetWordWrap(true)
+  while size>minSize and labelMeasure:GetStringHeight()>size*2+2 do
+   size=math.max(minSize,size-1)
+   labelMeasure:SetFont(path,size,flags)
+  end
+  label:SetHeight(size*2+2)
+ elseif not wrapWidth then
+  while size>minSize and labelMeasure:GetStringWidth()>width do
+   size=math.max(minSize,size-1)
+   labelMeasure:SetFont(path,size,flags)
+  end
+  label:SetWordWrap(labelMeasure:GetStringWidth()>width)
+ end
+ if size~=originalSize then label:SetFont(path,size,flags)end
 end
 local knownSpells
 local function spellbook()
@@ -906,9 +943,17 @@ local function createRing(index)
  ring:SetFrameStrata('DIALOG');ring:Hide()
  local view=CreateFrame('Frame',nil,UIParent)
  view:SetFrameStrata('DIALOG');view:EnableMouse(false)
+ view.stormFixedTooltipAnchor=true
  resetView(view)
  local label=view:CreateFontString(nil,'ARTWORK','GameFontNormal')
  label:SetPoint('CENTER');label:SetJustifyH('CENTER');label:SetJustifyV('MIDDLE')
+ if label.SetNonSpaceWrap then label:SetNonSpaceWrap(true)end
+ local labelPath,labelSize,labelFlags=label:GetFont()
+ local function setCenterName(text)
+  if labelPath then label:SetFont(labelPath,labelSize,labelFlags)end
+  fitLabel(label,text,view.dead*1.82,view.centerWrapWidth)
+  label:SetText(text)
+ end
  local glyph=view:CreateTexture(nil,'ARTWORK')
  glyph:SetPoint('CENTER');glyph:SetTexture(blockedGlyph);glyph:Hide()
  if glyph.SetDesaturated then glyph:SetDesaturated(true)end
@@ -931,11 +976,36 @@ local function createRing(index)
  record={ring=ring,view=view,label=label,statusGlyph=glyph,trigger=trigger,surface=surface,buttons={},icons={},names={},sourceActions={}}
  view.tiles=record.icons
  local cornerElapsed=0
+ local hoveredSlice,hoverStart
+ local function resetSpellTooltip(index)
+  if GameTooltip and GameTooltip:GetOwner()==view then GameTooltip:Hide()end
+  hoveredSlice,hoverStart=index,index and GetTime()
+ end
+ local function updateSpellTooltip(index)
+  local action=index and record.actions[index]
+  if not action or action.kind~='spell'then index=nil end
+  if index~=hoveredSlice then resetSpellTooltip(index);return end
+  local tip=GameTooltip
+  if not index or not tip or GetTime()-hoverStart<SPELL_TOOLTIP_DELAY then return end
+  if tip:IsShown()then
+   local owner=tip:GetOwner()
+   if owner and owner~=WorldFrame and owner~=UIParent then return end
+   if not tip.GetUnit or not select(2,tip:GetUnit())then return end
+   tip:Hide()
+  end
+  tip:SetOwner(view,'ANCHOR_NONE')
+  tip:ClearAllPoints()
+  tip:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',-12,12)
+  tip:ClearLines()
+  tip:SetSpell(action.slot,BOOKTYPE_SPELL or 'spell')
+  tip:Show()
+ end
  local function updateSelection(refresh)
   local x,y=cursorIn(view)
-  local index
+  local index,hovered
   if x then
-   index=sliceAt(x,y,view.dead,view.selectionEdge,view.wedgeCount,view.rotation)
+   hovered=sliceAt(x,y,view.dead,view.selectionEdge,view.wedgeCount,view.rotation)
+   index=hovered
    local remembered=trigger:GetAttribute('pressed')and trigger:GetAttribute('lastUsed')
    local px,py=trigger:GetAttribute('pressX'),trigger:GetAttribute('pressY')
    if remembered and px and py then
@@ -943,6 +1013,7 @@ local function createRing(index)
     if dx*dx+dy*dy<=QUICK_MOVEMENT_SQ then index=remembered end
    end
   end
+  updateSpellTooltip(hovered==index and hovered or nil)
   local changed=index~=view.selected
   if not changed and not refresh then return end
   local status=index and record.icons[index].actionStatus
@@ -951,14 +1022,14 @@ local function createRing(index)
   highlight(view,index,status and true or nil)
   local readout=status and selectionStatuses[status]
   if (status=='unusable'or status=='missing')and glyph:GetTexture()then
-   label:SetText('');glyph:Show()
+   setCenterName('');glyph:Show()
   elseif readout then
    glyph:Hide()
-   label:SetText(readout[1]);label:SetTextColor(readout[2],readout[3],readout[4])
+   setCenterName(readout[1]);label:SetTextColor(readout[2],readout[3],readout[4])
   else
    glyph:Hide()
    local color=NORMAL_FONT_COLOR
-   label:SetText(record.names[index]or '')
+   setCenterName(record.names[index]or '')
    label:SetTextColor(color and color.r or 1,color and color.g or .82,color and color.b or 0)
   end
  end
@@ -973,7 +1044,7 @@ local function createRing(index)
   end
   liveMesh=paintWedges(view,record.actions,record.data.rotation,liveMesh)
   view.selectionStatus=nil
-  label:SetText('');glyph:Hide()
+  setCenterName('');glyph:Hide()
   fadeTo(view,1,record.animate and FADE_IN or 0)
   watchActions(record,true)
   if record.hasMacros then refreshMacroActions(record)end
@@ -984,6 +1055,7 @@ local function createRing(index)
   updateSelection()
  end)
  ring:SetScript('OnHide',function()
+  resetSpellTooltip()
   watchActions(record,false)
   if view:IsShown()then fadeTo(view,0,record.animate and FADE_OUT or 0)end
  end)
@@ -1021,6 +1093,7 @@ local function setRing(record,data,s,actions,slots)
  local view=record.view
  record.ring:SetSize(edge*2,edge*2)
  view:SetSize(edge*2,edge*2);view.edge,view.dead,view.selectionEdge=edge,dead,selectionEdge
+ view.centerWrapWidth=math.max(dead*1.82,1.6*(radius-size/2))
  record.ring:Hide();record.label:SetText('');record.label:SetWidth(dead*1.82)
  local glyphSize=math.min(16,dead*.8)
  record.statusGlyph:SetSize(glyphSize,glyphSize);record.statusGlyph:Hide()
@@ -1355,6 +1428,13 @@ function R.BuildEditor(parent)
  U.Tip(rotation,'Enter an angle in degrees or scroll over the preview to rotate the ring.')
  local previewWheel=CreateFrame('Frame',nil,preview);previewWheel:SetPoint('CENTER')
  local center=U.Text(previewWheel,'',0,0,11,100);center:ClearAllPoints();center:SetPoint('CENTER');center:SetJustifyH('CENTER')
+ center:SetJustifyV('MIDDLE')
+ if center.SetNonSpaceWrap then center:SetNonSpaceWrap(true)end
+ local function setPreviewName(text)
+  U.Font(center,11)
+  fitLabel(center,text,previewWheel.dead and previewWheel.dead*1.82,previewWheel.centerWrapWidth)
+  center:SetText(text)
+ end
  local previewNames={}
  local function previewSelection()
   local x,y=cursorIn(previewWheel)
@@ -1362,14 +1442,14 @@ function R.BuildEditor(parent)
   if x then index=sliceAt(x,y,previewWheel.dead,previewWheel.edge,previewWheel.wedgeCount,previewWheel.rotation)end
   if index~=previewWheel.selected then
    highlight(previewWheel,index)
-   center:SetText(previewNames[index] or '')
+   setPreviewName(previewNames[index] or '')
   end
  end
  preview:SetScript('OnEnter',function(self)self:SetScript('OnUpdate',previewSelection)end)
  preview:SetScript('OnLeave',function(self)
   self:SetScript('OnUpdate',nil)
   if previewWheel.mesh then highlight(previewWheel,nil)end
-  center:SetText('')
+  setPreviewName('')
  end)
  preview:SetScript('OnReceiveDrag',function()if append(cursorAction())then ClearCursor()end end)
  preview.StormUIStoredMacroDrop=function(entry)
@@ -1393,13 +1473,17 @@ function R.BuildEditor(parent)
    local tab=tabs[i]
    if not tab then
     tab=button(f,'',65,89+(i-1)*69,-1,function()f.selected=i;f.render()end)
+    local caption=tab:GetFontString()
+    if caption.SetNonSpaceWrap then caption:SetNonSpaceWrap(true)end
     U.Tip(tab,function(self)return self.ringName end)
     tabs[i]=tab
    end
    local label=s.rings[i].name
    tab.ringName=label
-   local caption=tab.GetFontString and tab:GetFontString()
-   tab:SetText(caption and E.FitUnitName and E.FitUnitName(caption,label,51)or label)
+   local caption=tab:GetFontString()
+   U.Font(caption,11)
+   fitLabel(caption,label,tab:GetWidth()-14)
+   tab:SetText(label)
    if f.selected==i then tab:LockHighlight()else tab:UnlockHighlight()end
    tab:Show()
   end
@@ -1414,12 +1498,13 @@ function R.BuildEditor(parent)
   end
   global:Hide();details:Show();nameInput:SetText(data.name);rotation:SetText(tostring(data.rotation));status:SetText('')
   distance:SetText(tostring(ringDistance(data)))
-  bind:SetText(data.key or 'Set key');center:SetText('')
+  bind:SetText(data.key or 'Set key');setPreviewName('')
   local actions,slots=ringActions(data,true)
   f.actionSlots=slots
   local count=#actions
   local radius,size,edge,dead=geometry(data,s,count,158)
   previewWheel:SetSize(edge*2,edge*2);previewWheel.edge,previewWheel.dead=edge,dead
+  previewWheel.centerWrapWidth=math.max(dead*1.82,1.6*(radius-size/2))
   center:SetWidth(dead*1.82)
   paintWedges(previewWheel,actions,data.rotation,previewWheel.mesh)
   if #data.actions>=MAX_SLICES then addAction:Disable()else addAction:Enable()end

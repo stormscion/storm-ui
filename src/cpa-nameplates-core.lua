@@ -62,8 +62,8 @@ E.CPA.schemas.nameplates={title='Nameplates',description='Customize enemy names,
   field('npFitCollision','Match spacing to nameplate size'),field('npOpaque','Keep nameplates opaque'),
   {key='npAggroGlow',label='Show aggro glow',type='toggle',default=true,
    tooltip='Adds a glow along the nameplate edge. It follows tank threat colors when available.'},
-  {key='npTankThreat',label='Tank threat colors',type='select',menu=true,options={'Off','Automatic','Always'},default=2,
-   tooltip='Colors enemy health bars in combat. Green means secure, amber means losing your lead, red means another target has aggro, and blue means another tank is tanking. Automatic checks your group role or tank stance.'},
+  {key='npTankThreat',label='Tank threat colors',type='select',menu=true,options={'Off','Automatic','Always in groups'},default=2,
+   tooltip='Only in party or raid combat. Green means secure, amber means losing your lead, red means lost aggro, and blue means another tank has aggro. Automatic checks your role or tank stance.'},
   {key='npCompactClassification',label='Compact elite and rare icons',type='toggle',default=true,
    tooltip='Shows a gold elite star by the level and a silver rare star at the left of the health bar. Turn off to restore the full dragon border.'},
   {label='Target health color',type='action',visible=function()return E.ConditionalColors~=nil end,
@@ -378,6 +378,8 @@ local function tankRole(unit)
 end
 function N.TankMode(mode)
  if mode==1 then return false end
+ if (GetNumPartyMembers and GetNumPartyMembers()or 0)==0
+  and (GetNumRaidMembers and GetNumRaidMembers()or 0)<=1 then return false end
  if mode==3 then return true end
  local assigned=tankRole('player')
  if assigned~=nil then return assigned end

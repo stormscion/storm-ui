@@ -2,7 +2,7 @@
 do
 local E=EpochModsStormscion
 local M=E.TextDisplays
-local feed=M.NewFeed('loot',6,244,30,21,13)
+local feed=M.NewFeed('loot',6,244,30,23,14)
 feed.group='loot'
 local lootEvents={'CHAT_MSG_LOOT','CHAT_MSG_MONEY','CHAT_MSG_SKILL','CHAT_MSG_SYSTEM','CURRENCY_DISPLAY_UPDATE','SKILL_LINES_CHANGED'}
 local questEvents={'QUEST_LOG_UPDATE','PLAYER_ENTERING_WORLD'}
@@ -36,11 +36,12 @@ local defenseIcon=[[Interface\Icons\Ability_Warrior_DefensiveStance]]
 local function literal(s)return (s:gsub('([%^%$%(%)%%%.%[%]%*%+%-%?])','%%%1'))end
 local function compile(format,whole)
  if type(format)~='string'then return end
- local parts={};local from,firstArg,fields=1,1,0
+ local parts,order={},{};local from,firstArg,fields=1,1,0
  while true do
   local first,last,position,mode=format:find('%%(%d*)%$?([sd])',from)
   if not first then break end
   fields=fields+1
+  order[tonumber(position)or fields]=fields
   if fields==1 then firstArg=tonumber(position)or 1 end
   parts[#parts+1]=literal(format:sub(from,first-1))
   parts[#parts+1]=mode=='d'and'(%d+)'or'(.-)'
@@ -49,8 +50,9 @@ local function compile(format,whole)
  if fields==0 then return end
  parts[#parts+1]=literal(format:sub(from))
  local pattern=table.concat(parts)
- return {pattern=whole and '^'..pattern..'$'or pattern,swap=firstArg==2}
+ return {pattern=whole and '^'..pattern..'$'or pattern,swap=firstArg==2,order=order}
 end
+M.CompileLootFormat=compile
 local function formats(...)
  local result,seen={},{}
  for i=1,select('#',...)do
@@ -97,7 +99,7 @@ local function moneyText(copper)
   local value=math.floor(copper/coin.copper);copper=copper%coin.copper
   if value>0 then
    if text~=''then text=text..' 'end
-   text=text..'|c'..coin.color..value..'|r|TInterface\\MoneyFrame\\UI-'..coin.name..'Icon:12:12:1:0|t'
+   text=text..'|c'..coin.color..value..'|r|TInterface\\MoneyFrame\\UI-'..coin.name..'Icon:14:14:1:0|t'
   end
  end
  return text
@@ -230,7 +232,7 @@ end
 E.QuestObjectiveProgress={Parse=parseObjective,Lookup=itemProgress}
 local function finish(job,now)
  if job.key=='money'then
-  if cfg.money then M.Show(feed,moneyText(job.count),nil,nil,.98,.85,.50,nil,nil,nil,nil,true)end
+  if cfg.money then M.Show(feed,moneyText(job.count),nil,nil,.98,.85,.50)end
   return true
  end
  local name,_,quality,_,_,class,_,_,_,icon,value=GetItemInfo(job.link)
@@ -252,7 +254,7 @@ local function finish(job,now)
  if not quest and minimum>0 and (value or 0)*job.count<minimum then return true end
  local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality or 1]
  M.Show(feed,name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
-  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,nil,quality or 1)
+  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,quality or 1)
  return true
 end
 function M.SkillNoticeOwnsOutput()return enabled end
@@ -263,6 +265,7 @@ function M.ApplyLoot(settings)
  professionsDirty=true;nextTokens=0
  M.Clear(feed);M.Place(feed,cfg.x,cfg.y,cfg.scale,cfg.backdrop)
  M.Register(lootEvents,enabled)
+ if M.Rolls then M.Rolls.Apply(enabled and cfg.rolls~=false)end
  M.Register(questEvents,enabled)
  questItemsDirty=true
  if not enabled then wipe(questItems)end
@@ -279,6 +282,7 @@ function M.LootTick(now)
  return #jobs>0
 end
 function M.LootEvent(event,message)
+ if M.Rolls and M.Rolls.enabled then M.Rolls.Event(event,message)end
  if event=='QUEST_LOG_UPDATE'or event=='PLAYER_ENTERING_WORLD'then questItemsDirty=true;return end
  if not enabled or M.preview.loot then return end
  if event=='CURRENCY_DISPLAY_UPDATE'then refreshTokens(true);return end
@@ -297,10 +301,10 @@ function M.LootEvent(event,message)
 end
 function M.PreviewLoot()
  M.Clear(feed)
- M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true,nil,nil,1)
- M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true,nil,nil,3)
+ M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true,nil,1)
+ M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true,nil,3)
  M.Show(feed,'Quest Relic',[[Interface\Icons\INV_Misc_Gem_Pearl_05]],'x2',.98,.89,.57,true,nil,true,'3/10')
- M.Show(feed,moneyText(1205),nil,nil,.98,.85,.50,nil,nil,true,nil,true)
+ M.Show(feed,moneyText(1205),nil,nil,.98,.85,.50,nil,nil,true)
  M.Show(feed,'Alchemy',[[Interface\Icons\Trade_Alchemy]],'259',.47,.84,.68,nil,nil,true)
  M.Show(feed,'Defense',defenseIcon,'226',.69,.84,.97,nil,nil,true)
 end

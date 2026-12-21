@@ -1538,6 +1538,12 @@ local WHITE=[[Interface\Buttons\WHITE8X8]]
 local max,min=math.max,math.min
 local borderEdges={'TOP','BOTTOM','LEFT','RIGHT'}
 local defaultBorderColor={.40,.46,.52}
+local headerInset,buttonGap,statusGap=6,2,3
+local iconWidth,resetWidth=20,34
+local controlsWidth=2*headerInset+5*buttonGap+2*statusGap+6*iconWidth+resetWidth
+local headerControls={'damage','healing','interrupts','scope','reset','options','collapse'}
+local headerMetrics={damage='Damage',healing='Healing',interrupts='Interrupts'}
+local headerScopes={pull='Current',session='Session',total='Total',history='History',encounter='Encounter'}
 
 function L.Label(parent,size)
  local text=parent:CreateFontString(nil,'OVERLAY')
@@ -1562,12 +1568,46 @@ function L.Button(parent,text,width,onClick)
 end
 
 local function iconButton(parent,path,onClick)
- local b=L.Button(parent,'',20,onClick)
+ local b=L.Button(parent,'',iconWidth,onClick)
  local art=b:CreateTexture(nil,'ARTWORK')
  art:SetSize(14,14);art:SetPoint('CENTER',b,'CENTER');art:SetTexture(path)
  art:SetTexCoord(.075,.925,.075,.925)
  b.icon=art
  return b
+end
+
+local function updateHeaderControls(header)
+ local frame=header:GetParent()
+ -- Check the header bounds even when a child button has mouse focus.
+ local revealed=not frame.compactHeader or frame.menu and frame.menuAnchor and frame.menuAnchor:GetParent()==header
+  or MouseIsOver and MouseIsOver(header)
+ revealed=not not revealed
+ if frame.headerControlsVisible==revealed then return end
+ frame.headerControlsVisible=revealed
+ for _,key in ipairs(headerControls)do
+  if revealed then frame[key]:Show()else frame[key]:Hide()end
+ end
+ if revealed then frame.headerSummary:Hide()else frame.headerSummary:Show()end
+end
+
+local function fitHeader(frame,width)
+ frame.headerWidth=width
+ if not frame.headerTimer then return end
+ local summary=frame.headerSummary
+ summary:SetText(frame.headerTimer)
+ local compact=summary:GetStringWidth()>width-controlsWidth
+ if compact then
+  local available=width-2*headerInset
+  summary:SetText(frame.headerMetric..' · '..frame.headerScope..'  '..frame.headerTimer)
+  if summary:GetStringWidth()>available then summary:SetText(frame.headerMetric..'  '..frame.headerTimer)end
+  if summary:GetStringWidth()>available then summary:SetText(frame.headerTimer)end
+ end
+ if frame.compactHeader~=compact then
+  frame.compactHeader=compact
+  if compact then frame.status:Hide()else frame.status:Show()end
+  frame.header:SetScript('OnUpdate',compact and updateHeaderControls or nil)
+ end
+ updateHeaderControls(frame.header)
 end
 
 function L.MakeView(parent,actions,onRowCreated)
@@ -1588,21 +1628,26 @@ function L.MakeView(parent,actions,onRowCreated)
  content:SetSize(1,1)
  frame.contentAnchor=content
  frame.damage=iconButton(header,L.icons.damage,actions.damage)
- frame.damage:SetPoint('TOPLEFT',header,'TOPLEFT',6,-5)
+ frame.damage:SetPoint('TOPLEFT',header,'TOPLEFT',headerInset,-5)
  frame.healing=iconButton(header,L.icons.healing,actions.healing)
- frame.healing:SetPoint('LEFT',frame.damage,'RIGHT',2,0)
+ frame.healing:SetPoint('LEFT',frame.damage,'RIGHT',buttonGap,0)
  frame.interrupts=iconButton(header,L.icons.interrupts,actions.interrupts)
- frame.interrupts:SetPoint('LEFT',frame.healing,'RIGHT',2,0)
+ frame.interrupts:SetPoint('LEFT',frame.healing,'RIGHT',buttonGap,0)
  frame.scope=iconButton(header,L.icons.pull,actions.scope)
- frame.scope:SetPoint('LEFT',frame.interrupts,'RIGHT',2,0)
+ frame.scope:SetPoint('LEFT',frame.interrupts,'RIGHT',buttonGap,0)
  frame.collapse=iconButton(header,L.icons.collapse,actions.collapse)
- frame.collapse:SetPoint('TOPRIGHT',header,'TOPRIGHT',-6,-5)
+ frame.collapse:SetPoint('TOPRIGHT',header,'TOPRIGHT',-headerInset,-5)
  frame.options=iconButton(header,L.icons.settings,actions.options)
- frame.options:SetPoint('RIGHT',frame.collapse,'LEFT',-2,0)
- frame.reset=L.Button(header,'Reset',34,actions.reset)
- frame.reset:SetPoint('RIGHT',frame.options,'LEFT',-2,0)
+ frame.options:SetPoint('RIGHT',frame.collapse,'LEFT',-buttonGap,0)
+ frame.reset=L.Button(header,'Reset',resetWidth,actions.reset)
+ frame.reset:SetPoint('RIGHT',frame.options,'LEFT',-buttonGap,0)
  frame.status=L.Label(header,9);frame.status:SetJustifyH('CENTER')
- frame.status:SetPoint('LEFT',frame.scope,'RIGHT',3,0);frame.status:SetPoint('RIGHT',frame.reset,'LEFT',-3,0)
+ frame.status:SetPoint('LEFT',frame.scope,'RIGHT',statusGap,0);frame.status:SetPoint('RIGHT',frame.reset,'LEFT',-statusGap,0)
+ frame.headerSummary=L.Label(header,9)
+ frame.headerSummary:SetPoint('CENTER',header,'CENTER');frame.headerSummary:Hide()
+ frame:SetScript('OnSizeChanged',function(self,width)
+  if self.headerWidth~=width then fitHeader(self,width)end
+ end)
  frame.empty=L.Label(frame,10);frame.empty:SetJustifyH('CENTER')
  frame.empty:SetPoint('TOPLEFT',content,'TOPLEFT',6,-8)
  frame.empty:SetPoint('RIGHT',frame,'RIGHT',-6,0)
@@ -1619,7 +1664,7 @@ local function layoutHeader(frame)
  frame:SetHeight(grip and 8 or frame.bodyHeight+headerSpace+topPadding)
  frame.contentAnchor:ClearAllPoints()
  frame.contentAnchor:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-headerSpace-topPadding)
- if revealed then frame.header:Show()else frame.header:Hide()end
+ if revealed then frame.header:Show();updateHeaderControls(frame.header)else frame.header:Hide()end
  if grip then frame.headerHandle:Show()else frame.headerHandle:Hide()end
 end
 
@@ -1745,9 +1790,13 @@ function L.PaintHeader(frame,kind,scope,seconds,fighting)
   button:SetBackdropBorderColor(.86,.67,.39,kind==key and 1 or .30)
  end
  local clock=math.floor(seconds)
- frame.status:SetText(('%d:%02d'):format(math.floor(clock/60),clock%60))
- if fighting and scope~='history'and scope~='encounter'then frame.status:SetTextColor(1,.80,.43,1)
- else frame.status:SetTextColor(.73,.78,.83,1)end
+ frame.headerTimer=('%d:%02d'):format(math.floor(clock/60),clock%60)
+ frame.headerMetric,frame.headerScope=headerMetrics[kind],headerScopes[scope]
+ frame.status:SetText(frame.headerTimer)
+ local r,g,b=.73,.78,.83
+ if fighting and scope~='history'and scope~='encounter'then r,g,b=1,.80,.43 end
+ frame.status:SetTextColor(r,g,b,1);frame.headerSummary:SetTextColor(r,g,b,1)
+ fitHeader(frame,frame:GetWidth())
 end
 
 local function setFill(row,value,newActor)

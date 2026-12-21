@@ -8,6 +8,29 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## What's new in 8.5
+
+**Use `/sui` for settings and `/suilayout` for layout sharing.** Update any
+macros that use the old shortcuts.
+
+<img src="docs/screenshots/cast-bar-85.png" alt="Healing Touch with a green cast bar, bright progress edge and 1.2 seconds remaining" width="500">
+
+- **Follow group rolls.** See choices beside the roll prompt, scroll through
+  class-colored names and keep your Need or Greed result until dismissed.
+  Open **Loot rolls** from the minimap menu or type `/suirolls`.
+- **Read a cast.** The Storm style integrates the spell icon, a bright
+  progress edge and optional contextual colors. Both timeline layouts
+  use smaller dark markers with gold centers.
+- **Manage junk.** Alt-right-click toggles one mark. Auto-sell prioritizes
+  eligible items with vendor value. **Right-clicking the trash button
+  destroys eligible marked stacks too**, up to the per-stack limit.
+  Left-click to review first. Conjured water can now be marked.
+- **Find objectives.** Ready hand-ins take priority in crowded clusters.
+  Quest pins brighten and enlarge on minimap hover. Dungeon and quest
+  item lookups cover more chained objectives.
+- **Edit gear and resources.** Gear Rack follows set changes from hotkeys
+  and the minimap. Cast and swing bars work without a segmented bar.
+
 ## What's new in 8.4
 
 - **Review a pull.** Open the meter menu for **Encounter review**.
@@ -20,8 +43,8 @@ enable and arrange the modules you want to use.
   break-even prices and a profit range when output varies.
 - **Find an item.** Try `#bank #mats silk`, `#bags #spare` or `#set #blue`.
   Clear the search to restore every slot.
-- **Get to a setting.** Use `/ss find mana`, right-click a result to save
-  it, then type `/ss favorites`. Use `/ss sample` and `/ss diagnostics`
+- **Get to a setting.** Use `/sui find mana`, right-click a result to save
+  it, then type `/sui favorites`. Use `/sui sample` and `/sui diagnostics`
   to investigate performance.
 
 [8.4 changes, design decisions and in-game checks](docs/8.4-review.md)
@@ -39,7 +62,7 @@ enable and arrange the modules you want to use.
   offers seen at class trainers. Ready hand-ins take priority in map
   clusters. Recipe tooltips use recorded inventory across characters.
 - **Customize and share.** Adjust contrast, density and motion. Align and
-  attach frames in Arrange mode. Use `/sslayout` to preview, import and
+  attach frames in Arrange mode. Use `/suilayout` to preview, import and
   undo visual layouts without sharing bindings or inventory.
 
 See the [in-game review checklist](docs/overhaul-review.md). The supported
@@ -63,7 +86,7 @@ client remains Project Epoch Reborn on WoW 3.3.5a.
   merchant tooltips explain recipe status.
 - **Return to settings.** Right-click a search result to save it. Search
   for `favorites` to see saved results and right-click again to remove one.
-- **Share a timer layout.** In **Spell Tracking → Combat timers**, copy a code
+- **Share a timer layout.** In **Spell Tracking â†’ Combat timers**, copy a code
   or paste one to review before applying. **Undo import** restores the last
   import in the current session. Codes include display modes, dimensions,
   limits and positions. They exclude equipment, key bindings and identities.
@@ -71,7 +94,7 @@ client remains Project Epoch Reborn on WoW 3.3.5a.
 ## Highlights from 7.1
 
 **School colors** are on by default for your debuffs and enemy buffs.
-Under **Spell Tracking → Combat timers**, switch either group back to
+Under **Spell Tracking â†’ Combat timers**, switch either group back to
 its original color independently. The colors apply to bar fills, icon
 borders and timeline markers. Enemy cooldowns keep their blue color.
 
@@ -88,7 +111,7 @@ layout and adjust individual timers instead.
 
 - **Combat timelines** show your debuffs, major enemy buffs and estimated
   enemy cooldowns. Choose Timeline, Timer bars or Icons for each group in
-  **Spell Tracking → Combat timers**.
+  **Spell Tracking â†’ Combat timers**.
 - **Nearby targets** alerts you to tracked quest enemies, rares and hostile
   players. Manage watched and ignored names from the minimap menu.
 - **One Bag categories** group equipment sets, quests, supplies and more
@@ -122,7 +145,7 @@ Download the install ZIP from the [Storm UI releases page](https://github.com/st
 
 1. Extract the addon folders from the install ZIP into `Interface/AddOns`.
 2. Restart WoW and enable Storm UI on the character selection screen.
-3. Open `/ss` in-game and choose a setup.
+3. Open `/sui` in-game and choose a setup.
 
 | Setup | Starting layout |
 | --- | --- |

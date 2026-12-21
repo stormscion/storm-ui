@@ -59,7 +59,7 @@ function UIDropDownMenu_Initialize(_,fn)menu={};fn(nil,1)end
 function ToggleDropDownMenu()end
 U.sizes[0]=3
 local slots,groups=U.CategoryLayout(cfg.unified,10,{0})
-assert(groups[1].label=='Travel'and slots[2].x==0 and slots[2].y==19)
+assert(groups[1].label=='Travel'and slots[2].x==0 and slots[2].y==18+8)
 cfg.unified.hearthstoneFirst=false
 assert(select(2,U.CategoryLayout(cfg.unified,10,{0}))[1].label~='Travel')
 local function open()U.OpenBagMenu({bag=1})end

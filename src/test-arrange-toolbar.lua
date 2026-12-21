@@ -26,6 +26,34 @@ E.Interface={CanStartQuickBind=function()return true end,ActionBarAddChoices=fun
 dofile('epoch-mods-setup-preview.lua')
 dofile('epoch-mods-setup-ui.lua')
 local S=E.Setup
+do
+ dofile('epoch-mods-minimap.lua')
+ local starts,locks=0,0
+ function S.StartArrangement()starts=starts+1;S.globalLayout=true;S.layoutEditing=true;return true end
+ function S.Finish(skipConfig)assert(skipConfig);locks=locks+1;S.globalLayout=nil;S.layoutEditing=nil;return true end
+ E.ToggleMinimapArrangement()
+ E.ToggleMinimapArrangement()
+ T.combat=true;E.ToggleMinimapArrangement();T.combat=false
+ assert(starts==1 and locks==1 and S.globalLayout)
+ local file=assert(io.open('epoch-mods-minimap-controls.lua'))
+ local controls=file:read('*a');file:close()
+ local oldMap=Minimap
+ Minimap=CreateFrame('Frame')
+ local native=0
+ Minimap:SetScript('OnMouseUp',function()native=native+1 end)
+ E.FeatureSettings={Register=noop,CanOwnFeature=function()return true end,Group=function()return {enabled=true}end}
+ E.ModuleEnabled=function()return true end
+ E.CPA.IsClientFlag=function(v)return v==true or v==1 end
+ local clicks,restore=assert(loadstring(controls:match('^(.-)local function makePing')
+  ..'return applyClicks,restoreScripts end'))()
+ clicks(false)
+ Minimap:Fire('OnMouseUp','LeftButton')
+ T.shift=true;Minimap:Fire('OnMouseUp','RightButton');T.shift=false
+ Minimap:Fire('OnMouseUp','RightButton');Minimap:Fire('OnMouseUp','RightButton')
+ assert(starts==2 and locks==2 and native==2)
+ restore();Minimap:Fire('OnMouseUp','RightButton');assert(native==3)
+ Minimap=oldMap
+end
 S.ShowPreviewBack()
 local bar=S.previewBack
 assert(bar:GetWidth()==380 and bar:GetHeight()==57 and bar.help.tip:find('Shift'))

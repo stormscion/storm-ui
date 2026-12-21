@@ -314,7 +314,7 @@ function S.Cancel(postpone)
  if S.window then S.closing=true;S.window:Hide();S.closing=false end
  return true
 end
-function S.Finish()
+function S.Finish(skipConfig)
  if not S.active then return false,'Open setup first.'end
  if InCombatLockdown()then return false,'Finish setup outside combat.'end
  -- Provider availability may change during a session; never commit a broken
@@ -328,7 +328,10 @@ function S.Finish()
  if not ok then return false,message end
  S.active=false;S.globalLayout=nil;S.moves={};S.autoWelcome=nil;S.suspendedAuto=nil
  if S.window then S.closing=true;S.window:Hide();S.closing=false end
- if layout then E.OpenConfig();return true end
+ if layout then
+  if not skipConfig then E.OpenConfig()end
+  return true
+ end
  E.Print('Setup saved.')
  return true
 end
@@ -357,7 +360,7 @@ local function welcomeTick(_,dt)
   local ok,result=pcall(E.OpenSetup,true)
   if not ok or result==false then
    S.autoWelcome=nil;stopWelcome()
-   E.Print('Welcome setup could not open. Use /ss setup.'..(not ok and(' '..tostring(result))or''));return
+   E.Print('Welcome setup could not open. Use /sui setup.'..(not ok and(' '..tostring(result))or''));return
   end
  end
  local d=P.SetupValues();if d and d._stormSetup then d._stormSetup.welcomeShown=true end

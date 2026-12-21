@@ -22,7 +22,7 @@ local function capture(expanded,itemTooltips)
    if truth(closed)then collapsed=true end
   elseif id and id>0 then
    local category=type(tag)=='string'and tag~=''and (tag=='PVP'and 'PvP'or tag)or nil
-   local record={id=id,title=title,logLevel=level,logCategory=category,logDaily=truth(daily),
+   local record={id=id,title=title,logIndex=index,logLevel=level,logCategory=category,logDaily=truth(daily),
     done=truth(complete),failed=complete==-1,watched=IsQuestWatched and truth(IsQuestWatched(index)),lines={}}
    if itemTooltips and GetQuestLogSpecialItemInfo then
     local link=GetQuestLogSpecialItemInfo(index)
@@ -68,7 +68,7 @@ local function append(index,key,row)
 end
 local nativeKinds={U='monster',I='item',O='object',R='object',T='event'}
 local symbols={U='kill',I='collect',O='interact',R='interact',T='explore'}
-local badgePriority={observe=1,talk=2,kill=3,interact=4,collect=5,turnin=6}
+local badgePriority={kill=1,observe=2,talk=3,interact=4,collect=5,turnin=6}
 local objectiveLabels={kill='Kill',observe='Spot',talk='Speak with',collect='Collect',interact='Interact',explore='Explore'}
 local progressGray,progressYellow,progressGreen={.60,.60,.60},{1,1,0},{.30,.92,.37}
 M.targetColor={1,.83,.49}
@@ -256,6 +256,7 @@ function M.Symbol(detail)
  if detail.style~='objective'then return detail.style end
  if detail.observation then return 'observe' end
  if detail.dialogue then return 'talk' end
+ if detail.interaction then return 'interact' end
  return symbols[detail.ref.kind]or'interact'
 end
 local function setBadge(index,id,symbol)
@@ -315,7 +316,8 @@ function M.Description(detail)
  if detail.style=='pending' then return 'Incomplete',ref and objectiveName(ref)end
  if detail.style=='handoff' then return ref.kind=='O'and 'Interact with'or 'Speak with',objectiveName(ref)end
  if detail.style=='start' then return 'Available quest',ref and objectiveName(ref)end
- local name=detail.observation or detail.dialogue or (ref.objectiveText and line and line.name~=''and line.name)or objectiveName(ref)or(line and line.name)
+ local name=detail.observation or detail.dialogue or detail.interaction
+  or (ref.objectiveText and line and line.name~=''and line.name)or objectiveName(ref)or(line and line.name)
  local progress=line and line.current and line.count and (line.current..'/'..line.count)
  if not progress and detail.style=='objective' and ref.kind=='I'and ref.count>0 and GetItemCount then
   progress=math.min(ref.count,GetItemCount(ref.id)or 0)..'/'..ref.count
@@ -330,7 +332,7 @@ function M.AppendObjective(tooltip,detail,chance,inline)
  elseif detail.style=='handoff'then
   tooltip:AddLine(value and (label..' '..targetName(value))or label,.85,.93,1,true)
  else
-  if not value and not chance and detail.line and not detail.dialogue then label=detail.line.text end
+  if not value and not chance and detail.line and not (detail.dialogue or detail.interaction)then label=detail.line.text end
   local r,g,b=.48,.83,1
   if value then r,g,b=M.ProgressColor(value)end
   if chance then
@@ -346,7 +348,7 @@ function M.AppendObjective(tooltip,detail,chance,inline)
 end
 local function objectiveLabel(value)
  if not value then return end
- local label=value:lower():gsub('%s+',' '):match('^%s*(.-)[%.%s]*$')
+ local label=value:lower():gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):gsub('’',"'"):gsub('%s+',' '):match('^%s*(.-)[%.%s]*$')
  return label~=''and label or nil
 end
 local observationVerbs={spot=true,locate=true,observe=true,scout=true,sight=true,find=true,identify=true,discover=true}
@@ -359,26 +361,89 @@ local function observationText(value,target)
  name,verb=label:match('^(.+) (%a+)$')
  if name==target and observationResults[verb]then return value end
 end
-local dialoguePrefixes={'speak with ','speak to ','spoken with ','spoken to ','spoke with ','spoke to ',
- 'talk to ','talk with ','talked to ','talked with ','listen to ','listened to ','hear ','heard ','interact with '}
-local dialogueSuffixes={' spoken to',' spoken with',' talked to',' talked with',' listened to',"'s story heard", ' story heard'}
-local function dialogueText(value,target)
+local dialoguePrefixes={'ask ','convince ','interrogate ','notify ','speak with ','speak to ','spoken with ','spoken to ','spoke with ','spoke to ',
+ 'talk to ','talk with ','talked to ','talked with ','listen to ','listened to ','question ','interview ','persuade ','warn ','hear ','heard '}
+local dialogueSuffixes={' spoken to',' spoken with',' talked to',' talked with',' listened to',' questioned',' interviewed',
+ ' persuaded',' warned',' confronted',' dealt with',' interrogated',' convinced',' notified',"'s story heard",' story heard',"'s story","'s history heard"}
+local interactionPrefixes={'interact with ','rescue ','free ','wake up ','awaken ','feed ','heal ','treat ','inoculate ',
+ 'tame ','capture ','escort ','salute ','inspect ','examine ','pet ','soothe ','release ','revive '}
+local interactionSuffixes={' rescued',' freed',' awoken',' awakened',' fed',' healed',' treated',' inoculated',
+ ' tamed',' captured',' escorted',' saluted',' inspected',' examined',' soothed',' released',' revived'}
+local objectPrefixes={'interact with ','open ','opened ','activate ','activated ','read ','inspect ','examine ','search ','use ',
+ 'visit ','explore ','investigate ','survey ','scout ','discover ','enter ','locate ','light ','disable ','repair ','cleanse '}
+local objectSuffixes={' opened',' activated',' read',' inspected',' examined',' searched',' used',' visited',' explored',
+ ' investigated',' surveyed',' scouted',' discovered',' entered',' located',' lit',' disabled',' repaired',' cleansed'}
+local combatPrefixes={'kill ','slay ','defeat ','destroy ','eliminate ','subdue '}
+local combatSuffixes={' slain',' killed',' destroyed',' defeated',' eliminated',' subdued'}
+local function afterPrefix(label,prefixes)
+ for _,prefix in ipairs(prefixes)do
+  if label:sub(1,#prefix)==prefix then return label:sub(#prefix+1)end
+ end
+end
+local function matchesTarget(subject,target)
+ if not subject or not target then return false end
+ subject=subject:gsub('^the ',''):gsub('^%d+ ',''):gsub('^the ','')
+ if subject:sub(1,#target)~=target then return false end
+ local tail=subject:sub(#target+1):gsub('^es%f[%W]',''):gsub('^s%f[%W]','')
+ local qualifier=tail:match('^ (%a+)')
+ return tail==''or tail:match('^[,%.]')or qualifier=='in'or qualifier=='at'or qualifier=='on'
+  or qualifier=='near'or qualifier=='when'or qualifier=='while'or qualifier=='about'or qualifier=='and'or qualifier=='or'
+end
+local function endsWithAction(label,target,suffixes,bound)
+ for _,suffix in ipairs(suffixes)do
+  local subject=label:sub(1,-#suffix-1)
+  if label:sub(-#suffix)==suffix and (bound or matchesTarget(subject,target))then return true end
+ end
+end
+local function dialogueSubject(label)
+ return afterPrefix(label,dialoguePrefixes)or label:match('^have a talk with (.+)$')or label:match('^have a %a+ talk with (.+)$')
+  or label:match('^have a conversation with (.+)$')
+end
+local function combatText(value,target,bound)
+ local label=objectiveLabel(value)
+ if not label then return false end
+ local subject=afterPrefix(label,combatPrefixes)
+ return subject and (bound or matchesTarget(subject,target))or endsWithAction(label,target,combatSuffixes,bound)
+end
+local function itemUseOn(subject,target)
+ if not subject or subject:find('%f[%a]corpses?%f[%A]')or subject:find('%f[%a]remains%f[%A]')then return end
+ if matchesTarget(subject,target)then return true end
+ for nextTarget in subject:gsub(' or ','\n'):gsub(' and ','\n'):gmatch('[^\n]+')do
+  if matchesTarget(nextTarget,target)then return true end
+ end
+end
+-- Credit creatures also represent locations, buildings and scripted events.
+-- Interpret result words only on the objective actually bound to this target.
+local resultActions={}
+for action,words in pairs({
+ observe='visited explored investigated surveyed scouted discovered located observed spotted analyzed measured identified',
+ interact='burned cleansed collected exploded placed tested returned marked targeted retrieved dropped searched planted delivered summoned created saved disabled recovered tagged activated exposed gathered deployed lured repaired lit used inoculated sampled calmed charged sprinkled applied tossed sabotaged bombarded ignited extinguished blessed purified sprayed infected administered recruited',
+ talk='interrogated questioned persuaded interviewed notified convinced',
+})do
+ for word in words:gmatch('%S+')do resultActions[word]=action end
+end
+local function boundResult(label)
+ if not label then return end
+ local action=resultActions[label:match('(%a+)$')]
+ if action then return action end
+ if label:find('^visit ')or label:find('^explore ')or label:find('^survey ')or label:find('^investigate ')or label:find('^eavesdrop ')then return 'observe' end
+ if label:find('^use ')or label:find('^apply ')or label:find(' used ')or label:find('^plant ')
+  or label:find('^throw ')or label:find('^place ')or label:find('^activate ')or label:find(' set ablaze$')then return 'interact' end
+end
+local function creatureAction(value,target,bound)
  local label=objectiveLabel(value)
  if not label then return end
- label=label:gsub('’',"'")
- for _,prefix in ipairs(dialoguePrefixes)do
-  if label:sub(1,#prefix)==prefix then
-   local person=label:sub(#prefix+1)
-   local tail=target and person:sub(#target+1)
-   if not target or person:sub(1,#target)==target and (tail==''or tail:match("^'s ")or tail:match('^ in ')or
-    tail:match('^ at ')or tail:match('^ about '))then return value end
-  end
- end
- if target then
-  for _,suffix in ipairs(dialogueSuffixes)do
-   if label==target..suffix then return value end
-  end
- end
+ if combatText(label,target,bound)then return 'kill' end
+ local person=dialogueSubject(label)
+ if person and (bound or matchesTarget(person:gsub("'s story.*$",''),target))
+    or endsWithAction(label,target,dialogueSuffixes,bound)then return 'talk' end
+ if observationText(value,target)then return 'observe' end
+ local useTarget=label:match('%f[%a]use .- on (.+)$')or label:match('%f[%a]using .- on (.+)$')
+  or label:match('%f[%a]apply .- to (.+)$')or label:match('^.+ used on (.+)$')
+ if itemUseOn(useTarget,target)then return 'interact' end
+ local subject=afterPrefix(label,interactionPrefixes)
+ if subject and (bound or matchesTarget(subject,target))or endsWithAction(label,target,interactionSuffixes,bound)then return 'interact' end
+ if bound and label~=target then return boundResult(label)end
 end
 local function soleObjective(row,ref)
  for _,other in ipairs(row.data.refs)do
@@ -386,19 +451,107 @@ local function soleObjective(row,ref)
  end
  return true
 end
-local function dialogueObjective(row,ref,line)
- local target=objectiveLabel(ref.name)
- local recorded=dialogueText(ref.objectiveText)
- local named=target and dialogueText(line and line.name,target)
- if named then return named,line end
- if #row.lines==1 and soleObjective(row,ref)then
-  local only=row.lines[1]
-  local text=objectiveLabel(only.name)or ''
-  if text:match('^kill ')or text:match(' slain$')or text:match(' killed$')or text:match(' destroyed$')then return nil,line end
-  local prompt=dialogueText(only.name)or recorded
-  if prompt then return prompt,line or only end
+local function objectiveSummary(row)
+ if row.objectiveSummary~=nil then return row.objectiveSummary end
+ local prior=M.active[row.id]
+ local summary=prior and prior.objectiveSummary or nil
+ if not summary then
+  local offers=D.offers and D.offers[D.provider]
+  summary=offers and offers[row.id]
  end
- return recorded,line
+ row.summaryChecked=prior and prior.summaryChecked
+ local index=row.logIndex
+ if not summary and not row.summaryChecked and index and GetQuestLogQuestText and GetQuestLogSelection and SelectQuestLogEntry
+    and select(9,GetQuestLogTitle(index))==row.id then
+  local selected=GetQuestLogSelection()
+  if selected==index or selected and selected>0 and not InCombatLockdown()and not (QuestLogFrame and QuestLogFrame:IsShown())then
+   if index~=selected then SelectQuestLogEntry(index)end
+   local ok,_,objective=pcall(GetQuestLogQuestText)
+   if index~=selected then SelectQuestLogEntry(selected)end
+   if ok then
+    row.summaryChecked=true
+    if objective~=''then summary=objective end
+   end
+  end
+ end
+ row.objectiveSummary=summary or false
+ return summary
+end
+-- Some Epoch summaries refer only to a group or alias, with no objective
+-- labels. These are reviewed credit roles, scoped to this provider and step.
+local epochCredit={}
+for action,ids in pairs({
+ talk={2278,26327,26557,26704,26708,26751,26787,26963,27014,27017,27045,27160,27324,27422,27437,27474,27932,31013},
+ interact={26301,26331,26460,26555,26647,26669,26670,26707,26774,26788,26866,26943,27003,27013,27029,27042,27113,27138,27161,27186,27326,27328,27330,27440,27491,27494,27561,27962,28001},
+ observe={26329,26951,27039,27137,27168,27340},
+})do
+ for _,id in ipairs(ids)do epochCredit[id]=action end
+end
+local collectiveDialogue={occupants=true,inhabitants=true,residents=true,people=true,workers=true,guards=true,
+ villagers=true,survivors=true,witnesses=true,staff=true,prisoners=true,crew=true,refugees=true}
+local function summaryAction(row,target)
+ local summary=objectiveSummary(row)
+ if not summary then return end
+ local action,collective,combat
+ for clause in summary:gmatch('[^%.!?;\r\n]+')do
+  local label=objectiveLabel(clause)
+  if label then
+   local person=dialogueSubject(label)
+   local match=creatureAction(label,target)
+   if not match and person and itemUseOn(person,target)then match='talk'end
+   if match=='kill'then return 'kill' end
+   action=action or match
+   combat=combat or combatText(label,nil,true)
+   local group=person and person:gsub('^the ',''):match('^(%a+)')
+   if not collective then collective=collectiveDialogue[group]end
+  end
+ end
+ if action or not collective or combat then return action end
+ -- A collective directive can cover multiple unnamed creatures, but only when
+ -- the log supplies no evidence of another objective type or a combat counter.
+ for _,ref in ipairs(row.data.refs)do
+  if ref.role=='A'and (ref.kind~='U'or (ref.count or 0)>1 or combatText(ref.objectiveText,nil,true))then return end
+ end
+ for _,line in ipairs(row.lines)do if combatText(line.name,nil,true)then return end end
+ return 'talk'
+end
+local function scriptedAction(row,ref)
+ local text=objectiveLabel(ref.objectiveText)
+ if not text then return end
+ if text:find(' issued using ')or text:find(' insulted$')or text:find('denouncement')then return 'interact'end
+ if text:find('destroyed$')or text:find('^destroy ')then
+  local summary=objectiveLabel(objectiveSummary(row))or ''
+  if summary:find('%f[%a]use ')or summary:find('%f[%a]using ')or text:find('hut destroyed$')then
+   return 'interact'
+  end
+ end
+ if row.id==11590 then return 'interact' end -- bind a wounded sorcerer
+end
+local function creatureObjective(row,ref,line)
+ local target=objectiveLabel(ref.name)
+ if not line and #row.lines==1 and soleObjective(row,ref)then line=row.lines[1]end
+ local label=line and line.name
+ -- A destroyed building can be credit for a tool, bomb or vehicle.
+ local scripted=scriptedAction(row,ref)
+ if scripted then return scripted,ref.objectiveText,line end
+ local action=creatureAction(label,target,true)
+ if action then return action,label,line end
+ action=creatureAction(ref.objectiveText,target,true)
+ if action then return action,ref.objectiveText,line end
+ action=D.provider=='Epoch'and epochCredit[row.id]or target and summaryAction(row,target)
+ -- A custom progress string often names an event proxy rather than a victim.
+ -- Preserve ordinary creature counters and explicit combat instructions.
+ if not action and ref.objectiveText and objectiveLabel(ref.objectiveText)~=target then
+  local summary=objectiveLabel(objectiveSummary(row))or ''
+  if not (summary:find('%f[%a]kill%f[%A]')or summary:find('%f[%a]slay%f[%A]')or summary:find('%f[%a]defeat%f[%A]')
+    or summary:find('%f[%a]destroy%f[%A]')or summary:find('%f[%a]fight%f[%A]')or summary:find('%f[%a]eliminate%f[%A]'))then
+   return 'interact',label or ref.objectiveText,line
+  end
+ end
+ if action=='talk'then return action,'Speak with '..(ref.name or ''),line end
+ if action=='observe'then return action,'Spot '..(ref.name or ''),line end
+ if action=='interact'then return action,'Interact with '..(ref.name or ''),line end
+ return action,nil,line
 end
 local function labeledObjective(row,ref)
  local label=objectiveLabel(ref.objectiveText)
@@ -424,18 +577,49 @@ local function sharedObjectiveName(row,ref)
  end
  return false
 end
+-- For server-specific verbs, bind a credit line only when it names one target.
+-- A longer name (e.g. Intake Valve Cap) wins over a prefix (Intake Valve).
+local function mentions(label,target)
+ if not target then return false end
+ local first,last=label:find(target,1,true)
+ return first and (first==1 or not label:sub(first-1,first-1):match('%w'))
+  and not label:sub(last+1,last+1):match('%w')
+end
+local function uniqueMention(row,ref,label,target)
+ if not mentions(label,target)then return false end
+ for _,peer in ipairs(row.data.refs)do
+  if peer~=ref and peer.role=='A'then
+   local name=objectiveLabel(peer.name)
+   if mentions(label,name)and (name==target or not mentions(target,name))then return false end
+  end
+ end
+ return true
+end
 local function objectiveStatus(row,ref)
  local typeName=nativeKinds[ref.kind]
  local name=objectiveName(ref)
- local creature=ref.kind=='U'and objectiveLabel(name)
+ local target=objectiveLabel(name)
  local n,match,exact,exactCount=0,nil,nil,0
  for _,line in ipairs(row.lines)do
   if line.kind==typeName then
    n=n+1;match=line
   end
-  if creature and (observationText(line.name,creature)or dialogueText(line.name,creature))
-   or (name and line.kind==typeName and (line.name==name or line.name==name..' slain'
-     or line.name==name..' killed' or line.name==name..' destroyed'))then
+  local label=target and objectiveLabel(line.name)
+  local named=label and label==target and (line.kind==typeName or line.kind=='event'and (ref.kind=='U'or ref.kind=='O'))
+  local action=target and ref.kind=='U'and creatureAction(line.name,target)
+  local objectAction=label and (ref.kind=='O'or ref.kind=='T')and (line.kind=='object'or line.kind=='event')
+   and (matchesTarget(afterPrefix(label,objectPrefixes),target)or endsWithAction(label,target,objectSuffixes))
+  local unique=label and (ref.kind=='U'or ref.kind=='O'or ref.kind=='T')
+   and (line.kind==typeName or line.kind=='event')and uniqueMention(row,ref,label,target)
+  -- An exact native counter outranks another step mentioning the same NPC.
+  if named and not sharedObjectiveName(row,ref)then
+   local duplicates=0
+   for _,other in ipairs(row.lines)do
+    if objectiveLabel(other.name)==target then duplicates=duplicates+1 end
+   end
+   if duplicates==1 then return line end
+  end
+  if named or action or objectAction or unique then
    exact,exactCount=line,exactCount+1
   end
  end
@@ -447,6 +631,14 @@ local function objectiveStatus(row,ref)
   if item.role=='A'and nativeKinds[item.kind]==typeName then refs=refs+1 end
  end
  if refs==1 then return match end
+ -- Several area triggers may credit the same exploration (alternate mine
+ -- entrances, camps, etc.). Only share a single explicit exploration line.
+ if ref.kind=='T'and not target and match and match.name then
+  local label=objectiveLabel(match.name)
+  if label and (label:find('explor')or label:find('discover')or label:find('investigat')or label:find('visited'))then
+   return match
+  end
+ end
 end
 local function endpointKind(ref)
  return ref.kind=='U'or ref.kind=='O'
@@ -510,12 +702,9 @@ local function interactionLine(quest,ref)
  end
 end
 local function isHandoff(detail,quest)
- if not detail or detail.dialogue or quest.failed or not endpointKind(detail.ref)or detail.ref.count>1
+ if not detail or detail.dialogue or detail.interaction or detail.observation or quest.failed or not endpointKind(detail.ref)or detail.ref.count>1
     or unfinishedLine(quest,detail.line)then return false end
- local text=detail.line and detail.line.text:lower()
- if text then
-  if text:find('slain',1,true)or text:find('killed',1,true)or text:find('destroyed',1,true)or text:match('^kill ')then return false end
- end
+ if combatText(detail.line and detail.line.name,nil,true)or combatText(detail.ref.objectiveText,nil,true)then return false end
  if directsToEndpoint(detail.ref,detail.line)then return true end
  for _,finish in ipairs(quest.data.refs)do
   if finish.role=='F'and finish.kind==detail.ref.kind and finish.id==detail.ref.id then
@@ -598,18 +787,13 @@ function M.Snapshot(yield,settings)
       if GetItemCount then componentStock[ref.id]=count end
       line,native=preparationLine(row,ref,count)
      else line=labeled or interaction or objectiveStatus(row,ref) end
-     local dialogue
-     if ref.kind=='U'and not row.failed and (ref.count or 0)<=1 and
-      (ref.objectiveText or not interaction or line and line.count)then
-      dialogue,line=dialogueObjective(row,ref,line)
+     local action,label
+     if ref.role=='A'and ref.kind=='U'and not row.done and not row.failed then
+      action,label,line=creatureObjective(row,ref,line)
      end
-     local style=interaction and not row.failed and not dialogue and 'handoff'or 'objective'
-     local detail={ref=ref,style=style,quest=row,line=line}
-     detail.dialogue=dialogue
-     if style=='objective'and ref.kind=='U'then
-      local target=objectiveLabel(ref.name)
-      detail.observation=observationText(line and line.name,target)or observationText(ref.objectiveText,target)
-     end
+     local style=interaction and not row.failed and not action and 'handoff'or 'objective'
+     local detail={ref=ref,style=style,quest=row,line=line,dialogue=action=='talk'and label or nil,
+      observation=action=='observe'and label or nil,interaction=action=='interact'and label or nil}
      if ref.role=='P'and not native then
       row.preparation=row.preparation or {}
       row.preparation[#row.preparation+1]=detail
@@ -628,7 +812,7 @@ function M.Snapshot(yield,settings)
      end
      if not row.done and not done then
       row.draw[#row.draw+1]=detail
-      if style=='handoff'or dialogue then
+      if style=='handoff'or detail.dialogue or detail.interaction then
        handoffs=handoffs or {};handoffs[ref.kind..ref.id]=true
       end
       local symbol=M.Symbol(detail)

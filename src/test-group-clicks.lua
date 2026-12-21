@@ -17,6 +17,29 @@ assert(#E.GroupFrames.ClickBindings==10 and seen.type3 and seen['alt-type3']and 
 assert(not seen.type1 and not seen.type2)
 local combat,learned=false,true
 function InCombatLockdown()return combat end
+do
+ local native,added,starts=nil,nil,0
+ E.Setup={StartArrangement=function(feature,groups)
+  assert(feature==nil and groups);starts=starts+1;return true
+ end}
+ function f:GetAttribute(key)return self[key]end
+ function UnitName(token)return token end
+ function UnitIsUnit(token)return token=='player'end
+ function UIDropDownMenu_Initialize(frame,init)frame.init=init end
+ function ToggleDropDownMenu(_,_,frame)native=nil;added=nil;frame.init(frame)end
+ function UnitPopup_ShowMenu(_,kind)native=kind end
+ function UIDropDownMenu_AddButton(info,level)
+  assert(native and not added and level==1 and info.text=='Arrange frames'and info.notCheckable)
+  added=info.func
+ end
+ for unit,kind in pairs({player='SELF',party2='PARTY',raid9='RAID_PLAYER'})do
+  f.unit=unit;f.menu(f);assert(native==kind and added);added()
+ end
+ assert(starts==3)
+ combat=true;added();f.menu(f);assert(not added and starts==3 and native)
+ combat=false;UIDROPDOWNMENU_MENU_LEVEL=2;f.menu(f);assert(not added)
+ UIDROPDOWNMENU_MENU_LEVEL=nil;f.unit='pet';f.menu(f);assert(native=='PET'and not added)
+end
 function GetSpellInfo(id)assert(id==123);return 'Renew'end
 E.SpellRules={Spellbook=function()return {}end,Active=function()return 'PRIEST'end,
  Known=function()return learned end}

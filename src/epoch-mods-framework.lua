@@ -144,7 +144,7 @@ function E.Status()
     end
     E.Print(E.version..' | '..table.concat(state,', '))
 end
-SLASH_EPOCHMODSSTORMSCION1='/ss'
+SLASH_EPOCHMODSSTORMSCION1='/sui'
 SLASH_EPOCHMODSSTORMSCION2='/epochmods'
 SLASH_EPOCHMODSSTORMSCION3='/cpa'
 SlashCmdList.EPOCHMODSSTORMSCION=function(message)
@@ -157,10 +157,10 @@ SlashCmdList.EPOCHMODSSTORMSCION=function(message)
     elseif message=='sample'and E.Diagnostics then
         if E.Diagnostics.sampling then
             E.Diagnostics.StopSampling()
-            E.Print('Sampling stopped. Use /ss diagnostics to read the report.')
+            E.Print('Sampling stopped. Use /sui diagnostics to read the report.')
         else
             E.Diagnostics.StartSampling()
-            E.Print('Sampling for 3 minutes. Use /ss sample to stop or /ss diagnostics to view results.')
+            E.Print('Sampling for 3 minutes. Use /sui sample to stop or /sui diagnostics to view results.')
         end
     elseif message=='diagnostics'and E.OpenDiagnostics then E.OpenConfig();E.OpenDiagnostics()
     elseif message=='setup'and E.OpenSetup then E.OpenSetup()

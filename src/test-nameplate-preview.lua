@@ -63,7 +63,37 @@ local function read(path)
  local file=assert(io.open(path));local contents=file:read('*a');file:close();return contents
 end
 -- The production builder concatenates these inputs into one Lua chunk.
-assert(loadstring(read('cpa-nameplates-core.lua')..'\n'..read('cpa-nameplates-view.lua'),'nameplate sources'))()
+local refresh,overlap=assert(loadstring(read('cpa-nameplates-core.lua')..'\n'..read('cpa-nameplates-view.lua')
+ ..'\nreturn refreshUnitFrameBounds,overlapsUnitFrame','nameplate sources'))()
+do
+ local previous=E.GroupFrames
+ local function cell(x)
+  local f=CreateFrame('Frame',nil,UIParent)
+  f:SetSize(12,10);f:SetScale(2);f.tile=CreateFrame('Frame',nil,f)
+  function f:GetLeft()return x end
+  function f:GetBottom()return 100 end
+  return f
+ end
+ local a,b=cell(100),cell(130)
+ E.GroupFrames={VisibleCells=function()return {one={a,b}}end}
+ refresh()
+ assert(overlap(205,202,215,210)and overlap(261,202,265,210))
+ assert(not overlap(224,202,260,210),'the gap between cells must stay clear')
+ a.tile:Hide();refresh()
+ assert(not overlap(205,202,215,210)and overlap(261,202,265,210))
+ local raid={}
+ for i=1,40 do raid[i]={cell(i*30)}end
+ E.GroupFrames.VisibleCells=function()return raid end
+ refresh()
+ for i=1,40 do
+  local x=i*60
+  assert(overlap(x,200,x+5,210)and not overlap(x+25,200,x+55,210))
+ end
+ raid[40][1].tile:SetAlpha(0);refresh()
+ assert(not overlap(2401,200,2410,210),'transparent cell still blocks plates')
+ E.GroupFrames=previous;refresh()
+ assert(not overlap(261,202,265,210),'stale cells after roster removal')
+end
 dofile('epoch-mods-setup-preview.lua')
 local S,N=E.Setup,E.Nameplates
 N.ApplySettings()

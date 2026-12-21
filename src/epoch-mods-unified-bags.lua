@@ -34,10 +34,15 @@ local watched={}
 local driver=CreateFrame('Frame')
 U.driver=driver
 local LAST=NUM_BAG_SLOTS or 4
+local KEYRING=KEYRING_CONTAINER or -2
+local BAG_STEP=25
 local BANK_ID=BANK_CONTAINER or -1
 local LAST_BANK=LAST+(NUM_BANKBAGSLOTS or 7)
 local BANK_GRID_TOP=42
 local PITCH=40
+local FOOTER_ROW_HEIGHT=32
+local SLOT,SECTION_GAP,PAD,TITLE=36,4,8,18
+local SECTION_EXTRA=TITLE+2*PAD+SECTION_GAP+SLOT-PITCH
 local MIN_SCALE,MAX_SCALE=50,150
 local EMPTY_SLOT=[[Interface\Buttons\UI-EmptySlot]]
 local familyColors={
@@ -51,7 +56,7 @@ local specialtyBackdrop={edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeS
 local art={'Portrait','BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot','Name','CloseButton','PortraitButton'}
 local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE'}
 local bankEvents={'BANKFRAME_OPENED','BANKFRAME_CLOSED','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED'}
-if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100,categories=false,alignedRows=false,hearthstoneFirst=true,splitSets=false,splitMaterials=false}})end
+if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100,categories=false,showKeys=false,alignedRows=false,hearthstoneFirst=true,splitSets=false,splitMaterials=false}})end
 function U.Categorized()
  local s=E.Settings('bags').unified
  return s and s.enabled and s.categories
@@ -69,6 +74,7 @@ local function positionState(widget)
 end
 local function restorePosition(widget,state)
  if not state then return end
+ if widget.stormFolded then widget.stormFolded=nil;widget:Show()end
  if state.parent and widget:GetParent()~=state.parent then widget:SetParent(state.parent)end
  widget:SetScale(state.scale);widget:ClearAllPoints()
  for _,point in ipairs(state.points)do widget:SetPoint(unpack(point,1,5))end
@@ -179,6 +185,7 @@ local function releaseFrame(frame)
  if not record then return end
  held[frame]=nil
  for button,state in pairs(record.slots)do
+  button.stormSection=nil
   if state.bagGlow then state.bagGlow:Hide()end
   releaseSlotFace(state);restorePosition(button,state)
  end
@@ -228,7 +235,7 @@ end
 local function stopBank(closeOpened)
  bank.syncing=true
  for frame,record in pairs(held)do if record.bank then releaseFrame(frame)end end
- for button,state in pairs(bank.slots)do restorePosition(button,state)end
+ for button,state in pairs(bank.slots)do button.stormSection=nil;restorePosition(button,state)end
  wipe(bank.slots);wipe(bank.sizes)
  if bank.frame then bank.frame:Hide()end
  if closeOpened then
@@ -448,10 +455,10 @@ local function stopMoving(self)
 end
 local function toggleCategory(key)
  local settings=E.Settings('bags').unified
- if key=='hearthstoneFirst'then settings[key]=settings[key]==false else settings[key]=not settings[key]end
- if key=='categories'and settings.categories then
-  if B.AutoSort then B.AutoSort.ManualInput(false);B.AutoSort.ManualInput(true)end
+ if key=='hearthstoneFirst'or key=='autoStack'then settings[key]=settings[key]==false else settings[key]=not settings[key]end
+ if key=='categories'or key=='autoStack'then
   if B.IsOrganizing()then B.InterruptAutomaticSort()end
+  if B.AutoSort then B.AutoSort.ApplySettings()end
  end
  if key=='categories'and B.RefreshBagControls then B.RefreshBagControls()end
  request()
@@ -464,19 +471,22 @@ local function openCategoryMenu(button)
    local function add(key,label)
     local info=UIDropDownMenu_CreateInfo()
     info.text=label;info.isNotRadio=true;info.checked=E.Settings('bags').unified[key]
-    if key=='hearthstoneFirst'then info.checked=info.checked~=false end
+    if key=='hearthstoneFirst'or key=='autoStack'then info.checked=info.checked~=false end
     info.func=function()toggleCategory(key)end
     UIDropDownMenu_AddButton(info,level)
    end
    add('categories','Show categories')
    if U.Categorized()then
+    add('autoStack','Combine partial stacks')
     local info=UIDropDownMenu_CreateInfo()
     info.text='Regroup now';info.notCheckable=true;info.func=categoryMenu.regroup
     UIDropDownMenu_AddButton(info,level)
    end
    add('alignedRows','Align category rows')
+   if KEYRING_CONTAINER or GetKeyRingSize then add('showKeys','Show Keys category')end
    add('hearthstoneFirst','Hearthstone first')
-   add('splitSets','Separate gear sets')
+   add('combineGear','Include sets in Equipment')
+   if not E.Settings('bags').unified.combineGear then add('splitSets','Separate gear sets')end
    add('splitMaterials','Separate material types')
   end,'MENU')
  end
@@ -507,7 +517,7 @@ local function build()
  f.emptySearch=emptySearch
  local title=f:CreateFontString(nil,'OVERLAY');C.Font(title,13,'OUTLINE')
  title:SetText((GetBagName and GetBagName(0))or'Backpack');title:SetTextColor(1,.82,.15,1)
- title:SetJustifyH('LEFT');title:SetWordWrap(false)
+ title:SetJustifyH('CENTER');title:SetWordWrap(false)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-4)
  f.close=close
  close:SetScript('OnClick',U.Close)
@@ -518,7 +528,7 @@ local function build()
  end)
  categories:SetScript('OnEnter',function(self)
   tip(self,U.Categorized()and 'Switch to grid' or 'Show categories',U.Categorized()and
-   'Slots stay put until you reopen the bag. Right-click to regroup now or change the layout.'or
+   'Click a heading to fold it. Right-click a heading for options, or this button to regroup all.'or
    'Group items without moving them. Right-click for layout options.')
  end)
  f.categories=categories;f.headings={}
@@ -562,8 +572,29 @@ local function build()
   button:SetScript('OnLeave',function()U.HighlightBag(nil);GameTooltip:Hide()end)
   f.bagIcons[id]=button
  end
+ if KEYRING_CONTAINER or GetKeyRingSize then
+  local key=iconButton(f,[[Interface\Icons\INV_Misc_Key_03]],true)
+  f.keychain=key;f.keys={}
+  key:SetScript('OnClick',function()toggleCategory('showKeys')end)
+  key:SetScript('OnEnter',function(self)
+   local used=0
+   for slot=1,GetContainerNumSlots(KEYRING)or 0 do
+    if GetContainerItemInfo(KEYRING,slot)then used=used+1 end
+   end
+   tip(self,'Keychain ('..used..')',used==0 and 'Your keyring is empty.'or
+    (E.Settings('bags').unified.showKeys and 'Click to hide Keys.'or 'Click to show Keys.'))
+  end)
+ end
+ for _,left in ipairs({true,false})do
+  local line=f:CreateTexture(nil,'ARTWORK')
+  line:SetTexture([[Interface\Buttons\WHITE8X8]])
+  line:SetHeight(1)
+  line:SetPoint('LEFT',f,left and 'BOTTOMLEFT'or 'BOTTOM',left and 12 or 0,31)
+  line:SetPoint('RIGHT',f,left and 'BOTTOM'or 'BOTTOMRIGHT',left and 0 or -12,31)
+  line:SetGradientAlpha('HORIZONTAL',1,.8,.45,left and 0 or .35,1,.8,.45,left and .35 or 0)
+ end
  local count=f:CreateFontString(nil,'OVERLAY');C.Font(count,11,'OUTLINE')
- count:SetPoint('BOTTOMLEFT',f,'BOTTOMLEFT',14,14);count:SetTextColor(.93,.83,.63)
+ count:SetPoint('LEFT',f,'BOTTOMLEFT',14,FOOTER_ROW_HEIGHT/2);count:SetTextColor(.93,.83,.63)
  f.count=count
  f:Hide();return f
 end
@@ -588,7 +619,15 @@ local function searchStatus(f,matches)
   if matches==0 then f.headings[i]:Hide()else f.headings[i]:Show()end
  end
 end
+local searching=false
 function U.UpdateSearchResults(matches,bankMatches)
+ local active=matches~=nil or bankMatches~=nil
+ if active~=searching then
+  searching=active
+  for _,view in pairs({categoryView,bank.view})do
+   if view.options.folded then view.repack=true;request()end
+  end
+ end
  if bank.frame then searchStatus(bank.frame,bankMatches)end
  if not panel or not U.open then return end
  searchStatus(panel,matches)
@@ -602,7 +641,12 @@ local function totalReadout()
  local free,total=0,0
  for id=0,LAST do free=free+(U.free[id]or 0);total=total+(U.sizes[id]or 0)end
  local value=free..' / '..total..' free'
- if U.readout~=value then panel.count:SetText(value);U.readout=value end
+ if U.readout~=value then
+  panel.count:SetText(value);U.readout=value
+  if free==0 then panel.count:SetTextColor(1,.32,.24)
+  elseif free<5 then panel.count:SetTextColor(1,.67,.18)
+  else panel.count:SetTextColor(.93,.83,.63)end
+ end
 end
 local function updateBag(id)
  local free,family
@@ -634,7 +678,7 @@ local function connectHeader(backpack)
   if coin then restorePosition(coin,coinState)end
   coin=money;coinState=money and positionState(money)
  end
- if coin then placeWidget(coin,'BOTTOMRIGHT',panel,'BOTTOMRIGHT',-12,10)end
+ if coin then placeWidget(coin,'RIGHT',panel,'BOTTOMRIGHT',-12,FOOTER_ROW_HEIGHT/2)end
  local watch=watchedTokens(backpack)
  if watch~=token then
   if token then restorePosition(token,tokenState)end
@@ -648,7 +692,7 @@ local function connectHeader(backpack)
 end
 -- Sections reorder the coordinates of native slots only. In particular, a
 -- stack shared by two saved outfits must still have exactly one click target.
-local sections={hearth={'0','Travel'},quest={'1','Quests'},sets={'2','Sets'},equipment={'3','Equipment'},
+local sections={hearth={'0','Travel'},keys={'0k','Keys'},quest={'1','Quests'},sets={'2','Sets'},equipment={'3','Equipment'},
  consumables={'4','Consumables'},profession={'5','Professions'},misc={'6','Other'},
  review={'6r','Review'},vendor={'6v','Vendor'},junk={'7','Junk'},empty={'8','Free slots'}}
 -- Split a band into columns or stacked sections. Prefer level bottoms beside
@@ -656,13 +700,14 @@ local sections={hearth={'0','Travel'},quest={'1','Quests'},sets={'2','Sets'},equ
 -- have the same total height. Bound the search for split sets and materials.
 local sectionPlan
 local function headingColumns(g)
+ if not g.collapsed and #g==1 and g.label and #g.label<=6 then return 1 end
  return g.label and #g.label<=10 and 2 or 3
 end
 local function planSections(groups,columns,aligned)
  local n=#groups
  local plan={columns=columns,aligned=aligned}
  for i,g in ipairs(groups)do
-  plan[i]={count=#g,min=headingColumns(g)}
+  plan[i]={count=g.collapsed and 0 or #g,min=headingColumns(g)}
  end
  local memo={}
  local function solve(first,last,width)
@@ -673,9 +718,10 @@ local function planSections(groups,columns,aligned)
   memo[id]=node
   if first==last then
    if width<plan[first].min then return node end
-   node.index=first;node.usedWidth=math.min(width,math.max(plan[first].min,plan[first].count))
-   node.height=19+math.ceil(plan[first].count/width)*PITCH
-   node.alignment,node.topWidth,node.bottomWidth=0,node.usedWidth,node.usedWidth
+   node.index=first
+   local used=math.min(width,math.max(plan[first].min,plan[first].count))
+   node.height=plan[first].count==0 and TITLE+SECTION_GAP+1 or SECTION_EXTRA+math.ceil(plan[first].count/width)*PITCH
+   node.alignment,node.topWidth,node.bottomWidth=(width-used)*PITCH,used,used
    return node
   end
   local function better(height,alignment)
@@ -693,10 +739,9 @@ local function planSections(groups,columns,aligned)
     if better(height,alignment)then
      node.height,node.a,node.b,node.left,node.dy=height,top,bottom,nil,top.height
      node.alignment,node.topWidth,node.bottomWidth=alignment,top.topWidth,bottom.bottomWidth
-     node.usedWidth=math.max(top.usedWidth,bottom.usedWidth)
     end
    end
-   for left=2,width-2 do
+   for left=plan[first].min,width-plan[last].min do
     local a=solve(first,cut,left)
     local b=solve(cut+1,last,width-left)
     local height=math.max(a.height,b.height)
@@ -705,17 +750,17 @@ local function planSections(groups,columns,aligned)
      node.height,node.a,node.b,node.left,node.dy=height,a,b,left,0
      node.alignment,node.topWidth=alignment,left+b.topWidth
      node.bottomWidth=a.height>b.height and a.bottomWidth or left+b.bottomWidth
-     node.usedWidth=left+b.usedWidth
     end
    end
   end
   return node
  end
- -- Carry the column width across each stack, including its shorter headings.
+ -- Align column starts, but leave slack outside each outline. A neighbouring
+ -- stack can have a different number of headings even with identical row counts.
  local function place(node,x,y,width)
   if node.index then
    local slot=plan[node.index]
-   slot.x,slot.y,slot.span=x,y,width
+   slot.x,slot.y,slot.span,slot.height=x,y,node.topWidth,node.height
   elseif node.left then
    place(node.a,x,y,node.left)
    place(node.b,x+node.left*PITCH,y,width-node.left)
@@ -741,7 +786,7 @@ local function planSections(groups,columns,aligned)
  local first,y=1,0
  while first<=n do
   local band=bands[first]
-  place(band.node,0,y,band.node.usedWidth)
+  place(band.node,0,y,columns)
   first,y=band.next,y+band.node.height
  end
  plan.height=y
@@ -751,22 +796,41 @@ function U.PackSections(groups,columns,aligned)
  local plan=sectionPlan
  if plan and plan.columns==columns and plan.aligned==aligned and #plan==#groups then
   for i,g in ipairs(groups)do
-   if plan[i].count~=#g or plan[i].min~=headingColumns(g)then plan=nil;break end
+   if plan[i].count~=(g.collapsed and 0 or #g)or plan[i].min~=headingColumns(g)then plan=nil;break end
   end
  else plan=nil end
  if not plan then plan=planSections(groups,columns,aligned);sectionPlan=plan end
  for i,g in ipairs(groups)do
   local slot=plan[i]
   g.x,g.y,g.span,g.width=slot.x,slot.y,slot.span,slot.span*PITCH-4
+  g.height=slot.height
   for n,item in ipairs(g)do
    item.x=slot.x+(n-1)%slot.span*PITCH
-   item.y=slot.y+19+math.floor((n-1)/slot.span)*PITCH
+   item.y=slot.y+TITLE+PAD+math.floor((n-1)/slot.span)*PITCH
   end
  end
  return plan.height
 end
+local function sectionOptions(settings,sizes)
+ local key=sizes==bank.sizes and 'bankSections'or 'bagSections'
+ settings[key]=settings[key]or {}
+ return settings[key]
+end
+local function packCategories(groups,columns,settings,options)
+ local rank={}
+ for i,key in ipairs(options.order or {})do rank[key]=i end
+ if options.pin then rank[options.pin]=0 end
+ for _,g in ipairs(groups)do g.collapsed=not searching and options.folded and options.folded[g.key]end
+ table.sort(groups,function(a,b)
+  local x,y=rank[a.key]or math.huge,rank[b.key]or math.huge
+  if x~=y then return x<y end
+  return a.key<b.key
+ end)
+ return U.PackSections(groups,columns,settings.alignedRows)
+end
 local function categoryLayout(settings,columns,order,sizes)
  local profile=E.Settings('bags')
+ local marks=B.JunkMarks and B.JunkMarks()
  local destroy=B.DestroyItems
  local automatic=destroy and destroy.AutomaticRules()
  B.RefreshItemClasses()
@@ -778,7 +842,7 @@ local function categoryLayout(settings,columns,order,sizes)
   local key=section[1]..(detail or '')
   local group=byKey[key]
   if not group then
-   group={key=key,label=detail or section[2]}
+   group={key=key,category=category,label=detail or section[2]}
    groups[#groups+1]=group;byKey[key]=group
   end
   group[#group+1]=item
@@ -788,7 +852,7 @@ local function categoryLayout(settings,columns,order,sizes)
   for slot=1,sizes[bag]or 0 do
    local link=GetContainerItemLink(bag,slot)
    local icon,count=GetContainerItemInfo(bag,slot)
-   local item={position=#slots+1,link=link or '',count=count or 1,id=0,category='misc'}
+   local item={position=#slots+1,bag=bag,slot=slot,link=link or '',count=count or 1,id=0,category='misc'}
    slots[item.position]=item
    if link then
     local name,_,q,level,req,class,sub,_,loc,_,value=GetItemInfo(link)
@@ -804,7 +868,9 @@ local function categoryLayout(settings,columns,order,sizes)
     local set=sets and sets[itemID(link)]
     local action=automatic and destroy.AutomaticCategory(automatic,bag,slot,item.id,q)
     if item.id==6948 and settings.hearthstoneFirst~=false then add(item,'hearth')
+    elseif set and settings.combineGear then add(item,'equipment')
     elseif set then add(item,'sets',settings.splitSets and set)
+    elseif marks and marks[item.id]and item.category~='quest'then add(item,'review')
     elseif action and item.category~='quest'then add(item,action)
     elseif item.category=='profession'and settings.splitMaterials and sub and sub~=''then add(item,'profession',sub)
     elseif item.category=='misc'and q==0 and value and value>0 then add(item,'vendor')
@@ -814,12 +880,51 @@ local function categoryLayout(settings,columns,order,sizes)
    else add(item,'empty')end
   end
  end
- table.sort(groups,function(a,b)return a.key<b.key end)
+ -- Keyring slots are separate from ordinary inventory. Never expose them to
+ -- the sorting, destruction, bank or bag-capacity paths.
+ if sizes==U.sizes and settings.showKeys and (KEYRING_CONTAINER or GetKeyRingSize)then
+  for slot=1,GetContainerNumSlots(KEYRING)or 0 do
+   local icon,count=GetContainerItemInfo(KEYRING,slot)
+   if icon then
+    local item={position=#slots+1,keySlot=slot,icon=icon,count=count}
+    slots[item.position]=item;add(item,'keys')
+   end
+  end
+ end
  local function less(a,b)return B.ItemLess(a,b,profile)end
  for _,group in ipairs(groups)do
-  if group.key~='8'then table.sort(group,less)end
+  if group.key~='8'and group.key~='0k'then table.sort(group,less)end
  end
- return slots,groups,U.PackSections(groups,columns,settings.alignedRows),waiting
+ return slots,groups,packCategories(groups,columns,settings,sectionOptions(settings,sizes)),waiting
+end
+-- Pull new matches into the selected section and return its stale slots to
+-- their current categories. Other sections retain their existing slot order.
+local function regroupSection(view,groups,key)
+ local moved,byKey,result={},{},{}
+ local function append(g,item)
+  local dest=byKey[g.key]
+  if not dest then
+   dest={key=g.key,label=g.label,category=g.category}
+   byKey[g.key]=dest;result[#result+1]=dest
+  end
+  dest[#dest+1]=item
+ end
+ for _,g in ipairs(groups)do
+  for _,item in ipairs(g)do
+   if g.key==key or view.slots[item.position]and view.groups[view.slots[item.position].section].key==key then
+    moved[item.position]=true
+   end
+  end
+ end
+ for _,g in ipairs(view.packed)do
+  for _,item in ipairs(g)do if not moved[item.position]then append(g,item)end end
+ end
+ for _,g in ipairs(groups)do
+  for _,item in ipairs(g)do if moved[item.position]then append(g,item)end end
+ end
+ -- Empty slots have a native order even when a stack has just moved out.
+ if byKey['8']then table.sort(byKey['8'],function(a,b)return a.position<b.position end)end
+ return result
 end
 function U.CategoryLayout(settings,columns,order)
  local slots,groups,height,waiting=categoryLayout(settings,columns,order,U.sizes)
@@ -830,31 +935,215 @@ end
 -- display and act on the current bag/slot, even when a sale leaves a hole.
 local function displayCategories(settings,columns,order,sizes,view,buildLayout)
  if view and view.columns==columns and view.aligned==settings.alignedRows
-  and view.sets==settings.splitSets and view.mats==settings.splitMaterials
+  and view.showKeys==(sizes==U.sizes and settings.showKeys or false)
+  and view.sets==settings.splitSets and view.mats==settings.splitMaterials and view.combine==settings.combineGear
   and view.hearth==settings.hearthstoneFirst and #view.order==#order then
   for i,bag in ipairs(order)do
    if view.order[i]~=bag or view.sizes[bag]~=sizes[bag]then view=nil;break end
   end
  else view=nil end
- if not view then
-  local slots,groups,height,waiting=buildLayout(settings,columns,order,sizes)
+ if not view or view.repack then
+  local options=sectionOptions(settings,sizes)
+  local slots,groups,height,waiting
+  if view and not view.regroup then
+   groups,waiting=view.packed,view.waiting
+   height=packCategories(groups,columns,settings,options)
+  else
+   slots,groups,height,waiting=buildLayout(settings,columns,order,sizes)
+   if view then
+    groups=regroupSection(view,groups,view.regroup)
+    height=packCategories(groups,columns,settings,options)
+   end
+  end
   view={columns=columns,aligned=settings.alignedRows,sets=settings.splitSets,mats=settings.splitMaterials,
-   hearth=settings.hearthstoneFirst,order={},sizes={},slots={},groups={},height=height,waiting=waiting}
+   packed=groups,options=options,combine=settings.combineGear,checkCounts=view~=nil,
+   hearth=settings.hearthstoneFirst,showKeys=sizes==U.sizes and settings.showKeys or false,
+   order={},sizes={},slots={},keys={},groups={},height=height,waiting=waiting}
   for i,bag in ipairs(order)do view.order[i]=bag;view.sizes[bag]=sizes[bag]end
-  for i,item in ipairs(slots)do view.slots[i]={x=item.x,y=item.y}end
+  -- Shared column starts, fixed slot pitch. Only consecutive sections need
+  -- another gutter. A split in a different band must never stretch this row.
+  local edges={[0]=0}
+  local gutter=2*PAD+SECTION_GAP+SLOT-PITCH
+  for col=0,columns-1 do
+   edges[col+1]=math.max(edges[col+1]or 0,edges[col]+PITCH)
+   for _,g in ipairs(groups)do
+    if g.x==col*PITCH then
+     local last=col+g.span
+     edges[last]=math.max(edges[last]or 0,edges[col]+g.span*PITCH+gutter)
+    end
+   end
+  end
+  view.width=edges[columns]
   for i,g in ipairs(groups)do
+   local col=g.x/PITCH
+   local x=edges[col]
+   local width=(g.span-1)*PITCH+SLOT+2*PAD
+   for j,item in ipairs(g)do
+    if slots then
+     -- Keep only slot identities for folding and moving frozen sections.
+     g[j]={bag=item.bag,slot=item.slot,position=item.position,keySlot=item.keySlot,icon=item.icon,count=item.count}
+    end
+    local pos={x=x+PAD+(j-1)%g.span*PITCH,y=item.y,section=i}
+    if item.keySlot then
+     pos.slot,pos.icon,pos.count=item.keySlot,item.icon,item.count
+     view.keys[#view.keys+1]=pos
+    else
+     pos.bag,pos.slot=item.bag,item.slot
+     view.slots[item.position]=pos
+    end
+   end
    -- Empty slots can fill with purchases and loot before the next regroup.
-   view.groups[i]={label=g.key=='8'and 'New / free'or g.label,x=g.x,y=g.y,width=g.width,
-    height=19+math.ceil(#g/g.span)*PITCH}
+   view.groups[i]={label=g.key=='8'and 'New / free'or g.label,x=x,y=g.y+TITLE,width=width,
+    height=g.height-TITLE-SECTION_GAP,count=#g,empty=g.key=='8',key=g.key,category=g.category,collapsed=g.collapsed}
   end
  end
  return view
 end
 function U.DisplayCategories(settings,columns,order)
  categoryView=displayCategories(settings,columns,order,U.sizes,categoryView,U.CategoryLayout)
- return categoryView.slots,categoryView.groups,categoryView.height
+ return categoryView.slots,categoryView.groups,categoryView.height,categoryView.width
 end
-local sectionEdge={edgeFile=[[Interface\Buttons\WHITE8X8]],edgeSize=1}
+local function accentSection(outline)
+ -- The native 128x16 tooltip atlas has a top-left corner at (64,0).
+ -- Keep the entire bend and mirror it. Extend its last straight texels to
+ -- the side midpoints so the curve, shadow and fade share one contour.
+ local tile=[[Interface\Tooltips\UI-Tooltip-Border]]
+ local radius=9
+ local u0,u1,v0,v1=64/128,72/128,0,8/16
+ outline.edges={}
+ local function piece(u,v,s,t)
+  local tex=outline:CreateTexture(nil,'ARTWORK')
+  table.insert(outline.edges,tex)
+  tex:SetTexture(tile)
+  tex:SetTexCoord(u,s,v,t)
+  return tex
+ end
+ local function fade(strip,axis,reverse)
+  if reverse then
+   strip:SetGradientAlpha(axis,.82,.65,.4,.42,1,.78,.32,1)
+  else
+   strip:SetGradientAlpha(axis,1,.78,.32,1,.82,.65,.4,.42)
+  end
+ end
+ for _,vertical in ipairs({'TOP','BOTTOM'})do
+  local top=vertical=='TOP'
+  local v,t=top and v0 or v1,top and v1 or v0
+  for _,horizontal in ipairs({'LEFT','RIGHT'})do
+   local left=horizontal=='LEFT'
+   local u,s=left and u0 or u1,left and u1 or u0
+   local corner=vertical..horizontal
+   local cap=piece(u,v,s,t)
+   cap:SetPoint(corner,outline,corner,0,0)
+   cap:SetSize(radius,radius)
+   cap:SetVertexColor(1,.78,.32,1)
+   local across=piece(u1,v,u1+1/128,t)
+   across:SetPoint(corner,outline,corner,left and radius or -radius,0)
+   across:SetPoint(vertical..(left and 'RIGHT'or 'LEFT'),outline,vertical,0,0)
+   across:SetHeight(radius)
+   fade(across,'HORIZONTAL',not left)
+   local down=piece(u,v1,s,v1+1/16)
+   down:SetPoint(corner,outline,corner,0,top and -radius or radius)
+   down:SetPoint((top and 'BOTTOM'or 'TOP')..horizontal,outline,horizontal,0,0)
+   down:SetWidth(radius)
+   fade(down,'VERTICAL',top)
+  end
+ end
+end
+local function sectionEnter(button)
+ local section=button.stormSection
+ if section then section:SetAlpha(1);section.label:SetTextColor(1,.93,.6)end
+end
+local function sectionLeave(button)
+ local section=button.stormSection
+ if section then section:SetAlpha(.88);section.label:SetTextColor(1,.82,.32)end
+end
+local function attachSection(button,section)
+ button.stormSection=section
+ if section and section.collapsed then
+  button.stormFolded=true;button:Hide()
+ elseif button.stormFolded then button.stormFolded=nil;button:Show()end
+ if section and not button.stormSectionHook then
+  button.stormSectionHook=true
+  button:HookScript('OnEnter',sectionEnter)
+  button:HookScript('OnLeave',sectionLeave)
+  button:HookScript('OnShow',function(self)if self.stormFolded then self:Hide()end end)
+ end
+end
+local function refreshCounts(f,view,bag)
+ if not view or not f then return end
+ for _,pos in ipairs(view.slots)do
+  if not bag or pos.bag==bag then
+   local empty=not GetContainerItemInfo(pos.bag,pos.slot)
+   local group=view.groups[pos.section]
+   local missing=group.empty~=empty
+   if missing~=pos.missing then
+    if missing then group.count=group.count-1 elseif pos.missing then group.count=group.count+1 end
+    pos.missing=missing
+    f.headings[pos.section].count:SetText(group.count)
+   end
+  end
+ end
+end
+local sectionMenu
+local function sectionClick(button,mouse)
+ local f=button.surface
+ local view=f==panel and categoryView or f==bank.frame and bank.view
+ if not view or not cursorFree()then return end
+ local index=button.index
+ local g,options=view.groups[index],view.options
+ local function repack()view.repack=true;request()end
+ local function fold()
+  if searching then return end
+  options.folded=options.folded or {}
+  options.folded[g.key]=not options.folded[g.key]or nil
+  if not next(options.folded)then options.folded=nil end
+  repack()
+ end
+ if mouse~='RightButton'then fold();return end
+ local function move(step)
+  local order,visible={},{}
+  for i,group in ipairs(view.groups)do order[i]=group.key;visible[group.key]=true end
+  order[index],order[index+step]=order[index+step],order[index]
+  for i,key in ipairs(options.order or {})do
+   if not visible[key]then table.insert(order,math.min(i,#order+1),key)end
+  end
+  options.order=order;repack()
+ end
+ sectionMenu=sectionMenu or CreateFrame('Frame','StormBagSectionMenu',UIParent,'UIDropDownMenuTemplate')
+ UIDropDownMenu_Initialize(sectionMenu,function(_,level)
+  local function add(text,fn,checked)
+   local info=UIDropDownMenu_CreateInfo()
+   info.text=text;info.func=fn;info.isTitle=not fn
+   info.notCheckable=checked==nil;info.isNotRadio=true;info.checked=checked
+   UIDropDownMenu_AddButton(info,level)
+  end
+  local function option(key,text)
+   add(text,function()toggleCategory(key)end,E.Settings('bags').unified[key]==true)
+  end
+  add(g.label)
+  if not searching then add(g.collapsed and 'Expand'or 'Collapse',fold)end
+  local pinned=options.pin==g.key
+  add('Pin first',function()options.pin=not pinned and g.key or nil;repack()end,pinned)
+  if not pinned then
+   if index>1 and view.groups[index-1].key~=options.pin then add('Move earlier',function()move(-1)end)end
+   if index<#view.groups then add('Move later',function()move(1)end)end
+  end
+  add('Regroup this category',function()view.regroup=g.key;repack()end)
+  if g.category=='equipment'then option('combineGear','Include sets in Equipment')
+  elseif g.category=='sets'then option('splitSets','Separate gear sets')
+  elseif g.category=='profession'then option('splitMaterials','Separate material types')
+  elseif g.category=='keys'then option('showKeys','Show Keys category')
+  elseif g.category=='hearth'then add('Hearthstone first',function()toggleCategory('hearthstoneFirst')end,true)
+  elseif g.category=='vendor'and search and search:IsShown()then
+   add('Find marked items',function()search:SetText('#marked')end)
+  elseif (g.category=='junk'or g.category=='review')and f==panel and B.DestroyItems then
+   add('Review junk',function()B.DestroyItems.Open(f)end)
+  end
+  if options.folded then add('Expand all',function()options.folded=nil;repack()end)end
+  add('Reset category layout',function()wipe(options);repack()end)
+ end,'MENU')
+ ToggleDropDownMenu(1,nil,sectionMenu,button,0,0)
+end
 local function drawSections(f,groups,x,top)
  f.headingCount=groups and #groups or 0
  for i=f.headingCount+1,#f.headings do f.headings[i]:Hide()end
@@ -862,21 +1151,83 @@ local function drawSections(f,groups,x,top)
   local outline=f.headings[i]
   if not outline then
    outline=CreateFrame('Frame',nil,f.tray)
-   outline:EnableMouse(false);outline:SetBackdrop(sectionEdge)
-   outline:SetBackdropBorderColor(.85,.74,.53,.26)
-   local label=outline:CreateFontString(nil,'OVERLAY');C.Font(label,12,'OUTLINE')
+   outline:EnableMouse(false)
+   accentSection(outline)
+   local header=CreateFrame('Button',nil,outline)
+   header.surface,header.index,header.stormSection=f,i,outline
+   header:SetPoint('BOTTOMLEFT',outline,'TOPLEFT',0,0)
+   header:RegisterForClicks('LeftButtonUp','RightButtonUp')
+   header:SetScript('OnClick',sectionClick)
+   header:SetScript('OnEnter',sectionEnter);header:SetScript('OnLeave',sectionLeave)
+   outline.header=header
+   local label=outline:CreateFontString(nil,'OVERLAY')
    label:SetJustifyH('LEFT');label:SetTextColor(1,.82,.32)
-   label:SetPoint('TOPLEFT',outline,'TOPLEFT',3,-2)
+   label:SetPoint('BOTTOMLEFT',outline,'TOPLEFT',PAD,1)
+   local count=outline:CreateFontString(nil,'OVERLAY');C.Font(count,10,'OUTLINE')
+   count:SetTextColor(.82,.75,.58);outline.count=count
    outline.label=label;f.headings[i]=outline
   end
-  outline:ClearAllPoints();outline:SetPoint('TOPLEFT',f,'TOPLEFT',x+g.x-2,2-top-g.y)
-  outline:SetSize(g.width+3,g.height-1)
-  outline.label:SetSize(g.width-2,16);outline.label:SetText(g.label);outline:Show()
+  outline:ClearAllPoints();outline:SetPoint('TOPLEFT',f,'TOPLEFT',x+g.x,-top-g.y)
+  outline:SetSize(g.width,g.height)
+  outline.header:SetSize(g.width,TITLE)
+  outline.collapsed=g.collapsed
+  for _,edge in ipairs(outline.edges)do if g.collapsed then edge:Hide()else edge:Show()end end
+  local space=g.width-2*PAD
+  local captionWidth=g.collapsed and space-22 or space==SLOT and space+PAD or space
+  local label=outline.label
+  -- Measure unconstrained so a clipped caption cannot report that it fits.
+  C.Font(label,12,'OUTLINE')
+  label:SetWidth(0);label:SetWordWrap(false);label:SetText(g.collapsed and '+ '..g.label or g.label)
+  local textWidth=label:GetStringWidth()
+  for size=11,10,-1 do
+   if textWidth<=captionWidth then break end
+   C.Font(label,size,'OUTLINE')
+   textWidth=label:GetStringWidth()
+  end
+  label:SetSize(captionWidth,TITLE-2)
+  outline.count:ClearAllPoints()
+  outline.count:SetPoint('RIGHT',label,'RIGHT',g.collapsed and 22 or 0,0)
+  outline.count:SetText(g.count)
+  if g.collapsed or space>SLOT and textWidth+24<=space then outline.count:Show()
+  else outline.count:Hide()end
+  outline:SetAlpha(.88);outline:Show()
+ end
+end
+local function keyTooltip(button)
+ GameTooltip:SetOwner(button,'ANCHOR_LEFT')
+ GameTooltip:SetBagItem(KEYRING,button:GetID());GameTooltip:Show()
+end
+local function keyClick(button,click)
+ local slot=button:GetID()
+ local link=GetContainerItemLink(KEYRING,slot)
+ if not link then return end
+ if HandleModifiedItemClick and HandleModifiedItemClick(link)then return end
+ if click=='RightButton'and cursorFree()and not InCombatLockdown()
+  and not (MerchantFrame and MerchantFrame:IsShown())then UseContainerItem(KEYRING,slot)end
+end
+local function drawKeys(f,view,x,top)
+ if not f.keys then return end
+ local keys=view and view.keys
+ for i=#(keys or {})+1,#f.keys do f.keys[i]:Hide()end
+ for i,pos in ipairs(keys or {})do
+  local b=f.keys[i]
+  if not b then
+   b=iconButton(f,pos.icon,true);b:SetSize(SLOT,SLOT)
+   b:RegisterForClicks('LeftButtonUp','RightButtonUp')
+   b:SetScript('OnEnter',keyTooltip);b:SetScript('OnClick',keyClick)
+   b.quantity=b:CreateFontString(nil,'OVERLAY');C.Font(b.quantity,11,'OUTLINE')
+   b.quantity:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',-2,2)
+   f.keys[i]=b
+  end
+  b:SetID(pos.slot);b.art:SetTexture(pos.icon)
+  b.quantity:SetText((pos.count or 1)>1 and pos.count or '')
+  b:ClearAllPoints();b:SetPoint('TOPLEFT',f,'TOPLEFT',x+pos.x,-top-pos.y)
+  attachSection(b,f.headings[pos.section]);if not b.stormFolded then b:Show()end
  end
 end
 -- The bag buttons already show the backpack. Wrap only if space is tight.
-function U.HeaderLayout(width,actions,searchWidth)
- local bagsRight=12+LAST*27+24
+function U.HeaderLayout(width,actions,searchWidth,keys)
+ local bagsRight=12+LAST*BAG_STEP+24+(keys and 22 or 0)
  local gap=width-actions-bagsRight-(searchWidth>0 and searchWidth+12 or 0)
  if gap<16 then return 69,46,11,12,width-actions-18 end
  return 43,20,actions+12,bagsRight+8,gap-16
@@ -892,14 +1243,18 @@ local function layout(total,settings)
   U.ApplyBackgroundOpacity(B.BackgroundOpacity())
  end
  local columns=slotColumns(total,settings)
- local width=math.max(285,columns*PITCH+22)
+ local gridWidth=columns*PITCH
  local order=B.UnifiedBagOrder(settings)
  local gridHeight=math.ceil(total/columns)*PITCH
  local positions,groups
  if settings.categories then
-  positions,groups,gridHeight=U.DisplayCategories(settings,columns,order)
+  positions,groups,gridHeight,gridWidth=U.DisplayCategories(settings,columns,order)
   panel.sort:Hide()
  else panel.sort:Show();categoryView=nil;U.waiting=nil end
+ local box=B.QoL and B.QoL.searchBox
+ local searchWidth=box and box:GetWidth()or 120
+ local keychain=settings.categories and panel.keychain
+ local width=math.max(285,gridWidth+22,12+LAST*BAG_STEP+24+(keychain and 22 or 0)+8+searchWidth+11)
  local nextButton=settings.categories and panel.categories or panel.sort
  if panel.destroy then
   panel.destroy:ClearAllPoints();panel.destroy:SetPoint('RIGHT',nextButton,'LEFT',-2,0)
@@ -907,15 +1262,22 @@ local function layout(total,settings)
  local actions=5+panel.close:GetWidth()+panel.categories:GetWidth()+2
  if not settings.categories then actions=actions+panel.sort:GetWidth()+2 end
  if panel.destroy then actions=actions+panel.destroy:GetWidth()+2 end
- local box=B.QoL and B.QoL.searchBox
- local gridTop,toolsY,searchRight,titleX,titleWidth=U.HeaderLayout(width,actions,box and box:GetWidth()or 120)
+ local gridTop,toolsY,searchRight,titleX,titleWidth=U.HeaderLayout(width,actions,searchWidth,keychain)
+ if panel.keychain then
+  local key=panel.keychain
+  if settings.categories then
+   key:SetSize(20,20);key:SetPoint('TOPLEFT',panel,'TOPLEFT',12+LAST*BAG_STEP+26,10-toolsY)
+   key:SetAlpha(settings.showKeys and 1 or .68);key:Show()
+  else key:Hide()end
+ end
  panel.toolsY,panel.searchRight=toolsY,searchRight
  panel.title:ClearAllPoints();panel.title:SetPoint('LEFT',panel,'TOPLEFT',titleX,-20)
  if titleWidth>=76 then panel.title:SetWidth(titleWidth);panel.title:Show()else panel.title:Hide()end
  local watch=watchedTokens(U.bags[0])
- local footer=(watch and watch:IsShown())and 55 or 34
- local height=gridTop+gridHeight+footer
- local gridX=(width-columns*PITCH)*.5
+ local footer=FOOTER_ROW_HEIGHT+((watch and watch:IsShown())and 21 or 0)
+ local trayTop,trayHeight=gridTop-6,gridHeight+8
+ local height=trayTop+trayHeight+footer
+ local gridX=(width-gridWidth)*.5
  local position=type(settings.position)=='table'and settings.position
  local x,y=position and tonumber(position.x),position and tonumber(position.y)
  local offsetX,offsetY=(CONTAINER_OFFSET_X or 0)+8,(CONTAINER_OFFSET_Y or 70)+6
@@ -925,9 +1287,10 @@ local function layout(total,settings)
  local scale=math.min(preferredScale,math.max(.1,(screenWidth-(x and 12 or offsetX)-12)/width),math.max(.1,(screenHeight-(y and 12 or offsetY)-12)/height))
  panel:SetScale(scale);panel:ClearAllPoints()
  panel:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',(x or -offsetX)/scale,(y or offsetY)/scale);panel:SetSize(width,height)
- panel.tray:ClearAllPoints();panel.tray:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX-5,-gridTop+6)
- panel.tray:SetSize(columns*PITCH+7,gridHeight+8)
+ panel.tray:ClearAllPoints();panel.tray:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX-5,-trayTop)
+ panel.tray:SetSize(gridWidth+7,trayHeight)
  drawSections(panel,groups,gridX,gridTop)
+ drawKeys(panel,categoryView,gridX,gridTop)
  U.columns=columns
  local slotPosition,specialtyCount=0,0
  for index,id in ipairs(order)do
@@ -936,7 +1299,7 @@ local function layout(total,settings)
   local family=updateBag(id)
   updateBagIcon(bagIcon,id)
   styleBagIcon(bagIcon,family)
-  bagIcon:SetPoint('TOPLEFT',panel,'TOPLEFT',12+(index-1)*27,12-toolsY)
+  bagIcon:SetPoint('TOPLEFT',panel,'TOPLEFT',12+(index-1)*BAG_STEP,12-toolsY)
   bagIcon:Show()
   if frame then
    local record=held[frame]
@@ -959,17 +1322,21 @@ local function layout(total,settings)
     local state=record.slots[button]
     if not state then state=positionState(button);record.slots[button]=state end
     local pos=positions and positions[slotPosition+1]
+    attachSection(button,pos and panel.headings[pos.section])
     local x=gridX+(pos and pos.x or (slotPosition%columns)*PITCH)
     local y=-gridTop-(pos and pos.y or math.floor(slotPosition/columns)*PITCH)
     placeWidget(button,'TOPLEFT',panel,'TOPLEFT',x,y)
     styleSlotFace(button,state,family)
-    if family>0 then specialtyCount=specialtyCount+1;markSpecialty(button,specialtyCount,family)end
+    if family>0 and not button.stormFolded then specialtyCount=specialtyCount+1;markSpecialty(button,specialtyCount,family)end
     slotPosition=slotPosition+1
    end
   end
  end
  for i=specialtyCount+1,#specialtyMarks do specialtyMarks[i]:Hide()end
+ local opening=not U.open
  panel:Show();U.open=true;totalReadout();connectHeader(U.bags[0])
+ if opening and settings.categories and B.AutoSort then B.AutoSort.CategoryOpened(false)end
+ if categoryView and categoryView.checkCounts then refreshCounts(panel,categoryView);categoryView.checkCounts=nil end
  raiseLoot(LootFrame)
  if E.Setup and E.Setup.AttachUnifiedBag then E.Setup.AttachUnifiedBag()end
  if U.hoverBag~=nil then U.HighlightBag(U.hoverBag)end
@@ -1134,9 +1501,10 @@ local function refreshBank(settings)
  else bank.view=nil end
  if not bank.frame then bank.frame=buildBank();U.ApplyBackgroundOpacity(B.BackgroundOpacity())end
  local f=bank.frame
- if not placeBankPanel(f,columns*PITCH+22,BANK_GRID_TOP+height+12,settings)then return end
+ local gridWidth=bank.view and bank.view.width or columns*PITCH
+ if not placeBankPanel(f,gridWidth+22,BANK_GRID_TOP+height+12,settings)then return end
  f.tray:SetPoint('TOPLEFT',f,'TOPLEFT',6,-BANK_GRID_TOP+6)
- f.tray:SetSize(columns*PITCH+7,height+8)
+ f.tray:SetSize(gridWidth+7,height+8)
  drawSections(f,groups,11,BANK_GRID_TOP)
  for i,button in ipairs(buttons)do
   local parent=button:GetParent()
@@ -1161,11 +1529,13 @@ local function refreshBank(settings)
    if not record.slots[button]then record.slots[button]=positionState(button)end
   end
   local pos=positions and positions[i]
+  attachSection(button,pos and f.headings[pos.section])
   local x=pos and pos.x or (i-1)%columns*PITCH
   local y=pos and pos.y or math.floor((i-1)/columns)*PITCH
   placeWidget(button,'TOPLEFT',f,'TOPLEFT',11+x,-BANK_GRID_TOP-y,f)
  end
  f:Show()
+ if bank.view and bank.view.checkCounts then refreshCounts(f,bank.view);bank.view.checkCounts=nil end
  if search and search:GetText()~=''then
   local refreshSearch=search:GetScript('OnTextChanged')
   if refreshSearch then refreshSearch(search)end
@@ -1226,14 +1596,18 @@ driver:SetScript('OnEvent',function(_,event,id)
  elseif event=='BANKFRAME_CLOSED'then
   stopBank(false)
  elseif event=='PLAYERBANKSLOTS_CHANGED'then
+  refreshCounts(bank.frame,bank.view,BANK_ID)
   if bank.view then bank.view.waiting=nil end
   if id and id>(NUM_BANKGENERIC_SLOTS or 28)then request()end
  elseif event=='BAG_UPDATE'then
+  if id==KEYRING and U.open and categoryView and categoryView.showKeys then regroupCarried()end
   if (id==BANK_ID or bankBag(id))and BankFrame and BankFrame:IsShown()then
+   refreshCounts(bank.frame,bank.view,id)
    if bank.view then bank.view.waiting=nil end
    if bankBag(id)and GetContainerNumSlots(id)~=bank.sizes[id]then request()end
   end
   if U.open and carried(id)then
+   refreshCounts(panel,categoryView,id)
    -- Leave item updates to ContainerFrame_Update. A late cache event must
    -- not compact sold slots while the player is clicking through inventory.
    if categoryView then U.waiting=nil end
@@ -1268,7 +1642,9 @@ table.insert(schema.sections,1,{id='unified',title='Bag layout',fields={
  {key='unified.enabled',label='Use One Bag for inventory and bank',type='toggle',default=false,
   tooltip='Show carried inventory and bank storage in separate unified windows. Drag the carried bag icons to change their grid and sort order. Saved affinities apply in separate bags. Specialty bags retain their item restrictions.'},
  {key='unified.categories',label='Show categories',type='toggle',default=false,visibleWhen={key='unified.enabled',equals=true},
-  tooltip='Slots stay put while the bag is open. Reopen it or right-click the grid button and choose Regroup now to fill gaps. Physical sorting stays paused.'},
+  tooltip='Items stay in their slots apart from stack merges. Reopen the bag or choose Regroup now to fill gaps.'},
+ {key='unified.autoStack',label='Combine partial stacks',type='toggle',default=true,visibleWhen={key='unified.categories',equals=true},
+  tooltip='Combine matching stacks in category view without sorting other items. Bags and bank stack separately, even when automatic sorting is off.'},
  {key='unified.alignedRows',label='Align category rows',type='toggle',default=false,visibleWhen={key='unified.categories',equals=true},
   tooltip='Line up category headings in rows across the bag. Leave off for a more compact arrangement.'},
  {key='unified.hearthstoneFirst',label='Hearthstone first',type='toggle',default=true,visibleWhen={key='unified.categories',equals=true},

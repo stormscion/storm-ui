@@ -9,6 +9,7 @@ for _,method in ipairs({
  'SetMaxLetters','SetFontObject','SetTextInsets','SetHitRectInsets','ClearFocus','LockHighlight',
  'UnlockHighlight','SetFrameLevel','Enable','Disable','SetTextColor',
 })do Frame[method]=noop end
+function Frame:SetPoint(...)self.point={...}end
 function Frame:SetSize(w,h)self.width,self.height=w,h end
 function Frame:SetWidth(w)self.width=w end
 function Frame:SetHeight(h)self.height=h end
@@ -68,6 +69,7 @@ function CreateFrame(kind,name,parent)
  return frame
 end
 function hooksecurefunc(target,method,callback)
+ if type(target)=='string'then target,method,callback=_G,target,method end
  local original=assert(target[method])
  target[method]=function(...)original(...);callback(...)end
 end
@@ -83,19 +85,20 @@ local function tick()
  end
 end
 local function fire(event,...)send(event,...);tick()end
-local function control(kind,text)
+local function visibleControl(kind,text)
  for _,frame in ipairs(frames)do
   if frame.kind==kind and frame:IsVisible()and (not text or frame.text==text)then return frame end
  end
- error('Missing '..kind..' '..(text or ''))
 end
+local function control(kind,text)return assert(visibleControl(kind,text),'Missing '..kind..' '..(text or ''))end
 local function click(frame)frame.scripts.OnClick(frame)end
 
 local names={[401]='Learned Plans',[402]='Owned Plans',[403]='Missing Plans',[404]='Advanced Plans',
  [405]='Cloth Pattern',[406]='Unknown Rank Plans',[407]='Unmapped Plans',[408]='Uncached Pattern',
- [409]='Out of Stock Plans',[410]='Ordinary Sword',[411]='Ambiguous Plans',[500]='Crafted Output',[7288]='Reference Recipe'}
+ [409]='Out of Stock Plans',[410]='Ordinary Sword',[411]='Ambiguous Plans',[412]='Water',[413]='Spring Water',
+ [500]='Crafted Output',[7288]='Reference Recipe'}
 local stock={401,402,403,404,405,406,407,408,409,410,411,500}
-local uncached={[408]=true}
+local uncached,unlinked={[408]=true},{}
 local known={[101]=true}
 local owned={[402]=1}
 local bagSlot=402
@@ -105,17 +108,21 @@ local containers={[-1]={},[5]={},[1]={}}
 local skills={{'Professions',1,1},{'Blacksmithing',nil,nil,100}}
 local function link(id)return id and ('|Hitem:%d:0|h[%s]|h'):format(id,names[id])end
 local function itemID(value)return type(value)=='number'and value or tonumber(value:match('item:(%d+)'))end
+local ordinaryClasses={[410]='Weapon',[412]='Consumable',[413]='Consumable',[500]='Trade Goods'}
 function GetItemInfo(value)
  local id=itemID(value)
  if names[id]and not uncached[id]then
-  local class=(id==410 or id==500)and 'Weapon'or 'Recette'
-  return names[id],link(id),nil,nil,nil,class
+  return names[id],link(id),nil,nil,nil,ordinaryClasses[id]or 'Recette'
  end
 end
 function GetItemCount(id,includeBank)assert(includeBank);return owned[id]or 0 end
 function GetMerchantNumItems()return #stock end
 local reads=0
-function GetMerchantItemLink(index)reads=reads+1;return link(stock[index])end
+function GetMerchantItemLink(index)
+ reads=reads+1
+ local id=stock[index]
+ if not unlinked[id]then return link(id)end
+end
 function GetMerchantItemInfo(index)
  local id=stock[index]
  return id and names[id],nil,25,1,id==409 and 0 or -1
@@ -158,6 +165,9 @@ ITEM_CLASS_RECIPE='Recette'
 ITEM_SPELL_KNOWN='Already known'
 UIParent=CreateFrame('Frame')
 MerchantFrame=CreateFrame('Frame',nil,UIParent);MerchantFrame:Hide()
+MerchantFrameCloseButton=CreateFrame('Button',nil,MerchantFrame)
+MerchantFrame.selectedTab=1
+function MerchantFrame_Update()end
 GameTooltip=CreateFrame('GameTooltip','GameTooltip')
 local alt=false
 function IsAltKeyDown()return alt end
@@ -271,8 +281,20 @@ assert(#GameTooltip.lines==1,'Crafted output is not a plan')
 GameTooltip:SetHyperlink(link(403))
 assert(#GameTooltip.lines==1,'Discovery is scoped to bag and merchant tooltips')
 
-MerchantFrame:Show();fire('MERCHANT_SHOW')
-local open=control('Button','Vendor recipes');click(open)
+local recipeStock=stock
+stock={412,413};reads=0
+MerchantFrame:Show();send('MERCHANT_SHOW');send('MERCHANT_UPDATE');tick()
+assert(reads==2,'Merchant show and update should coalesce into one inventory scan')
+assert(not visibleControl('Button','Vendor recipes'),'A vendor selling two waters should have no recipe button')
+fire('GET_ITEM_INFO_RECEIVED',408,true)
+assert(reads==2,'Fully classified stock should ignore item cache events')
+
+stock=recipeStock;fire('MERCHANT_UPDATE')
+local open=control('Button','Vendor recipes')
+assert(open:GetParent()==MerchantFrame and open.point[1]=='TOPRIGHT'and open.point[2]==MerchantFrameCloseButton
+ and open.point[3]=='BOTTOMRIGHT'and open.point[4]<=-122 and open.point[5]==-5,'Recipes must sit inside the merchant header beside Review junk')
+reads=0;click(open)
+assert(reads==0,'Opening the pane should reuse the stock scan that revealed the button')
 merchantRow('Learned Plans','[L]');merchantRow('Owned Plans','[O]')
 merchantRow('Missing Plans','[M]');merchantRow('Advanced Plans','[S]')
 merchantRow('Cloth Pattern','[?]');merchantRow('Uncached Pattern')
@@ -282,13 +304,14 @@ local row=merchantRow('Missing Plans','[M]');row.scripts.OnEnter(row)
 assert(#GameTooltip.lines==2 and GameTooltip.lines[2]:find('[M] Missing',1,true))
 row.scripts.OnLeave(row)
 
-local filter=control('CheckButton');filter.checked=true;click(filter)
+local filter=control('CheckButton');filter.checked=true;click(filter);reads=0
 merchantRow('Cloth Pattern');merchantRow('Unmapped Plans');merchantRow('Missing Plans','[M]')
 skills[2]=nil;fire('SKILL_LINES_CHANGED');merchantRow('Missing Plans')
 filter.checked=false;click(filter);merchantRow('Missing Plans','[?]')
 skills[2]={'Blacksmithing',nil,nil,140};fire('SKILL_LINES_CHANGED');merchantRow('Advanced Plans','[M]')
 owned[403]=1;fire('BAG_UPDATE',0);merchantRow('Missing Plans','[O]')
 known[103]=true;fire('SPELLS_CHANGED');merchantRow('Missing Plans','[L]')
+assert(reads==0,'Status changes should reuse the merchant stock snapshot')
 uncached[408]=nil;fire('GET_ITEM_INFO_RECEIVED',408,true);merchantRow('Uncached Pattern','[?]')
 
 local search=control('EditBox');reads=0;search:SetText('tailoring')
@@ -299,10 +322,53 @@ nativeKnows=true;merchantStatus(4,'[L] Learned');fire('UPDATE_FOR_TEST')
 merchantRow('Advanced Plans','[L]')
 nativeKnows=false
 stock={406};fire('MERCHANT_UPDATE');merchantRow('Unknown Rank Plans','[?]');merchantRow('Missing Plans')
-fire('MERCHANT_CLOSED');merchantRow('Unknown Rank Plans')
+stock={412,413};fire('MERCHANT_UPDATE')
+assert(not open:IsShown()and not visibleControl('EditBox'),'Losing the last recipe should hide the button and close the pane')
+
+uncached[413]=true;fire('MERCHANT_UPDATE')
+uncached[413]=nil;fire('GET_ITEM_INFO_RECEIVED',413,true)
+assert(not open:IsShown(),'A late non-recipe should leave the button hidden')
+
+stock={408,413};uncached[408]=true;fire('MERCHANT_UPDATE')
+reads=0
+fire('GET_ITEM_INFO_RECEIVED',413,true);fire('GET_ITEM_INFO_RECEIVED',408,false)
+assert(reads==0 and not open:IsShown(),'Unknown stock should stay hidden and ignore unrelated or failed item lookups')
+uncached[408]=nil;fire('GET_ITEM_INFO_RECEIVED',408,true)
+assert(reads==2 and open:IsShown()and not visibleControl('EditBox'),'A newly identified recipe should reveal the button without opening the pane')
+click(open);merchantRow('Uncached Pattern','[?]')
+
+stock={407};unlinked[407]=true;send('MERCHANT_SHOW')
+assert(not open:IsShown()and not visibleControl('EditBox'),'A new merchant should clear the preceding merchant controls immediately')
+tick();assert(not open:IsShown())
+unlinked[407]=nil;fire('GET_ITEM_INFO_RECEIVED',407,true)
+assert(open:IsShown(),'A late merchant link should reveal a recipe without needing MERCHANT_UPDATE')
+click(open);merchantRow('Unmapped Plans','[?]');merchantRow('Uncached Pattern')
+
+stock={408};uncached[408]=true;fire('MERCHANT_UPDATE')
+reads=0
+uncached[408]=nil;send('GET_ITEM_INFO_RECEIVED',408,true);fire('MERCHANT_CLOSED')
+fire('MERCHANT_UPDATE');fire('GET_ITEM_INFO_RECEIVED',408,true)
+assert(reads==0 and not open:IsShown(),'Closing the merchant should cancel queued scans and stop listening for stock changes')
+MerchantFrame:Hide()
+stock={406};MerchantFrame:Show();tick()
+assert(not open:IsShown(),'A frame show without MERCHANT_SHOW must not restore old stock')
+fire('MERCHANT_SHOW');click(open)
+send('MERCHANT_UPDATE')
+MerchantFrame.selectedTab=2;MerchantFrame_Update();tick()
+assert(not open:IsShown()and not visibleControl('EditBox'),'Buyback must cancel pending recipe scans and close the catalogue')
+MerchantFrame.selectedTab=1;MerchantFrame_Update();tick()
+assert(open:IsShown()and not visibleControl('EditBox'),'Return to merchant stock without reopening the catalogue')
+uncached[406]=true;fire('MERCHANT_UPDATE')
+assert(not open:IsShown(),'A catalogue ID alone must not reveal the button while live stock is unknown')
+ordinaryClasses[406]='Consumable';uncached[406]=nil;fire('GET_ITEM_INFO_RECEIVED',406,true)
+assert(not open:IsShown(),'An unrelated live item must override a stale recipe ID')
+ordinaryClasses[406]=nil;fire('MERCHANT_UPDATE');click(open)
+merchantRow('Unknown Rank Plans','[?]')
 settings.professionRecipes=false;B.Apply()
+assert(not visibleControl('EditBox'),'Disabling recipe discovery should close the pane')
 GameTooltip:SetMerchantItem(1);assert(#GameTooltip.lines==1)
 assert(not open:IsShown())
+MerchantFrame:Hide()
 
 local function tooltipHas(expected)
  for _,line in ipairs(GameTooltip.lines)do

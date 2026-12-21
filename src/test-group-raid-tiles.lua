@@ -332,6 +332,7 @@ local x,y=cfg.raid.x,cfg.raid.y
 assert(G.OpenArrange(true))
 local toolbar=StormUIGroupArrange
 local mover=toolbar.mover
+assert(toolbar.options.title.text=='Raid layout · Generalist'and mover.title.text=='Raid group · Generalist')
 assert(toolbar.raidSize.text=='20-player raid')
 visibleCount(mover.children,21) -- Tiles and the mover title.
 local direction=toolbar.options.fields.groupsVertical
@@ -375,6 +376,13 @@ chooseSize(toolbar.raidSize,25,40)
 visibleCount(mover.children,26)
 click(toolbar.party)
 assert(not toolbar.raidSize:IsShown())
+local resolve=G.ResolveRolePreset
+for i,label in ipairs({'Generalist','Healer','DPS','Tank'})do
+ G.ResolveRolePreset=function()return i end
+ G.UpdateArrangementBounds()
+ assert(toolbar.options.title.text=='Party layout · '..label and mover.title.text=='Party group · '..label)
+end
+G.ResolveRolePreset=resolve
 click(toolbar.raid)
 assert(toolbar.raidSize.text=='25-player raid')
 live=true;G.UpdateArrangementBounds()

@@ -27,7 +27,7 @@ local function build()
  local report=W.editBox(scroll,536,108);f.report=report;report:SetMultiLine(true);scroll:SetScrollChild(report)
  report:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
  scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,delta)f.reportOffset=math.max(0,math.min(math.max(0,report:GetHeight()-108),(f.reportOffset or 0)-delta*26));scroll:SetVerticalScroll(f.reportOffset)end)
- W.text(f,'FPS is client-wide. CPU needs profiling. Use /ss sample with this window closed.',14,-311,10,550)
+ W.text(f,'FPS is client-wide. CPU needs profiling. Use /sui sample with this window closed.',14,-311,10,550)
  W.text(f,'Isolated resource simulator',14,-337,12,550)
  f.animate=W.checkbox(f,'Animate simulated resources',-360,false,D.SetSimulation,true);f.animate.label:SetWidth(260)
  local kinds={'mana','energy','rage'};local labels={'Caster / mana','Cat / energy','Bear / rage'};local colors={{.2,.55,1},{1,.8,.1},{1,.15,.15}}

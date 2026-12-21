@@ -62,6 +62,7 @@ local quickActions={arrange=arrangeFrames,
     actionbars=function()openSettings('actionBars','action_layout')end,
     playerframe=function()openSettings('playerframe')end,
     nearby=function()E.Nearby.ToggleMenu()end,
+    lootRolls=function()E.TextDisplays.Rolls.Toggle()end,
     resources=function()openSettings('resources')end,
     combatText=function()openSettings('combatText')end,
     reload=function()if not InCombatLockdown()then ReloadUI()end end}
@@ -82,6 +83,17 @@ end
 local function closeQuickMenu()
     if quickMenuOpen()then E.HideChoiceMenu()end
 end
+function E.ToggleMinimapArrangement()
+    local setup=E.Setup
+    if not setup or InCombatLockdown()then return end
+    closeQuickMenu()
+    if GameTooltip then GameTooltip:Hide()end
+    if setup.globalLayout then
+        local ok,message=setup.Finish(true)
+        if not ok and message then E.Print(message)end
+    elseif setup.layoutEditing then E.OpenSetup()
+    else arrangeFrames()end
+end
 function E.OpenQuickMenu(anchor,minimap,hover)
     if not anchor or not E.ResourceChoiceMenu then return end
     local onMinimap=minimap or anchor==E.minimapButton
@@ -92,6 +104,9 @@ function E.OpenQuickMenu(anchor,minimap,hover)
         if rack then rack.AppendMinimapSets(options)end
         if E.Nearby then
             options[#options+1]={value='nearby',label='Nearby targets',icon=[[Interface\Icons\Ability_Hunter_EagleEye]],separator=#options>0}
+        end
+        if E.TextDisplays and E.TextDisplays.Rolls and E.TextDisplays.Rolls.enabled then
+            options[#options+1]={value='lootRolls',label='Loot rolls',icon=[[Interface\Buttons\UI-GroupLoot-Dice-Up]],separator=not E.Nearby and #options>0}
         end
         options[#options+1]={heading=true,label='Interface',separator=#options>0}
         local map=minimapLayout()
@@ -118,7 +133,7 @@ function E.OpenQuickMenu(anchor,minimap,hover)
 end
 local function toggleConfig(button, mouseButton)
     if mouseButton == "RightButton" then
-        E.OpenQuickMenu(E.minimapButton or button,true)
+        E.ToggleMinimapArrangement()
         return
     end
     if mouseButton ~= "LeftButton" then return end
@@ -133,7 +148,8 @@ local function tooltip(ttp)
     local queued=E.ItemRackIntegration and E.ItemRackIntegration.queuedSet
     if queued then ttp:AddLine('Queued set: '..queued.name,.72,.84,1)end
     ttp:AddLine("Left-click to open or close settings.", 1, 1, 1)
-    ttp:AddLine("Right-click for layout, reload, and equipment sets.", 1, 1, 1)
+    ttp:AddLine("Right-click to arrange or lock frames.", 1, 1, 1)
+    ttp:AddLine("Hover for equipment sets and quick actions.", .7, .7, .7)
     if not state.docked then
         ttp:AddLine("Drag to move around the minimap.", 0.7, 0.7, 0.7)
     end

@@ -171,4 +171,145 @@ V.RenderEmbedded(view,{id='horizontal_timers',title='Horizontal timers'})
 assert(not view.unitFrameSample.target:IsShown()and view.unitFrameSample.cast:IsShown())
 view.unitFrameSample:Hide();assert(not next(view.unitFrameSample.events))
 P.StopPreview();assert(not next(V.root.events)and not V.root:GetScript('OnUpdate'))
+-- Exercise the production cast renderer as well as the optional-module fallback.
+function W:GetTexture()return self.path end
+function W:GetValue()return self.value end
+function W:SetWidth(w)self.width=w end
+function W:SetGradientAlpha(...)self.gradient={...}end
+function W:SetJustifyV(value)self.vertical=value end
+E.CPA.Color=function(value)return unpack(value)end
+dofile('cpa-horizontal-timers.lua')
+local H=E.HorizontalBars
+function W:GetEffectiveScale()return 1 end
+E.ClientCompat={PixelToUIUnitFactor=function()return .5 end}
+local cfg=H.LoadSettings()
+function SetPortraitToTexture(region,path)region:SetTexture(path);region.circular=true end
+local sample=H.NewCastPreview(view)
+H.PaintCastPreview(sample,.5,true)
+assert(sample.trim.icon:IsShown()and sample.name.text=='Healing Touch'and sample.time.text=='1.3')
+local function checkCastAlignment()
+ local top,bottom=sample.trim.divider,sample.trim.dividerLower
+ assert(top:IsShown()==sample.stormStyle and bottom:IsShown()==sample.stormStyle)
+ assert(top.gradient[9]==0 and bottom.gradient[5]==0 and top.gradient[5]==bottom.gradient[9])
+ assert(top.height+bottom.height==sample.height-4 and top.width==.5 and bottom.width==.5)
+ assert(top.gradient[1]=='VERTICAL'and top.gradient[5]<.3 and not sample.trim.cap)
+ for _,i in ipairs({3,7})do
+  local corner=sample.glass[i]
+  assert(corner:IsShown()==sample.stormStyle)
+  if sample.stormStyle then
+   assert(corner.shape==sample.track[i].shape and corner.to==sample.width-sample.inset)
+   assert(near(corner.coords[2],.98)and near(sample.rim[i].coords[2],.98))
+  end
+ end
+ for _,label in ipairs({sample.name,sample.time})do
+  assert(label.height==sample.height and label.vertical=='MIDDLE')
+  assert(label.point[2]==sample and label.point[5]==.5)
+ end
+end
+checkCastAlignment()
+assert(sample.trim.icon.circular and sample.trim.edge:IsShown()and sample.spark:IsShown()and not sample.lag)
+assert(sample.labelSize==8 and sample.g>sample.r and not sample.trim.trail)
+assert(sample.spark.path:find('CastSpark.tga',1,true)and sample.trim.edge.path==sample.spark.path)
+local peak=sample.spark:GetAlpha()
+H.PaintCastPreview(sample,1/3)
+assert(sample.spark:GetAlpha()<peak)
+E.SetReducedMotion(true)
+H.PaintCastPreview(sample,.5)
+assert(near(sample.spark:GetAlpha(),.62))
+E.SetReducedMotion(false)
+assert(sample.trim.bezel.path:find('CastBezel.tga',1,true)and sample.trim.icon.point[2]==sample.trim.bezel)
+for _,height in ipairs({12,13,18,27,38})do
+ cfg.castHeight=height
+ H.PaintCastPreview(sample,.5,true)
+ assert(sample.trim.bezel.width==height and sample.trim.bezel.height==height)
+ assert(near(sample.trim.icon.width,height*.9)and sample.trim.icon.height==sample.trim.icon.width)
+ assert(sample.spark.width<sample.spark.height and sample.trim.edge.point[2]==sample.spark)
+ assert(sample.spark.width<sample.spark.height*.45 and near(sample.spark.height,sample.trim.edge.height*1.12))
+ assert(sample.name.height==height and sample.time.height==height)
+ assert(sample.trim.edge.height==height-2*sample.inset and sample.trim.edge.point[5]==0)
+ H.PaintCastPreview(sample,.995)
+ assert(sample.trim.edge.height<height-2*sample.inset)
+ assert(near(sample.spark.height,sample.trim.edge.height*1.12))
+end
+cfg.castHeight=nil
+assert(H.CastOption('showCastIcon')and H.CastOption('showCastSpark')and not H.CastOption('showLagSpark'))
+cfg.showCastSpark,cfg.showLagSpark=true,true
+H.PaintCastPreview(sample,.5,true)
+assert(sample.lag:IsShown()and sample.lagAt>sample.sparkAt)
+assert(sample.trim.edge:IsShown()and sample.trim.edge.width==1.25)
+H.PaintCastPreview(sample,0)
+assert(not sample.spark:IsShown()and not sample.trim.edge:IsShown())
+cfg.showCastSpark,cfg.showCastIcon=false,false
+H.PaintCastPreview(sample,.6,true)
+assert(sample.lag:IsShown()and not sample.trim.icon:IsShown()and not sample.trim.bezel:IsShown()and sample.iconSpace==0)
+assert(not sample.spark:IsShown()and not sample.trim.edge:IsShown())
+cfg.showCastIcon,cfg.showLagSpark=true,false
+local style=E.CPA.schemas.horizontalBars.sections[1].fields[2]
+assert(style.key=='horizontalTimers.castStyle'and style.default==2)
+cfg.castStyle,cfg.showSpellRank=2,true
+H.PaintCastPreview(sample,.8,true)
+assert(sample.trim.icon:IsShown()and sample.trim.icon.path and sample.name.text=='Healing Touch 7')
+assert(not sample.lag:IsShown())
+cfg.castWidth,cfg.castHeight=70,8
+H.PaintCastPreview(sample,.95,true)
+assert(not sample.trim.icon:IsShown()and sample.iconSpace==0)
+checkCastAlignment()
+cfg.castStyle,cfg.showSpellRank=1,false
+H.LoadSettings()
+H.PaintCastPreview(sample,.2,true)
+assert(not sample.trim.divider:IsShown()and sample.name.text=='Healing Touch'and sample.time.text=='2')
+assert(sample.spark.path:find('UI-CastingBar-Spark',1,true)and sample.spark:GetAlpha()==1)
+checkCastAlignment()
+assert(not sample.trim.edge:IsShown())
+cfg.castStyle=nil
+H.PaintCastPreview(sample,.2,true)
+assert(sample.trim.divider:IsShown()and not sample.trim.icon:IsShown())
+local demo=widget(UIParent);demo:SetSize(400,180)
+V.RenderEmbedded(demo,{id='horizontal_timers',title='Cast bars'})
+local animated=demo.unitFrameSample.cast
+animated:Fire('OnUpdate',.1)
+assert(animated.value==.5)
+E.SetReducedMotion(true)
+V.RefreshMotion()
+assert(not animated:GetScript('OnUpdate'))
+E.HealPredictionBackend={DirectHealFamilies={2054}}
+function GetSpellInfo(id)if id==2054 then return 'Heal' end end
+local current
+E.Resources.ReadActiveCast=function()if current then return unpack(current)end end
+function GetNetStats()return 0,0,80,150 end
+function GetNumSpellTabs()return 1 end
+function GetSpellTabInfo()return nil,nil,0,1 end
+function GetSpellName()return 'Heal','Rank 10'end
+cfg.castWidth,cfg.castHeight,cfg.showLagSpark=195,15,true
+H.Apply()
+local live=H.bars.cast
+local function spell(event,id)
+ H.driver:Fire('OnEvent','UNIT_SPELLCAST_'..event,'player','Heal','Rank 4',id)
+end
+current={'Heal',10,12,false,'4','heal'}
+now=11;spell('START',1);H.driver:Fire('OnUpdate')
+assert(live.name.text=='Heal 4'and live.lagAt>live.width*.9)
+assert(live.g>live.r and live.g>live.b)
+assert(near(live.fill.right,(live.iconSpace+live.width-live.inset)/2))
+now=11.91;current=nil;spell('STOP',1);spell('SUCCEEDED',1);H.driver:Fire('OnUpdate')
+assert(live:IsShown()and live.fill.right==live.width-live.inset and not live.lag:IsShown())
+now=12.03;H.driver:Fire('OnUpdate');assert(not live:IsShown())
+current={'Heal',13,15,false,'10','heal'}
+now=14;spell('START',2);H.driver:Fire('OnUpdate');assert(live.name.text=='Heal')
+current=nil;spell('INTERRUPTED',2);H.driver:Fire('OnUpdate');assert(not live:IsShown())
+current={'Heal',15,17,true,'4','heal'}
+now=15;spell('CHANNEL_START',3);H.driver:Fire('OnUpdate')
+assert(live.fill.right==live.width-live.inset and live.lagAt<live.width*.25)
+now=16;spell('SUCCEEDED',3);H.driver:Fire('OnUpdate');assert(live.value==.5)
+assert(live.g>live.b)
+current={'Blizzard',17,20,true,'1','ice'}
+now=18;spell('CHANNEL_START',4);H.driver:Fire('OnUpdate')
+assert(live.b>live.g and live.b>live.r)
+current={'Wrath',18,20,false,'1','nature'}
+spell('START',5);H.driver:Fire('OnUpdate')
+assert(live.r>live.g and live.g>live.b)
+cfg.contextCastColors=false
+resources.lanes={castColor={.4,.1,.9,1}}
+H.LoadSettings();H.Apply();H.driver:Fire('OnUpdate')
+assert(live.r==.4 and live.g==.1 and live.b==.9)
 print('PASS: visual controls, interrupted fades, reduced motion and unit frame previews (Lua 5.1)')

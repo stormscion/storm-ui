@@ -14,6 +14,9 @@ function CreateFrame(_,name,parent)
  return frame
 end
 function Widget:GetName()return self.name end
+function Widget:SetParent(parent)self.parent=parent end
+function Widget:GetText()return self.text or ''end
+function Widget:GetScript(name)return self.scripts[name]end
 function Widget:GetParent()return self.parent end
 function Widget:GetID()return self.id end
 function Widget:SetID(id)self.id=id end
@@ -33,11 +36,26 @@ function Widget:SetFrameStrata(strata)self.strata=strata end
 function Widget:GetWidth()return self.width end
 function Widget:GetHeight()return self.height end
 function Widget:SetSize(w,h)self.width,self.height=w,h end
+function Widget:SetWidth(w)self.width=w end
+function Widget:SetHeight(h)self.height=h end
 function Widget:GetTexture()return self.texture end
 function Widget:SetTexture(texture)self.texture=texture end
-function Widget:CreateTexture()return CreateFrame('Texture',nil,self)end
+function Widget:SetGradientAlpha(...)self.gradient={...}end
+function Widget:CreateTexture()
+ local t=CreateFrame('Texture',nil,self)
+ self.textures=self.textures or {};self.textures[#self.textures+1]=t
+ return t
+end
+function Widget:SetVertexColor(...)self.tint={...}end
+function Widget:SetTexCoord(...)self.uv={...}end
 Widget.CreateFontString=Widget.CreateTexture
-function Widget:SetText(value)self.text=value end
+function Widget:GetStringWidth()return #self.text*self.fontSize*.5 end
+function Widget:SetText(value)
+ if self.parent and self.parent.header and self.parent.label==self then
+  assert(self.fontSize,'category text needs a font before the first SetText')
+ end
+ self.text=value
+end
 function Widget:GetNormalTexture()return self.face end
 function Widget:SetNormalTexture(texture)self.face=self:CreateTexture();self.face:SetTexture(texture)end
 function Widget:GetPoint(i)
@@ -80,9 +98,10 @@ function Widget:Show()if not self.shown then self.shown=true;self:Run('OnShow')e
 function Widget:Hide()if self.shown then self.shown=false;self:Run('OnHide')end end
 function Widget:RegisterEvent(event)self.events[event]=true end
 function Widget:UnregisterEvent(event)self.events[event]=nil end
-for _,name in ipairs({'SetAllPoints','SetTexCoord','SetJustifyH','SetTextColor','SetClampedToScreen',
+function Widget:SetTextColor(...)self.color={...}end
+for _,name in ipairs({'SetAllPoints','SetJustifyH','SetClampedToScreen',
  'SetMovable','SetDontSavePosition','RegisterForDrag','RegisterForClicks','SetHighlightTexture',
- 'Enable','Disable','SetWidth','SetWordWrap','SetBackdrop','SetBackdropBorderColor'})do Widget[name]=noop end
+ 'Enable','Disable','SetWordWrap','SetBackdrop','SetBackdropBorderColor'})do Widget[name]=noop end
 function hooksecurefunc(name,fn)
  local original=_G[name]
  _G[name]=function(...)original(...);fn(...)end
@@ -115,8 +134,10 @@ for i=1,5 do
  containers[i]=frame
 end
 driver=nil
-local sizes={[0]=3,[-1]=NUM_BANKGENERIC_SLOTS,[5]=3,[7]=2}
+KEYRING_CONTAINER=-2
+local sizes={[0]=3,[-1]=NUM_BANKGENERIC_SLOTS,[5]=3,[7]=2,[-2]=8}
 local items={[0]={},[-1]={6948,11,21},[5]={12,22},[7]={31}}
+items[-2]={[2]=61,[7]=62}
 local function coordinates(widget)return {widget:GetPoint()}end
 local function samePoint(widget,point)
  local actual=coordinates(widget)
@@ -133,7 +154,8 @@ local function disjoint(a,b)
  return ar<=bl or br<=al or at<=bb or bt<=ab
 end
 function GetContainerNumSlots(id)return sizes[id]or 0 end
-function GetContainerNumFreeSlots(id)return GetContainerNumSlots(id),0 end
+local backpackFree
+function GetContainerNumFreeSlots(id)return id==0 and backpackFree or GetContainerNumSlots(id),0 end
 function GetContainerItemLink(id,slot)
  local item=items[id]and items[id][slot]
  if item then return 'item:'..item end
@@ -194,7 +216,7 @@ EpochModsStormscion={
  Settings=function()return cfg end,ModuleEnabled=function()return true end,
  CreateToolbarButton=function(parent)return CreateFrame('Button',nil,parent)end,
  CPA={schemas={bags={sections={}}},SetBagPanelAppearance=noop,SetBagInsetAppearance=noop,
-  SetBagBackgroundOpacity=noop,Font=noop},
+  SetBagBackgroundOpacity=noop,Font=function(label,size)label.fontSize=size end},
  GearRack={BagSetIndex=function()return {[11]='Raid',[12]='PvP'},function(link)return tonumber(link:match('%d+'))end end},
  Bags={ApplySettings=noop,BackgroundOpacity=function()return 100 end,RefreshItemClasses=noop,
   Classify=function(_,class)return class end,Subgroup=noop,ItemLess=function(a,b)return a.id<b.id end,
@@ -218,9 +240,51 @@ local function bagButton(bag,slot)
  return _G[frame.name..'Item'..(frame.size+1-slot)],frame
 end
 local function categoryNames(panel)
+ local bounds={}
  local names={}
  for _,heading in ipairs(panel.headings)do if heading:IsShown()then
-  assert(heading:GetHeight()>=58 and not heading:IsMouseEnabled())
+  assert(heading:GetHeight()>=48 and not heading:IsMouseEnabled())
+  local corner,parent,anchor,inset,offset=heading.label:GetPoint()
+  if heading.label.text=='Travel'then assert(heading.label.fontSize==12,'Travel fits at normal heading size')end
+  assert(corner=='BOTTOMLEFT'and parent==heading and anchor=='TOPLEFT'and inset==8 and offset>0)
+  local caps,halves={},{}
+  for _,t in ipairs(heading.textures)do
+   if t.uv then
+    local corner,parent,_,x,y=t:GetPoint()
+    assert(parent==heading and t.texture==[[Interface\Tooltips\UI-Tooltip-Border]])
+    if not t.gradient then
+     assert(t.width==9 and t.height==9 and t.tint[4]==1 and x==0 and y==0)
+     assert((t.uv[1]>t.uv[2])==(corner:find('RIGHT')~=nil))
+     assert((t.uv[3]>t.uv[4])==(corner:find('BOTTOM')~=nil))
+     caps[corner]=t
+    else
+     local cap=assert(caps[corner])
+     local _,_,mid,dx,dy=t:GetPoint(2)
+     local horizontal=mid=='TOP'or mid=='BOTTOM'
+     assert(corner:find(mid)and dx==0 and dy==0)
+     if horizontal then
+      assert(t.height==cap.height and math.abs(x)==cap.width and y==0)
+      assert(t.uv[3]==cap.uv[3]and t.uv[4]==cap.uv[4]and t.uv[1]==math.max(cap.uv[1],cap.uv[2]))
+     else
+      assert(t.width==cap.width and math.abs(y)==cap.height and x==0)
+      assert(t.uv[1]==cap.uv[1]and t.uv[2]==cap.uv[2]and t.uv[3]==math.max(cap.uv[3],cap.uv[4]))
+     end
+     local gradient=t.gradient
+     assert(gradient[1]==(horizontal and 'HORIZONTAL'or 'VERTICAL'))
+     local forward=(horizontal and x or y)>0
+     for i=1,4 do assert(gradient[(forward and 1 or 5)+i]==cap.tint[i])end
+     assert(gradient[forward and 9 or 5]<.5)
+     halves[mid]=(halves[mid]or 0)+1
+    end
+   end
+  end
+  assert(caps.TOPLEFT and caps.TOPRIGHT and caps.BOTTOMLEFT and caps.BOTTOMRIGHT)
+  assert(halves.TOP==2 and halves.BOTTOM==2 and halves.LEFT==2 and halves.RIGHT==2)
+  local _,_,_,x,y=heading:GetPoint()
+  for _,b in ipairs(bounds)do
+   assert(x>=b.right+4 or -y>=b.bottom+22,'leave room for the label and gutter')
+  end
+  bounds[#bounds+1]={right=x+heading.width,bottom=heading.height-y}
   names[heading.label.text]=true
  end end
  return names
@@ -237,10 +301,42 @@ local extra,native=bagButton(5,1)
 local extraPoint,extraClick=coordinates(extra),extra.scripts.OnClick
 local nativeClose=_G[native.name..'CloseButton']
 OpenBag(0)
+local backpack=containers[IsBagOpen(0)]
+local money=CreateFrame('Frame',backpack.name..'MoneyFrame',backpack)
+money:SetSize(128,13);money:SetPoint('TOPRIGHT',backpack,'TOPRIGHT',-2,-216)
+local moneyPoint=coordinates(money)
+BackpackTokenFrame=CreateFrame('Frame','BackpackTokenFrame',money)
+BackpackTokenFrame:SetSize(128,13);BackpackTokenFrame:Hide()
 settings.enabled=true;B.ApplySettings();refresh()
 local f=StormUIUnifiedBank
-assert(f:IsShown()and B.Unified.frame:IsShown())
-assert(disjoint(f,BankFrame)and disjoint(f,B.Unified.frame),'bank and carried grids should fit together beside the native bank')
+local pack=B.Unified.frame
+pack.count:SetHeight(pack.count.fontSize)
+assert(f:IsShown()and pack:IsShown())
+local function checkFooter()
+ local _,bottom=absoluteRect(pack)
+ local _,trayBottom=absoluteRect(pack.tray)
+ local _,countBottom,_,countTop=absoluteRect(pack.count)
+ local _,moneyBottom,_,moneyTop=absoluteRect(money)
+ local center=(countBottom+countTop)/2
+ assert(math.abs(center-(moneyBottom+moneyTop)/2)<.001,'free slots and money share a centerline')
+ assert(math.abs(money:GetEffectiveScale()-pack:GetEffectiveScale())<.001,'money follows the bag scale')
+ if BackpackTokenFrame:IsShown()then
+  local _,tokensBottom,_,tokensTop=absoluteRect(BackpackTokenFrame)
+  assert(tokensBottom>=moneyTop and tokensTop<=trayBottom,'watched tokens fit above the readouts')
+ else
+  assert(math.abs(center-(bottom+trayBottom)/2)<.001,'readouts are centered between the tray and bag edge')
+ end
+ assert(disjoint(f,BankFrame)and disjoint(f,pack),'bank and carried grids should fit together beside the native bank')
+ return (center-bottom)/pack:GetEffectiveScale()
+end
+local footerCenter=checkFooter()
+settings.scale=75;B.ApplySettings();refresh()
+equal(pack:GetScale(),.75)
+checkFooter()
+BackpackTokenFrame:Show();fire('DISPLAY_SIZE_CHANGED');refresh()
+assert(math.abs(checkFooter()-footerCenter)<.001,'watched tokens keep the readout row in place')
+BackpackTokenFrame:Hide()
+settings.scale=nil;B.ApplySettings();refresh()
 samePoint(purchase,purchasePoint);samePoint(equipment,equipmentPoint)
 assert(purchase:IsShown()and equipment:IsShown()and purchase:IsMouseEnabled()and equipment:IsMouseEnabled())
 equal(base:GetParent(),BankFrame);equal(base:GetID(),1);equal(base.scripts.OnClick,baseClick)
@@ -257,15 +353,83 @@ ContainerFrame_Update(native)
 
 settings.categories=true;settings.splitSets=true;settings.splitMaterials=true;settings.alignedRows=true
 B.ApplySettings();refresh()
+assert(pack.keychain:IsShown()and not settings.showKeys and not categoryNames(pack).Keys)
+local capacity=pack.count.text
+assert(pack.count.color[2]==.67)
+backpackFree=0;fire('BAG_UPDATE',0)
+assert(pack.count.color[2]==.32)
+backpackFree=nil;fire('BAG_UPDATE',0)
+assert(pack.count.text==capacity)
+local _,_,_,keyLeft=pack.keychain:GetPoint()
+assert(keyLeft+pack.keychain:GetWidth()+8<=pack:GetWidth()-pack.searchRight-120)
+pack.keychain:Run('OnClick');refresh()
+assert(settings.showKeys and categoryNames(pack).Keys and not categoryNames(f).Keys)
+assert(#pack.keys==2 and pack.keys[1]:GetID()==2 and pack.keys[2]:GetID()==7)
+assert(pack.count.text==capacity and pack.keys[1].quantity.text==3)
+items[-2][2]=nil;fire('BAG_UPDATE',-2);refresh()
+assert(pack.keys[1]:GetID()==7 and not pack.keys[2]:IsShown())
+pack.keychain:Run('OnClick');refresh()
+assert(not settings.showKeys and not pack.keys[1]:IsShown()and not categoryNames(pack).Keys)
+local section=BankFrameItem1.stormSection
+assert(section and section:GetAlpha()<1)
+BankFrameItem1:Run('OnEnter');assert(section:GetAlpha()==1)
+BankFrameItem1:Run('OnLeave');assert(section:GetAlpha()<1)
 local headings=categoryNames(f)
 assert(headings.Travel and headings.Raid and headings.PvP and headings.Cloth and headings.Herbs and headings['New / free'])
+local function headerClick(slot,action)
+ local header=slot.stormSection.header
+ header:Run('OnClick',action and 'RightButton'or 'LeftButton')
+ if action then assert(menu[action],action)()end
+ refresh()
+end
+headerClick(base)
+assert(not base:IsShown()and base.stormSection.collapsed and base.stormSection.count:IsShown())
+base:Show();assert(not base:IsShown(),'native redraw must not reveal folded items')
+assert(not settings.bagSections.folded,'bank folding must be independent')
+local box=CreateFrame('EditBox',nil,UIParent)
+B.QoL={searchBox=box}
+box:SetScript('OnTextChanged',function()
+ if box:GetText()==''then B.Unified.UpdateSearchResults()else B.Unified.UpdateSearchResults(0,1)end
+end)
+box:SetText('hearth');B.ApplySettings();refresh()
+assert(base:IsShown()and settings.bankSections.folded,'search should reveal folded matches')
+box:SetText('');box:Run('OnTextChanged');refresh()
+assert(not base:IsShown(),'clearing search restores folded state')
+B.QoL=nil
+headerClick(base,'Expand')
+assert(base:IsShown()and not base.stormSection.collapsed)
+headerClick(base,'Move later')
+assert(base.stormSection==f.headings[2])
+headerClick(base,'Pin first')
+assert(base.stormSection==f.headings[1])
+headerClick(base,'Reset category layout')
+assert(not next(settings.bankSections)and base.stormSection==f.headings[1])
+headerClick(BankFrameItem2,'Separate gear sets')
+assert(categoryNames(f).Sets)
+headerClick(BankFrameItem2,'Separate gear sets')
+assert(categoryNames(f).Raid)
 local material=BankFrameItem3
 local materialPoint,freePoint=coordinates(material),coordinates(BankFrameItem4)
+local freeHeading=BankFrameItem4.stormSection
+local freeTotal=freeHeading.count.text
+local edge,relative,relativeEdge=freeHeading.count:GetPoint()
+assert(edge=='RIGHT'and relative==freeHeading.label and relativeEdge=='RIGHT','category counts align to the label center')
 items[-1][3],items[-1][4]=nil,21
 fire('PLAYERBANKSLOTS_CHANGED',3);fire('PLAYERBANKSLOTS_CHANGED',4)
 fire('BAG_UPDATE',5);fire('GET_ITEM_INFO_RECEIVED',21);fire('DISPLAY_SIZE_CHANGED');refresh()
 samePoint(material,materialPoint);samePoint(BankFrameItem4,freePoint)
+assert(freeHeading.count.text==freeTotal-1,'a moved item updates the heading without reflow')
 assert(GetContainerItemLink(-1,3)==nil and GetContainerItemLink(-1,4)=='item:21')
+headerClick(base)
+assert(BankFrameItem4.stormSection.count.text==freeTotal-1)
+headerClick(base,'Expand all')
+samePoint(BankFrameItem4,freePoint)
+headerClick(material,'Regroup this category')
+samePoint(BankFrameItem4,materialPoint)
+items[-1][3],items[-1][4]=21,nil
+headerClick(BankFrameItem4,'Regroup this category')
+samePoint(BankFrameItem4,freePoint)
+items[-1][3],items[-1][4]=nil,21
 f.categories:Run('OnClick','RightButton')
 StackSplitFrame:Show();menu['Regroup now']();refresh()
 samePoint(BankFrameItem4,freePoint)
@@ -291,6 +455,7 @@ CloseBag(5);refresh()
 equal(select(2,bagButton(5,1):GetPoint()),f,'bank bag slot toggle keeps its contents in the unified bank')
 B.Unified.Close();refresh()
 assert(f:IsShown()and not B.Unified.frame:IsShown())
+samePoint(money,moneyPoint);equal(money:GetScale(),1);equal(money:GetParent(),backpack)
 
 sizes[7]=2;fire('BAG_UPDATE',7);refresh()
 assert(IsBagOpen(7))
@@ -310,4 +475,4 @@ assert(not f:IsShown()and not IsBagOpen(5)and not IsBagOpen(7))
 samePoint(base,basePoint)
 BankFrame:Show();fire('BANKFRAME_OPENED');refresh()
 assert(f:IsShown()and IsBagOpen(5)and IsBagOpen(7))
-print('PASS: unified bank native slots and controls, category gaps, resizing, and native restoration')
+print('PASS: One Bag footer alignment, unified bank controls, category gaps, resizing, and native restoration')

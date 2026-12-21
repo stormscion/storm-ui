@@ -510,9 +510,9 @@ function HUD.ReadActiveCast()
   local api=nativeUnitCastingInfo
   if i==2 then api=nativeUnitChannelInfo end
   if api then
-   local name,_,_,_,starts,ends=api('player')
+   local name,rank,_,icon,starts,ends=api('player')
    if name and type(starts)=='number'and type(ends)=='number'and ends>starts then
-    return name,starts/1000,ends/1000,i==2
+    return name,starts/1000,ends/1000,i==2,type(rank)=='string'and rank:match('%d+')or nil,icon
    end
   end
  end

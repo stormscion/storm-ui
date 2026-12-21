@@ -6,6 +6,9 @@ E.Nearby=N
 local driver=CreateFrame('Frame')
 local cfg,watch,ignore,stealth
 local recent,rows={},{}
+local questSpawns,questNames={},{}
+local sightingLifetime,questCooldown=30,300
+local nextQuestCleanup=0
 local objectives,ids,names=nil,{},{}
 local dirty,nextScan,nextNotice=true,0,0
 local preview=false
@@ -206,15 +209,56 @@ function N.Preview(on)
  cfg=E.Settings('nearby');preview=on~=false;paint()
 end
 function N.StopPreview()preview=false;paint()end
+local function pruneQuestSpawns(now)
+ if now<nextQuestCleanup then return end
+ nextQuestCleanup=now+1
+ for guid,spawn in pairs(questSpawns)do
+  if now-spawn.time>=sightingLifetime and (not spawn.notice or now-spawn.notice>=questCooldown)then
+   questSpawns[guid]=nil
+  end
+ end
+ for key,notice in pairs(questNames)do
+  if now-notice>=questCooldown then questNames[key]=nil end
+ end
+end
+local function questSighting(key,guid,row,now)
+ pruneQuestSpawns(now)
+ if row and (row.kind~='quest'or now-row.time>=sightingLifetime)then row=nil end
+ if not guid and row then guid=row.guid end
+ if guid then
+  local spawn=questSpawns[guid]
+  local live=spawn and now-spawn.time<sightingLifetime
+  local cooling=spawn and spawn.notice and now-spawn.notice<questCooldown
+  if not spawn then
+   spawn={key=key};questSpawns[guid]=spawn
+  end
+  -- Assign a name-only announcement to the first GUID that can identify it.
+  local notice=questNames[key]
+  if notice and now-notice<questCooldown then
+   if not cooling then spawn.notice=notice end
+   questNames[key]=nil
+   cooling=true
+  end
+  spawn.time=now
+  return guid,spawn,live or cooling or row and not row.guid and row.questNotice
+ end
+ local notice=questNames[key]
+ if row or notice and now-notice<questCooldown then return nil,nil,true end
+ -- An unidentified sighting could be a spawn that is still on cooldown.
+ for _,spawn in pairs(questSpawns)do
+  if spawn.key==key and spawn.notice and now-spawn.notice<questCooldown then return nil,nil,true end
+ end
+end
 local elapsed=0
 local function tick(self,dt)
  elapsed=elapsed+dt
  if elapsed<1 then return end
  elapsed=0
  local now=GetTime()
+ pruneQuestSpawns(now)
  refreshGoals()
  for key,v in pairs(recent)do
-  if now-v.time>=30 or v.kind=='quest'and not (v.id and ids[v.id]or names[v.name])then recent[key]=nil end
+  if now-v.time>=sightingLifetime or v.kind=='quest'and not (v.id and ids[v.id]or names[v.name])then recent[key]=nil end
  end
  if not next(recent)then self:SetScript('OnUpdate',nil)end
  if not preview then paint()end
@@ -232,6 +276,7 @@ local function sight(name,guid,kind,level,class,player)
  if not kind then
   if watch[key]then kind='watch'
   elseif cfg.quests~=false and names[name]then
+   if guid==''then guid=nil end
    id=guid and E.QuestModel and E.QuestModel.NPCId(guid)
    if id and ids[id]or not id and names[name]then kind='quest'end
   end
@@ -239,9 +284,18 @@ local function sight(name,guid,kind,level,class,player)
  if not kind then return end
  local now=GetTime()
  local v=recent[key]
+ local spawn,suppressed
+ if kind=='quest'then guid,spawn,suppressed=questSighting(key,guid,v,now)end
  if v then
+  if kind=='quest'and v.kind=='quest'then
+   if now-v.time>=sightingLifetime or guid then v.questNotice=nil end
+   v.guid,v.id=guid,id or guid and v.guid==guid and v.id or nil
+  end
   v.time=now;v.level=level or v.level
-  if kind~='stealth'or v.kind=='stealth'and now-v.alert<10 then return end
+  if kind=='quest'and v.kind=='quest'then
+   if suppressed then return end
+   level=v.level
+  elseif kind~='stealth'or v.kind=='stealth'and now-v.alert<10 then return end
  else
   local count,oldest=0
   for _,other in pairs(recent)do
@@ -249,18 +303,21 @@ local function sight(name,guid,kind,level,class,player)
    if not oldest or other.time<oldest.time then oldest=other end
   end
   if count>=64 then recent[oldest.key]=nil end
-  v={name=name,key=key,id=id};recent[key]=v
+  v={name=name,key=key,id=id,guid=kind=='quest'and guid or nil};recent[key]=v
   if count==0 then driver:SetScript('OnUpdate',tick)end
  end
- v.kind,v.level,v.time,v.alert=kind,level,now,now
+ v.kind,v.level,v.time,v.alert=kind,level,now,suppressed and now-1 or now
  if not class and guid and (kind=='player'or kind=='stealth')and GetPlayerInfoByGUID then
   class=select(2,GetPlayerInfoByGUID(guid))
  end
  v.class=class or v.class;v.player=player
- if now>=nextNotice or kind=='stealth'then
+ if not suppressed and (now>=nextNotice or kind=='stealth')then
   nextNotice=now+2
   if cfg.toast~=false then E.ProgressBanners.Clear('nearby');E.ProgressBanners.Show('nearby',labels[kind],name,kind)end
   if (cfg.sound or 1)>1 then E.AlertEffects.PlaySound(cfg.sound-1)end
+  if kind=='quest'and (cfg.toast~=false or (cfg.sound or 1)>1)then
+   if spawn then spawn.notice=now else questNames[key]=now;v.questNotice=true end
+  end
  end
  if not preview then paint()end
 end

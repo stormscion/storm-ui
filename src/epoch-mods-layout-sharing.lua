@@ -170,9 +170,13 @@ for _,kind in ipairs({'dots','buffs','cooldowns'})do
  numbers(base,'height',14,32)
  numbers(base,'size',22,64)
  numbers(base,'timelineWidth',200,640)
+ numbers(base,'miniWidth',200,640)
+ numbers(base,'miniSize',22,64)
  numbers(base,'scale',.5,2)
 end
-flags('auras.combatTimers','icons time timelineBackground')
+flags('auras.combatTimers','icons time timelineBackground minimalTimeline myBuffs')
+numbers('auras.combatTimers','pinStyle',1,5,true)
+integers('auras.combatTimers','timelineAuras',1,3)
 integers('auras.combatTimers','horizon',1,6)
 integers('auras.combatTimers','names',1,3)
 integers('auras.combatTimers','texture',1,5)
@@ -239,6 +243,8 @@ for _,kind in ipairs({'otherOutside','otherInside','anchorFree','shared','shield
 end
 numbers('resources.horizontalTimers','castWidth swingWidth',0,460,true)
 numbers('resources.horizontalTimers','castHeight swingHeight',0,38,true)
+numbers('resources.horizontalTimers','castStyle',1,2,true)
+flags('resources.horizontalTimers','showSpellRank showCastIcon showCastSpark showLagSpark contextCastColors',true)
 for _,kind in ipairs({'cast','playerSwing','targetSwing'})do
  local base='resources.horizontalTimers.layouts.'..kind
  position(base,nil,nil,'center',true)
@@ -310,7 +316,7 @@ numbers('questing.completionBannerLayout','scale',50,175,true)
 section('bags','Bags')
 flags('bags','equipmentQualityBorders excludeBagBarQualityBorders')
 numbers('bags','backgroundOpacity',0,100)
-flags('bags.unified','enabled categories splitMaterials alignedRows')
+flags('bags.unified','enabled categories splitMaterials alignedRows showKeys')
 integers('bags.unified','columns',3,18)
 numbers('bags.unified','scale',50,150)
 position('bags.unified.position',nil,nil,'edge',true)
@@ -324,8 +330,11 @@ numbers('itemrack','scale',.5,2)
 numbers('itemrack','readySeconds',0,60)
 
 section('displays','HUD Displays')
-flags('displays.loot','enabled items money professions skills quests')
+flags('displays.loot','enabled items rolls money professions skills quests')
 position('displays.loot',nil,nil,'center')
+position('displays.loot','rollX','rollY','center',true)
+numbers('displays.loot','rollScale',50,150,true)
+flags('displays.loot','rollPlaced',true)
 numbers('displays.loot','scale',50,175)
 numbers('displays.loot','backdrop',0,85)
 flags('displays.banners','reputation flightPaths')
@@ -926,6 +935,6 @@ function E.OpenLayoutSharing()
  window:Show()
  return window
 end
-SLASH_STORMUILAYOUTSHARING1='/sslayout'
+SLASH_STORMUILAYOUTSHARING1='/suilayout'
 SlashCmdList.STORMUILAYOUTSHARING=E.OpenLayoutSharing
 end

@@ -578,11 +578,15 @@ do
  local gear={
   [3000]={50,'INVTYPE_FINGER'},[3001]={42,'INVTYPE_FINGER'},[3002]={50,'INVTYPE_FINGER'},
   [3003]={60,'INVTYPE_FINGER'},[3004]={39,'INVTYPE_FINGER'},[3100]={48,'INVTYPE_WEAPONMAINHAND'},
-  [3101]={23,'INVTYPE_WEAPON'},[3102]={25,'INVTYPE_WEAPONOFFHAND'},[3103]={10,'INVTYPE_2HWEAPON'},
+  [3101]={23,'INVTYPE_WEAPON'},[3102]={25,'INVTYPE_WEAPONOFFHAND'},
+  [3103]={10,'INVTYPE_2HWEAPON',subclass='Stäbe'},[3104]={10,'INVTYPE_2HWEAPON'},
+  [3105]={10,'INVTYPE_2HWEAPON',classID=2,subclassID=20},
+  [3106]={10,'INVTYPE_2HWEAPON',classID=2,subclassID=10},
   [3200]={50,'INVTYPE_HAND'},[3201]={32,'INVTYPE_HAND'},[3202]={40,'INVTYPE_HAND',price=0},
   [3203]={40,'INVTYPE_HAND',quality=7},[3204]={31,'INVTYPE_HAND'},[3205]={20,'INVTYPE_HAND'},
   [3300]={40,'INVTYPE_HEAD'},[3301]={12,'INVTYPE_HEAD'},[3302]={15,'INVTYPE_HAND',baseOnly=true},
   [6256]={1,'INVTYPE_2HWEAPON',subclass='Angelruten'},[7005]={4,'INVTYPE_WEAPON'},
+  [9527]={46,'INVTYPE_2HWEAPON',name='Spellshifter Rod',subclass='Staves',quality=2,price=21613},
   [12225]={15,'INVTYPE_2HWEAPON',subclass='Angelruten'},[40893]={4,'INVTYPE_WEAPON'},
  }
  local uncached={[3205]=true,[3300]=true}
@@ -590,7 +594,8 @@ do
   local id=R.BaseID(link)
   local info=gear[id]
   if not info or uncached[id]or (info.baseOnly and type(link)~='number')then return end
-  return 'Gear','item:'..id,info.quality or 3,info[1],nil,nil,info.subclass,nil,info[2],nil,info.price or 100
+  return info.name or 'Gear','item:'..id,info.quality or 3,info[1],nil,nil,info.subclass,nil,info[2],nil,
+   info.price or 100,info.classID,info.subclassID
  end
  T.bags[0][1]=T.link(3004)
  host.ApplySettings()
@@ -621,7 +626,22 @@ do
  reason('Outside your saved sets')
  R.SaveSet('Hidden',{[11]=3004})
  R.Data().sets.Hidden.hidden=true
- assert(marked(3004),'a different enchant is a distinct item in One Bag')
+ assert(not marked(3004),'an enchant must not make saved gear a sale candidate')
+ reason('Gear set: Hidden')
+ uncached[6256]=true
+ assert(marked(9527),'a known staff subclass and vendor value suffice without cached fishing-pole data')
+ reason('Outside your saved sets')
+ GetContainerItemQuestInfo=function()return true end
+ assert(not marked(9527));reason('Protected quest item')
+ GetContainerItemQuestInfo=nil
+ uncached[6256]=nil
+ R.SaveSet('Feral',{[7]=9624})
+ T.bags[0][1]='item:9624:123:0:0:0:0:0:782:46'
+ hooks.ContainerFrame_Update(bag)
+ assert(not badgeShown())
+ reason('Gear set: Feral')
+ local saved,key=host.BagSetIndex()
+ assert(saved[key(T.bags[0][1])]=='Feral'and not saved[key('item:9624:0:0:0:0:0:-14:782')])
  T.bags[0][1]=T.link(3004)
  hooks.ContainerFrame_Update(bag)
  assert(not badgeShown(),'hidden sets protect exact items')
@@ -633,17 +653,30 @@ do
  assert(not marked(3004))
  GetContainerItemQuestInfo=nil
  R.SaveSet('Weapons',{[16]=3100})
- assert(marked(3101)and not marked(7005)and marked(3100))
+ assert(marked(3101)and not marked(7005)and not marked(3100))
  assert(not marked(40893));reason('Protected profession tool')
  assert(not marked(12225));reason('Protected profession tool')
  uncached[6256]=true
  R.SaveSet('Weapons',{[16]=3100})
  assert(not badgeShown(),'an uncached localized fishing subclass cannot expose a pole to the badge')
- reason('Waiting for item information')
+ tooltip:SetBagItem(0,1)
+ assert(#tooltip.lines==0,'unverified weapon types leave the native tooltip alone')
+ assert(not marked(3104),'missing two-handed subclass data cannot produce a badge')
+ assert(not marked(3105));reason('Protected profession tool')
+ assert(marked(3106));reason('Outside your saved sets')
+ GetItemSubClassInfo=function(classID,subclassID)
+  assert(classID==2 and subclassID==20)
+  return 'Angelruten'
+ end
+ assert(not marked(12225));reason('Protected profession tool')
+ assert(marked(3103));reason('Outside your saved sets')
+ GetItemSubClassInfo=nil
+ assert(not marked(3103),'unknown localized subclasses stay unbadged until the reference loads')
  uncached[6256]=nil
  markerDriver:Fire('OnEvent','GET_ITEM_INFO_RECEIVED',6256,true)
- reason('Protected profession tool')
- assert(marked(3103))
+ assert(badgeShown(),'loading the localized subclass reference repaints the existing slot')
+ reason('Outside your saved sets')
+ assert(not marked(12225));reason('Protected profession tool')
  R.SaveSet('Uncached helmet',{[1]=3300})
  assert(marked(3301),'unrelated uncached items do not suppress badges')
  T.inventory[10]=T.link(3200)

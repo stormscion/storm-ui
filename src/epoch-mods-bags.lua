@@ -665,17 +665,20 @@ local function planContainer(slots,s,keys,unified,checkpoint)
         outcome=outcome or resultOfMove(source,target)
         if outcome then currentKey=appendMove(actions,current,source,target,outcome,currentKey,keys) end
     end
+    -- Category mode owns the visual order. Only the partial-stack pass
+    -- may touch physical slots, including in the bank.
+    local mergeOnly=unifiedEnabled(s) and s.unified.categories
     local pinned
-    if unified then
+    if unified and not mergeOnly then
         local hearthstone,destination=hearthstonePositions(current,s)
         if hearthstone and destination and hearthstone~=destination then
             move(hearthstone,destination)
         end
         if destination and destination.item and destination.item.id==6948 then pinned=destination end
     end
-    local groupItems=not unified or s.groupSimilar~=false
+    local groupItems=not mergeOnly and (not unified or s.groupSimilar~=false)
     local displayOrder,bagRanks=current
-    if unified and s.unified and type(s.unified.bagOrder)=='table' then
+    if unified and not mergeOnly and s.unified and type(s.unified.bagOrder)=='table' then
         bagRanks={}
         for i,id in ipairs(B.UnifiedBagOrder(s.unified)) do bagRanks[id]=i end
         displayOrder={}
@@ -779,7 +782,7 @@ local function snapshot(s,bank,keys,verifyOnly,unified)
         if enabled or hearthstone then
             for slot=1,size do
                 local texture,count,locked = GetContainerItemInfo(bag,slot)
-                if locked then return nil, 'locked' end
+                if locked and locked~=0 then return nil, 'locked' end
                 local link
                 if texture then
                     link = GetContainerItemLink(bag,slot)
@@ -909,7 +912,7 @@ function B.Organize(bank,automatic,emptyBag)
     if automatic and(not B.AutoSort or not B.AutoSort.CanRun(bank))then return false,'busy'end
     if not automatic and B.MerchantActionsPending()then E.Print('Wait for merchant actions to finish before organizing.');return false,'busy'end
     if bank and not bankOpen then E.Print('Open your bank before organizing it.');return end
-    if not E.ModuleEnabled('bags') then E.Print('Enable Bags in /ss first.');return end
+    if not E.ModuleEnabled('bags') then E.Print('Enable Bags in /sui first.');return end
     if job then return end
     if InCombatLockdown() then E.Print('Organize bags after combat.');return end
     if GetCursorInfo() then E.Print('Put down the item on your cursor first.');return end
@@ -920,7 +923,8 @@ function B.Organize(bank,automatic,emptyBag)
     if emptyBag and (not unified or not B.Unified or not B.Unified.open or emptyBag<1 or emptyBag>4 or GetContainerNumSlots(emptyBag)<1)then return end
     local slots,signature,layout,missing=snapshot(s,bank,keys,not automatic,unified)
     if automatic and not slots then return false,signature,missing end
-    job={elapsed=0,wait=0,steps=0,layout=layout,bank=bank,unified=unified,automatic=automatic==true,keys=keys,emptyBag=emptyBag}
+    job={elapsed=0,wait=0,steps=0,layout=layout,bank=bank,unified=unified,automatic=automatic==true,keys=keys,emptyBag=emptyBag,
+        mergeOnly=unifiedEnabled(s) and s.unified.categories==true}
     if automatic then job.initialSlots=slots;job.initialSignature=signature end
     if B.AutoSort then B.AutoSort.Started(bank,automatic)end
     driver:Show()
@@ -984,6 +988,7 @@ driver:SetScript('OnUpdate',function(_,dt)
         job.wait=.03
     end
     local s=settings()
+    if not job.emptyBag and job.mergeOnly~=(unifiedEnabled(s) and s.unified.categories==true)then stop();return end
     local available,sig,layout=snapshot(s,job.bank,job.keys,true,job.unified)
     if not available then
         if job.wait>(job.emptyBag and 10 or 5)then stop('Bag sorting stopped: items are locked or still loading. Try again.');end
@@ -1052,6 +1057,7 @@ driver:SetScript('OnUpdate',function(_,dt)
             stop(left==0 and 'Bag is empty.' or (left..' stack(s) remain. No compatible space in the other carried bags.'),true)
             return
         end
+        if job.mergeOnly then stop('Stacks combined.',true);return end
         if job.unified then stop('Bags organized.',true);return end
         local overflow,unplaced=0,0
         for _,slot in ipairs(slots) do

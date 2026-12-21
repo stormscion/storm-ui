@@ -128,6 +128,11 @@ local function refreshClicks(cfg,active)
  if changed then for _,f in ipairs(members)do setBindings(f)end end
 end
 G.RefreshClickBindings=refreshClicks
+local function arrangeFromGroup()
+ if InCombatLockdown()or not E.Setup then return end
+ local ok,message=E.Setup.StartArrangement(nil,true)
+ if not ok and message then E.Print(message)end
+end
 local function menu(button)
  local unit=unitOf(button)
  if not unit or button.pet and unit~='pet' then return end
@@ -138,6 +143,10 @@ local function menu(button)
   local menuType=UnitIsUnit(token,'player')and 'SELF' or token:match('^raid%d+$')and'RAID_PLAYER'
    or token:match('^party%d+$')and'PARTY' or 'PET'
   UnitPopup_ShowMenu(self,menuType,token,UnitName(token),tonumber(token:match('%d+$')))
+  if menuType~='PET'and (UIDROPDOWNMENU_MENU_LEVEL or 1)==1 and not InCombatLockdown()
+   and E.Setup and E.Setup.StartArrangement then
+   UIDropDownMenu_AddButton({text='Arrange frames',notCheckable=true,func=arrangeFromGroup},1)
+  end
  end,'MENU')
  ToggleDropDownMenu(1,nil,popup,'cursor',0,0)
 end
@@ -511,6 +520,10 @@ local function include(f,unit,mode)
    and GetPartyAssignment and GetPartyAssignment('MAINTANK',unit)then return false end
  end
  return true
+end
+-- Borrow the indexed roster without loading Group Frames from nameplates.
+function G.VisibleCells()
+ if active then return visible end
 end
 function G.ArrangementBounds(group)
  local root=hosts[group]

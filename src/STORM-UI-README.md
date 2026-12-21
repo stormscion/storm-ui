@@ -27,7 +27,7 @@ Download the install ZIP from the [Storm UI releases page](https://github.com/st
 
 1. Extract the addon folders from the install ZIP into `Interface/AddOns`.
 2. Restart WoW and enable Storm UI on the character selection screen.
-3. Open `/ss` in-game and choose a setup.
+3. Open `/sui` in-game and choose a setup.
 
 | Setup | Starting layout |
 | --- | --- |

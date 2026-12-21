@@ -195,7 +195,8 @@ E.CPA.SetPanelAppearance=noop
 E.CPA.RegisterEscapeWindow=noop
 E.GetConfigScale=function()return 1 end
 E.ResourceChoiceMenu=function(_,_,_,choose)choose('nameplates')end
-assert(SLASH_STORMUILAYOUTSHARING1=='/sslayout')
+assert(SLASH_STORMUILAYOUTSHARING1=='/suilayout')
+assert(SLASH_EPOCHMODSSTORMSCION1=='/sui')
 local window=assert(SlashCmdList.STORMUILAYOUTSHARING())
 assert(window==E.OpenLayoutSharing()and window.shown)
 assert(labels[2]:GetText():find('frame attachments and visibility rules stay local',1,true))

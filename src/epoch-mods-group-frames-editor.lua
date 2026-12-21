@@ -534,7 +534,7 @@ function G.UpdateArrangementBounds()
  if not draft or InCombatLockdown()then return end
  if arrange.options:IsShown()then updateLayoutStatus(arrange.options)end
  if G.UsesLiveArrangement(draft.context)~=draft.live or
-  (draft.context=='raid' and G.ResolveRolePreset(L.Settings())~=draft.role)then refresh();return end
+  G.ResolveRolePreset(L.Settings())~=draft.role then refresh();return end
  if not draft.live then return end
  liveBounds(arrange.mover,draft.context)
  if draft.context=='raid' and draft.raid.tanks then liveBounds(arrange.tankMover,'tanks')
@@ -561,7 +561,9 @@ refresh=function()
  arrange.lock:ClearAllPoints();arrange.lock:SetPoint('TOPLEFT',arrange,'TOPLEFT',chooseSize and 503 or 389,-11)
  arrange.cancel:ClearAllPoints();arrange.cancel:SetPoint('TOPLEFT',arrange,'TOPLEFT',chooseSize and 610 or 496,-11)
  arrange.self:SetText(l.showSelf and 'Self shown' or 'Self hidden')
- arrange.mover.title:SetText(raid and 'Raid group' or 'Party group')
+ local preset=role==3 and 'DPS' or L.RolePresetNames[role]or L.RolePresetNames[1]
+ local suffix=' · '..preset
+ arrange.mover.title:SetText((raid and 'Raid group' or 'Party group')..suffix)
  wipe(arrange.hotTargets);wipe(arrange.threatTargets)
  G.Show(arrange.threatDemo,false)
  local t=arrange.tankMover
@@ -585,7 +587,7 @@ refresh=function()
  end
  arrange:SetScript('OnUpdate',(next(arrange.hotTargets) or next(arrange.threatTargets)) and tickPreview or nil)
  local panel=arrange.options
- panel.title:SetText(raid and 'Raid layout'or 'Party layout')
+ panel.title:SetText((raid and 'Raid layout'or 'Party layout')..suffix)
  panel:SetHeight((raid and 422 or 295)+arrangementStatusHeight)
  if panel:IsShown()then updateLayoutStatus(panel)end
  panel.fields.height.label:SetText(raid and 'Tile height' or 'Health tile height')

@@ -55,7 +55,8 @@ local function tick()
  if repairAt and now>=repairAt then repairTick(now)end
  if saleAt and not repairAt and now>=saleAt then saleTick(now)end
  if sale then
-  if not saleEnabled()or not canUseMerchant()then Q.StopSelling()
+  local enabled=sale.general and Q.Active('vendorSell')or not sale.general and saleEnabled()
+  if not enabled or not canUseMerchant()then Q.StopSelling()
   elseif not repairAt and now>=sale.next then updateSale(now)end
  end
  if searchAt and now>=searchAt then searchAt=nil;searchStorage()end
@@ -86,22 +87,33 @@ local function finishSale()
   if B.AutoSort then B.AutoSort.VendorSaleFinished()end
  end
 end
-local function isSellable(visit,bag,slot,link,count,locked,priority)
- if not link then return end
+local function isSellable(visit,bag,slot,link,count,locked,slotQuality,priority)
  local id=tonumber(link:match('item:(%d+)'))
- if not id or (visit.config.markedJunk and visit.config.markedJunk[id])then return end
+ if not id then return end
+ local marks=visit.marks
+ local vendorMarked=marks and marks[id]=='vendor'
  if priority then
-  if visit.rules.marks[id]~=true or not B.IsMarkedDestroyJunk(id)then return end
-  if locked then return nil,'pending'end
-  return B.DestroyItems.VendorPrice(visit.rules,bag,slot,link,count)
+  if vendorMarked then
+   if visit.general then return B.MarkedVendorPrice(bag,slot,link,count)end
+  elseif visit.rules and visit.rules.marks[id]==true and B.IsMarkedDestroyJunk(id)then
+   if locked then return nil,'pending'end
+   return B.DestroyItems.VendorPrice(visit.rules,bag,slot,link,count)
+  end
+  return
  end
- local _,_,quality,_,_,_,_,_,_,_,price=GetItemInfo(link)
- if type(price)~='number'or price<=0 then return end
+ if vendorMarked or id==6948 or B.IsVendorQuestSlot(bag,slot,id)then return end
+ local _,_,quality,_,_,class,_,_,_,_,price,classID=GetItemInfo(link)
+ if B.IsVendorQuestClass(class,classID,visit.questClass)then return end
+ quality=quality or slotQuality
  local automatic=quality==0 and not visit.exceptions[id]
   or quality==1 and (visit.exceptions[id]or (visit.supplies and Q.CanSellSupply(visit.supplies,bag,slot,count,locked)))
- if automatic and not (B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id))then
-  return price
+ if not automatic then
+  if quality==nil and visit.exceptions[id]then return nil,'pending'end
+  return
  end
+ if B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id)then return end
+ if not class or type(price)~='number'then return nil,'pending'end
+ if price>0 then return price end
 end
 local saleInterval,confirmationTime=.1,1.5
 updateSale=function(now)
@@ -123,37 +135,50 @@ updateSale=function(now)
   elseif now>=request.deadline then table.remove(pending,index)end
  end
  if #pending>0 then return end
- local sent,lockedItems=0,false
+ local sent,waiting=0,false
  -- Share one batch budget across both passes. Ordinary visits skip the first.
  local function scan(priority)
   for bag=0,NUM_BAG_SLOTS or 4 do
    for slot=1,GetContainerNumSlots(bag)do
     local key=bag*1000+slot
     if not visit.attempted[key]then
-     local _,count,locked=GetContainerItemInfo(bag,slot)
-     local link=count and count>=1 and GetContainerItemLink(bag,slot)
-     locked=yes(locked)
-     local price,reason=isSellable(visit,bag,slot,link,count,locked,priority)
-     if price and locked or reason=='pending'then lockedItems=true
-     elseif price then
-      visit.attempted[key]=true
-      pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
-      UseContainerItem(bag,slot)
-      if sale~=visit or closeAt or not canUseMerchant()then return end
-      sent=sent+1
-      if sent>=12 then return end
+     local texture,count,locked,quality=GetContainerItemInfo(bag,slot)
+     if type(count)=='number'and count>=1 then
+      local link=GetContainerItemLink(bag,slot)
+      local price,reason
+      locked=yes(locked)
+      if link then price,reason=isSellable(visit,bag,slot,link,count,locked,quality,priority)
+      elseif priority or quality==0 then reason='pending'end
+      if price and locked or reason=='pending'then waiting=true
+      elseif price then
+       visit.attempted[key]=true
+       pending[#pending+1]={bag=bag,slot=slot,link=link,count=count,price=price,deadline=now+confirmationTime}
+       UseContainerItem(bag,slot)
+       if sale~=visit or closeAt or not canUseMerchant()then return end
+       sent=sent+1
+       if sent>=12 then return end
+      end
+     elseif texture and priority then
+      waiting=true
      end
     end
    end
   end
   return true
  end
- if visit.rules then
+ if visit.priority then
   if not scan(true)then return end
-  if not lockedItems then visit.rules=nil end
+  if waiting and now<visit.untilTime then return end
+  visit.priority=nil;waiting=false
+  if sent>0 then return end
  end
- if visit.general and not scan(false)then return end
- if sent==0 and (not lockedItems or now>=visit.untilTime)then finishSale()end
+ if visit.general then
+  if visit.supplies==nil then
+   visit.supplies=Q.PlanSmartSales and Q.PlanSmartSales(visit.config,visit.exceptions)or false
+  end
+  if not scan(false)then return end
+ end
+ if sent==0 and (not waiting or now>=visit.untilTime)then finishSale()end
 end
 local function startSelling(now)
  local config=M.Group('bags','vendorSell')
@@ -165,9 +190,12 @@ local function startSelling(now)
  if sale.rules then
   for id in tostring(config.smartKeep or ''):gmatch('%d+')do sale.rules.keep[tonumber(id)]=true end
  end
- sale.supplies=sale.general and Q.PlanSmartSales and Q.PlanSmartSales(config,exceptions)
+ sale.marks=B.JunkMarks and B.JunkMarks()
+ sale.priority=sale.rules or sale.general and sale.marks and next(sale.marks)
+ if sale.general then sale.questClass=select(6,GetItemInfo(2794))end
  seller:RegisterEvent('ITEM_LOCK_CHANGED')
  seller:RegisterEvent('BAG_UPDATE')
+ seller:RegisterEvent('GET_ITEM_INFO_RECEIVED')
  wake()
 end
 local RepairFrame=CreateFrame('Frame');Q.repairFrame=RepairFrame
@@ -375,7 +403,7 @@ local function showVisit()
   if not (repairSettings or selling or automation and automation.RestockEnabled())then return end
   visitStarted=true
   if repairSettings then openRepair()end
-  if IsShiftKeyDown()then
+  if yes(IsShiftKeyDown())then
    if repairSettings and repairSettings.enabled then lastRepairStatus='Auto-repair skipped with Shift.'end
    return
   end
@@ -432,7 +460,7 @@ saleTick=function(now)
  startSelling(now)
 end
 seller:SetScript('OnEvent',function(_,event,code,message)
- if event=='ITEM_LOCK_CHANGED'or event=='BAG_UPDATE'then
+ if event=='ITEM_LOCK_CHANGED'or event=='BAG_UPDATE'or event=='GET_ITEM_INFO_RECEIVED'then
   if sale then sale.next=GetTime()end
  elseif code==46 or ERR_VENDOR_DOESNT_BUY and (code==ERR_VENDOR_DOESNT_BUY or message==ERR_VENDOR_DOESNT_BUY)then Q.StopSelling()end
 end)
@@ -585,6 +613,13 @@ lootDriver:SetScript('OnEvent',function(_,event,code,message)
 end)
 local searchHooked=false
 local function storageButtons(visit)
+ local unified=B.Unified
+ local keys=unified and unified.open and unified.frame and unified.frame.keys
+ if keys then
+  for _,button in ipairs(keys)do
+   if button:IsShown()then visit(button,KEYRING_CONTAINER or -2)end
+  end
+ end
  local bank=BankFrame and BankFrame:IsShown()
  for i=1,NUM_CONTAINER_FRAMES or 13 do
   local frame=_G['ContainerFrame'..i];local id=frame and frame:GetID()
@@ -654,7 +689,7 @@ function Q.StorageFilter(query)
  local profile
  if category then B.RefreshItemClasses();profile=E.Settings('bags')end
  return function(bag,slot)
-  local bank=bag<0 or bag>(NUM_BAG_SLOTS or 4)
+  local bank=bag<0 and bag~=(KEYRING_CONTAINER or -2)or bag>(NUM_BAG_SLOTS or 4)
   if tags.bank and not bank or tags.bags and bank then return false end
   local link=GetContainerItemLink(bag,slot)
   if tags.free then
@@ -694,8 +729,10 @@ searchStorage=function()
  storageButtons(function(button,bag)
   local matches=filter(bag,button:GetID())
   filterSlot(button,not matches)
-  if matches and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then carriedMatches=carriedMatches+1 end
-  if matches and (bag<0 or bag>(NUM_BAG_SLOTS or 4))then bankMatches=bankMatches+1 end
+  if matches then
+   if bag==(KEYRING_CONTAINER or -2)or bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then carriedMatches=carriedMatches+1
+   else bankMatches=bankMatches+1 end
+  end
  end)
  updateUnifiedSearch(carriedMatches,bankMatches)
 end

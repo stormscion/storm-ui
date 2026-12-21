@@ -42,11 +42,37 @@ local function maySelectGossip(alt,count,...)
 end
 local gossipFrame=CreateFrame('Frame');G.gossipFrame=gossipFrame
 local gossipNotified=false
+local spokenNPC,spokenOption
+local function pendingConversation()
+ local model=E.QuestModel
+ local id=model and model.NPCId and UnitGUID and model.NPCId(UnitGUID('npc'))
+ local rows=id and model.units[id]
+ if not rows then return end
+ for _,detail in ipairs(rows)do
+  if detail.dialogue and detail.ref.kind=='U'and detail.ref.id==id and not detail.quest.failed
+   and not detail.quest.done and not (detail.line and detail.line.done)then return id end
+ end
+end
+local function selectConversation(id,count,...)
+ if select('#',...)~=count*2 then return end
+ local choice,text
+ for i=1,count do
+  local label,kind=select(i*2-1,...)
+  if kind=='gossip'then
+   if choice or type(label)~='string'or label==''then return end
+   choice,text=i,label
+  end
+ end
+ if not choice or spokenNPC==id and spokenOption==text then return end
+ spokenNPC,spokenOption=id,text
+ SelectGossipOption(choice)
+end
 gossipFrame:SetScript('OnEvent',function(_,event)
- if event=='GOSSIP_CLOSED'then gossipNotified=false;return end
+ if event=='GOSSIP_CLOSED'then gossipNotified=false;spokenNPC,spokenOption=nil,nil;return end
  if event~='GOSSIP_SHOW'or not active('gossip')or manualDialogue(event)then return end
  if not (GetNumGossipOptions and GetNumGossipAvailableQuests and GetNumGossipActiveQuests and GetGossipOptions and SelectGossipOption)then return end
  if GetNumGossipAvailableQuests()~=0 or GetNumGossipActiveQuests()~=0 then return end
+ if active('quests')and pendingConversation()then return end
  local count=GetNumGossipOptions()
  if type(count)~='number'or count<1 or count>32 then return end
  if not maySelectGossip(yes(IsAltKeyDown()),count,GetGossipOptions())then return end
@@ -60,6 +86,7 @@ local addon=CreateFrame('Frame')
 addon.completedQuests,addon.uncompletedQuests={},{}
 G.questsFrame=addon
 local offerTitle,offerNPC,offerTime
+local bagOffer
 local function acceptLowLevel()
  return M.Group('gameplay','quests').acceptLowLevel~=false
 end
@@ -82,16 +109,14 @@ local function selectOffer(selectQuest,index,title)
  end
  selectQuest(index)
 end
-local function mayAcceptDetail()
- local title=GetTitleText and GetTitleText()
+local function mayAcceptDetail(title,questID)
  local allowed=allowedOffer(title)
  if allowed and not acceptLowLevel()then
-  local low=lowLevelOffer(title,GetQuestID and GetQuestID())
+  local low=lowLevelOffer(title,questID)
   if low~=nil then allowed=not low
   else allowed=offerTitle and offerNPC and offerTime
     and GetTime()-offerTime<=5 and offerNPC==UnitGUID('npc')and title==offerTitle end
  end
- offerTitle,offerNPC,offerTime=nil,nil,nil
  return allowed
 end
 local function chooseGossipOffer(count,...)
@@ -187,6 +212,44 @@ local function questModifier(config)
  if key==3 then return yes(IsControlKeyDown())end
  return yes(IsShiftKeyDown())
 end
+local function bagItemUsed(bag,slot)
+ bagOffer=nil
+ if not active('quests')or bag<0 or bag>(NUM_BAG_SLOTS or 4)or (MerchantFrame and MerchantFrame:IsShown())then return end
+ local config=M.Group('gameplay','quests')
+ if not (config.accept and config.turnIn)then return end
+ local starterID
+ if GetContainerItemQuestInfo then
+  local _,id,accepted=GetContainerItemQuestInfo(bag,slot)
+  if yes(accepted)then return end
+  if type(id)=='number'and id>0 then starterID=id end
+ end
+ local link=not starterID and GetContainerItemLink and GetContainerItemLink(bag,slot)
+ local itemID=link and tonumber(link:match('item:(%d+)'))
+ if starterID or itemID then
+  bagOffer={starterID=starterID,itemID=itemID,time=GetTime(),keyDown=questModifier(config),key=config.overrideKey}
+ end
+end
+if hooksecurefunc and UseContainerItem then hooksecurefunc('UseContainerItem',bagItemUsed)end
+local function handleDetail(config)
+ local pending=bagOffer;bagOffer=nil
+ local title=GetTitleText and GetTitleText()
+ local id=GetQuestID and GetQuestID()
+ if type(id)~='number'or id<=0 then id=nil end
+ local keyDown=questModifier(config)
+ if config.accept and config.turnIn and pending and GetTime()-pending.time<=5 then
+  local questing=E.QuestingLoader
+  local itemQuestID=questing and questing.ItemOfferQuestID
+   and questing.ItemOfferQuestID(title,id,pending.starterID,pending.itemID)
+  if itemQuestID then
+   id=itemQuestID
+   -- The server can open the detail window after the player releases the shortcut key.
+   if pending.key==config.overrideKey then keyDown=pending.keyDown end
+  end
+ end
+ local accept=config.accept and config.turnIn and keyDown==(config.requireKey==true)and mayAcceptDetail(title,id)
+ offerTitle,offerNPC,offerTime=nil,nil,nil
+ if accept then AcceptQuest()end
+end
 local function questCostsMoney()
  return GetQuestMoneyToGet and (GetQuestMoneyToGet()or 0)>0
 end
@@ -194,15 +257,27 @@ addon:SetScript('OnEvent',function(self,event)
  if not active('quests')then return end
  if event=='QUEST_LOG_UPDATE'then self:QUEST_LOG_UPDATE();return end
  local dialogue=event=='GOSSIP_SHOW'or event=='QUEST_GREETING'
- if dialogue then offerTitle,offerNPC,offerTime=nil,nil,nil end
+ if dialogue or event=='QUEST_FINISHED'then
+  offerTitle,offerNPC,offerTime,bagOffer=nil,nil,nil,nil
+ end
  local config=M.Group('gameplay','quests')
+ if event=='QUEST_DETAIL'then handleDetail(config);return end
  if not config.turnIn or manualDialogue(event)or questModifier(config)~=(config.requireKey==true)then return end
  if event=='GOSSIP_SHOW'then
   local ready
   if GetNumGossipActiveQuests and GetGossipActiveQuests and SelectGossipActiveQuest then
    ready=chooseReadyGossip(GetNumGossipActiveQuests(),GetGossipActiveQuests())
   end
-  if ready or (ready==nil and chooseReadyButton('GossipTitleButton',true))then return end
+  if ready or chooseReadyButton('GossipTitleButton',true)then return end
+  local npc=pendingConversation()
+  if npc and GetNumGossipOptions and GetGossipOptions and SelectGossipOption then
+   local count=GetNumGossipOptions()
+   if type(count)=='number'and count>0 and count<=32 then
+    -- Leave competing dialogue choices open rather than accepting a new quest.
+    selectConversation(npc,count,GetGossipOptions())
+    return
+   end
+  end
   if config.accept then
    local native=GetNumGossipAvailableQuests and GetGossipAvailableQuests and SelectGossipAvailableQuest
     and chooseGossipOffer(GetNumGossipAvailableQuests(),GetGossipAvailableQuests())
@@ -216,8 +291,6 @@ addon:SetScript('OnEvent',function(self,event)
   if config.accept then
    if greetingOffersAvailable()then chooseGreetingOffer()else chooseOfferButton('QuestTitleButton',false)end
   end
- elseif event=='QUEST_DETAIL'then
-  if config.accept and mayAcceptDetail()then AcceptQuest()end
  elseif event=='QUEST_PROGRESS'and not questCostsMoney()then
   if yes(IsQuestCompletable())then CompleteQuest()end
  elseif event=='QUEST_COMPLETE'and not questCostsMoney()then
@@ -248,11 +321,15 @@ function G.ApplySettings()
  M.Initialize('gameplay')
  local quests=not not active('quests')
  if quests then for _,event in ipairs(questEvents)do addon:RegisterEvent(event)end
- else addon:UnregisterAllEvents();clear(addon.completedQuests);clear(addon.uncompletedQuests)end
+ else
+  addon:UnregisterAllEvents();clear(addon.completedQuests);clear(addon.uncompletedQuests)
+  offerTitle,offerNPC,offerTime,bagOffer=nil,nil,nil,nil
+ end
  if quests and not questsActive then addon:QUEST_LOG_UPDATE()end;questsActive=quests
  local gossip=not not active('gossip')
- if gossip then gossipFrame:RegisterEvent('GOSSIP_SHOW');gossipFrame:RegisterEvent('GOSSIP_CLOSED')
+ if gossip then gossipFrame:RegisterEvent('GOSSIP_SHOW')
  else gossipFrame:UnregisterAllEvents();gossipNotified=false end
+ if gossip or quests then gossipFrame:RegisterEvent('GOSSIP_CLOSED')end
  local camera=not not active('camera');if camera or cameraActive then applyCamera()end;cameraActive=camera
  local weather=not not active('weather');if weather or weatherActive then applyWeather()end;weatherActive=weather
  if weather then driver:RegisterEvent('CVAR_UPDATE');driver:RegisterEvent('PLAYER_ENTERING_WORLD')
@@ -278,7 +355,7 @@ local schema={title='Gameplay',collapsibleSections=false,hideActions=true,focusS
   field('quests.acceptLowLevel','Accept low-level quests',nil,{default=true,
    visibleWhen={key='quests.accept',equals=true},visible=function()return M.Group('gameplay','quests').enabled end,
    tooltip='Includes gray quests even when their markers are hidden. When off, offers with unknown difficulty stay manual.'}),
-  field('quests.turnIn','Turn in completed quests',nil,{visibleWhen=enabled('quests'),tooltip='Turns in completed quests and enables the other quest shortcuts. You still choose rewards and confirm quests that cost gold.'}),
+  field('quests.turnIn','Turn in completed quests',nil,{visibleWhen=enabled('quests'),tooltip='Prioritizes turn-ins and single dialogue options for tracked conversation objectives before new quests. Choose rewards, paid quests and ambiguous dialogue yourself.'}),
   field('quests.requireKey','Run only while key is held',nil,{visibleWhen=enabled('quests'),tooltip='When checked, hold the selected key to run quest automation. When unchecked, hold the key to pause it. Hold Shift when opening an NPC menu to pick the quest yourself.'}),
   field('quests.overrideKey','Quest shortcut key','select',{menu=true,options={[1]='Shift',[2]='Alt',[3]='Control'},visibleWhen=enabled('quests')}),reset('quests')}},
  {id='gossip',title='NPC gossip',wide=true,fields={field('gossip.enabled','Select NPC dialogue automatically',nil,{tooltip='Opens supported single-option NPC services. Hold Shift to pause or Alt to select the first custom dialogue option. Quest, trainer and innkeeper menus stay manual.'}),reset('gossip')}},

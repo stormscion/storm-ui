@@ -18,7 +18,7 @@ Run this checklist on Epoch Reborn after typing `/reload`. No profile reset is n
 
 ## 7.5 Layout sharing
 
-- [ ] Open General → Share layout or `/sslayout`. Generate a module code and a full layout code. Paste each, preview the changes and apply to a temporary profile. Check another resolution and the older combat timer codes.
+- [ ] Open General → Share layout or `/suilayout`. Generate a module code and a full layout code. Paste each, preview the changes and apply to a temporary profile. Check another resolution and the older combat timer codes.
 - [ ] Change a value after importing, then undo. The later edit should survive. Preview again and change profiles or enter combat before applying. The stale or unsafe import should be refused.
 - [ ] Try incomplete text, duplicates and unknown settings. Nothing should change. Codes carry selected visual settings only. Live attachment and visibility rules, bindings, equipment contents, automation and inventory history stay local.
 

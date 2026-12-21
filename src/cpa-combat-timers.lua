@@ -9,8 +9,14 @@ local defaults={horizon=1,multiTarget=2,timelineBackground=true,myBuffs=true,out
  dots={mode=1,schoolColors=true,x=-294,y=86},buffs={mode=1,schoolColors=true,x=294,y=86},cooldowns={mode=1,x=294,y=-78}}
 for _,key in ipairs(T.keys)do
  local d=defaults[key]
- d.timelineWidth=320
+ d.timelineWidth,d.miniWidth,d.miniSize=320,220,22
  d.width,d.height,d.size,d.scale,d.limit=206,18,31,1,6
+end
+defaults.minimalTimeline,defaults.timelineAuras=false,1
+defaults.pinStyle=1
+local function included(key,settings)
+ return settings[key].mode~=4 or key=='cooldowns' or
+  (key=='dots' and settings.timelineAuras~=2)or(key=='buffs' and settings.timelineAuras~=3)
 end
 function T.Settings()
  local a=E.Settings('auras')
@@ -33,7 +39,10 @@ end
 option('outOfCombat','Show outside combat','toggle',false,nil,'Show active timers between fights. Each timeline hides when its last timer ends.')
 option('dots.schoolColors','Color my debuffs by spell school','toggle',true,nil,'Tint bars, icon borders and timeline markers by spell school. Unrecognized spells stay purple.')
 option('buffs.schoolColors','Color enemy buffs by spell school','toggle',true,nil,'Use spell school colors for enemy buffs. Unrecognized spells stay gold.')
-option('myBuffs','Show my major buffs on the timeline','toggle',true,nil,'Show major combat buffs and enabled spell procs lasting up to 60 seconds in green on the first visible timeline.')
+option('minimalTimeline','Minimal timeline','toggle',false,nil,'Use three pins at the start, center and end of the scale. Hover an icon for unit names. Minimal width and icon size are saved separately.')
+option('pinStyle','Timeline pins','select',1,{'Classic','Broad spear','Lancet','Heavy','Needle'},'Choose the gold and iron markers for both timeline layouts.')
+option('timelineAuras','Timeline auras','select',1,{'Both','Buffs','Debuffs'},'Filter active timelines by aura type. Enemy cooldowns, timer bars and standalone icons are unchanged.')
+option('myBuffs','Show my major buffs on the timeline','toggle',true,nil,'Show major buffs, bursts of speed such as Dash and Sprint, and enabled spell procs lasting up to 60 seconds. Enable Show outside combat to see them between fights.')
 option('timelineBackground','Timeline background','toggle',true,nil,'Shade the time scale with a soft gradient. Turn off for a transparent timeline.')
 option('horizon','Timeline span','select',1,{'Automatic','30 seconds','1 minute','3 minutes','5 minutes','10 minutes'},
  'Icons travel left toward Now. Automatic uses one minute for effects and five minutes for cooldowns. Longer timers wait at the far edge.')
@@ -122,8 +131,17 @@ local function includePersonal(id)
  local name=readSpellInfo(id)
  if name then personalSpells[name]=true end
 end
+-- Real player auras only. Do not invent enemy cooldowns for these ranks
+-- or require the spellbook's load-on-demand rank database.
+local personalRanks={
+ 1850,9821,33357, -- Dash
+ 22842,22895,22896, -- Frenzied Regeneration
+ 5229,61336, -- Enrage, Survival Instincts
+ 2983,8696,11305, -- Sprint
+}
 local function indexPersonal()
  wipe(personalSpells)
+ for _,id in ipairs(personalRanks)do includePersonal(id)end
  for _,data in ipairs(catalog)do if data[3]then includePersonal(data[1])end end
  local base=E.ClassBaseline and E.ClassBaseline()
  if base and base.major then for _,id in ipairs(base.major)do includePersonal(id)end end
@@ -305,6 +323,20 @@ local function stripe(parent,layer)
  t:SetTexture(1,1,1,1)
  return t
 end
+-- Reuse the same dark metal T and gold inlay on both timeline scales.
+local function stylePin(texture,style)
+ if texture.stormPinStyle==style then return end
+ texture:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\TimelinePin]]..style..'.tga')
+ texture.stormPinStyle=style
+end
+local function scalePin(axis,index)
+ local pin=CreateFrame('Frame',nil,axis)
+ local height=index==2 and 6 or 7
+ pin:SetSize(height*.72,height)
+ pin.art=pin:CreateTexture(nil,'ARTWORK')
+ pin.art:SetAllPoints(pin)
+ return pin
+end
 local function prepareAxis(f,key,g,settings,tint)
  local a=f.axis
  if not a then
@@ -330,12 +362,37 @@ local function prepareAxis(f,key,g,settings,tint)
  end
  a.span=spans[settings.horizon]or 0
  if a.span==0 then a.span=key=='cooldowns'and 300 or 60 end
- local margin=math.max(16,math.ceil(g.size/2))
- a.gutter=settings.targets and math.min(94,math.floor(g.timelineWidth*.25))or 0
+ local mini=settings.minimalTimeline
+ local width=mini and g.miniWidth or g.timelineWidth
+ local size=mini and g.miniSize or g.size
+ local margin=math.max(mini and 11 or 16,math.ceil(size/2))
+ a.gutter=not mini and settings.targets and math.min(94,math.floor(width*.25))or 0
  a.pad=margin+a.gutter
- local length=g.timelineWidth-a.pad-margin
+ local length=width-a.pad-margin
  a.factor=length/math.log(1+a.span/3)
- a:SetSize(g.timelineWidth,23)
+ a:SetSize(width,mini and 14 or 23)
+ a:Show()
+ a.size=size;a.pitch=size+(mini and 2 or 5)
+ a.start=mini and 16 or 27
+ a.depth=nil
+ local style=math.max(1,math.min(5,math.floor(tonumber(settings.pinStyle)or 1)))
+ if mini then
+  a.line:Hide();a.hot:Hide()
+  for _,bg in ipairs(a.shade)do bg:Hide()end
+  for i,tick in pairs(a.ticks)do tick:Hide();a.labels[i]:Hide()end
+  a.pins=a.pins or {}
+  for i=1,3 do
+   local pin=a.pins[i]or scalePin(a,i)
+   a.pins[i]=pin
+   stylePin(pin.art,style)
+   pin:SetScale(math.min(1.5,math.max(1,1/(g.scale or 1))))
+   pin:SetPoint('CENTER',a,'LEFT',(a.pad+(i-1)*length/2)/pin:GetScale(),0)
+   pin:Show()
+  end
+  return
+ end
+ if a.pins then for _,pin in ipairs(a.pins)do pin:Hide()end end
+ a.line:Show();a.hot:Show()
  if a.tint~=tint then
   a.tint=tint
   local r,g,b=.024+tint[1]*.10,.035+tint[2]*.10,.055+tint[3]*.12
@@ -355,22 +412,20 @@ local function prepareAxis(f,key,g,settings,tint)
   if seconds==0 or seconds==a.span or seconds<a.span and x-last>=spacing and x<=a.pad+length-spacing then
    if not tick then
     tick=stripe(a,'OVERLAY');a.ticks[i]=tick
-    if seconds<=3 then tick:SetVertexColor(amber[1],amber[2],amber[3],.85)
-    else tick:SetVertexColor(.75,.81,.87,.65)end
     local text=a:CreateFontString(nil,'OVERLAY');a.labels[i]=text
     C.Font(text,10,'OUTLINE');text:SetPoint('BOTTOM',tick,'TOP',0,1)
     text:SetText(seconds==0 and 'Now'or seconds<60 and seconds..'s'or (seconds/60)..'m')
     if seconds<=3 then text:SetTextColor(unpack(amber))
     else text:SetTextColor(.80,.84,.88)end
    end
-   tick:SetSize(1,(seconds==0 or seconds==a.span)and 6 or 4)
-   tick:SetPoint('TOP',a,'TOPLEFT',x,-15);tick:Show();a.labels[i]:Show()
+   local endpoint=seconds==0 or seconds==a.span
+   stylePin(tick,style)
+   tick:SetSize(endpoint and 4 or 3.5,endpoint and 5 or 4)
+   tick:SetPoint('TOP',a,'TOPLEFT',x,-17);tick:Show()
+   a.labels[i]:Show()
    last=x
   elseif tick then tick:Hide();a.labels[i]:Hide()end
  end
- a:Show()
- a.size=g.size;a.pitch=g.size+5
- a.depth=nil
 end
 local function byTime(a,b)
  local x,y=a.remaining or a.expires,b.remaining or b.expires
@@ -426,8 +481,9 @@ local function layout(f,key,settings,list,preview,now)
  local bars=g.mode==2
  f.timeline=g.mode==4
  if f.timeline and key=='dots'then groupDebuffs(f,list,settings.multiTarget,preview)end
- if #list==0 then f.count=0;f:Hide();return end
- local size=bars and g.height or g.size
+ if #list==0 and not(preview and f.timeline)then f.count=0;f:Hide();return end
+ local mini=f.timeline and settings.minimalTimeline
+ local size=bars and g.height or mini and g.miniSize or g.size
  local width=bars and g.width or size
  local n=math.min(#list,g.limit)
  local tint=colors[key]
@@ -439,9 +495,9 @@ local function layout(f,key,settings,list,preview,now)
   local ordered=f.axis.ordered
   wipe(ordered)
   for i=1,n do ordered[i]=list[i]end
-  table.sort(ordered,byUnit)
+  table.sort(ordered,mini and byTime or byUnit)
   list=ordered
-  f:SetWidth(g.timelineWidth)
+  f:SetWidth(f.axis:GetWidth())
  else
   if f.axis then f.axis:Hide()end
   f:SetSize(bars and width or n*step-4,height)
@@ -469,8 +525,9 @@ local function layout(f,key,settings,list,preview,now)
     r.stem=stripe(r,'BACKGROUND');r.stem:SetWidth(1)
     r.stem:SetPoint('BOTTOM',r,'TOP',0,0)
    end
-   r.firstUnit=i==1 or list[i-1].guid~=v.guid
-   r.stem:SetVertexColor(tint[1],tint[2],tint[3],.78);r.stem:Show()
+   r.firstUnit=not mini and (i==1 or list[i-1].guid~=v.guid)
+   if mini then r.stem:Hide()
+   else r.stem:SetVertexColor(tint[1],tint[2],tint[3],.78);r.stem:Show()end
   else
    if r.stem then r.stem:Hide()end
    r:SetPoint('TOPLEFT',f,'TOPLEFT',bars and 0 or (i-1)*step,bars and -(i-1)*step or 0)
@@ -484,7 +541,7 @@ local function layout(f,key,settings,list,preview,now)
   time:ClearAllPoints();label:ClearAllPoints()
   local font=math.max(9,math.min(13,math.floor(size*.62)))
   C.Font(label,bars and font or 9,'OUTLINE')
-  C.Font(time,bars and font or math.min(12,math.floor(size*.37)),'OUTLINE')
+  C.Font(time,bars and font or math.max(9,math.min(12,math.floor(size*.37))),'OUTLINE')
   if bars then
    local inset=settings.icons and size or 1
    r.bar:ClearAllPoints();r.bar:SetPoint('TOPLEFT',r,'TOPLEFT',inset,-1)
@@ -557,10 +614,10 @@ local function updateRows(f,settings,now)
    while a.lanes[lane] and x-a.lanes[lane]<a.size+4 do lane=lane+1 end
    a.lanes[lane]=x;depth=math.max(depth,lane)
    if row.lane~=lane or math.abs(row.x-x)>=.1 then
-    local y=27+(lane-1)*a.pitch
+    local y=a.start+(lane-1)*a.pitch
     row:SetPoint('TOP',f,'TOPLEFT',x,-y)
     if row.lane~=lane then
-     row.stem:SetHeight(lane==1 and 7 or 4)
+     if not settings.minimalTimeline then row.stem:SetHeight(lane==1 and 7 or 4)end
      if row.firstUnit and settings.targets then
       row.title:SetPoint('RIGHT',f,'TOPLEFT',a.gutter-5,-y-a.size/2)
      end
@@ -584,8 +641,9 @@ local function updateRows(f,settings,now)
    if left<=3 then row.time:SetTextColor(unpack(amber))else row.time:SetTextColor(1,1,1)end
   end
  end
+ if a and f.count==0 then opacity=.5 end
  if a and a.opacity~=opacity then a:SetAlpha(opacity);a.opacity=opacity end
- if a and depth~=a.depth then a.depth=depth;f:SetHeight(depth==0 and 23 or 27+depth*a.pitch)end
+ if a and depth~=a.depth then a.depth=depth;f:SetHeight(depth==0 and 23 or a.start+depth*a.pitch)end
 end
 local function frame(key,parent)
  local f=CreateFrame('Frame',nil,parent or UIParent)
@@ -600,7 +658,8 @@ local function sample(f,key,settings)
   f.list[i]={guid=i==1 and 'A'or 'B',spell=item[1],name=name or 'Spell',unit=i==1 and 'Vale'or 'Nyx',art=art,duration=item[2],remaining=item[3],estimate=key=='cooldowns'}
  end
  if settings[key].mode==4 then
-  if key=='dots'and settings.multiTarget==2 then
+  if not included(key,settings)then wipe(f.list)
+  elseif key=='dots'and settings.multiTarget==2 then
    local other=f.list[2]
    f.list[#f.list+1]={guid='C',unit='Ash',spell=other.spell,name=other.name,art=other.art,duration=other.duration,remaining=11}
   end
@@ -645,7 +704,7 @@ local function render(now)
   local f=T.frames[key]
   local preview=editing and g.mode>1
   local personal=key==personalTimeline and counts.personal>0
-  if dirty and (preview or visible and active[key]and (counts[key]>0 or personal))then
+  if dirty and (preview or visible and (active[key]and counts[key]>0 or personal))then
    f=f or frame(key)
    if not f.stormLayoutDragging then
     f:SetScale(g.scale);f:ClearAllPoints();f:SetPoint('TOPLEFT',UIParent,'CENTER',g.x/g.scale,g.y/g.scale)
@@ -741,15 +800,16 @@ function T.Apply()
  personalTimeline=nil
  for _,key in ipairs(T.keys)do
   local g=cfg[key]
-  active[key]=enabled and g.mode>1 and not g.hidden
-  if active[key]and cfg.myBuffs and g.mode==4 then personalTimeline=personalTimeline or key end
+  local shown=enabled and g.mode>1 and not g.hidden
+  active[key]=shown and included(key,cfg)
+  if shown and cfg.myBuffs and cfg.timelineAuras~=3 and g.mode==4 then personalTimeline=personalTimeline or key end
   if active[key]then any=true else wipe(watched[key]);counts[key]=0 end
   counts[key]=counts[key]or 0
  end
  if not personalTimeline then wipe(watched.personal)end
  counts.personal=personalTimeline and counts.personal or 0
  if driver then driver:UnregisterAllEvents()end
- if not any and not editing then
+ if not any and not personalTimeline and not editing then
   if driver then clear();render(GetTime())end
   return
  end
@@ -760,9 +820,10 @@ function T.Apply()
  if personalTimeline then indexPersonal()end
  if not active.dots then wipe(observed)end
  player=UnitGUID('player');target=UnitGUID('target');focus=UnitGUID('focus')
- if any then
+ if any or personalTimeline then
   driver:RegisterEvent('PLAYER_REGEN_DISABLED');driver:RegisterEvent('PLAYER_REGEN_ENABLED')
-  driver:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED');driver:RegisterEvent('PLAYER_ENTERING_WORLD')
+  if any then driver:RegisterEvent('COMBAT_LOG_EVENT_UNFILTERED')end
+  driver:RegisterEvent('PLAYER_ENTERING_WORLD')
   driver:RegisterEvent('PLAYER_TARGET_CHANGED')
   if active.dots or active.buffs or personalTimeline then driver:RegisterEvent('UNIT_AURA')end
   scanPlayer()

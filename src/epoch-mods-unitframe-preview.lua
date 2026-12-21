@@ -72,6 +72,8 @@ local function makeActions(parent)
  return box
 end
 local function makeCast(parent)
+ local renderer=E.Resources and E.Resources.HorizontalTimers
+ if renderer and renderer.NewCastPreview then return renderer.NewCastPreview(parent)end
  local cast=bar(parent)
  cast.label=text(cast,12);cast.label:SetPoint('CENTER',cast,'CENTER',0,0);cast.label:SetText('Healing spell')
  cast.spark=texture(cast,'OVERLAY',[[Interface\CastingBar\UI-CastingBar-Spark]]);cast.spark:SetBlendMode('ADD')
@@ -241,15 +243,30 @@ local function paintActions(actions,settings,embedded)
  shown(actions,embedded or settings.priestRangeTint~=false or settings.priestManaTint~=false)
 end
 local function castProgress(cast,progress)
+ if cast.face then return E.Resources.HorizontalTimers.PaintCastPreview(cast,progress)end
  cast:SetValue(progress)
  cast.label:SetText(('%.1f'):format(math.max(0,2.5*(1-progress))))
  if cast.spark:IsShown()then cast.spark:SetPoint('CENTER',cast,'LEFT',cast:GetWidth()*progress,0)end
 end
+local function animateCastSample(cast,elapsed)
+ cast.elapsed=cast.elapsed+elapsed
+ if cast.elapsed<1/30 then return end
+ cast.elapsed=cast.elapsed%(1/30)
+ castProgress(cast,(GetTime()%2.5)/2.5)
+end
 local function paintCast(cast,progress,embedded)
  local renderer=E.Resources and E.Resources.HorizontalTimers
  local custom=renderer and (E.Settings('resources').horizontalTimers or{}).cast==true
+ if renderer and renderer.Placement then custom=renderer.Placement(2)==2 end
  shown(cast,embedded or custom)
  if not custom and not embedded then return end
+ if cast.face then
+  if embedded then
+   cast.elapsed=0
+   cast:SetScript('OnUpdate',not reducedMotion()and animateCastSample or nil)
+  end
+  return renderer.PaintCastPreview(cast,progress,true)
+ end
  local width,height=195,13;if renderer then width,height=renderer.Size('cast')end
  local resource=E.Settings('resources');local lanes=resource.lanes or{}
  cast:SetSize(width,height)
@@ -359,7 +376,9 @@ function V.RenderEmbedded(view,section,changedUnit)
  elseif section.id=='horizontal_timers'then
   if not panel.cast then panel.cast=makeCast(scene);panel.cast:SetPoint('CENTER',scene,'CENTER')end
   showSamples(panel,'cast')
-  scene:SetSize(410,80);scene:SetScale(fitScene(view,410,80));paintCast(panel.cast,stillCast,true)
+  paintCast(panel.cast,stillCast,true)
+  local width=math.max(410,panel.cast:GetWidth()+12)
+  scene:SetSize(width,80);scene:SetScale(fitScene(view,width,80))
  elseif title=='Energy ticker'then
   if not panel.player then panel.player=makeSample(scene,'player',0,0)end
   showSamples(panel,'player')

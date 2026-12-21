@@ -1,7 +1,7 @@
 -- Actual ported PSV backend/compat/renderer under native-shaped mocks.
 local f=assert(io.open('test-cpa-resource.lua'));local prefix=f:read('*a');f:close()
 prefix=prefix:sub(1,assert(prefix:find('dofile(modulePath)',1,true))-1)
-arg={arg[1]or'cpa-resource.lua',arg[2]}
+arg={arg[1]or'cpa-resource.lua',arg[2],arg[3]}
 local body=[=[
 local function method(name,fn)frame[name]=fn;status[name]=fn end
 method('SetParent',function(self,p)self.parent=p end)
@@ -54,6 +54,73 @@ local horizontalBars=loadfile((shieldPath:gsub('CPAShield%.lua$','HorizontalBars
 if horizontalBars then horizontalBars()end -- Historical comparison builds bundled this module into CPAShield.
 dofile(shieldPath)
 local S=R.Shield;S.Apply()
+if arg[3]=='--standalone-timers'then
+ local L=R.TimerLanes
+ local c=settings.lanes
+ settings.shield.enabled=false
+ settings.health.enabled=false;settings.health.previewRemoved=true
+ settings.mana.enabled=false;settings.mana.previewRemoved=true
+ settings.shield.previewRemoved=true
+ settings.parallelX,settings.parallelY,settings.parallelScale=37,-48,.8
+ c.enabled=true;c.priorityBuffsV1=true
+ for _,key in ipairs(L.keys)do c[key..'Source']=1 end
+ settings.horizontalTimers={castPlacement=3,playerSwingPlacement=3}
+ UnitAttackSpeed=function()return 2 end
+ local function previewItem(key)
+  local model=L.GetLayout(true)
+  for _,side in ipairs({'left','right'})do
+   for _,item in ipairs(model[side].items)do if item.key==key then return item end end
+  end
+ end
+ for _,count in ipairs({20,0})do
+  settings.segmentCount=count
+  local castKey=count==20 and'shieldFree'or'shared'
+  local swingKey=count==20 and'shared'or'shieldFree'
+  c[castKey..'Source']=2;c[castKey..'Items']=nil
+  local swingItems={{type='timer',source=9}}
+  c[swingKey..'Source']=8;c[swingKey..'Items']=swingItems
+  c[castKey..'Custom']=true;c[castKey..'Color']={.2,.4,.8};c.castWidth=11;c.swingWidth=7
+  assert(R.ApplySettings())
+  assert(R.Preview(true))
+  local castSlot,swingSlot=L.slots[castKey],L.slots[swingKey]
+  local meter=castSlot.meter
+  assert(castSlot.available and meter.cast.gate:IsVisible(),'cast preview survives removal of the segment meters')
+  assert(swingSlot.fill.gate:IsVisible(),'swing preview appears without an observed swing or a segment')
+  near(meter.cast.gate:GetValue(),.6,'cast preview fill')
+  near(swingSlot.fill.gate:GetValue(),.65,'swing preview fill')
+  assert(previewItem('shieldFree').previewVisible and previewItem('shared').previewVisible,'editor preview includes both independent timers')
+  assert(not previewItem('health')and not previewItem('mana')and not previewItem('shield'),'removed meters stay out of the editor preview')
+  assert(not R.Preview(false))
+  assert(not meter.cast.gate:IsVisible()and not swingSlot.host:IsVisible(),'closing preview clears sample timers')
+
+  cast={now,now+2};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal','Rank1',1)
+  R.Swings.HandleEvent(nil,'COMBAT_LOG_EVENT_UNFILTERED',now,'SWING_DAMAGE','GUID-player','Player',0,'GUID-target','Target',0,25)
+  now=now+.5;R.Tick(.5)
+  assert(meter.cast.gate:IsVisible()and swingSlot.fill.gate:IsVisible(),'live cast and swing render with all meters disabled')
+  near(meter.cast.gate:GetValue(),.25,'live cast progress')
+  near(swingSlot.fill.gate:GetValue(),.25,'live swing progress')
+  assert(meter.cast.width==11 and swingSlot.fill.width==7 and meter.cast.textures[1].color[3]==.8,'timer styling survives independent placement')
+  cast=nil;R.HandleEvent('UNIT_SPELLCAST_INTERRUPTED','player','Heal','Rank1',1)
+  R.Swings.HandleEvent(nil,'PLAYER_REGEN_ENABLED');now=now+1;R.Tick(1)
+  assert(settings.parallelX==37 and settings.parallelY==-48 and settings.parallelScale==.8 and settings.segmentCount==count,'saved geometry survives preview and live routing')
+  assert(c[castKey..'Source']==2 and c[swingKey..'Source']==8 and c[swingKey..'Items']==swingItems,'saved timer assignments survive preview and live routing')
+ end
+ settings.health.enabled=true
+ c.sharedSource=1;c.shieldFreeSource=1
+ c.placements={shared={segment='shield',edge=-1}}
+ c.sharedSource=9
+ assert(R.ApplySettings())
+ local item=assert(previewItem('shared'))
+ local slot=L.slots.shared
+ near(item.position,slot.meter.geometry.offset+slot.offset,'editor and live layout use the same meter when a saved Shield binding has no shield')
+ assert(slot.physicalOwner=='health'and c.placements.shared.segment=='shield','temporary placement keeps the saved Shield binding')
+ local playerBarHidden=R.Swings.PlayerBarHidden
+ R.Swings.PlayerBarHidden=function()return true end
+ assert(not L.BarAllowed(9,nil,nil,'shared')and previewItem('shared').previewVisible,'editor samples ignore live swing suppression')
+ R.Swings.PlayerBarHidden=playerBarHidden
+ print('Resources standalone cast and swing passed in live mode and previews')
+ return
+end
 assert(not S.error,S.error)
 assert(S.status=='Integrated PSV'and S.IsActive(),'self-contained engine owns shield')
 local ns=S.engine;local state=ns.TestState();local cfg=settings.shield

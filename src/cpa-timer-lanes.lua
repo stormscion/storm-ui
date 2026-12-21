@@ -314,16 +314,26 @@ local function restoreCast(c,db)
  end
  API.RefreshCast()
 end
+function L.HasCastOrSwing(source,items)
+ if source==2 or source==9 or source==10 then return true end
+ if source==8 then
+  for _,item in ipairs(items or{})do
+   if item.type=='timer'and(item.source==2 or item.source==9 or item.source==10)then return true end
+  end
+ end
+ return false
+end
 local function placementsFor(c,db,meters,useSettings)
  meters=meters or R.meters
  local cfg=db.shield
- local merged=cfg.enabled and db.health.enabled and cfg.displayMode==2
+ local integrated
+ if useSettings then integrated=cfg.enabled else integrated=R.Shield.IsActive()end
+ local merged=integrated and db.health.enabled and cfg.displayMode==2
+ local separateShield=integrated and not merged
  local attach=merged and 1 or cfg.attach
  local anchor=meters[attach==2 and'mana'or'health']
  local other=meters[attach==2 and'health'or'mana']
  if not anchor or not other or not anchor.geometry or not other.geometry then return end
- local integrated
- if useSettings then integrated=cfg.enabled else integrated=R.Shield.IsActive()end
  local side=anchor.geometry.offset>=0 and -1 or 1;if cfg.outside and not merged then side=-side end
  local function width(key)return L.WidthFor(c[key..'Source'],c[key..'Items'],c)end
  local gap=math.max(cfg.gap,width('shared')+2*c.gap)
@@ -345,6 +355,9 @@ local function placementsFor(c,db,meters,useSettings)
   local inner=db.health.width/2+c.gap+width('shared')/2
   placements.shared={anchor,side*inner,true}
   placements.shieldFree={anchor,side*(inner+width('shared')/2+c.gap+width('shieldFree')/2),not not integrated}
+ elseif not separateShield and L.HasCastOrSwing(c.shieldFreeSource,c.shieldFreeItems)then
+  local offset=placements.shared[2]+side*(width('shared')/2+c.gap+width('shieldFree')/2)
+  placements.shieldFree={anchor,offset,true,nil,side,anchor.geometry.offset,anchor.kind}
  end
  local anchorEnabled=db[anchor.kind].enabled~=false
  -- Timer lanes can remain visible beside a hidden segment. Their independent
@@ -353,7 +366,7 @@ local function placementsFor(c,db,meters,useSettings)
   -- The shield owns two adjacent lanes even with both resource meters off.
   placements.shared[2]=side*(distance-cfg.width/2-c.gap-width('shared')/2)
  end
- local info={center=anchor.geometry.offset+side*distance,gap=gap,merged=merged}
+ local info={center=anchor.geometry.offset+side*distance,gap=gap,merged=merged,separateShield=separateShield}
  if L.ExtendPlacements then L.ExtendPlacements(c,db,meters,placements,anchor,other,info)end
  return placements,anchor,other,info
 end

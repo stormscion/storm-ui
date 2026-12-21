@@ -991,6 +991,9 @@ def encode(dataset, maps, labels):
 
 def write_pack(out, provider, built, spawns, npc_stats, offers, maps, provenance, classifications, dungeon_entries, license_file=None):
     records, routes, starts, items, npc_starters = built
+    if provider == "Epoch":
+        from quest_instance_index import epoch_instances
+        classifications = epoch_instances(classifications, dungeon_entries, offers, records)
     prefix = "StormUIQuestData" + provider
     folder = out / prefix
     folder.mkdir(parents=True, exist_ok=True)

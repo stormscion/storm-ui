@@ -390,7 +390,7 @@ local function attach()
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Use /ss find followed by a setting. Right-click a result to save it for /ss favorites. Enter opens the first match. Escape clears search.')
+ U.Tip(edit,'Use /sui find followed by a setting. Right-click a result to save it for /sui favorites. Enter opens the first match. Escape clears search.')
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
    local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]

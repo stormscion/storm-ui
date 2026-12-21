@@ -940,7 +940,7 @@ local function build()
     general.minimap:ClearAllPoints();general.minimap:SetPoint('TOPLEFT',general,'TOPLEFT',8,-234)
     general.minimap.label:ClearAllPoints();general.minimap.label:SetPoint('TOPLEFT',general,'TOPLEFT',32,-234)
     general.minimap.label:SetSize(250,16);general.minimap.label:SetJustifyV('MIDDLE')
-    local shortcut=text(general,'Type /ss to open Storm UI settings.',8,-263,11,420)
+    local shortcut=text(general,'Type /sui to open Storm UI settings.',8,-263,11,420)
     controls.TextTone(shortcut,'muted')
     searchGroup(general,'Readability')
     general.searchCapture.searchText='Accessibility typography interface font configuration panel window scale text size'
@@ -1268,7 +1268,7 @@ local moduleHelp={
 }
 local help={
  general={
-  ['Show minimap button']='Shows the Storm UI minimap button. Left-click opens settings. Right-click opens the quick menu, which includes Reload UI.',
+  ['Show minimap button']='Left-click for settings. Right-click to arrange or lock frames. Hover for equipment sets and quick actions.',
   ['Use shared profile']='Uses an account-wide module profile for this character instead of its personal profile. Other characters change only if assigned to Shared. Font and config-window preferences remain account-wide.',
  },
  interface={

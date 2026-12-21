@@ -122,6 +122,7 @@ local function key(name,rank)return name and name..'\1'..(rank or '')end
 -- Use the client spellbook for the cast's exact rank and its server's numbers.
 -- Only read direct-heal descriptions, so a periodic amount cannot seed a cast.
 local directHealFamilies={5185,8936,50464,2050,2054,2060,2061,635,19750,331,8004}
+B.DirectHealFamilies=directHealFamilies
 local function tooltipHealAmount(text)
  local roll=text and (text:match('Heals a friendly target for (.+)')or text:match('Heal your target for (.+)')
   or text:match('heals a single target for (.+)'))

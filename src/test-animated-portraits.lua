@@ -2,6 +2,7 @@ assert(_VERSION=='Lua 5.1')
 local settings,models,events={},{}
 local guid={player='P',target='A'}
 local disconnected,failed,vehicle,reduced
+local targetPlayer,targetInvisible,targetModelMissing,targetNative
 local function noop()end
 local function frame()
  return {GetFrameLevel=function()return 4 end,GetAlpha=function(self)return self.alpha or 1 end,
@@ -47,23 +48,29 @@ function CreateFrame(kind,_,parent)
   end,
   IsShown=function(self)return self.shown end,IsVisible=function(self)return self.shown end,
   SetSize=function(self,w,h)assert(w==h);self.side=w end,
-  Show=function(self)self.shown=true end,Hide=function(self)self.shown=false end,
+  SetScript=function(self,k,v)self[k]=v end,
+  HasScript=function(_,k)return k=='OnModelLoaded'end,
+  Show=function(self)self.shown=true;if self.OnShow then self:OnShow()end end,Hide=function(self)self.shown=false end,
   ClearModel=function(self)self.guid=nil end,SetCamera=function(self,n)self.camera=n end,
+  GetModel=function(self)return self.guid and 'model.mdx'end,
   SetUnit=function(self,unit)
    self.loads=(self.loads or 0)+1
    if unit==failed then return 0 end
+   if unit=='target'and targetModelMissing then return end
    self.guid=guid[unit]
   end}
  models[parent]=model
  return model
 end
 function UnitGUID(unit)return guid[unit]end
-function UnitIsVisible(unit)return guid[unit] and 1 or 0 end
+function UnitIsVisible(unit)return guid[unit]and not(unit=='target'and targetInvisible)and 1 or 0 end
 function UnitIsConnected(unit)return unit==disconnected and 0 or 1 end
 function UnitHasVehicleUI()return vehicle and 1 or 0 end
-function UnitIsPlayer(unit)return unit=='player'and 1 or 0 end
+function UnitIsPlayer(unit)return (unit=='player'or unit=='target'and targetPlayer)and 1 or 0 end
 function UnitClass()return 'Druid','DRUID'end
-function SetPortraitTexture(texture)texture.texture='native'end
+function SetPortraitTexture(texture,unit)
+ if unit=='target'then texture.texture=targetNative else texture.texture='native'end
+end
 local function clientFlag(v)return v==true or v==1 end
 EpochModsStormscion={CPA={media='media/',schemas={interface={sections={}}},IsClientFlag=clientFlag},
  PlayerFrame={},Interface={},Settings=function()return settings end,ModuleEnabled=function()return true end,
@@ -77,6 +84,10 @@ settings.animatedPortraits=2
 class.Apply()
 local player=models[PlayerFrame]
 assert(player.edge and player.shown and player.camera==0 and not models[TargetFrame])
+player.camera=1;player:OnUpdate(.02);assert(player.camera==0)
+player.camera=1;player:OnUpdate(.2);assert(player.camera==0)
+player:OnUpdate(.5);assert(not player.OnUpdate)
+player.camera=1;player:OnModelLoaded();assert(player.camera==0 and player.loads==1)
 local function checkViewport(model,diameter,opening)
  local diagonal=model.side*math.sqrt(2)
  local limit=diameter*opening/64
@@ -93,8 +104,8 @@ checkViewport(player,48,56)
 assert(player.loads==1)
 PlayerFrame.alpha=.35;class.RefreshOpacity(PlayerFrame)
 assert(not player.shown and not PlayerFrame.backing.shown)
-PlayerFrame.alpha=1;class.RefreshOpacity(PlayerFrame)
-assert(player.shown and player.loads==1)
+player.camera=1;PlayerFrame.alpha=1;class.RefreshOpacity(PlayerFrame)
+assert(player.shown and player.loads==1 and player.camera==0)
 class.BeforeAura()
 P.portrait={auraTexture='buff'}
 class.Update('player')
@@ -122,9 +133,54 @@ loads=target.loads;class.Update('target')
 assert(target.loads==loads,'failed model retries on a model event, not on every repaint')
 failed=nil;events:OnEvent('UNIT_MODEL_CHANGED','target')
 assert(target.shown and TargetFrame.backing.shown and target.guid=='B')
+
+targetPlayer=true;targetInvisible=true;targetNative='native';guid.target='far'
+SetPortraitTexture(TargetFramePortrait,'target')
+events:OnEvent('PLAYER_TARGET_CHANGED')
+assert(not target.shown and not TargetFrame.backing.shown and TargetFramePortrait.texture=='native',
+ 'a cached model cannot cover the distant player portrait')
+loads=target.loads;events:OnUpdate(.5)
+assert(target.loads==loads,'no 3D probes for distant players')
+
+targetModelMissing=true;target.guid=nil
+events:OnUpdate(.5)
+assert(not target.shown and not TargetFrame.backing.shown and TargetFramePortrait.texture=='native',
+ 'an empty viewport leaves the native portrait visible')
+events:OnUpdate(2)
+assert(target.loads==loads,'unavailable distant models are left alone until visibility changes')
+targetNative=nil;SetPortraitTexture(TargetFramePortrait,'target')
+events:OnEvent('UNIT_PORTRAIT_UPDATE','target')
+assert(TargetFramePortrait.texture:find('Classes',1,true),'an empty native portrait uses the class icon')
+targetNative='native';targetInvisible=false;targetModelMissing=false
+events:OnUpdate(.5)
+assert(target.shown and target.guid=='far'and TargetFramePortrait.texture=='native'and events.OnUpdate,
+ 'animation resumes when the target returns')
+loads=target.loads;events:OnUpdate(.5)
+assert(target.loads==loads,'visible player models are not reloaded every tick')
+targetInvisible=true;events:OnUpdate(.5)
+assert(not target.shown and not TargetFrame.backing.shown and TargetFramePortrait.texture=='native',
+ 'leaving visibility without an event removes the cached viewport and backing')
+targetInvisible=false;events:OnUpdate(.5)
+assert(target.shown and target.loads==loads+1)
+guid.target='pending';targetModelMissing=true
+events:OnEvent('PLAYER_TARGET_CHANGED')
+loads=target.loads;events:OnUpdate(.5);events:OnUpdate(.5)
+assert(target.loads==loads+1 and not target.shown,'visible model retries back off')
+guid.target=nil;events:OnUpdate(.5)
+assert(not target.shown and not TargetFrame.backing.shown and not events.OnUpdate)
+guid.target='far';targetInvisible=true;targetModelMissing=false
+events:OnEvent('PLAYER_TARGET_CHANGED')
+settings.animatedPortraits=1;class.Apply()
+assert(not target.shown and not TargetFrame.backing.shown and not events.OnUpdate)
+settings.animatedPortraits=3;class.Apply()
+assert(not target.shown and not TargetFrame.backing.shown and events.OnUpdate)
+disconnected='target';events:OnEvent('UNIT_CONNECTION','target')
+assert(not target.shown and not TargetFrame.backing.shown and not events.OnUpdate)
+disconnected=nil
 guid.target=nil
 events:OnEvent('PLAYER_TARGET_CHANGED')
-assert(not target.shown and not TargetFrame.backing.shown and TargetFramePortrait.color==nil)
+assert(not target.shown and not TargetFrame.backing.shown and TargetFramePortrait.color==nil and not events.OnUpdate)
+targetPlayer=nil;targetInvisible=nil
 guid.target='C'
 settings.animatedPortraits=4
 class.Apply()

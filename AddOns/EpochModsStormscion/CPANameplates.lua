@@ -63,8 +63,8 @@ E.CPA.schemas.nameplates={title='Nameplates',description='Customize enemy names,
   field('npFitCollision','Match spacing to nameplate size'),field('npOpaque','Keep nameplates opaque'),
   {key='npAggroGlow',label='Show aggro glow',type='toggle',default=true,
    tooltip='Adds a glow along the nameplate edge. It follows tank threat colors when available.'},
-  {key='npTankThreat',label='Tank threat colors',type='select',menu=true,options={'Off','Automatic','Always'},default=2,
-   tooltip='Colors enemy health bars in combat. Green means secure, amber means losing your lead, red means another target has aggro, and blue means another tank is tanking. Automatic checks your group role or tank stance.'},
+  {key='npTankThreat',label='Tank threat colors',type='select',menu=true,options={'Off','Automatic','Always in groups'},default=2,
+   tooltip='Only in party or raid combat. Green means secure, amber means losing your lead, red means lost aggro, and blue means another tank has aggro. Automatic checks your role or tank stance.'},
   {key='npCompactClassification',label='Compact elite and rare icons',type='toggle',default=true,
    tooltip='Shows a gold elite star by the level and a silver rare star at the left of the health bar. Turn off to restore the full dragon border.'},
   {label='Target health color',type='action',visible=function()return E.ConditionalColors~=nil end,
@@ -379,6 +379,8 @@ local function tankRole(unit)
 end
 function N.TankMode(mode)
  if mode==1 then return false end
+ if (GetNumPartyMembers and GetNumPartyMembers()or 0)==0
+  and (GetNumRaidMembers and GetNumRaidMembers()or 0)<=1 then return false end
  if mode==3 then return true end
  local assigned=tankRole('player')
  if assigned~=nil then return assigned end
@@ -1960,6 +1962,7 @@ syncView=function(state)
  end
 end
 local unitBounds={{},{},{}}
+local cells={count=0}
 local function screenBounds(frame)
  local x,y=frame:GetLeft(),frame:GetBottom()
  if x and y then
@@ -1975,10 +1978,37 @@ end
 refreshUnitFrameBounds=function()
  readUnitFrameBounds(PlayerFrame,unitBounds[1]);readUnitFrameBounds(TargetFrame,unitBounds[2])
  readUnitFrameBounds(Minimap,unitBounds[3])
+ local groups=E.GroupFrames
+ local roster=groups and groups.VisibleCells and groups.VisibleCells()
+ cells.count=0
+ if not roster then return end
+ local l,b,r,t=math.huge,math.huge,-math.huge,-math.huge
+ for _,frames in pairs(roster)do
+  for _,frame in ipairs(frames)do
+   local tile=frame.tile
+   if tile and visible(tile)and (tile.GetEffectiveAlpha and tile:GetEffectiveAlpha()or tile:GetAlpha())>.001 then
+    local x,y,right,top=screenBounds(frame)
+    if x then
+     local i=cells.count+1
+     local rect=cells[i]or {}
+     cells[i],cells.count=rect,i
+     rect.left,rect.bottom,rect.right,rect.top=x,y,right,top
+     l,b,r,t=math.min(l,x),math.min(b,y),math.max(r,right),math.max(t,top)
+    end
+   end
+  end
+ end
+ cells.left,cells.bottom,cells.right,cells.top=l,b,r,t
 end
 local function overlapsUnitFrame(left,bottom,right,top)
  for _,bounds in ipairs(unitBounds)do
   if bounds.left and left<bounds.right and right>bounds.left and bottom<bounds.top and top>bounds.bottom then return true end
+ end
+ if cells.count>0 and left<cells.right and right>cells.left and bottom<cells.top and top>cells.bottom then
+  for i=1,cells.count do
+   local bounds=cells[i]
+   if left<bounds.right and right>bounds.left and bottom<bounds.top and top>bounds.bottom then return true end
+  end
  end
  return false
 end
@@ -1988,7 +2018,7 @@ local function pieceOverlapsUnitFrame(piece)
  return x and overlapsUnitFrame(x,y,right,top)
 end
 local function plateOverlapsUnitFrame(rec)
- if not(unitBounds[1].left or unitBounds[2].left or unitBounds[3].left)then return false end
+ if cells.count==0 and not(unitBounds[1].left or unitBounds[2].left or unitBounds[3].left)then return false end
  local x,y=rec.plate:GetCenter()
  if not(x and y)then return false end
  local plateScale=rec.plate:GetEffectiveScale()

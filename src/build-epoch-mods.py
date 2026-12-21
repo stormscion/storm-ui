@@ -93,7 +93,7 @@ def config_source(name):
 ]),encoding='utf-8')
 alerts=(root/'epoch-mods-alerts.lua').read_text(encoding='utf-8')
 with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
-    for name in ['epoch-mods-combat-text-loader.lua','epoch-mods-bag-destroy.lua','epoch-mods-unified-bags.lua','epoch-mods-display-core.lua','epoch-mods-loot-progress.lua','epoch-mods-bag-money.lua','epoch-mods-combat-text.lua','epoch-mods-progress-banners.lua','epoch-mods-nearby.lua','epoch-mods-display-config.lua']:
+    for name in ['epoch-mods-combat-text-loader.lua','epoch-mods-bag-destroy.lua','epoch-mods-unified-bags.lua','epoch-mods-display-core.lua','epoch-mods-loot-progress.lua','epoch-mods-loot-rolls.lua','epoch-mods-bag-money.lua','epoch-mods-combat-text.lua','epoch-mods-progress-banners.lua','epoch-mods-nearby.lua','epoch-mods-display-config.lua']:
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')
     stream.write('\n'+alerts+'\n')
     for name in ['epoch-mods-control-auras.lua','epoch-mods-alerts-engine-owned.lua','epoch-mods-alerts-ownership.lua','epoch-mods-alerts-outgoing.lua','epoch-mods-alerts-casts.lua','epoch-mods-alerts-runtime.lua','epoch-mods-alerts-config.lua']:
@@ -284,7 +284,7 @@ with (meter/'Runtime.lua').open('a',encoding='utf-8') as stream:
 (out/'EpochModsStormscion.toc').write_text(f'''## Interface: 30300
 ## Title: Storm UI
 ## Author: Stormscion
-## Notes: Modular interface enhancements, resources and profiles. Open settings with /ss.
+## Notes: Modular interface enhancements, resources and profiles. Open settings with /sui.
 ## Version: {version}
 ## OptionalDeps: Grid2, LossOfControl, OPie, MoveAnything
 ## SavedVariables: EpochModsStormscionDB

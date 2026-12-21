@@ -228,16 +228,37 @@ local function loadRuntime()
  end
  return true
 end
+local function offerData()
+ local provider=L.Provider()
+ if not L.Available()or not loadRuntime()then return end
+ local data,model=E.QuestData,E.QuestModel
+ if not data or not model or (not data.selected or data.provider~=provider)and not data.Use(provider)then return end
+ return data,model
+end
+function L.ItemOfferQuestID(title,questID,starterID,itemID)
+ if starterID and questID then return starterID==questID and questID or nil end
+ if not (starterID or itemID)then return end
+ local locale=GetLocale and GetLocale()
+ if not questID and locale and locale~='enUS'and locale~='enGB'then return end
+ local data=offerData()
+ if not data then return end
+ if not starterID then
+  local starts=data.ItemStarters(itemID)
+  starterID=starts and tonumber(starts:match('^(%d+)|'))
+ end
+ if questID then return starterID==questID and questID or nil end
+ local quest=starterID and data.Quest(starterID,true)
+ if quest and quest.title==title then return starterID end
+end
 function L.OfferIsLowLevel(title,questID)
  if type(title)~='string'or not GetQuestDifficultyColor or not QuestDifficultyColors or not QuestDifficultyColors.trivial then return end
  local id=tonumber(questID)
  local locale=GetLocale and GetLocale()
  if not (id and id>0)and locale and locale~='enUS'and locale~='enGB'then return end
  local guid=UnitGUID('npc')
- local provider=L.Provider()
- if not (id and id>0 or guid)or not L.Available()or not loadRuntime()then return end
- local data,model=E.QuestData,E.QuestModel
- if not data or not model or (not data.selected or data.provider~=provider)and not data.Use(provider)then return end
+ if not (id and id>0 or guid)then return end
+ local data,model=offerData()
+ if not data then return end
  local function classify(quest)
   local level=model.QuestLevel(quest)
   local color=level and GetQuestDifficultyColor(level)

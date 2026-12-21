@@ -53,6 +53,15 @@ def disk(x, y):
     return 1, coverage(.48 - radius)
 
 
+def cast_spark(x, y):
+    # Compact elliptical falloff when stretched along the cast front.
+    # A narrow bright spine tapers with the outer contour, without cross rays.
+    u, v = 2 * x - 1, 2 * y - 1
+    body = max(0, 1 - u * u - v * v)
+    spine = max(0, 1 - 10 * u * u - v * v)
+    return 1, .55 * body ** 2 + .45 * spine
+
+
 def portrait_halo(x, y):
     d = abs(hypot(x - .5, y - .5) - .438)
     return 1, max(0, 1 - d / .062) ** 2
@@ -74,6 +83,48 @@ def portrait_edge(x, y):
 def ring(x, y):
     radius = hypot(x - .5, y - .5)
     return 1, coverage(min(radius - .41, .48 - radius))
+
+
+def cast_bezel(x, y):
+    # Broad coverage ramps survive minification to a 24–30 pixel cast icon.
+    # Keep the transparent texels dark, so bilinear filtering adds no pale halo.
+    dx, dy = x - .5, y - .5
+    radius = hypot(dx, dy)
+    alpha = min(1, max(0, min(radius - .368, .5 - radius) / .034))
+    if not alpha:
+        return 24, 17, 11, 0
+    light = (.5 - (.54 * dx + .84 * dy) / (2 * radius))
+    # Narrow champagne highlight on the upper left, softer bronze below.
+    bevel = max(0, 1 - abs(radius - .437) / .039)
+    shine = min(1, light) ** 16
+    metal = (.54 + .46 * light + .13 * shine) * bevel ** .55
+    return (min(255, round(24 + 229 * metal)), min(255, round(17 + 191 * metal)),
+            round(11 + (106 + 53 * shine) * metal), round(255 * alpha))
+
+
+def timeline_pin(style, x, y):
+    # Top-origin T profile. A continuous ink rim surrounds the gold inlay.
+    u, v = abs(x-.5)*16, y*32
+    def tint(a, b, t):
+        return tuple(round(p+(q-p)*max(0,min(1,t))) for p,q in zip(a,b))
+    # Vary the taper without adding a collar or a spike above the crossbar.
+    shoulder, taper, width = ((3, 20, 3), (2, 16, 3.3), (3, 10, 2.9),
+                              (4, 22, 3.4), (2, 24, 2.6))[style-1]
+    across, down = u/8, (v-3.5)/28.5
+    arm = 3.2*min(1, (8-u)/(8-shoulder))
+    stem = width*min(1, (32-v)/(32-taper))
+    cap = arm-abs(v-3.5)
+    shaft = min(stem-u, v-3.5)
+    edge = max(cap, shaft)
+    alpha = round(255*max(0,min(1,.5+edge*3)))
+    metal = tint((3,4,7),(39,34,27),(edge-1.35)*1.6)
+    # Each ray carries a narrow gold core from the same white-hot origin.
+    core = max(cap-.73*arm, min(stem*.27-u, v-3.5))
+    distance = min(1, hypot(across, down))
+    gold = tint((164,76,10),(255,205,51),1-distance**1.6)
+    gold = tint(gold,(255,255,226),max(0,1-distance*2.6)**1.4)
+    color = tint(metal,gold,min(.5+core*3,edge*2))
+    return (*color,alpha)
 
 
 def profession_panel(x, y):
@@ -112,5 +163,9 @@ if globals().get("PORTABLE_BUILD", True):
 write_texture("CPA/PortraitSpark.tga", 32, 32, portrait_spark)
 write_texture("CPA/PortraitHalo.tga", 128, 128, portrait_halo)
 write_texture("CPA/PortraitEdge.tga", 128, 128, portrait_edge)
+write_color_texture("CPA/CastBezel.tga", 128, 128, cast_bezel)
+write_texture("CPA/CastSpark.tga", 32, 64, cast_spark)
+for style in range(1,6):
+    write_color_texture(f"CPA/TimelinePin{style}.tga",64,128,lambda x,y: timeline_pin(style,x,y))
 write_color_texture("Professions/Panel.tga", 1024, 512, profession_panel)
 write_color_texture("Professions/Parchment.tga", 256, 256, profession_paper)

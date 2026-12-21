@@ -1,5 +1,10 @@
 -- Original-client mocks deliberately omit modern region APIs and reject unknown calls.
 local modulePath=assert(arg[1])
+if arg[2]=='--standalone-timers'then
+ local directory=modulePath:match('^(.*[/\\])')or''
+ arg={modulePath,directory..'CPAShield.lua',arg[2]}
+ return dofile('test-cpa-shield.lua')
+end
 local frames,fonts={},{}
 local now,combat=100,false
 local hp,mana,maxhp,maxmana=4320,3480,6000,6000
@@ -338,6 +343,11 @@ end
 if arg[2]=='--cast-readout'then
  local m=R.meters.mana
  cast={now,now+2.5};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal','Rank1',1)
+ cast.rank='Rang 12'
+ assert(select(5,R.ReadActiveCast())=='12'and select(6,R.ReadActiveCast())=='icon')
+ cast.rank='Shapeshift'
+ assert(select(5,R.ReadActiveCast())==nil)
+ cast.rank=nil
  local text=assert(m.cast.timeText,'readout created on first cast')
  check(text.text=='3'and text:IsShown(),'whole seconds above one second')
  near(text.fontSize,m.text.fontSize,'same shared resource font size');check(text.fontPath==m.text.fontPath,'same Iosevka font')
@@ -348,6 +358,7 @@ if arg[2]=='--cast-readout'then
  now=now+1;R.Tick(.04)
  R.Set('castSpark',false);R.Set('castResultFlash',false)
  channel={now,now+1.5};R.HandleEvent('UNIT_SPELLCAST_CHANNEL_START','player','Channel','Rank1',2)
+ assert(select(4,R.ReadActiveCast())and select(5,R.ReadActiveCast())=='1')
  now=now+.9;R.Tick(.03);check(text.text=='0.6'and text:IsShown(),'channel countdown works without spark or result effects')
  R.Set('mana.textEnabled',false);check(not text:IsShown(),'shared readout toggle is honored')
  R.Set('mana.textEnabled',true);check(text:IsShown(),'toggle restores countdown during cast')

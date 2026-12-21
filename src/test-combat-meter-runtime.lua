@@ -12,6 +12,7 @@ local function contains(text,part)
 end
 local function noop()end
 local frames={}
+local mouseOver
 local supportEncounter,groupCombat=false,false
 local methods={}
 for _,name in ipairs({
@@ -31,9 +32,13 @@ function methods:GetParent()return self.parent end
 function methods:GetFrameLevel()return 1 end
 function methods:GetWidth()return self.width or 0 end
 function methods:GetHeight()return self.height or 0 end
-function methods:SetSize(w,h)self.width,self.height=w,h end
-function methods:SetWidth(w)self.width=w end
-function methods:SetHeight(h)self.height=h end
+function methods:SetSize(w,h)
+ local changed=self.width~=w or self.height~=h
+ self.width,self.height=w,h
+ if changed and self.scripts.OnSizeChanged then self.scripts.OnSizeChanged(self,w,h)end
+end
+function methods:SetWidth(w)self:SetSize(w,self.height)end
+function methods:SetHeight(h)self:SetSize(self.width,h)end
 function methods:SetScale(scale)self.scale=scale end
 function methods:SetAlpha(alpha)self.alpha=alpha end
 function methods:GetAlpha()return self.alpha or 1 end
@@ -52,6 +57,14 @@ function methods:Hide()
 end
 local function object(parent)
  return setmetatable({shown=true,parent=parent,scripts={},events={}},{__index=methods})
+end
+function MouseIsOver(frame)
+ local target=mouseOver
+ while target do
+  if target==frame then return true end
+  target=target:GetParent()
+ end
+ return false
 end
 function methods:CreateFontString()return object(self)end
 function methods:CreateTexture()return object(self)end
@@ -165,6 +178,81 @@ L.PaintPreview(preview,cfg)
 assert(preview.rows[1]:IsShown())
 assert(preview.interrupts.icon)
 update(0)
+
+-- The minimum width can fit a short timer but needs the header for a longer one.
+local function controlsShown(shown)
+ for _,key in ipairs({'damage','healing','interrupts','scope','reset','options','collapse'})do
+  eq(view[key]:IsShown(),shown)
+ end
+ eq(view.headerSummary:IsShown(),not shown)
+end
+local function moveHeaderPointer(target)
+ mouseOver=target
+ view.header.scripts.OnUpdate(view.header)
+end
+controlsShown(true)
+local normalHeight=view:GetHeight()
+function view.status:GetStringWidth()return math.min(methods.GetStringWidth(self),28)end
+L.PaintHeader(view,'damage','pull',6000,false)
+controlsShown(false)
+eq(view.headerSummary.caption,'Damage · Current  100:00')
+assert(not view.status:IsShown())
+eq(view:GetHeight(),normalHeight)
+moveHeaderPointer(view.header)
+controlsShown(true)
+moveHeaderPointer(view.scope)
+controlsShown(true)
+moveHeaderPointer(view.reset)
+controlsShown(true)
+moveHeaderPointer(view.rows[1])
+controlsShown(false)
+moveHeaderPointer(view.header)
+click(view.scope)
+moveHeaderPointer(nil)
+controlsShown(true)
+E.HideChoiceMenu()
+M.Fade(0)
+moveHeaderPointer(nil)
+controlsShown(false)
+view:SetWidth(280)
+controlsShown(true)
+assert(view.status:IsShown())
+eq(view.status.caption,'100:00')
+view:SetWidth(210)
+controlsShown(false)
+L.PaintHeader(view,'healing','session',6001,false)
+eq(view.headerSummary.caption,'Healing · Session  100:01')
+L.PaintHeader(view,'interrupts','total',6001,false)
+eq(view.headerSummary.caption,'Interrupts · Total  100:01')
+L.PaintHeader(view,'damage','history',6001,false)
+eq(view.headerSummary.caption,'Damage · History  100:01')
+L.PaintHeader(view,'damage','encounter',6001,false)
+eq(view.headerSummary.caption,'Damage · Encounter  100:01')
+function view.headerSummary:GetStringWidth()
+ return self.caption:find(' ',1,true) and 200 or methods.GetStringWidth(self)
+end
+L.PaintHeader(view,'damage','pull',6001,false)
+eq(view.headerSummary.caption,'100:01')
+view.headerSummary.GetStringWidth=nil
+
+cfg.headerOnHover=true
+M.RefreshAppearance()
+assert(not view.header:IsShown())
+mouseOver=view.header
+view.scripts.OnEnter(view)
+M.Fade(0)
+assert(view.header:IsShown())
+controlsShown(true)
+mouseOver=nil
+view.scripts.OnLeave(view)
+M.Fade(0)
+assert(not view.header:IsShown())
+cfg.headerOnHover=false
+M.RefreshAppearance()
+assert(view.header:IsShown())
+L.PaintHeader(view,'damage','pull',83,false)
+controlsShown(true)
+eq(view.status.caption,'1:23')
 
 log('SPELL_INTERRUPT','P','Boss',1766,'Kick',1,133,'Fireball',4)
 click(view.interrupts)

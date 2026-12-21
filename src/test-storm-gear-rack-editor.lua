@@ -1,14 +1,14 @@
 local T=dofile('test-storm-gear-rack-fixture.lua')
 UIMenus={}
 local stage=arg[1]
-local settings={trinkets=false}
+local settings={enabled=true,trinkets=false}
 T.E.Settings=function()return settings end
+T.E.CPA.RegisterModule=function()end
+dofile('epoch-mods-gear-rack.lua')
+local host=T.E.GearRack
 local optionUpdates=0
-T.E.GearRack={
- ApplySettings=function()optionUpdates=optionUpdates+1 end,
- SetOption=function(path,value)T.E.GearRackRuntime.Data().options[path:match('^native%.(.+)$')]=value end,
- WatchItemTooltip=function()end,
-}
+host.ApplySettings=function()optionUpdates=optionUpdates+1 end
+host.WatchItemTooltip=function()end
 local W={}
 T.E.ConfigWidgets=W
 local function control(parent,caption,kind,callback,width)
@@ -51,6 +51,8 @@ T.loadGearRack('Runtime',stage)
 T.loadGearRack('Flyout',stage)
 local R=T.E.GearRackRuntime
 assert(R.SetActive(true)and not R.editor and not _G.ItemRack)
+assert(R.SaveSet('Before opening',{[13]=1200}))
+assert(host.EquipMinimapSet('Before opening')and not R.editor)
 T.loadGearRack('Editor',stage)
 assert(not R.editor and not _G.ItemRackOptFrame)
 
@@ -67,6 +69,10 @@ local editor=R.GetEditor()
 R.SelectEditorTab(2);editor:Show()
 local sets=editor.views[2]
 assert(sets:IsShown()and not editor.views[1]and not editor.views[4])
+assert(find(sets,'Before opening','Dropdown'),'first opening selects the set equipped before the editor loaded')
+R.DeleteSet('Before opening')
+find(sets,'Before opening','Dropdown'):Fire('OnClick')
+T.menu.choose(false)
 find(sets,nil,'EditBox',1):SetText('Raid')
 local hide=find(sets,'Hide from quick menu')
 assert(hide.label.point[1]=='LEFT'and hide.label.point[2]==hide)
@@ -328,7 +334,7 @@ CHARACTERFRAME_SUBFRAMES={'PaperDollFrame'}
 function PanelTemplates_SetNumTabs(frame,count)frame.numTabs=count end
 function PanelTemplates_SetTab(frame,id)frame.selectedTab=id end
 function PanelTemplates_TabResize()end
-function ToggleCharacter(name)_G[name]:Show()end
+function ToggleCharacter(name)CharacterFrame:Show();_G[name]:Show()end
 local frameXML=io.open('research-native-loot/patch-D-UIParent.lua')
 if frameXML then
  local nativeUI=frameXML:read('*a');frameXML:close()
@@ -369,4 +375,80 @@ else
 end
 assert(not CharacterFrame:IsShown()and not editor:IsVisible(),'native Escape closes visible Gear Rack in lockdown')
 T.combat=false
+
+assert(R.SaveSet('Everyday',{[13]=1200})and R.BindSet('Everyday','ALT-Y'))
+assert(R.SaveSet('Raid night',{[0]=1600,[13]=1300}))
+local function pressSetKey()
+ _G[assert(T.bindings['ALT-Y'])]:Fire('PreClick')
+end
+local function assertSelected(name)
+ assert(find(sets,name,'Dropdown').value==name)
+end
+assert(host.OpenOptions(2))
+R.Data().options.EquipOnSetPick=true
+R.Data().options.EquipToggle=true
+pressSetKey();T.tick(6)
+assertSelected('Everyday')
+assert(T.inventory[13]==T.link(1200),'following the hotkey selection must not trigger Equip on Set Pick')
+
+host.CloseCharacterSheet()
+assert(host.EquipMinimapSet('Raid night'));T.tick(6)
+assertSelected('Everyday')
+assert(host.OpenOptions(2))
+assertSelected('Raid night')
+
+local nameField=find(sets,nil,'EditBox',1)
+slots[13]:Fire('OnClick','RightButton')
+pressSetKey();T.tick(6)
+assertSelected('Raid night')
+assert(T.inventory[13]==T.link(1200)and slots[13].ignoredMark:IsShown())
+nameField:SetText('Raid night copy')
+assert(host.OpenOptions(4)and host.OpenOptions(2))
+assertSelected('Raid night')
+assert(nameField:GetText()=='Raid night copy')
+find(sets,'Save'):Fire('OnClick')
+assert(R.Data().sets['Raid night copy'].equip[13]==nil)
+assertSelected('Everyday')
+
+R.Data().options.EquipToggle=false
+assert(R.SaveSet('Partial',{[13]=1300,[16]=0}))
+T.combat=true
+assert(host.EquipMinimapSet('Partial'));T.tick(6)
+assert(T.inventory[16]==nil and T.inventory[13]==T.link(1200)and R.queuedSet)
+assertSelected('Everyday')
+assert(host.CancelMinimapSet())
+T.combat=false
+R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(6)
+assertSelected('Everyday')
+
+assert(R.SaveSet('Unavailable',{[13]=9999}))
+T.combat=true
+assert(host.EquipMinimapSet('Unavailable')and R.queuedSet)
+T.combat=false
+R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(6)
+assert(not R.queuedSet and T.inventory[13]==T.link(1200))
+assertSelected('Everyday')
+
+T.combat=true
+assert(host.EquipMinimapSet('Partial')and host.EquipMinimapSet('Raid night'));T.tick(6)
+assert(R.queuedSet.name=='Raid night')
+assertSelected('Everyday')
+T.combat=false
+R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(6)
+assert(not R.queuedSet and T.inventory[13]==T.link(1300))
+assertSelected('Raid night')
+
+assert(R.SaveSet('Secure weapon',{[16]=1500})and R.BindSet('Secure weapon','ALT-W'))
+EquipItemByName=function()end
+T.combat=true
+_G[assert(T.bindings['ALT-W'])]:Fire('PreClick');T.tick(6)
+assert(R.queuedSet.name=='Secure weapon')
+assertSelected('Raid night')
+-- The secure macro is simulated by moving the weapon before the equipment event.
+T.inventory[16]=T.link(1500)
+R.driver:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED');T.tick(6)
+assert(not R.queuedSet and R.IsSetEquipped('Secure weapon'))
+assertSelected('Secure weapon')
+T.combat=false
+EquipItemByName=nil
 print('Storm UI Gear Rack editor covers sets, queues, built-in and custom rules, and floating slots')

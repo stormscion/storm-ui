@@ -36,35 +36,69 @@ function B.VerifiedWhiteVendorPrice(id,link,reference)
  return price
 end
 
-local function markedItems()
- local config=EpochModsStormscion.Settings('bags').vendorSell
- return config and config.markedJunk
+-- Preserve sale eligibility when consolidating the old mark lists.
+function B.JunkMarks()
+ local s=EpochModsStormscion.Settings('bags')
+ local marks=s.junkMarks
+ if type(marks)~='table'then marks={};s.junkMarks=marks end
+ local vendor=s.vendorSell
+ if vendor and type(vendor.markedJunk)=='table'then
+  for id,mark in pairs(vendor.markedJunk)do if mark==true then marks[id]='vendor'end end
+  vendor.markedJunk=nil
+ end
+ local destroy=s.destroy
+ if destroy and type(destroy.markedJunk)=='table'then
+  for id,mark in pairs(destroy.markedJunk)do
+   if not marks[id]and (mark==true or mark=='destroyOnly')then marks[id]=mark end
+  end
+  destroy.markedJunk=nil
+ end
+ return marks
 end
-
-function B.IsMarkedVendorJunk(id)
- local marked=markedItems()
- return marked and marked[id]==true
+function B.IsMarkedVendorJunk(id)return B.JunkMarks()[id]=='vendor'end
+local function hasSaleMarks()
+ for _,mark in pairs(B.JunkMarks())do if mark=='vendor'then return true end end
 end
 
 local function questFlag(value)
  return value==true or type(value)=='number'and value>0
 end
 
+function B.IsVendorQuestSlot(bag,slot,id)
+ if not GetContainerItemQuestInfo then return true end
+ local quest,questID,active=GetContainerItemQuestInfo(bag,slot)
+ local model=EpochModsStormscion.QuestModel
+ return questFlag(quest)or questFlag(questID)or questFlag(active)
+  or model and model.itemGoals and model.itemGoals[id]~=nil
+end
+
+function B.IsVendorQuestClass(class,classID,questClass)
+ return classID==12 or class and (class=='Quest'or class==questClass or class==ITEM_CLASS_QUESTITEM or class==ITEM_CLASS_QUEST)
+end
+
 local function markedStack(bag,slot)
  if not GetContainerItemQuestInfo then return end
  local texture,count,locked,_,readable,lootable,link=GetContainerItemInfo(bag,slot)
- if not texture or not count or count<1 or questFlag(locked)or questFlag(readable)or questFlag(lootable)then return end
+ if not texture or type(count)~='number'or count<1 or questFlag(readable)or questFlag(lootable)then return end
  link=link or GetContainerItemLink(bag,slot)
  local id=type(link)=='string'and tonumber(link:match('item:(%d+)'))
- if not id or id==6948 then return end
- local quest,questID,active=GetContainerItemQuestInfo(bag,slot)
- if questFlag(quest)or questFlag(questID)or questFlag(active)then return end
+ if not id or id==6948 or B.IsVendorQuestSlot(bag,slot,id)then return end
+ if questFlag(locked)then return nil,'pending'end
  local name,_,quality,_,_,class,_,_,equip,_,price,classID=GetItemInfo(link)
- if not name or not class or quality~=1 or equip~=''or type(price)~='number'or price<=0 then return end
+ if not name or not class or type(quality)~='number'or equip==nil or type(price)~='number'then return nil,'pending'end
+ if (quality~=0 and quality~=1)or equip~=''or price<=0 then return end
  local questClass=not classID and select(6,GetItemInfo(2794))
- if classID==12 or class=='Quest'or class==questClass or class==ITEM_CLASS_QUESTITEM or class==ITEM_CLASS_QUEST then return end
+ if B.IsVendorQuestClass(class,classID,questClass)then return end
  if (GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0)then return end
  return {bag=bag,slot=slot,id=id,name=name,link=link,count=count,value=price*count,material=classID==7 or class=='Trade Goods'}
+end
+
+function B.MarkedVendorPrice(bag,slot,link,count)
+ local stack,reason=markedStack(bag,slot)
+ if stack and B.IsMarkedVendorJunk(stack.id)and stack.link==link and stack.count==count then
+  return stack.value/count
+ end
+ return nil,reason
 end
 
 local E=EpochModsStormscion
@@ -77,8 +111,7 @@ end
 local button
 local function updateMerchantButton()
  if not button then return end
- local marked=markedItems()
- if MerchantFrame:IsShown()and MerchantFrame.selectedTab~=2 and E.ModuleEnabled('bags')and marked and next(marked)then
+ if MerchantFrame:IsShown()and MerchantFrame.selectedTab~=2 and E.ModuleEnabled('bags')and hasSaleMarks()then
   button:Show()
  else
   button:Hide()
@@ -95,29 +128,35 @@ local function markClick(item,mouse)
  local link=GetContainerItemLink(bag,slot)
  local id=link and tonumber(link:match('item:(%d+)'))
  if not id then return end
- local marked=markedItems()
- if marked and marked[id]then
-  marked[id]=nil
-  E.Print(link..' removed from marked vendor junk.')
+ local marks=B.JunkMarks()
+ if marks[id]then
+  marks[id]=nil
+  E.Print(link..' removed from marked junk.')
  else
-  if B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id)then
-   E.Print('Ctrl-right-click to remove the destruction mark first.')
-   return
+  local stack,reason=markedStack(bag,slot)
+  if stack then
+   marks[id]='vendor'
+   E.Print(link..' marked as junk for sale or manual destruction.'..(stack.material and ' Crafting material.'or''))
+  elseif reason=='pending'then
+   E.Print('Item information is unavailable or the slot is locked. Try again shortly.');return
+  elseif B.DestroyItems and B.DestroyItems.CanMarkUnsellable(bag,slot)then
+   marks[id]='destroyOnly'
+   E.Print(link..' marked for destruction review. No vendor value.')
+  else
+   E.Print('Choose eligible gray or white junk or a non-sellable conjured consumable.');return
   end
-  local stack=markedStack(bag,slot)
-  if not stack then E.Print('Only sellable common items without a quest flag, equipment slot or use can be marked.');return end
-  local settings=E.Settings('bags')
-  settings.vendorSell=settings.vendorSell or{}
-  marked=marked or{};settings.vendorSell.markedJunk=marked;marked[id]=true
-  local note=stack.material and ' Crafting material.'or''
-  E.Print(link..' marked as vendor junk.'..note..' Review marked junk at a merchant.')
  end
  updateMerchantButton()
+ if B.DestroyItems then B.DestroyItems.RefreshMarks()end
+ if GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner()==item and ContainerFrameItemButton_OnEnter then
+  ContainerFrameItemButton_OnEnter(item)
+ end
 end
 
 local function merchantReady()
  return E.ModuleEnabled('bags')and MerchantFrame:IsShown()and MerchantFrame.selectedTab~=2
-  and not InCombatLockdown()and not GetCursorInfo()and (not InRepairMode or not InRepairMode())
+  and not InCombatLockdown()and not GetCursorInfo()and not B.IsOrganizing()
+  and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))and not (InRepairMode and questFlag(InRepairMode()))
   and not(B.QoL and B.QoL.IsMerchantBusy and B.QoL.IsMerchantBusy())
 end
 local function saleMatches(stack)
@@ -139,12 +178,12 @@ end
 local function reviewMarked()
  if not merchantReady()then E.Print('Wait for the current merchant action to finish.');return end
  local stacks,lines,total={},{},0
- local marked=markedItems()or{}
+ local marked=B.JunkMarks()
  for bag=0,lastBag do
   for slot=1,GetContainerNumSlots(bag)do
    local link=GetContainerItemLink(bag,slot)
    local id=link and tonumber(link:match('item:(%d+)'))
-   local stack=marked[id]and markedStack(bag,slot)
+   local stack=marked[id]=='vendor'and markedStack(bag,slot)
    if stack then
     total=total+stack.value;stacks[#stacks+1]=stack
     if #lines<6 then
@@ -168,8 +207,10 @@ if ContainerFrameItemButton_OnEnter and hooksecurefunc then
   if not E.ModuleEnabled('bags')then return end
   local bag,slot=bagSlot(item)
   local link=bag and GetContainerItemLink(bag,slot)
-  if link and B.IsMarkedVendorJunk(tonumber(link:match('item:(%d+)')))then
-   GameTooltip:AddLine('Marked as vendor junk. Alt-right-click to remove.',1,.82,.28,true)
+  local mark=link and B.JunkMarks()[tonumber(link:match('item:(%d+)'))]
+  if mark then
+   local hint=mark=='destroyOnly'and 'Marked for destruction.'or 'Marked as junk for sale or manual destruction.'
+   GameTooltip:AddLine(hint..' Alt-right-click to remove.',1,.82,.28,true)
    GameTooltip:Show()
   end
  end)

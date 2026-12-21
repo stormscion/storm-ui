@@ -34,10 +34,10 @@ function L.IsEssential(source,item,aura)
  for _,e in ipairs(L.flashEntries or{})do if aura and(aura.id==e.id or aura.name==e.name)then return true end end
  return false
 end
-function L.BarAllowed(source,item,aura,key)
+function L.BarAllowed(source,item,aura,key,preview)
  local horizontal=R.HorizontalTimers
  if horizontal and (horizontal.BlocksResources and horizontal.BlocksResources(source)or horizontal.Replaces(source))then return false end
- if source==9 and R.Swings and R.Swings.PlayerBarHidden and not API.Preview()and R.Swings.PlayerBarHidden()then return false end
+ if source==9 and R.Swings and R.Swings.PlayerBarHidden and not preview and not API.Preview()and R.Swings.PlayerBarHidden()then return false end
  if key and (L.config or L.GetSettings())[key..'Reveal'] and source~=1 then return true end
  local mode=L.DisplayMode('timer');return mode=='all'or(mode=='essential'and L.IsEssential(source,item,aura))
 end
@@ -128,7 +128,7 @@ local function arrangeSequences(c,db,meters,p,anchor,info)
  for root,saved in pairs(c.layoutSequences or EMPTY)do
   local m=meters[root]
   if m and(root=='health'or root=='mana')then
-   local shield=anchor==m and db.shield.enabled and not info.merged
+   local shield=anchor==m and info.separateShield
    local anchorKey=not db[root].enabled and shield and'shield'or root
    local anchorCenter=anchorKey=='shield'and info.center or m.geometry.offset
    local available={[anchorKey]=true};local ordered={};local seen={}
@@ -252,14 +252,19 @@ function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
  for _,key in ipairs(L.keys)do
   local d=definition(c,key)
   if d then
-   local m,center,width=segmentGeometry(d.segment,db,meters,anchor,info)
+   local physical=d.segment
+   if d.segment=='shield'then
+    if info.merged then physical='health'
+    elseif not info.separateShield and L.HasCastOrSwing(c[key..'Source'],c[key..'Items'])then physical=anchor.kind end
+   end
+   local m,center,width=segmentGeometry(physical,db,meters,anchor,info)
    local edge=d.edge==-1 and-1 or 1
-   local physical=info.merged and d.segment=='shield'and'health'or d.segment
    local groupKey=physical..edge
    local g=groups[groupKey]
    if not g then g={segment=physical,m=m,center=center,width=width,edge=edge,items={}};groups[groupKey]=g end
    g.items[#g.items+1]={key=key,rank=d.rank or 0}
    p[key]={m,center-m.geometry.offset,true,d.segment,edge,center}
+   if d.segment=='shield'and not info.merged and physical~=d.segment then p[key][7]=physical end
    if c[key..'Deleted']then p[key][3]=false end
   end
  end
@@ -275,7 +280,7 @@ function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
    end
   end
   -- A separate shield is a real segment, not a bar to draw through.
-  if g.segment~='shield'and db.shield.enabled and not info.merged and g.m==anchor then
+  if g.segment~='shield'and info.separateShield and g.m==anchor then
    local dist=(info.center-g.center)*g.edge
    if dist>0 then used=math.max(used,dist+db.shield.width/2)end
   end
@@ -286,7 +291,7 @@ function L.ExtendPlacements(c,db,meters,p,anchor,other,info)
  end
  arrangeSequences(c,db,meters,p,anchor,info)
  for _,m in ipairs({anchor,other})do
-  if db[m.kind].enabled==false and not(m==anchor and db.shield.enabled and not info.merged)then
+  if db[m.kind].enabled==false and not(m==anchor and info.separateShield)then
    arrangeIndependent(m,c,db,p)
   end
  end
@@ -356,7 +361,7 @@ function L.GetLayout(useSettings)
      item.fillOpacity=L.FillOpacity(item.key);item.background,item.backgroundOpacity=L.Backdrop(item.key)
      local items=L.GetItems(item.key)or{};local first=items[1]
      local source=first and(first.type=='timer'and first.source or 7)or item.source
-     item.previewVisible=item.enabled and L.BarAllowed(source,first,nil,item.key)
+     item.previewVisible=item.enabled and L.BarAllowed(source,first,nil,item.key,true)
      local horizontal=R.HorizontalTimers
      if item.enabled and not item.previewVisible and horizontal and horizontal.Placement then
       local placement=horizontal.Placement(source)

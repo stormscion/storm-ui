@@ -8,8 +8,8 @@ local WHITE=[[Interface\Buttons\WHITE8X8]]
 local iconLeft=3
 M.unknownIcon=[[Interface\Icons\INV_Misc_QuestionMark]]
 local defaults={
- loot={enabled=false,items=true,money=true,professions=true,skills=true,quests=true,
-  minValue=0,x=210,y=30,scale=100,backdrop=12},
+ loot={enabled=false,items=true,rolls=true,money=true,professions=true,skills=true,quests=true,
+  minValue=0,x=210,y=30,scale=100,backdrop=12,rollX=-330,rollY=140,rollScale=100},
  banners={reputation=true,flightPaths=true},
  combat={enabled=false,incoming=true,outgoing=false,outcomes=true,icons=false,extras=false,
   incomingX=-175,incomingY=-85,outgoingX=110,outgoingY=40,scale=100,
@@ -122,7 +122,7 @@ function M.PaintFeedBorder(row,iconSize,width,itemQuality,quest,accent)
    for _,edge in ipairs(row.icon.epochLootBorder)do edge:SetVertexColor(unpack(accent))end
   end
 end
-function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveIconSpace,itemQuality)
+function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,itemQuality)
  local hidden=M.FeedHidden(feed)
  if hidden and not sample then return end
  local index,oldest,oldTime
@@ -146,7 +146,7 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
    row.back:ClearAllPoints()
    row.back:SetPoint('TOPLEFT',row,'TOPLEFT',0,-1)
    row.back:SetPoint('BOTTOMLEFT',row,'BOTTOMLEFT',0,1)
-   row.back:SetWidth(24)
+   row.back:SetWidth(iconLeft+feed.iconSize)
    row.tail=texture(row,'BACKGROUND')
    row.tail:SetPoint('TOPLEFT',row.back,'TOPRIGHT',0,0)
    row.tail:SetPoint('BOTTOMRIGHT',row,'BOTTOMRIGHT',0,1)
@@ -158,7 +158,7 @@ function M.Show(feed,label,icon,amount,r,g,b,quest,crit,sample,progress,reserveI
    row.shade=feed.backdrop
   end
  else row.back:SetVertexColor(.035,.045,.06,feed.backdrop/100)end
- local inset=(icon or reserveIconSpace) and feed.iconSize+10 or 6
+ local inset=icon and feed.iconSize+10 or feed.group=='loot'and iconLeft or 6
  local nameWidth=feed.width-inset-(amount and 54 or 6)
  local progressWidth
  if progress then
@@ -192,6 +192,7 @@ end
 function M.StopPreview(group)
  if not group then M.StopPreview('loot');M.StopPreview('combat');return end
  M.preview[group]=nil
+ if group=='loot'and M.Rolls and M.Rolls.preview then M.Rolls.Preview(false)end
  for _,feed in pairs(M.feeds)do
   if feed.group==group then clear(feed,true)end
  end

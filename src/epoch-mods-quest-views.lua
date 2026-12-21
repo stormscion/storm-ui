@@ -381,6 +381,7 @@ dismiss=function(parent)
    hideZoneSpawns(world,true)
   else
    mini.expandedPin=nil
+   if mini.focusRing then mini.focusRing:Hide();mini.focusRing.source=nil end
    clearSpawnOverlay(mini.spawnOverlay,true)
   end
   hide(activeTip);tipOwner,tipEntry,activeTip,tipDot=nil,nil,nil,nil
@@ -1589,6 +1590,97 @@ end
 local function snapCenter(offset,extent,origin,pixel)
  return math.floor((origin+offset-extent/2)/pixel+.5)*pixel+extent/2-origin
 end
+local function mergeWorldOffer(anchor,candidate)
+ local entry=anchor.merged
+ if not entry then
+  entry={}
+  for key,value in pairs(anchor.entry)do entry[key]=value end
+  entry.details={unpack(anchor.entry.details)}
+  anchor.merged=entry
+  anchor.members={}
+  if entry.members then
+   for id,detail in pairs(entry.members)do anchor.members[id]=detail end
+  else anchor.members[entry.firstQuest.quest.id]=entry.firstQuest end
+ end
+ local function add(id,detail)
+  local member=anchor.members[id]
+  if not member then entry.questCount=entry.questCount+1 end
+  if not member or layers[detail.style]>layers[member.style]then anchor.members[id]=detail end
+ end
+ if candidate.members then
+  for id,detail in pairs(candidate.members)do add(id,detail)end
+ else add(candidate.firstQuest.quest.id,candidate.firstQuest)end
+ if entry.questCount>1 then entry.members=anchor.members end
+ entry.count=entry.count+candidate.count
+ for _,detail in ipairs(candidate.details)do
+  if #entry.details==6 then break end
+  entry.details[#entry.details+1]=detail
+ end
+ local offer=candidate.offer
+ if entry.style=='start'and offerPriority[offer.offer]>offerPriority[entry.offer.offer]then
+  entry.offer=offer
+ end
+end
+function V.ClusterWorldOffers(entries,clustering,width,height,size,readySize,pixel,left,top,yield)
+ if not clustering or clustering==1 or #entries<2 or entries[1].overview then return entries end
+ local grid,anchors,absorbed={},{},{}
+ local cell=math.max(size,readySize)
+ local margins=iconMargins.start
+ local function bounds(entry)
+  local ready=entry.style=='turnin'
+  local extent=ready and readySize or size
+  local x=snapCenter(entry.x*width/10000,extent,left,pixel)
+  local y=snapCenter(-entry.y*height/10000,extent,top,pixel)
+  local l=ready and 0 or math.max(0,margins[1]*extent-pixel)
+  local r=ready and 0 or math.max(0,margins[2]*extent-pixel)
+  return {entry=entry,ready=ready,x=x,y=y,left=x-extent/2+l,right=x+extent/2-r,halfHeight=extent/2}
+ end
+ local function keep(pin,index)
+  local col,row=math.floor(pin.x/cell),math.floor(pin.y/cell)
+  local key=col..':'..row
+  local bucket=grid[key]or {};grid[key]=bucket
+  bucket[#bucket+1]=pin
+  pin.index=index
+  anchors[index]=pin
+ end
+ -- Ready hand-ins keep their exact locations and take precedence over offer anchors.
+ for index,entry in ipairs(entries)do
+  if entry.style=='turnin'then keep(bounds(entry),index)end
+  if index%64==0 then yield()end
+ end
+ for index,entry in ipairs(entries)do
+  local offer=entry.style=='start'and entry.offer and entry.offer.offer
+  if offer=='available'or offer=='trivial'then
+   local pin=bounds(entry)
+   local col,row=math.floor(pin.x/cell),math.floor(pin.y/cell)
+   local best,distance
+   for x=col-1,col+1 do
+    for y=row-1,row+1 do
+     local bucket=grid[x..':'..y]
+     if bucket then
+      for _,anchor in ipairs(bucket)do
+       local dx,dy=pin.x-anchor.x,pin.y-anchor.y
+       if pin.left<anchor.right and anchor.left<pin.right and math.abs(dy)<pin.halfHeight+anchor.halfHeight then
+        local score=dx*dx+dy*dy
+        if not best or anchor.ready and not best.ready or anchor.ready==best.ready
+           and (score<distance or score==distance and anchor.index<best.index)then best,distance=anchor,score end
+       end
+      end
+     end
+    end
+   end
+   if best then mergeWorldOffer(best,entry);absorbed[index]=true
+   else keep(pin,index)end
+  end
+  if index%64==0 then yield()end
+ end
+ if not next(absorbed)then return entries end
+ local result={}
+ for index,entry in ipairs(entries)do
+  if not absorbed[index]then result[#result+1]=anchors[index]and anchors[index].merged or entry end
+ end
+ return result
+end
 local function limitZonePins(entries,limit,yield)
  local groups,ordered={},{}
  local function add(key,priority,index)
@@ -1681,11 +1773,16 @@ local function paintWorld(entries,focus,watched,yield,percent,clustering,hidden,
  local hoverEntry=tipOwner and tipOwner.worldPin and tipOwner.questView==view and tipEntry
  local hoverWidget
  local firstShow=not host:IsShown()
+ local size,pixel=pixelSize(view,E.QuestingLoader.PinSize(17,percent))
+ local readySize=pixelSize(view,E.QuestingLoader.PinSize(20,percent))
+ local leftEdge=view.GetLeft and view:GetLeft()or 0
+ local topEdge=view.GetTop and view:GetTop()or 0
  local prepared=cached
  if not prepared then
   local limit=clustering and clustering<3 and maxPreciseWorld or maxWorld
-  local total=#entries
   local summaries=entries.offerSummaries
+  entries=V.ClusterWorldOffers(entries,clustering,width,height,size,readySize,pixel,leftEdge,topEdge,yield)
+  local total=#entries
   if total>limit and not entries[1].overview then entries=limitZonePins(entries,limit,yield)end
   local count=math.min(limit,#entries)
   prepared={pins={},message=count<total and ('%d of %d pins'):format(count,total)or ''}
@@ -1694,12 +1791,8 @@ local function paintWorld(entries,focus,watched,yield,percent,clustering,hidden,
  end
  local visibleCount=#prepared.pins
  view.limit:SetText(prepared.message)
- local size,pixel=pixelSize(view,E.QuestingLoader.PinSize(17,percent))
- local readySize=pixelSize(view,E.QuestingLoader.PinSize(20,percent))
  local objectiveSize=pixelSize(view,E.QuestingLoader.PinSize(12.75,percent))
  local trackingSize=pixelSize(view,E.QuestingLoader.PinSize(8.5,percent))
- local leftEdge=view.GetLeft and view:GetLeft()or 0
- local topEdge=view.GetTop and view:GetTop()or 0
  local hostLevel=host:GetFrameLevel()
  local sameLayout=cached and view.paintedWorld==cached and view.pinWidth==width and view.pinHeight==height
   and view.pinLeft==leftEdge and view.pinTop==topEdge and view.pinPixel==pixel
@@ -2086,6 +2179,7 @@ function V.InitMini()
  V.HideMini()
  miniTip=miniTip or createTip('StormUIQuestPinTooltip',UIParent)
  mini=viewport(Minimap,false);miniCanvas=Minimap
+ mini.focusRing=V.CreateMiniFocus(mini,Minimap)
  trackMiniMarkerClick(Minimap)
  mini.byKey,mini.fading,mini.wanted,mini.free={},{},{},{}
  mini.motion={};mini.selection={}
@@ -2181,6 +2275,12 @@ local function nearestMiniDestination(targets,x,y,map)
  end
  return best
 end
+-- Facing is counterclockwise from north. Compare in world space before the
+-- rotating minimap transforms the arrow. The dot product wraps across north.
+local courseThreshold=math.cos(2*math.pi*.01)
+function V.GuideOnCourse(east,north,facing)
+ return facing~=nil and north*math.cos(facing)-east*math.sin(facing)>=courseThreshold-1e-10
+end
 local function updateMiniGuide(selection,targets,x,y,map,cosine,sine)
  local motion=mini.motion
  local guide=mini.guide
@@ -2192,26 +2292,42 @@ local function updateMiniGuide(selection,targets,x,y,map,cosine,sine)
  if not guide and InCombatLockdown()then return end
  local now=GetTime()
  local newTargets=motion.guideTargets~=targets
- if not newTargets and motion.guideAt and now<motion.guideAt then return end
- motion.guideAt=now+.4
- local dx=(x-(motion.guideSearchX or x))*map[1]
- local dy=(y-(motion.guideSearchY or y))*map[2]
- if newTargets or not motion.guideTarget or dx*dx+dy*dy>=36 then
-  motion.guideTarget=nearestMiniDestination(targets,x,y,map)
-  motion.guideTargets,motion.guideSearchX,motion.guideSearchY=targets,x,y
+ if newTargets or not motion.guideAt or now>=motion.guideAt then
+  motion.guideAt=now+.4
+  local dx=(x-(motion.guideSearchX or x))*map[1]
+  local dy=(y-(motion.guideSearchY or y))*map[2]
+  if newTargets or not motion.guideTarget or dx*dx+dy*dy>=36 then
+   motion.guideTarget=nearestMiniDestination(targets,x,y,map)
+   motion.guideTargets,motion.guideSearchX,motion.guideSearchY=targets,x,y
+  end
  end
  local target=motion.guideTarget
- dx,dy=(target.x/10000-x)*map[1],(y-target.y/10000)*map[2]
+ local dx,dy=(target.x/10000-x)*map[1],(y-target.y/10000)*map[2]
  local length=math.sqrt(dx*dx+dy*dy)
  if length==0 then hideMiniGuide(mini);return end
  local u,v=(dx*cosine+dy*sine)/length,(dy*cosine-dx*sine)/length
  if not guide then
   guide=CreateFrame('Frame',nil,miniCanvas);guide:SetSize(18,18);guide:EnableMouse(false)
   guide:SetFrameLevel(mini:GetFrameLevel()+layers.turnin+2)
+  local function glow(texture,size,alpha)
+   local tex=guide:CreateTexture(nil,'ARTWORK')
+   tex:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\]]..texture..'.tga')
+   tex:SetSize(size,size);tex:SetPoint('CENTER',guide,'CENTER')
+   tex:SetBlendMode('ADD');tex:SetVertexColor(.08,1,.54,alpha)
+   return tex
+  end
+  guide.halo=glow('PortraitHalo',21,.75)
+  guide.core=glow('PortraitSpark',34,.95)
   guide.icon=guide:CreateTexture(nil,'OVERLAY')
   guide.icon:SetTexture([[Interface\Minimap\ROTATING-MINIMAPGUIDEARROW]])
   guide.icon:SetSize(32,32);guide.icon:SetPoint('CENTER',guide,'CENTER')
   mini.guide=guide
+ end
+ local aligned=V.GuideOnCourse(dx/length,dy/length,GetPlayerFacing and GetPlayerFacing())
+ if guide.aligned~=aligned then
+  guide.aligned=aligned
+  if aligned then guide.halo:Show();guide.core:Show()
+  else guide.halo:Hide();guide.core:Hide()end
  end
  local rim=motion.square and math.max(math.abs(u),math.abs(v))or 1
  local px,py=u*math.max(1,motion.width/2-10)/rim,v*math.max(1,motion.height/2-10)/rim
@@ -2633,16 +2749,67 @@ local function visibleMiniEntry(entry,pins,preferNative)
  end
  return entry.remainingMiniEntry
 end
+-- One mouse-transparent magnifier keeps the original hit boxes, clustering
+-- and ping coordinates intact. The guide can rotate while hovered.
+function V.CreateMiniFocus(view,canvas)
+ local f=CreateFrame('Frame',nil,canvas)
+ f:EnableMouse(false);f:SetFrameLevel(view:GetFrameLevel()+layers.turnin+3)
+ local function layer(name,order,r,g,b,a)
+  local t=f:CreateTexture(nil,order)
+  t:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\]]..name..'.tga')
+  t:SetPoint('CENTER');t:SetVertexColor(r,g,b,a)
+  return t
+ end
+ f.shadow=layer('PortraitHalo','BACKGROUND',.04,.02,0,1)
+ f.glow=layer('PortraitSpark','BORDER',1,.65,.12,.92)
+ f.glow:SetBlendMode('ADD')
+ f.rim=layer('PortraitHalo','ARTWORK',1,.84,.26,1)
+ f.icon=f:CreateTexture(nil,'OVERLAY');f.icon:SetPoint('CENTER')
+ f:Hide()
+ return f
+end
+function V.FocusMini(view,pin,dot)
+ local f=view.focusRing
+ if not pin then
+  if f.source then f:Hide();f.source=nil end
+  return
+ end
+ local guide=pin==view.guide
+ local source=dot or pin.icon
+ local small=dot or pin.dotPixel
+ local size=guide and 30 or small and 15 or math.max(23,pin.questPinSize*1.8)
+ local entry=dot and dot.spawnEntry or pin.entry
+ if f.source~=source or f.size~=size or f.entry~=entry or f.tint~=pin.dotColor then
+  f.source,f.size,f.entry,f.tint=source,size,entry,pin.dotColor
+  f:ClearAllPoints();f:SetPoint('CENTER',source,'CENTER')
+  f:SetSize(size,size);f.rim:SetSize(size,size);f.shadow:SetSize(size+3,size+3)
+  f.glow:SetSize(size*2.3,size*2.3)
+  local width=guide and 44 or small and 7 or size*.87
+  f.icon:SetSize(width,width);f.icon:SetTexture(source:GetTexture())
+  if dot then f.icon:SetVertexColor(unpack(dot.spawnColor))
+  else f.icon:SetVertexColor(pin.r or 1,pin.g or 1,pin.b or 1,1)end
+  f.icon:SetTexCoord(source:GetTexCoord())
+  f.u,f.v=pin.u,pin.v
+  f:Show()
+ elseif guide and (pin.u~=f.u or pin.v~=f.v)then
+  f.icon:SetTexCoord(source:GetTexCoord());f.u,f.v=pin.u,pin.v
+ end
+end
 local function updateMiniTooltip(shownCount)
  local nativeEntry=mini.nativeEntry
  local hovered
  if nativeEntry then
   if tipOwner~=Minimap or tipEntry~=nativeEntry or not miniTip:IsShown()then pinTooltip(Minimap,nativeEntry)end
- elseif shown(mini.guide)and canHoverMini()and MouseIsOver(mini.guide)then showGuideTooltip(mini.guide)
+ elseif shown(mini.guide)and canHoverMini()and MouseIsOver(mini.guide)then
+  showGuideTooltip(mini.guide)
+  V.FocusMini(mini,mini.guide)
+  return
  elseif shownCount>0 then hovered=miniHover(shownCount)
  else dismiss(mini)
  end
  expandHover(hovered)
+ local overlay=mini.spawnOverlay
+ V.FocusMini(mini,hovered,hovered and tipDot and overlay and overlay.painted[tipDot.key])
 end
 function V.PaintMini(entries,token,percent,clustering)
  if not mini or not shown(Minimap)then return end

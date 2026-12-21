@@ -547,7 +547,9 @@ local moverNumbers={{'scale','Scale (%)'},{'alpha','Opacity (%)'},{'width','Widt
  {'iconSize','Icon size'},{'columns','Items per line'},{'limit','Maximum icons'},{'gap','Icon spacing'},
  {'meterSpacing','Meter spacing'},{'segmentSpacing','Segment spacing'},{'pillGap','Pill gap (px)'},
  {'barSpacing','Bar spacing'},{'shieldSpacing','Shield spacing'},{'backdrop','Backdrop (%)'}}
-local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'}}
+local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'},
+ {'showCastIcon','Show spell icon'},{'contextCastColors','Color by spell type'},{'showCastSpark','Moving spark'},{'showLagSpark','Lag spark'},
+ {'minimalTimeline','Minimal timeline'},{'myBuffs','My major buffs'},{'timelineBackground','Timeline background'}}
 local function backpackSlider(menu)
  if menu.backpackScale then return menu.backpackScale end
  local W,controls=E.ConfigWidgets,E.UIControls
@@ -626,7 +628,8 @@ local function showVisibilityMenu(h)
   menu.choices={}
  for _,spec in ipairs({{'growth','Grow first',{'Right','Left','Up','Down'}},{'wrapRows','New rows',{'Down','Up'}},
   {'wrapColumns','New columns',{'Right','Left'}},
-  {'alignment','Last line',{'Start','Center','End'}}})do
+  {'alignment','Last line',{'Start','Center','End'}},
+  {'timelineAuras','Auras',{'Both','Buffs','Debuffs'}}})do
    local key,caption,values=spec[1],spec[2],spec[3]
    local choices={}
    for index,value in ipairs(values)do choices[index]={value=index,label=value}end
@@ -648,6 +651,7 @@ local function showVisibilityMenu(h)
     local owner=menu.owner
     if InCombatLockdown()or not S.active or not owner then return end
     owner.setOption(key,value);S.previewMoved=true;owner.apply()
+    if key=='minimalTimeline'then showVisibilityMenu(owner)end
    end)
   end
   menu.stack=menu.toggles.stacks
@@ -701,7 +705,7 @@ local function showVisibilityMenu(h)
    y=y-24
   else row.box:Hide();row.label:Hide()end
  end
- for _,key in ipairs({'growth','wrapRows','wrapColumns','alignment'})do
+ for _,key in ipairs({'growth','wrapRows','wrapColumns','alignment','timelineAuras'})do
   local row=menu.choices[key]
   local value=h.setOption and h.getOption(key)
   if value then
@@ -771,6 +775,10 @@ local function guideVisibility(h,label,hidden,save,open)
  if save or h.setOption or open then
   h:SetScript('OnMouseUp',function(self,button)
    if self.drag or InCombatLockdown()then return end
+   if button=='RightButton'and (self.nativeName=='MinimapCluster'or self.settingsSection=='minimapLayout')
+    and E.ToggleMinimapArrangement and not E.CPA.IsClientFlag(IsShiftKeyDown())then
+    E.ToggleMinimapArrangement();return
+   end
    if (button=='LeftButton'or button=='RightButton')and E.SelectLayoutMover then E.SelectLayoutMover(self)end
    if button=='LeftButton'then
     if open then open(self)else showVisibilityMenu(self)end
@@ -1088,6 +1096,21 @@ local function attachDisplayFeeds()
    end
   end
  end
+ if M.Rolls and M.Rolls.enabled and M.preview.loot==math.huge then
+  local d=settings.loot
+  local p=M.Rolls.Preview(true)
+  local h=add(p,'Loot rolls',function()return (d.rollScale or 100)/100 end,function(dx,dy,f)
+   if dx~=0 or dy~=0 then
+    d.rollPlaced=true
+    d.rollX=math.floor(p.baseX+dx/uiScale()+.5);d.rollY=math.floor(p.baseY+dy/uiScale()+.5)
+   end
+   d.rollScale=math.max(50,math.min(150,math.floor((d.rollScale or 100)*f+.5)))
+  end,function()M.Rolls.Preview(true)end,.5,1.5,nil,'displays')
+  h.settingsModule,h.settingsSection='displays','loot_progress'
+  h.getOption=function(key)if key=='scale'then return d.rollScale or 100 end end
+  h.setOption=function(key,value)if key=='scale'then d.rollScale=math.max(50,math.min(150,value))end end
+  h.resetOptions=function()d.rollPlaced=false;d.rollScale=100;M.Rolls.Preview(true)end
+ end
 end
 local function attachQuestBanner()
  local B=E.ProgressBanners
@@ -1273,6 +1296,10 @@ local function attachHorizontalTimers()
    h.getOption=function(key)
     if key=='scale'then return H.Scale(id)*100 end
     if key=='borderless'then return H.Borderless(id)end
+    if id=='cast'and (key~='showCastIcon'or H.config.castStyle~=1)then
+     local option=H.CastOption(key)
+     if option~=nil then return option end
+    end
     local width,height=H.Size(id)
     if key=='width'then return width elseif key=='height'then return height end
    end
@@ -1280,7 +1307,8 @@ local function attachHorizontalTimers()
     if key=='scale'then H.SetLayoutOption(id,key,math.max(.5,math.min(2,value/100)))
     elseif key=='width'then H.SetLayoutOption(id,key,math.max(70,math.min(460,value)))
     elseif key=='height'then H.SetLayoutOption(id,key,math.max(8,math.min(38,value)))
-    elseif key=='borderless'then H.SetLayoutOption(id,key,value)end
+    elseif key=='borderless'then H.SetLayoutOption(id,key,value)
+    elseif id=='cast'then H.SetCastOption(key,value)end
    end
    h.resetOptions=function()H.SetLayoutOption(id)end
    guideVisibility(h,entry.title,H.IsHidden(id),function(hidden)H.SetLayoutOption(id,'hidden',hidden or nil)end)
@@ -1373,15 +1401,25 @@ local function attachCombatTimers()
    elseif g.mode==4 then limits.width={200,640};limits.iconSize={22,64}
    else limits.iconSize={22,64}end
    local function field(option)
+    if g.mode==4 and settings.minimalTimeline then
+     if option=='width'then return 'miniWidth'end
+     if option=='iconSize'then return 'miniSize'end
+    end
     if option=='width'and g.mode==4 then return 'timelineWidth'end
     return option=='iconSize'and'size'or option
    end
+   local function shared(option)
+    return g.mode==4 and (option=='minimalTimeline'or option=='timelineAuras'or option=='timelineBackground'
+     or option=='myBuffs'and settings.timelineAuras~=3)
+   end
    h.getOption=function(option)
+    if shared(option)then return settings[option]end
     if not limits[option]then return end
     if option=='scale'then return math.floor(g.scale*100+.5)end
     return g[field(option)]
    end
    h.setOption=function(option,value)
+    if shared(option)then settings[option]=value;return end
     local bounds=limits[option];if not bounds then return end
     value=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))
     if option=='scale'then g.scale=value/100 else g[field(option)]=value end

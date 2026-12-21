@@ -379,6 +379,8 @@ local cursorX,cursorY=30,18
 function GetCursorPosition()return cursorX,cursorY end
 E.CPA.RegisterModule=noop
 P.RegisterDefaults=noop
+E.SpellStyle=noop
+E.SpellSchoolTint=noop
 dofile('epoch-mods-radial-rings.lua')
 setup.rows.rings.focus:Fire('OnClick')
 local wheel=setup.sample.ringSample
@@ -393,3 +395,127 @@ wheel:Fire('OnEnter')
 setup.rows.bags.focus:Fire('OnClick')
 assert(not wheel:IsShown()and not wheel:GetScript('OnUpdate'))
 print('PASS: setup icons, row selection, independent toggles and draft renderers')
+
+Frame.SetDesaturated,Frame.UnregisterEvent,Frame.UnregisterAllEvents=noop,noop,noop
+Frame.SetMaxLetters,Frame.LockHighlight,Frame.UnlockHighlight,Frame.EnableKeyboard=noop,noop,noop,noop
+function Frame:GetFont()return self.font or 'default-font',self.fontSize or 11,self.fontFlags end
+function Frame:SetWordWrap(value)self.wrap=value end
+function Frame:GetStringHeight()
+ local width=self:GetWidth()
+ local lines=self.wrap and width and width>0 and math.ceil(self:GetStringWidth()/width)or 1
+ return lines*self.fontSize
+end
+function Frame:GetName()return self.name end
+function Frame:SetAttribute(key,value)
+ self.attributes=self.attributes or {};self.attributes[key]=value
+end
+function Frame:GetAttribute(key)return self.attributes and self.attributes[key]end
+local createFrame=CreateFrame
+local editorFrames={}
+function CreateFrame(kind,name,parent)
+ local frame=createFrame(kind,name,parent);frame.name=name;frame.kind=kind
+ editorFrames[#editorFrames+1]=frame
+ return frame
+end
+SecureHandlerSetFrameRef,SecureHandlerWrapScript,SetOverrideBindingClick=noop,noop,noop
+local now=1
+function GetTime()return now end
+local longSpell='Greater Arcane Intellect'
+local spellNames={[101]=longSpell,[102]='Blink'}
+function GetSpellInfo(id)return spellNames[id],'Rank 2','spell-icon' end
+E.SpellRules={Spellbook=function()
+ return {[longSpell]={id=201,highest='Rank 3',ranks={['Rank 3']=9}},
+  Blink={ranks={['Rank 2']=12}}}
+end}
+WorldFrame=CreateFrame('Frame')
+GameTooltip=CreateFrame('GameTooltip')
+GameTooltip:Hide()
+function GameTooltip:SetOwner(owner,anchor)self.owner,self.anchor=owner,anchor end
+function GameTooltip:GetOwner()return self.owner end
+function GameTooltip:GetUnit()return self.unit and 'Test NPC',self.unit end
+function GameTooltip:ClearLines()self.spellSlot,self.unit=nil,nil end
+function GameTooltip:SetSpell(slot,book)self.spellSlot,self.book=slot,book end
+
+local R=E.RadialRings
+local longName='WWWWWWWWWWWWWWWWWW'
+settings.rings={enabled=true,animate=true,rings={{name=longName,key='F8',rotation=0,actions={
+ {kind='spell',id=101,autoRank=true},{kind='spell',id=102},{kind='mark',id=1},
+}}}}
+E.PlayerFrame=nil
+R.ApplySettings()
+local record=assert(R.runtime[1])
+local function hover(index,radius)
+ cursorX,cursorY=R.Position(index,3,0,radius or record.view.edge)
+end
+local function tick(elapsed)
+ now=now+elapsed
+ record.view:Fire('OnUpdate',elapsed)
+end
+local function assertSpell(slot)
+ assert(GameTooltip:IsShown()and GameTooltip:GetOwner()==record.view)
+ assert(GameTooltip.spellSlot==slot and GameTooltip.book=='spell')
+ local anchor,relative,point=GameTooltip:GetPoint()
+ assert(GameTooltip.anchor=='ANCHOR_NONE'and anchor=='BOTTOMRIGHT'and relative==UIParent and point=='BOTTOMRIGHT')
+end
+hover(1,record.view.edge+10)
+GameTooltip:SetOwner(WorldFrame,'ANCHOR_CURSOR');GameTooltip.unit='mouseover';GameTooltip:Show()
+record.ring:Show()
+assert(record.view.selected==1 and cursorY>record.view.edge)
+assert(record.label:GetText()==longSpell and record.label.wrap and record.label.fontSize>=8)
+assert(record.label:GetStringHeight()==2*record.label.fontSize)
+tick(.484375);assert(GameTooltip:IsShown()and GameTooltip:GetOwner()==WorldFrame)
+tick(.015625);assertSpell(9)
+hover(2);tick(.5)
+assert(record.view.selected==2 and not GameTooltip:IsShown())
+assert(record.label:GetText()=='Blink' and not record.label.wrap and record.label.fontSize==11)
+tick(.25)
+hover(1);tick(.25)
+hover(2);tick(.25)
+tick(.484375);assert(not GameTooltip:IsShown())
+tick(.015625);assertSpell(12)
+hover(3);tick(.5);tick(.5)
+assert(record.view.selected==3 and not GameTooltip:IsShown())
+
+local other=CreateFrame('Frame')
+GameTooltip:SetOwner(other,'ANCHOR_RIGHT');GameTooltip.unit='party1';GameTooltip:Show()
+hover(1);tick(.5);tick(.5)
+assert(GameTooltip:IsShown()and GameTooltip:GetOwner()==other)
+GameTooltip:Hide();tick(.015625);assertSpell(9)
+GameTooltip:SetOwner(other,'ANCHOR_RIGHT')
+record.ring:Hide()
+assert(GameTooltip:IsShown()and GameTooltip:GetOwner()==other)
+GameTooltip:Hide()
+record.ring:Show();tick(.484375);assert(not GameTooltip:IsShown())
+tick(.015625);assertSpell(9)
+record.ring:Hide()
+assert(record.view:IsShown()and not GameTooltip:IsShown(),'closing clears the tooltip before the ring fades')
+
+local makeButton=E.ResourceConfigUI.Button
+local ringTab
+function E.ResourceConfigUI.Button(parent,label,width,handler)
+ local button=makeButton(parent,label,width,handler)
+ if width==65 then ringTab=button end
+ return button
+end
+local editor=R.BuildEditor(UIParent)
+editor.Refresh()
+local tab=assert(ringTab)
+local tabFont=tab:GetFontString()
+assert(tab:GetText()==longName and tabFont.fontSize==8 and tabFont.wrap)
+settings.rings.rings[1].name='Short'
+editor.Refresh()
+assert(ringTab==tab and tab:GetText()=='Short'and tabFont.fontSize==11 and not tabFont.wrap)
+tab:Fire('OnClick')
+local preview,center
+for _,frame in ipairs(editorFrames)do
+ if frame:GetScript('OnMouseWheel')and frame:GetWidth()==330 then preview=frame end
+ if preview and frame.kind=='FontString'and frame.parent.parent==preview then center=center or frame end
+end
+assert(preview and center)
+preview:Fire('OnEnter')
+hover(1,65);preview:Fire('OnUpdate')
+assert(center:GetText()==longSpell and center.wrap and center.fontSize>=8)
+assert(center:GetStringHeight()==2*center.fontSize)
+hover(2,65);preview:Fire('OnUpdate')
+assert(center:GetText()=='Blink'and not center.wrap and center.fontSize==11)
+print('PASS: radial spell tooltip hover, ownership and tab font fitting')

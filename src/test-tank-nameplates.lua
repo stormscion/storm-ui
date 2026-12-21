@@ -11,10 +11,22 @@ function UnitClass()return 'Druid','DRUID'end
 function UnitPowerType()return power end
 assert(N.defaults.npTankThreat==2 and not N.TankMode(2))
 power=1
+local party,raid=0,0
+function GetNumPartyMembers()return party end
+function GetNumRaidMembers()return raid end
+assert(not N.TankMode(2)and not N.TankMode(3))
+party=1
 assert(N.TankMode(2)and not N.TankMode(1))
 role='HEALER'
 assert(not N.TankMode(2)and N.TankMode(3))
 power=3;role='TANK'
+party,raid=0,1
+assert(not N.TankMode(2))
+raid=10
+assert(N.TankMode(2))
+role='DAMAGER'
+assert(not N.TankMode(2))
+role='TANK'
 assert(N.TankMode(2))
 local threat,combat=nil,true
 function UnitExists(unit)return unit=='target'or cfg.other~=nil end

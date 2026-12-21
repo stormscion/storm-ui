@@ -36,7 +36,7 @@ local function questInBag(bag,slot)
  local quest,id=GetContainerItemQuestInfo(bag,slot)
  return quest==true or quest==1 or(type(id)=='number'and id>0)
 end
-local function paint(button,link,blocked,quest)
+local function paint(button,link,blocked,quest,inventory)
  if blocked or marker(button)or not link then hide(button);return end
  local buttonName=button.GetName and button:GetName()
  local bagButton=buttonName and(buttonName:match('^CharacterBag%d+Slot$')or buttonName:match('^BankFrameBag%d+Slot$')or buttonName=='MainMenuBarBackpackButton')
@@ -73,7 +73,7 @@ local function paint(button,link,blocked,quest)
  if not r.active or r.link~=link or r.quality~=quality or r.quest~=quest or r.width~=width or r.height~=height then
   r.drawWidth=width*r.sizeX;r.drawHeight=height*r.sizeY
   r.offsetX=width*r.positionX;r.offsetY=height*r.positionY
-  E.PaintItemBorder(icon,button,quality,quest,r);E.SetItemBorderAlpha(icon,1)
+  E.PaintItemBorder(icon,button,quality,quest,r);E.SetItemBorderAlpha(icon,inventory and not quest and .85 or 1)
   r.active=true;r.link=link;r.quality=quality;r.quest=quest;r.width=width;r.height=height
  end
 end
@@ -86,7 +86,7 @@ function Q.Container(frame)
   local button=_G[name..'Item'..i]
   if visible(button)then
    local slot=button:GetID()
-   paint(button,GetContainerItemLink(bag,slot),false,questInBag(bag,slot))
+   paint(button,GetContainerItemLink(bag,slot),false,questInBag(bag,slot),true)
   end
  end
 end
@@ -97,7 +97,7 @@ function Q.Bank(button)
   paint(button,GetInventoryItemLink('player',button:GetInventorySlot()))
  else
   local slot=button:GetID()
-  paint(button,GetContainerItemLink(-1,slot),false,questInBag(-1,slot))
+  paint(button,GetContainerItemLink(-1,slot),false,questInBag(-1,slot),true)
  end
 end
 function Q.Character(button)

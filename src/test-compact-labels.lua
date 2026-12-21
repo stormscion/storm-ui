@@ -27,6 +27,29 @@ cast(bar,string.rep('Long',16),false,1)
 assert(not bar.name.text:find('%.%.%.') and bar.name:GetStringWidth()+width+15<=195)
 cast(bar,'Heal',false,1)
 assert(bar.name.size==15 and bar.name.text=='Heal')
+cast(bar,'Heal',false,2,'7')
+assert(bar.name.text=='Heal','unknown ranks stay hidden')
+local lookups=0
+function GetNumSpellTabs()return 2 end
+function GetSpellTabInfo(i)return nil,nil,i-1,1 end
+function GetSpellName(i)lookups=lookups+1;return 'Heal',i==1 and 'Rank 7'or 'Rang 10'end
+local lower=E.HorizontalBars.IsDownrank
+bar.downrank=lower('Heal','7')
+cast(bar,'Heal',false,2,'7')
+assert(bar.name.text=='Heal 7')
+bar.downrank=lower('Heal','10')
+cast(bar,'Heal',false,2,'10')
+assert(bar.name.text=='Heal'and not lower('Heal',nil)and not lower('Other','1')and lookups==2)
+bar.showRank=true
+cast(bar,'Heal',false,2,'7')
+assert(bar.name.text=='Heal 7'and bar.time.text=='2')
+cast(bar,'Heal',false,1,'10')
+assert(bar.name.text=='Heal 10')
+cast(bar,'Heal',false,1)
+assert(bar.name.text=='Heal')
+bar.iconSpace=22
+cast(bar,name,false,.5,'12')
+assert(bar.name.text:match(' 12$')and bar.name:GetStringWidth()+22+width+15<=195)
 local button={GetName=function()return 'ActionButton1'end,GetWidth=function()return 36 end}
 ActionButton1HotKey=fontString()
 local label=ActionButton1HotKey

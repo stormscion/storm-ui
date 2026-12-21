@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='8.4.0'}
+EpochModsStormscion = {version='8.5.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -846,7 +846,7 @@ function E.Status()
     end
     E.Print(E.version..' | '..table.concat(state,', '))
 end
-SLASH_EPOCHMODSSTORMSCION1='/ss'
+SLASH_EPOCHMODSSTORMSCION1='/sui'
 SLASH_EPOCHMODSSTORMSCION2='/epochmods'
 SLASH_EPOCHMODSSTORMSCION3='/cpa'
 SlashCmdList.EPOCHMODSSTORMSCION=function(message)
@@ -859,10 +859,10 @@ SlashCmdList.EPOCHMODSSTORMSCION=function(message)
     elseif message=='sample'and E.Diagnostics then
         if E.Diagnostics.sampling then
             E.Diagnostics.StopSampling()
-            E.Print('Sampling stopped. Use /ss diagnostics to read the report.')
+            E.Print('Sampling stopped. Use /sui diagnostics to read the report.')
         else
             E.Diagnostics.StartSampling()
-            E.Print('Sampling for 3 minutes. Use /ss sample to stop or /ss diagnostics to view results.')
+            E.Print('Sampling for 3 minutes. Use /sui sample to stop or /sui diagnostics to view results.')
         end
     elseif message=='diagnostics'and E.OpenDiagnostics then E.OpenConfig();E.OpenDiagnostics()
     elseif message=='setup'and E.OpenSetup then E.OpenSetup()
@@ -2100,6 +2100,7 @@ local function key(name,rank)return name and name..'\1'..(rank or '')end
 -- Use the client spellbook for the cast's exact rank and its server's numbers.
 -- Only read direct-heal descriptions, so a periodic amount cannot seed a cast.
 local directHealFamilies={5185,8936,50464,2050,2054,2060,2061,635,19750,331,8004}
+B.DirectHealFamilies=directHealFamilies
 local function tooltipHealAmount(text)
  local roll=text and (text:match('Heals a friendly target for (.+)')or text:match('Heal your target for (.+)')
   or text:match('heals a single target for (.+)'))
@@ -3045,7 +3046,7 @@ local function questInBag(bag,slot)
  local quest,id=GetContainerItemQuestInfo(bag,slot)
  return quest==true or quest==1 or(type(id)=='number'and id>0)
 end
-local function paint(button,link,blocked,quest)
+local function paint(button,link,blocked,quest,inventory)
  if blocked or marker(button)or not link then hide(button);return end
  local buttonName=button.GetName and button:GetName()
  local bagButton=buttonName and(buttonName:match('^CharacterBag%d+Slot$')or buttonName:match('^BankFrameBag%d+Slot$')or buttonName=='MainMenuBarBackpackButton')
@@ -3082,7 +3083,7 @@ local function paint(button,link,blocked,quest)
  if not r.active or r.link~=link or r.quality~=quality or r.quest~=quest or r.width~=width or r.height~=height then
   r.drawWidth=width*r.sizeX;r.drawHeight=height*r.sizeY
   r.offsetX=width*r.positionX;r.offsetY=height*r.positionY
-  E.PaintItemBorder(icon,button,quality,quest,r);E.SetItemBorderAlpha(icon,1)
+  E.PaintItemBorder(icon,button,quality,quest,r);E.SetItemBorderAlpha(icon,inventory and not quest and .85 or 1)
   r.active=true;r.link=link;r.quality=quality;r.quest=quest;r.width=width;r.height=height
  end
 end
@@ -3095,7 +3096,7 @@ function Q.Container(frame)
   local button=_G[name..'Item'..i]
   if visible(button)then
    local slot=button:GetID()
-   paint(button,GetContainerItemLink(bag,slot),false,questInBag(bag,slot))
+   paint(button,GetContainerItemLink(bag,slot),false,questInBag(bag,slot),true)
   end
  end
 end
@@ -3106,7 +3107,7 @@ function Q.Bank(button)
   paint(button,GetInventoryItemLink('player',button:GetInventorySlot()))
  else
   local slot=button:GetID()
-  paint(button,GetContainerItemLink(-1,slot),false,questInBag(-1,slot))
+  paint(button,GetContainerItemLink(-1,slot),false,questInBag(-1,slot),true)
  end
 end
 function Q.Character(button)

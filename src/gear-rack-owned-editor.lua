@@ -270,17 +270,31 @@ local function createSets(frame)
  function view:Load(name)
   self:StopCapture()
   closePreview()
+  self.picker:Hide()
   self.name=name or nil
   local record=self.name and R.Data().sets[self.name]
+  local equip=record and record.equip or R.Worn()
   self.draft,self.ignored={},{}
-  for slot,item in pairs(record and record.equip or R.Worn())do self.draft[slot]=item end
+  for slot,item in pairs(equip)do self.draft[slot]=item end
   self.field:SetText(self.name or '')
   self.key=record and record.key
   self.texture=record and not record.autoIcon and record.icon or nil
-  self.hidden:SetChecked(record and record.hidden or false)
-  self.pvp:SetChecked(record and record.noPvP or false)
+  local hidden,noPvP=not not(record and record.hidden),not not(record and record.noPvP)
+  self.hidden:SetChecked(hidden)
+  self.pvp:SetChecked(noPvP)
+  self.loaded={equip=equip,key=self.key,texture=self.texture,hidden=hidden,noPvP=noPvP}
   self:PaintKey()
   self:Paint()
+ end
+ function view:IsDirty()
+  local loaded=self.loaded
+  local hidden,noPvP=self.hidden:GetChecked(),self.pvp:GetChecked()
+  if self.capturing or self.field:GetText()~=(self.name or '')or self.key~=loaded.key or self.texture~=loaded.texture
+   or (not not hidden)~=loaded.hidden or (not not noPvP)~=loaded.noPvP then return true end
+  for slot=0,19 do
+   if self.draft[slot]~=loaded.equip[slot]then return true end
+  end
+  return false
  end
  function view:Paint()
   self.menu.value=self.name
@@ -292,7 +306,7 @@ local function createSets(frame)
   else self.equip:Disable();self.unequip:Disable();self.delete:Disable()end
  end
  view.menu=entryMenu(frame,92,48,6,'New set',function()return names(true)end,function(name)
-  view.picker:Hide()
+  R.editorSetRequest=nil
   view:Load(name)
   if name and R.Data().options.EquipOnSetPick then R.EquipSet(name)end
  end,true)
@@ -393,6 +407,7 @@ local function createSets(frame)
   local ok,bindingMessage=R.BindSet(name,view.key or '')
   if not ok and bindingMessage then note(bindingMessage)end
   view:Load(name)
+  if R.editorSetRequest then R.RefreshEditor()end
  end),'Save the set’s slots, icon, key binding, and options.')
  view.equip=tip(place(W.button(frame,'Equip',104,function()
   if view.name and R.Data().sets[view.name]then R.EquipSet(view.name)
@@ -409,7 +424,13 @@ local function createSets(frame)
  view.picker=setIconPicker(frame,function(icon)view.texture=icon;view:Paint()end)
  frame:HookScript('OnHide',function()view:StopCapture();closePreview();view.picker:Hide()end)
  view:Load(false)
- return function()view:Paint()end
+ return function()
+  local name=frame:IsVisible()and R.GetEditorSet()
+  if name and not view:IsDirty()then
+   R.editorSetRequest=nil
+   view:Load(name)
+  else view:Paint()end
+ end
 end
 local function createQueues(frame)
  local currentSlot=13
@@ -672,6 +693,7 @@ function R.GetEditor()
  end)
  editor:HookScript('OnShow',function()
   editor.watchItems=pcall(editor.RegisterEvent,editor,'GET_ITEM_INFO_RECEIVED')
+  R.RefreshEditor()
  end)
  editor:HookScript('OnHide',function()
   if editor.watchItems then editor:UnregisterEvent('GET_ITEM_INFO_RECEIVED');editor.watchItems=nil end

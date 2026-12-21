@@ -136,6 +136,15 @@ fighting=false
 cfg.dots.mode=4;cfg.outOfCombat=true;T.Apply()
 assert(not dots:IsShown()and not driver:IsShown(),'empty timelines stay hidden outside combat')
 assert(cfg.myBuffs==true)
+do
+ for _,id in ipairs({1850,9821,22842,22895,22896,5229,61336,2983,8696,11305})do
+  buffs.me={{'Uncached rank '..id,'','icon',1,'',15,51,'player',false,false,id}}
+  event('UNIT_AURA','player')
+  assert(dots:IsShown()and dots.count==1 and dots.rows[1].entry.personal,'Missing personal buff '..id)
+ end
+ buffs.me=nil;event('UNIT_AURA','player')
+ assert(not dots:IsShown(),'Removing the last short buff hides the timeline')
+end
 buffs.me={{'Barkskin','','bark',1,'Magic',12,48,'player',false,false,22812},
  {'Passive','','passive',1,'',0,0,'player',false,false,123},
  {'Routine buff','','minor',1,'',10,46,'player',false,false,777777},
@@ -179,6 +188,43 @@ debuffs.A={{'Curse','','icon',1,'Magic',20,46,'player',false,false,980},
 T.Apply()
 assert(dots.rows[1].stem.color[1]==.69 and dots.rows[1].borderColor[1]==.69)
 assert(dots.axis.span==30 and dots:GetWidth()==320 and dots.axis.depth==2)
+do
+ local normalHeight=dots:GetHeight()
+ assert(cfg.timelineAuras==1 and not cfg.minimalTimeline)
+ buffs.me={{'Barkskin','','bark',1,'Magic',12,39,'player',false,false,22812}}
+ cfg.minimalTimeline=true;T.Apply()
+ assert(dots.count==3 and dots.axis.depth==2 and dots:GetHeight()<normalHeight)
+ assert(dots:GetWidth()==220 and dots.axis.size==22 and dots.axis.gutter==0)
+ local axis=dots.axis
+ assert(#axis.pins==3 and not axis.line:IsShown()and not axis.hot:IsShown())
+ for style=1,5 do
+  cfg.pinStyle=style;T.Apply()
+  for _,pin in ipairs(axis.pins)do assert(pin.art.texture:find('TimelinePin'..style..'.tga',1,true))end
+ end
+ assert(not axis.shade[1]:IsShown()and not axis.shade[2]:IsShown())
+ assert(not dots.rows[1].stem:IsShown())
+ for i,pin in ipairs(axis.pins)do
+  assert(pin:IsShown()and pin:GetWidth()<pin:GetHeight()and pin:GetHeight()<=7)
+  assert(pin.point[4]==axis.pad+(i-1)*(axis:GetWidth()/2-axis.pad))
+ end
+ for _,mark in pairs(axis.ticks)do assert(not mark:IsShown())end
+ cfg.timelineBackground=false;T.Apply()
+ assert(not axis.shade[1]:IsShown()and axis.pins[1]:IsShown())
+ cfg.timelineBackground=true
+ assert(dots.rows[1].entry.personal and dots.rows[1].lane==dots.rows[2].lane)
+ for _,label in pairs(dots.axis.labels)do assert(not label:IsShown())end
+ cfg.timelineAuras=2;T.Apply()
+ assert(dots.count==1 and dots.rows[1].entry.personal and dots:IsShown())
+ cfg.timelineAuras=3;T.Apply()
+ assert(dots.count==2 and not dots.rows[1].entry.personal and not dots.rows[2].entry.personal)
+ buffs.me=nil;cfg.timelineAuras=1;cfg.minimalTimeline=false;T.Apply()
+ assert(dots:GetWidth()==320 and dots:GetHeight()==normalHeight and dots.axis.labels[1]:IsShown())
+ assert(axis.line:IsShown()and axis.hot:IsShown()and dots.rows[1].stem:IsShown())
+ for _,tick in pairs(axis.ticks)do
+  if tick:IsShown()then assert(tick.texture:find('TimelinePin'..cfg.pinStyle..'.tga',1,true))end
+ end
+ for _,pin in ipairs(axis.pins)do assert(not pin:IsShown())end
+end
 local shade=dots.axis.shade
 assert(cfg.timelineBackground and shade[1]:IsShown()and shade[2]:IsShown())
 assert(shade[1].gradient[5]==0 and shade[2].gradient[9]==0 and shade[1].gradient[9]==shade[2].gradient[5])
@@ -297,6 +343,13 @@ assert(buff:GetWidth()==410 and cfg.buffs.width==206)
 assert(dotHandle and cdHandle and S.visibilityMenu.owner==dotHandle)
 axisHandle:Fire('OnMouseUp','LeftButton')
 assert(S.visibilityMenu.owner==axisHandle and S.visibilityMenu.inputs.width.box:IsShown())
+assert(S.visibilityMenu.choices.timelineAuras.button:IsShown()and S.visibilityMenu.toggles.minimalTimeline:IsShown())
+axisHandle.setOption('minimalTimeline',true);axisHandle.apply()
+assert(axisHandle.getOption('width')==220 and axisHandle.getOption('iconSize')==22)
+axisHandle.setOption('width',245);axisHandle.setOption('timelineAuras',3);axisHandle.apply()
+assert(buff:GetWidth()==245 and buff.count==0 and buff:IsShown())
+axisHandle.setOption('timelineAuras',1);axisHandle.setOption('minimalTimeline',false);axisHandle.apply()
+assert(buff:GetWidth()==410 and buff.count>0 and dotHandle.getOption('timelineAuras')==nil)
 assert(cdHandle.getOption('iconSize')==31 and dotHandle.getOption('height')==18)
 dotHandle.setOption('width',245);dotHandle.save(15,20,1.25);dotHandle.apply()
 assert(dots:GetWidth()==245 and dots:GetScale()==1.25 and cfg.dots.x==-279 and cfg.dots.y==106)

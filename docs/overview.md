@@ -14,7 +14,7 @@
 
 Open **General → Readability** for compact settings, contrast and reduced
 motion. Use **Arrange frames → Layout options** for alignment, attachment
-and visibility controls. Enter `/sslayout` to share a module or layout.
+and visibility controls. Enter `/suilayout` to share a module or layout.
 Review the changes before applying them. Equipment, automation and key
 bindings stay local.
 
@@ -130,6 +130,14 @@ you want. Sell junk with item exceptions, repair with personal gold, and
 replenish chosen class reagents to a set number of stacks. Hold **Shift**
 when opening a merchant to skip repairs, junk sales, and restocking.
 
+**Alt-right-click** a bag item to add it to the junk list or remove it.
+Sellable items get priority when auto-sell is enabled. Left-click the
+trash button to review eligible stacks. Right-click it to destroy all
+eligible junk within the stack limit, including marked items with vendor
+value. Search for `#marked` to see your marks. A gold coin on
+equipment means the item is outside your saved Gear Rack sets. The coin
+alone never authorizes a sale.
+
 <img src="screenshots/unified-bags.png" alt="Unified bags with search, a sort tooltip, and item-quality borders" width="480">
 <img src="screenshots/bag-automation.png" alt="Automation settings for bag and bank sorting, junk sales, repairs, and class reagent stack targets" width="760">
 
@@ -169,7 +177,7 @@ when a quest is ready to turn in and when you gain a reputation rank.
 
 ## Arrange Frames and Bind Mode
 
-Open `/ss` to start with Basic, Balanced, or Enhanced. In **Arrange
+Open `/sui` to start with Basic, Balanced, or Enhanced. In **Arrange
 frames**, choose which frame groups to edit, then drag the outlined
 frames into place. Scroll to scale, drag a supported corner to resize,
 or click a frame for its quick settings. Hold Shift on drop to skip

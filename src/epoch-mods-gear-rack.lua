@@ -75,13 +75,36 @@ local function canListSet(r,name,set,includeHidden)
 end
 -- A visual comparison only. Never feed these hints to selling or destruction.
 local bagHints,bagHooks,bagIndex={},false,nil
-local tools={[2901]=true,[5956]=true,[6219]=true,[6256]=true,[7005]=true,[40772]=true,[40892]=true,[40893]=true}
+local fishingPole=6256
+local tools={[2901]=true,[5956]=true,[6219]=true,[fishingPole]=true,[7005]=true,[40772]=true,[40892]=true,[40893]=true}
+local twoHandedWeapons={Staff=true,Staves=true,Polearms=true,
+ ['Two-Handed Axes']=true,['Two-Handed Maces']=true,['Two-Handed Swords']=true}
+local function isFishingPole(subclass,classID,subclassID)
+ if subclass=='Fishing Poles'then return true end
+ if classID==2 and type(subclassID)=='number'then return subclassID==20 end
+ -- Wrath returns localized subclass names without numeric IDs. Known weapon
+ -- subclasses can be classified before the reference pole enters the cache.
+ if not subclass or subclass==''then return end
+ if twoHandedWeapons[subclass]then return false end
+ local fishing=GetItemSubClassInfo and GetItemSubClassInfo(2,20)
+ if not fishing or fishing==''then fishing=select(7,GetItemInfo(fishingPole))end
+ if fishing and fishing~=''then return subclass==fishing end
+end
+-- Bag hints must keep protecting gear after an enchant, gem or instance
+-- ID changes. Preserve random suffixes and leave exact swap matching alone.
+local function bagKey(item)
+ if type(item)~='string'or item==''then return end
+ local base,variant=item:match('^(%d+):[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([%-0-9]*)')
+ if base then return base..':'..(tonumber(variant)or 0)end
+ return item
+end
 local function indexGear(r)
  local saved={}
  for name,set in pairs(r.Data().sets)do
   if equipmentSet(name,set)then
    for _,item in pairs(set.equip)do
-    if item~=0 and (not saved[item]or name<saved[item])then saved[item]=name end
+    local key=bagKey(r.ItemID(item))
+    if key and (not saved[key]or name<saved[key])then saved[key]=name end
    end
   end
  end
@@ -92,7 +115,7 @@ local function bagGearStatus(r,bag,slot)
  local link=GetContainerItemLink(bag,slot)
  if not link then return end
  if not bagIndex then bagIndex={saved=indexGear(r),waiting={}}end
- if not next(bagIndex.saved)or bagIndex.saved[r.ItemID(link)]then return end
+ if not next(bagIndex.saved)or bagIndex.saved[bagKey(r.ItemID(link))]then return end
  local base=r.BaseID(link)
  if base==0 then return end
  if tools[base]then return 'tool'end
@@ -102,19 +125,21 @@ local function bagGearStatus(r,bag,slot)
  end
  if not loc or not quality or not price then bagIndex.waiting[base]=true;return end
  if loc==''or loc=='INVTYPE_BAG'or loc=='INVTYPE_QUIVER'or loc=='INVTYPE_AMMO'then return end
- if loc=='INVTYPE_2HWEAPON'and subclass then
-  if subclassID==20 and classID==2 or subclass=='Fishing Poles'then return 'tool'end
-  if not subclassID then
-   local fishing=select(7,GetItemInfo(6256))
-   if not fishing then bagIndex.waiting[6256]=true;return 'pending'end
-   if subclass==fishing then return 'tool'end
-  end
+ local unknownWeapon
+ if loc=='INVTYPE_2HWEAPON'then
+  local pole=isFishingPole(subclass,classID,subclassID)
+  if pole then return 'tool'end
+  unknownWeapon=pole==nil
  end
  if price<=0 then return 'noPrice'end
  if quality>=5 then return 'quality'end
  if GetContainerItemQuestInfo then
   local quest,questID=GetContainerItemQuestInfo(bag,slot)
   if quest==1 or quest==true or (tonumber(questID)or 0)>0 then return 'quest'end
+ end
+ if unknownWeapon then
+  bagIndex.waiting[subclass and subclass~=''and fishingPole or base]=true
+  return
  end
  return 'outside'
 end
@@ -150,7 +175,7 @@ end
 function M.BagSetIndex()
  local r=activeProvider()
  if not r then return end
- return indexGear(r),r.ItemID
+ return indexGear(r),function(link)return bagKey(r.ItemID(link))end
 end
 local function paintOpenBags(changedBag)
  for i=1,NUM_CONTAINER_FRAMES or 13 do
@@ -195,7 +220,6 @@ local bagGearDetails={
  noPrice='This item has no vendor value.',
  quality='High-rarity gear is protected.',
  quest='Protected quest item',
- pending='Waiting for item information.',
 }
 local function appendBagSetLine(tooltip,bag,slot)
  if bagSetLine or type(bag)~='number'or bag<0 or bag>(NUM_BAG_SLOTS or 4)then return end
@@ -208,11 +232,13 @@ local function appendBagSetLine(tooltip,bag,slot)
  if not sets then return end
  local item=r.GetID(bag,slot)
  if not item or item==0 then return end
+ local key=bagKey(r.ItemID(item))
+ if not key then return end
  local matching
  for setName,set in pairs(sets)do
   if equipmentSet(setName,set)then
    for _,saved in pairs(set.equip)do
-    if saved==item then
+    if bagKey(r.ItemID(saved))==key then
      matching=matching or {}
      matching[#matching+1]=setName
      break
@@ -303,7 +329,7 @@ local function equipSet(name,includeHidden)
  local r=activeProvider()
  local set=r and r.Data().sets[name]
  if not r or not canListSet(r,name,set,includeHidden)then return false end
- return r.EquipSet(name)
+ return r.EquipSet(name,false,true)
 end
 function M.EquipMinimapSet(name)return equipSet(name)end
 function M.EquipSet(name)return equipSet(name,true)end

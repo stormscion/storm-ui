@@ -1944,7 +1944,14 @@ local function prepare(state)
  end
 end
 
-local merchantEvents={'MERCHANT_UPDATE','BAG_UPDATE','SKILL_LINES_CHANGED','SPELLS_CHANGED','GET_ITEM_INFO_RECEIVED'}
+local merchantEvents={'BAG_UPDATE','SKILL_LINES_CHANGED','SPELLS_CHANGED'}
+local driver=CreateFrame('Frame')
+local merchantOpen=false
+local merchantStock,merchantPending,merchantIncomplete
+local function merchantShopVisible()
+ return merchantOpen and MerchantFrame and MerchantFrame:IsVisible()
+  and MerchantFrame.selectedTab~=2 and catalogueEnabled()
+end
 
 local function merchantRecipeTip(button,entry)
  if GetMerchantItemLink(entry.index)~=entry.link then clearTip(button);return end
@@ -1965,42 +1972,31 @@ local function filterMerchantRecipes(pane)
    matches[#matches+1]=entry
   end
  end
- local message='No recipes at this merchant.'
- if pane.incomplete or next(pane.pending or {})then message='Waiting for merchant item data…'
- elseif pane.query~=''or pane.mine:GetChecked()then message='No matching recipes.'end
+ local message=(merchantIncomplete or merchantPending)and 'Waiting for merchant item data…'or 'No matching recipes.'
  pane.list:Refresh(matches,message)
 end
 local function refreshMerchantRecipes(pane)
  if not pane:IsVisible()then return end
- local entries,pending,ranks={},{},playerProfessions()
- local incomplete
- if not E.ProfessionRecipes and not InCombatLockdown()then data()end
- for index=1,GetMerchantNumItems()or 0 do
-  local link=GetMerchantItemLink(index)
-  local item=link and tonumber(link:match('item:(%d+)'))
-  if not link then incomplete=true end
-  if item then
-   local row,recipe,class=lookupPlan(item,link)
-   if recipe then
-    local name,_,_,_,stock=GetMerchantItemInfo(index)
-    local label=name or link:match('%[([^%]]+)%]')or ('Item %d'):format(item)
-    local skill=row and professionName(row[2])or ''
-    local status=recipeStatus(row,item,ranks)
-    if stock==0 then label=label..' (sold out)'end
-    entries[#entries+1]={label=label,detail=status.mark,markColor=status.color,color=ordinary,
-     skill=skill,mine=row and ranks[row[2]],index=index,status=status,plan=row,link=link,tip=merchantRecipeTip}
-   elseif not class and not recipe then pending[item]=true end
-  end
+ pane:SetScript('OnUpdate',nil)
+ if not E.ProfessionRecipes then data()end
+ local entries,ranks={},playerProfessions()
+ for _,recipe in ipairs(merchantStock)do
+  local row=planFor(recipe.item)
+  local skill=row and professionName(row[2])or ''
+  local status=recipeStatus(row,recipe.item,ranks)
+  entries[#entries+1]={label=recipe.label,detail=status.mark,markColor=status.color,color=ordinary,
+   skill=skill,mine=row and ranks[row[2]],index=recipe.index,status=status,plan=row,link=recipe.link,tip=merchantRecipeTip}
  end
- pane.stock,pane.pending,pane.incomplete=entries,pending,incomplete
+ pane.stock=entries
  filterMerchantRecipes(pane)
 end
 
 local function openMerchantRecipes()
+ if not merchantShopVisible()or not merchantButton:IsVisible()or not merchantStock then return end
  if not merchantPane then
   local pane=CreateFrame('Frame',nil,MerchantFrame)
   merchantPane=pane;pane.query=''
-  pane:SetSize(303,294);pane:SetPoint('TOPLEFT',merchantButton,'BOTTOMLEFT',0,-4)
+  pane:SetSize(303,294);pane:SetPoint('TOPLEFT',MerchantFrame,'TOPRIGHT',-16,-42)
   pane:SetClampedToScreen(true);pane:EnableMouse(true);pane:SetFrameLevel(MerchantFrame:GetFrameLevel()+12)
   E.CPA.SetPanelAppearance(pane,'window')
   local title=pane:CreateFontString(nil,'OVERLAY','GameFontNormal')
@@ -2023,14 +2019,9 @@ local function openMerchantRecipes()
   legend:SetText('[L] Learned  [O] Already owned  [M] Missing\n[S] Insufficient skill  [?] Status unknown')
   pane.list=makeList(pane,false,true);pane.list:SetSize(279,192);pane.list:SetPoint('TOPLEFT',12,-58);pane.list:Show()
   function pane:RefreshSoon()
-   self:SetScript('OnUpdate',function(frame)
-    frame:SetScript('OnUpdate',nil);refreshMerchantRecipes(frame)
-   end)
+   self:SetScript('OnUpdate',refreshMerchantRecipes)
   end
-  pane:SetScript('OnEvent',function(self,event,item,success)
-   if event=='GET_ITEM_INFO_RECEIVED'and (success==false or not(self.incomplete or self.pending[item]))then return end
-   self:RefreshSoon()
-  end)
+  pane:SetScript('OnEvent',pane.RefreshSoon)
   pane:SetScript('OnHide',function(self)
    for _,event in ipairs(merchantEvents)do self:UnregisterEvent(event)end
    self:SetScript('OnUpdate',nil);self.search:ClearFocus();self.stock=nil
@@ -2044,21 +2035,79 @@ local function openMerchantRecipes()
  for _,event in ipairs(merchantEvents)do merchantPane:RegisterEvent(event)end
 end
 
-local function applyMerchantRecipes()
- local visible=catalogueEnabled()and MerchantFrame and MerchantFrame:IsVisible()
- if visible and not merchantButton and GetMerchantNumItems and GetMerchantItemLink and GetMerchantItemInfo then
-  merchantButton=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
-  merchantButton:SetSize(112,20);merchantButton:SetPoint('TOPLEFT',MerchantFrame,'TOPRIGHT',-16,-12)
-  merchantButton:SetClampedToScreen(true);merchantButton:SetText('Vendor recipes')
-  merchantButton:SetScript('OnClick',openMerchantRecipes)
- end
- if merchantButton then
-  if visible then merchantButton:Show()
-  else
-   if merchantPane then merchantPane:Hide()end
-   merchantButton:Hide()
+local function hideMerchantRecipes()
+ if merchantPane then merchantPane:Hide()end
+ if merchantButton then merchantButton:Hide()end
+end
+
+local function stopMerchantRecipes()
+ driver:SetScript('OnUpdate',nil)
+ driver:UnregisterEvent('MERCHANT_UPDATE')
+ driver:UnregisterEvent('GET_ITEM_INFO_RECEIVED')
+ merchantStock,merchantPending,merchantIncomplete=nil,nil,nil
+ hideMerchantRecipes()
+end
+
+local function scanMerchantRecipes()
+ driver:SetScript('OnUpdate',nil)
+ if not merchantShopVisible()then stopMerchantRecipes();return end
+ local recipes,pending,incomplete={}
+ for index=1,GetMerchantNumItems()or 0 do
+  local link=GetMerchantItemLink(index)
+  local item=link and tonumber(link:match('item:(%d+)'))
+  -- A missing link gives us no item ID to match against cache events.
+  if not link then incomplete=true
+  elseif item then
+   -- A catalogue ID can refer to different stock on a custom realm.
+   -- Wait for the live class before revealing the merchant control.
+   local recipe,class=isRecipeItem(link)
+   if recipe then
+    local name,_,_,_,stock=GetMerchantItemInfo(index)
+    local label=name or link:match('%[([^%]]+)%]')or ('Item %d'):format(item)
+    if stock==0 then label=label..' (sold out)'end
+    recipes[#recipes+1]={item=item,index=index,link=link,label=label}
+   elseif not class then
+    pending=pending or {};pending[item]=true
+   end
   end
  end
+ merchantStock,merchantPending,merchantIncomplete=recipes,pending,incomplete
+ if pending or incomplete then driver:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+ else driver:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+ if #recipes==0 then hideMerchantRecipes();return end
+ if not merchantButton then
+  merchantButton=CreateFrame('Button',nil,MerchantFrame,'UIPanelButtonTemplate')
+  -- Share the merchant's inset toolbar with the 104-wide Review junk
+  -- control. Only the explicitly opened catalogue belongs outside the frame.
+  merchantButton:SetSize(112,22)
+  if MerchantFrameCloseButton then
+   merchantButton:SetPoint('TOPRIGHT',MerchantFrameCloseButton,'BOTTOMRIGHT',-122,-5)
+  else
+   merchantButton:SetPoint('TOPRIGHT',MerchantFrame,'TOPRIGHT',-152,-45)
+  end
+  merchantButton:SetText('Vendor recipes')
+  merchantButton:SetScript('OnClick',openMerchantRecipes)
+ end
+ merchantButton:Show()
+ if merchantPane and merchantPane:IsVisible()then refreshMerchantRecipes(merchantPane)end
+end
+
+local function applyMerchantRecipes()
+ if merchantShopVisible()
+  and GetMerchantNumItems and GetMerchantItemLink and GetMerchantItemInfo then
+  driver:RegisterEvent('MERCHANT_UPDATE')
+  driver:SetScript('OnUpdate',scanMerchantRecipes)
+ else
+  stopMerchantRecipes()
+  if merchantOpen and MerchantFrame and MerchantFrame.selectedTab==2 and catalogueEnabled()then
+   driver:RegisterEvent('MERCHANT_UPDATE')
+  end
+ end
+end
+
+local function closeMerchant()
+ merchantOpen=false
+ stopMerchantRecipes()
 end
 
 function B.Apply()
@@ -2125,20 +2174,38 @@ P.ApplySettings=function(...)
  prior(...)
  if not InCombatLockdown()then B.Apply()end
 end
-local driver=CreateFrame('Frame')
-if MerchantFrame and MerchantFrame.HookScript then MerchantFrame:HookScript('OnShow',applyMerchantRecipes)end
+if MerchantFrame and MerchantFrame.HookScript then
+ -- Showing the frame alone is not evidence of a new merchant visit.
+ MerchantFrame:HookScript('OnShow',applyMerchantRecipes)
+ MerchantFrame:HookScript('OnHide',closeMerchant)
+ if MerchantFrame_Update and hooksecurefunc then
+  local lastTab
+  hooksecurefunc('MerchantFrame_Update',function()
+   if lastTab~=MerchantFrame.selectedTab then
+    lastTab=MerchantFrame.selectedTab
+    if merchantOpen then applyMerchantRecipes()end
+   end
+  end)
+ end
+end
 driver:RegisterEvent('ADDON_LOADED')
 driver:RegisterEvent('MERCHANT_SHOW')
 driver:RegisterEvent('MERCHANT_CLOSED')
 driver:RegisterEvent('SKILL_LINES_CHANGED')
 driver:RegisterEvent('SPELLS_CHANGED')
-driver:SetScript('OnEvent',function(_,event,name)
+driver:SetScript('OnEvent',function(_,event,name,success)
  if event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'then
   if next(nativeLearned)then nativeLearned={}end
- elseif event=='MERCHANT_SHOW'then applyMerchantRecipes()
- elseif event=='MERCHANT_CLOSED'then
-  if merchantPane then merchantPane:Hide()end
-  if merchantButton then merchantButton:Hide()end
+ elseif event=='MERCHANT_SHOW'then
+  stopMerchantRecipes()
+  merchantOpen=true;applyMerchantRecipes()
+ elseif event=='MERCHANT_CLOSED'then closeMerchant()
+ elseif event=='MERCHANT_UPDATE'then applyMerchantRecipes()
+ elseif event=='GET_ITEM_INFO_RECEIVED'then
+  if success~=false and (merchantIncomplete or merchantPending and merchantPending[name])then
+   driver:SetScript('OnUpdate',scanMerchantRecipes)
+  end
+ elseif name=='StormUIProfessionData'then applyMerchantRecipes()
  elseif name=='Blizzard_TradeSkillUI'or name=='Blizzard_TrainerUI'then B.Apply()end
 end)
 end

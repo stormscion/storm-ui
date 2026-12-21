@@ -172,6 +172,28 @@ local function positionPreview(record,sample)
  elseif sample:GetAlpha()<.999 then return false end
  return x>=half and x+half<=scroll:GetWidth()and y<=-half and half-y<=scroll:GetHeight()
 end
+local function portraitCamera(model)
+ if model.SetCamera then model:SetCamera(0)
+ elseif model.SetPortraitZoom then model:SetPortraitZoom(1)
+ else return false end
+ return true
+end
+-- A late model load or a re-shown viewport can reset to the full-body camera.
+-- Older clients have no model-loaded callback. Retry briefly, then go idle.
+local function settleCamera(model,elapsed)
+ local age=model.cameraAge
+ model.cameraAge=age+elapsed
+ if age==0 or age<.15 and model.cameraAge>=.15 or model.cameraAge>=.6 then
+  portraitCamera(model)
+ end
+ if model.cameraAge>=.6 then model:SetScript('OnUpdate',nil)end
+end
+local function restoreCamera(model)
+ if not portraitCamera(model)then return false end
+ model.cameraAge=0
+ model:SetScript('OnUpdate',settleCamera)
+ return true
+end
 local function presentModel(record,preview)
  -- Model and texture layers blend separately on Wrath. Use the intact 2D
  -- portrait while the containing frame fades so the backing stays seamless.
@@ -206,10 +228,20 @@ local function sizeModel(record,texture,unit)
  end
  return true
 end
+local function targetPlayer(unit)
+ return unit=='target'and yes(UnitIsPlayer(unit))
+end
+local function hasTargetModel(model)
+ if not model.GetModel then return yes(UnitIsVisible('target'))end
+ local file=model:GetModel()
+ return file and file~=''and file~=0
+end
 local function showModel(key,parent,texture,unit,force)
  local record=models[key]
  local guid=UnitGUID(unit)
- if not guid or not yes(UnitIsVisible(unit))or UnitIsConnected and not yes(UnitIsConnected(unit))
+ local visible=guid and yes(UnitIsVisible(unit))
+ local playerTarget=guid and targetPlayer(unit)
+ if not guid or not (visible or playerTarget)or UnitIsConnected and not yes(UnitIsConnected(unit))
   or not parent or not texture or texture:GetAlpha()==0 or texture.IsShown and not yes(texture:IsShown())then
   hideModel(record);return false
  end
@@ -229,6 +261,14 @@ local function showModel(key,parent,texture,unit,force)
   local shade=edge:CreateTexture(nil,'OVERLAY')
   shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
   record={model=model,backing=backing,window=window,parent=parent};models[key]=record
+  local function shown(self)
+   if record.loaded then restoreCamera(self)end
+  end
+  model:SetScript('OnShow',shown)
+  if model.HasScript then
+   local ok,supported=pcall(model.HasScript,model,'OnModelLoaded')
+   if ok and yes(supported)then model:SetScript('OnModelLoaded',shown)end
+  end
   if key==parent then
    if window then
     parent:HookScript('OnUpdate',function(self)
@@ -246,19 +286,32 @@ local function showModel(key,parent,texture,unit,force)
  if not sizeModel(record,texture,key==parent and parent.unit or unit)then
   hideModel(record);return false
  end
- record.texture=texture
+ local wasVisible=record.visible
+ record.texture,record.visible=texture,visible
  local preview=record.window and parent
- if force or record.guid~=guid or record.unit~=unit then
+ if record.guid~=guid then record.retryDelay,record.retryIn=.5,.5 end
+ -- A cached filename can survive zoning even when the viewport is black.
+ if not visible then
+  if record.loaded or record.guid~=guid or wasVisible then
+   concealModel(record)
+   record.model:ClearModel()
+   if key=='target' then SetPortraitTexture(texture,unit)end
+  end
+  record.guid,record.unit,record.loaded=guid,unit,nil
+  return false
+ end
+ if force or not wasVisible or record.guid~=guid or record.unit~=unit then
   local model=record.model
   record.guid,record.unit,record.loaded=guid,unit,nil
   if preview then positionPreview(record,preview)end
   model:ClearModel()
   model:Show()
   local loaded=model:SetUnit(unit)
-  if loaded==false or loaded==0 then concealModel(record);return false end
-  if model.SetCamera then model:SetCamera(0)
-  elseif model.SetPortraitZoom then model:SetPortraitZoom(1)
-  else concealModel(record);return false end
+  -- Wrath's SetUnit can return nil even when it populated the viewport.
+  if loaded==false or loaded==0 or playerTarget and not hasTargetModel(model)then
+   concealModel(record);return false
+  end
+  if not restoreCamera(model)then concealModel(record);return false end
   record.loaded=true
  end
  presentModel(record,preview)
@@ -302,16 +355,58 @@ function Class.Paint(texture,unit)
  texture:SetTexture(atlas);texture:SetTexCoord(x,x+.25,y,y+.25)
  return true
 end
+local watchingTarget,watchElapsed
+local function watchTarget(_,elapsed)
+ watchElapsed=watchElapsed+elapsed
+ if watchElapsed<.5 then return end
+ local waited=watchElapsed;watchElapsed=0
+ local record=models.target
+ if not record or not record.texture or UnitGUID('target')~=record.guid then
+  Class.Update('target');return
+ end
+ local visible=yes(UnitIsVisible('target'))
+ local lost=record.loaded and not hasTargetModel(record.model)
+ if lost then
+  record.loaded=nil
+  concealModel(record)
+ end
+ if visible~=record.visible then
+  Class.Update('target',visible and not record.loaded)
+ elseif visible and not record.loaded then
+  -- Visible models may arrive after the portrait event. Back off between attempts.
+  record.retryIn=record.retryIn-waited
+  if record.retryIn<=0 then
+   record.retryDelay=math.min(record.retryDelay*2,4)
+   record.retryIn=record.retryDelay
+   Class.Update('target',true)
+  end
+ elseif lost then
+  Class.Update('target')
+ end
+end
 function Class.Update(unit,force)
  local toggled=unit=='player'and Class.player or unit=='target'and Class.target
  local aura=unit=='player'and P.portrait
  if aura and aura.auraTexture then hideModel(models.player);return end
  local frame,texture=portraitFrame(unit)
+ local loaded
  if animated(Class.mode,unit)and not (unit=='player'and vehicle())then
   releasePortrait(unit,true)
-  if showModel(unit,frame,texture,unit,force)then return end
+  loaded=showModel(unit,frame,texture,unit,force)
  else hideModel(models[unit])end
- local class=toggled and not(unit=='player'and vehicle())and yes(UnitIsPlayer(unit))and select(2,UnitClass(unit))
+ local modelRecord=unit=='target'and models.target
+ local playerTarget=modelRecord and modelRecord.texture and targetPlayer(unit)
+ -- A player can leave render range without a portrait event.
+ local watch=playerTarget or false
+ if unit=='target'and modelEvents and watchingTarget~=watch then
+  watchingTarget,watchElapsed=watch,0
+  modelEvents:SetScript('OnUpdate',watch and watchTarget or nil)
+ end
+ if loaded then return end
+ -- Leave the native portrait in place when it is available. A class icon
+ -- still identifies the player if the client supplies neither portrait.
+ local useClass=toggled or playerTarget and not texture:GetTexture()
+ local class=useClass and not(unit=='player'and vehicle())and yes(UnitIsPlayer(unit))and select(2,UnitClass(unit))
  local cell=cells[class]
  if not texture or cell==nil then releasePortrait(unit,true);return end
  local record=portraits[unit]

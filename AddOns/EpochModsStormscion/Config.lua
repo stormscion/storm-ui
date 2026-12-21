@@ -1159,7 +1159,7 @@ local function build()
     general.minimap:ClearAllPoints();general.minimap:SetPoint('TOPLEFT',general,'TOPLEFT',8,-234)
     general.minimap.label:ClearAllPoints();general.minimap.label:SetPoint('TOPLEFT',general,'TOPLEFT',32,-234)
     general.minimap.label:SetSize(250,16);general.minimap.label:SetJustifyV('MIDDLE')
-    local shortcut=text(general,'Type /ss to open Storm UI settings.',8,-263,11,420)
+    local shortcut=text(general,'Type /sui to open Storm UI settings.',8,-263,11,420)
     controls.TextTone(shortcut,'muted')
     searchGroup(general,'Readability')
     general.searchCapture.searchText='Accessibility typography interface font configuration panel window scale text size'
@@ -1487,7 +1487,7 @@ local moduleHelp={
 }
 local help={
  general={
-  ['Show minimap button']='Shows the Storm UI minimap button. Left-click opens settings. Right-click opens the quick menu, which includes Reload UI.',
+  ['Show minimap button']='Left-click for settings. Right-click to arrange or lock frames. Hover for equipment sets and quick actions.',
   ['Use shared profile']='Uses an account-wide module profile for this character instead of its personal profile. Other characters change only if assigned to Shared. Font and config-window preferences remain account-wide.',
  },
  interface={
@@ -13902,7 +13902,7 @@ local function build()
  local report=W.editBox(scroll,536,108);f.report=report;report:SetMultiLine(true);scroll:SetScrollChild(report)
  report:SetScript('OnEscapePressed',function(self)self:ClearFocus()end)
  scroll:EnableMouseWheel(true);scroll:SetScript('OnMouseWheel',function(_,delta)f.reportOffset=math.max(0,math.min(math.max(0,report:GetHeight()-108),(f.reportOffset or 0)-delta*26));scroll:SetVerticalScroll(f.reportOffset)end)
- W.text(f,'FPS is client-wide. CPU needs profiling. Use /ss sample with this window closed.',14,-311,10,550)
+ W.text(f,'FPS is client-wide. CPU needs profiling. Use /sui sample with this window closed.',14,-311,10,550)
  W.text(f,'Isolated resource simulator',14,-337,12,550)
  f.animate=W.checkbox(f,'Animate simulated resources',-360,false,D.SetSimulation,true);f.animate.label:SetWidth(260)
  local kinds={'mana','energy','rage'};local labels={'Caster / mana','Cat / energy','Bear / rage'};local colors={{.2,.55,1},{1,.8,.1},{1,.15,.15}}
@@ -15280,7 +15280,9 @@ local moverNumbers={{'scale','Scale (%)'},{'alpha','Opacity (%)'},{'width','Widt
  {'iconSize','Icon size'},{'columns','Items per line'},{'limit','Maximum icons'},{'gap','Icon spacing'},
  {'meterSpacing','Meter spacing'},{'segmentSpacing','Segment spacing'},{'pillGap','Pill gap (px)'},
  {'barSpacing','Bar spacing'},{'shieldSpacing','Shield spacing'},{'backdrop','Backdrop (%)'}}
-local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'}}
+local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'},
+ {'showCastIcon','Show spell icon'},{'contextCastColors','Color by spell type'},{'showCastSpark','Moving spark'},{'showLagSpark','Lag spark'},
+ {'minimalTimeline','Minimal timeline'},{'myBuffs','My major buffs'},{'timelineBackground','Timeline background'}}
 local function backpackSlider(menu)
  if menu.backpackScale then return menu.backpackScale end
  local W,controls=E.ConfigWidgets,E.UIControls
@@ -15359,7 +15361,8 @@ local function showVisibilityMenu(h)
   menu.choices={}
  for _,spec in ipairs({{'growth','Grow first',{'Right','Left','Up','Down'}},{'wrapRows','New rows',{'Down','Up'}},
   {'wrapColumns','New columns',{'Right','Left'}},
-  {'alignment','Last line',{'Start','Center','End'}}})do
+  {'alignment','Last line',{'Start','Center','End'}},
+  {'timelineAuras','Auras',{'Both','Buffs','Debuffs'}}})do
    local key,caption,values=spec[1],spec[2],spec[3]
    local choices={}
    for index,value in ipairs(values)do choices[index]={value=index,label=value}end
@@ -15381,6 +15384,7 @@ local function showVisibilityMenu(h)
     local owner=menu.owner
     if InCombatLockdown()or not S.active or not owner then return end
     owner.setOption(key,value);S.previewMoved=true;owner.apply()
+    if key=='minimalTimeline'then showVisibilityMenu(owner)end
    end)
   end
   menu.stack=menu.toggles.stacks
@@ -15434,7 +15438,7 @@ local function showVisibilityMenu(h)
    y=y-24
   else row.box:Hide();row.label:Hide()end
  end
- for _,key in ipairs({'growth','wrapRows','wrapColumns','alignment'})do
+ for _,key in ipairs({'growth','wrapRows','wrapColumns','alignment','timelineAuras'})do
   local row=menu.choices[key]
   local value=h.setOption and h.getOption(key)
   if value then
@@ -15504,6 +15508,10 @@ local function guideVisibility(h,label,hidden,save,open)
  if save or h.setOption or open then
   h:SetScript('OnMouseUp',function(self,button)
    if self.drag or InCombatLockdown()then return end
+   if button=='RightButton'and (self.nativeName=='MinimapCluster'or self.settingsSection=='minimapLayout')
+    and E.ToggleMinimapArrangement and not E.CPA.IsClientFlag(IsShiftKeyDown())then
+    E.ToggleMinimapArrangement();return
+   end
    if (button=='LeftButton'or button=='RightButton')and E.SelectLayoutMover then E.SelectLayoutMover(self)end
    if button=='LeftButton'then
     if open then open(self)else showVisibilityMenu(self)end
@@ -15821,6 +15829,21 @@ local function attachDisplayFeeds()
    end
   end
  end
+ if M.Rolls and M.Rolls.enabled and M.preview.loot==math.huge then
+  local d=settings.loot
+  local p=M.Rolls.Preview(true)
+  local h=add(p,'Loot rolls',function()return (d.rollScale or 100)/100 end,function(dx,dy,f)
+   if dx~=0 or dy~=0 then
+    d.rollPlaced=true
+    d.rollX=math.floor(p.baseX+dx/uiScale()+.5);d.rollY=math.floor(p.baseY+dy/uiScale()+.5)
+   end
+   d.rollScale=math.max(50,math.min(150,math.floor((d.rollScale or 100)*f+.5)))
+  end,function()M.Rolls.Preview(true)end,.5,1.5,nil,'displays')
+  h.settingsModule,h.settingsSection='displays','loot_progress'
+  h.getOption=function(key)if key=='scale'then return d.rollScale or 100 end end
+  h.setOption=function(key,value)if key=='scale'then d.rollScale=math.max(50,math.min(150,value))end end
+  h.resetOptions=function()d.rollPlaced=false;d.rollScale=100;M.Rolls.Preview(true)end
+ end
 end
 local function attachQuestBanner()
  local B=E.ProgressBanners
@@ -16006,6 +16029,10 @@ local function attachHorizontalTimers()
    h.getOption=function(key)
     if key=='scale'then return H.Scale(id)*100 end
     if key=='borderless'then return H.Borderless(id)end
+    if id=='cast'and (key~='showCastIcon'or H.config.castStyle~=1)then
+     local option=H.CastOption(key)
+     if option~=nil then return option end
+    end
     local width,height=H.Size(id)
     if key=='width'then return width elseif key=='height'then return height end
    end
@@ -16013,7 +16040,8 @@ local function attachHorizontalTimers()
     if key=='scale'then H.SetLayoutOption(id,key,math.max(.5,math.min(2,value/100)))
     elseif key=='width'then H.SetLayoutOption(id,key,math.max(70,math.min(460,value)))
     elseif key=='height'then H.SetLayoutOption(id,key,math.max(8,math.min(38,value)))
-    elseif key=='borderless'then H.SetLayoutOption(id,key,value)end
+    elseif key=='borderless'then H.SetLayoutOption(id,key,value)
+    elseif id=='cast'then H.SetCastOption(key,value)end
    end
    h.resetOptions=function()H.SetLayoutOption(id)end
    guideVisibility(h,entry.title,H.IsHidden(id),function(hidden)H.SetLayoutOption(id,'hidden',hidden or nil)end)
@@ -16106,15 +16134,25 @@ local function attachCombatTimers()
    elseif g.mode==4 then limits.width={200,640};limits.iconSize={22,64}
    else limits.iconSize={22,64}end
    local function field(option)
+    if g.mode==4 and settings.minimalTimeline then
+     if option=='width'then return 'miniWidth'end
+     if option=='iconSize'then return 'miniSize'end
+    end
     if option=='width'and g.mode==4 then return 'timelineWidth'end
     return option=='iconSize'and'size'or option
    end
+   local function shared(option)
+    return g.mode==4 and (option=='minimalTimeline'or option=='timelineAuras'or option=='timelineBackground'
+     or option=='myBuffs'and settings.timelineAuras~=3)
+   end
    h.getOption=function(option)
+    if shared(option)then return settings[option]end
     if not limits[option]then return end
     if option=='scale'then return math.floor(g.scale*100+.5)end
     return g[field(option)]
    end
    h.setOption=function(option,value)
+    if shared(option)then settings[option]=value;return end
     local bounds=limits[option];if not bounds then return end
     value=math.max(bounds[1],math.min(bounds[2],math.floor(value+.5)))
     if option=='scale'then g.scale=value/100 else g[field(option)]=value end
@@ -17647,7 +17685,7 @@ local function attach()
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Use /ss find followed by a setting. Right-click a result to save it for /ss favorites. Enter opens the first match. Escape clears search.')
+ U.Tip(edit,'Use /sui find followed by a setting. Right-click a result to save it for /sui favorites. Enter opens the first match. Escape clears search.')
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
    local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
@@ -17856,9 +17894,13 @@ for _,kind in ipairs({'dots','buffs','cooldowns'})do
  numbers(base,'height',14,32)
  numbers(base,'size',22,64)
  numbers(base,'timelineWidth',200,640)
+ numbers(base,'miniWidth',200,640)
+ numbers(base,'miniSize',22,64)
  numbers(base,'scale',.5,2)
 end
-flags('auras.combatTimers','icons time timelineBackground')
+flags('auras.combatTimers','icons time timelineBackground minimalTimeline myBuffs')
+numbers('auras.combatTimers','pinStyle',1,5,true)
+integers('auras.combatTimers','timelineAuras',1,3)
 integers('auras.combatTimers','horizon',1,6)
 integers('auras.combatTimers','names',1,3)
 integers('auras.combatTimers','texture',1,5)
@@ -17925,6 +17967,8 @@ for _,kind in ipairs({'otherOutside','otherInside','anchorFree','shared','shield
 end
 numbers('resources.horizontalTimers','castWidth swingWidth',0,460,true)
 numbers('resources.horizontalTimers','castHeight swingHeight',0,38,true)
+numbers('resources.horizontalTimers','castStyle',1,2,true)
+flags('resources.horizontalTimers','showSpellRank showCastIcon showCastSpark showLagSpark contextCastColors',true)
 for _,kind in ipairs({'cast','playerSwing','targetSwing'})do
  local base='resources.horizontalTimers.layouts.'..kind
  position(base,nil,nil,'center',true)
@@ -17996,7 +18040,7 @@ numbers('questing.completionBannerLayout','scale',50,175,true)
 section('bags','Bags')
 flags('bags','equipmentQualityBorders excludeBagBarQualityBorders')
 numbers('bags','backgroundOpacity',0,100)
-flags('bags.unified','enabled categories splitMaterials alignedRows')
+flags('bags.unified','enabled categories splitMaterials alignedRows showKeys')
 integers('bags.unified','columns',3,18)
 numbers('bags.unified','scale',50,150)
 position('bags.unified.position',nil,nil,'edge',true)
@@ -18010,8 +18054,11 @@ numbers('itemrack','scale',.5,2)
 numbers('itemrack','readySeconds',0,60)
 
 section('displays','HUD Displays')
-flags('displays.loot','enabled items money professions skills quests')
+flags('displays.loot','enabled items rolls money professions skills quests')
 position('displays.loot',nil,nil,'center')
+position('displays.loot','rollX','rollY','center',true)
+numbers('displays.loot','rollScale',50,150,true)
+flags('displays.loot','rollPlaced',true)
 numbers('displays.loot','scale',50,175)
 numbers('displays.loot','backdrop',0,85)
 flags('displays.banners','reputation flightPaths')
@@ -18612,7 +18659,7 @@ function E.OpenLayoutSharing()
  window:Show()
  return window
 end
-SLASH_STORMUILAYOUTSHARING1='/sslayout'
+SLASH_STORMUILAYOUTSHARING1='/suilayout'
 SlashCmdList.STORMUILAYOUTSHARING=E.OpenLayoutSharing
 end
 

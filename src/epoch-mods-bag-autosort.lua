@@ -24,10 +24,17 @@ local function visible(frame)
  if frame.IsVisible then return frame:IsVisible() end
  return frame:IsShown()
 end
+local function categorized()
+ return B.Unified and B.Unified.Categorized()or false
+end
+local function automatic(s)
+ if categorized()then return s.unified.autoStack~=false end
+ return s.autoSort~=false
+end
 local function requested(key,state)
- if B.Unified and B.Unified.Categorized()then return false end
  if key=='bank' then return bankOpen and state.request end
  if state.vendorRequest or merchantOpen and state.merchantRequest then return true end
+ if categorized()then return state.categoryRequest and B.Unified.open end
  return visible(state.request) and state.request:GetID()==state.bagID
 end
 local function interacting(allowMerchant)
@@ -50,8 +57,9 @@ local function wake()
  else sleep()end
 end
 function A.CanRun(bank)
- if not A.enabled or not E.ModuleEnabled('bags')or E.Settings('bags').autoSort==false
+ if not A.enabled or not E.ModuleEnabled('bags')or not automatic(E.Settings('bags'))
   or InCombatLockdown()or UnitIsDeadOrGhost('player')or GetCursorInfo()then return false end
+ if visible(StackSplitFrame)then return false end
  if bank~=nil then
   local key=bank and 'bank' or 'bags'
   if not requested(key,A.states[key]) then return false end
@@ -63,19 +71,35 @@ function A.CanRun(bank)
  return not interacting(bagsAtMerchant)
 end
 local function cancelRequest(state)
- state.request=nil;state.bagID=nil;state.vendorRequest=nil;state.merchantRequest=nil;state.waiting=nil
+ state.request=nil;state.bagID=nil;state.vendorRequest=nil;state.merchantRequest=nil;state.waiting=nil;state.categoryRequest=nil
  state.cache=nil;state.cacheUntil=nil;state.cacheNext=nil
 end
 function A.ManualInput(bank)
  local state=A.states[bank and'bank'or'bags']
- if not (state.request or state.vendorRequest or state.merchantRequest)then return end
+ if categorized()then state.manual=true;state.dirty=true end
+ if not (state.request or state.vendorRequest or state.merchantRequest or state.categoryRequest)then return end
  cancelRequest(state);state.dirty=true;wake()
+end
+function A.CategoryOpened(bank)
+ if not A.enabled or not categorized()then return end
+ local state=A.states[bank and 'bank'or 'bags']
+ state.manual=nil
+ if not state.dirty and state.last then return end
+ if bank then state.request=true else state.categoryRequest=true end
+ state.changed=GetTime();state.waiting=nil
+ wake()
 end
 local function mark(key)
  if not A.enabled then return end
  local running,isBank=B.IsOrganizing()
  if running and isBank==(key=='bank')then return end -- moves from this job
  local s=A.states[key];s.dirty=true
+ -- A deliberate split must survive the BAG_UPDATE events it generates.
+ -- Resume on the next open or loot session, never while dragging a stack.
+ if categorized()and not s.manual and not requested(key,s)and
+   (key=='bank'and bankOpen or key=='bags'and B.Unified.open)then
+  A.CategoryOpened(key=='bank');return
+ end
  if requested(key,s) then
   s.waiting=nil;s.changed=GetTime();s.cache=nil;s.cacheUntil=nil;s.cacheNext=nil
   wake()
@@ -89,7 +113,7 @@ local function resume()
  wake()
 end
 function A.VendorSaleFinished()
- if not A.enabled or B.Unified and B.Unified.Categorized()then return end
+ if not A.enabled then return end
  local state=A.states.bags
  state.vendorRequest=true;state.dirty=true;state.changed=GetTime()
  if merchantOpen then state.merchantRequest=true end
@@ -129,7 +153,7 @@ tick=function(_,dt)
    if A.CanRun(key=='bank')then
     local vendorPass=key=='bags'and (s.vendorRequest or merchantOpen and s.merchantRequest)
     local ready=(s.changed or now)+(vendorPass and VENDOR_QUIET or QUIET)
-    if not vendorPass then ready=math.max(ready,(s.last or -math.huge)+THROTTLE)end
+    if not vendorPass and not categorized()then ready=math.max(ready,(s.last or -math.huge)+THROTTLE)end
     ready=math.max(ready,s.cacheNext or 0)
     if not due or ready<due then chosen=key;due=ready end
    else s.waiting=true end
@@ -179,22 +203,27 @@ local function bagToggled(bagID)
  end
  wake()
 end
-local bagHooked
+local bagHooked,splitHooked
 function A.ApplySettings()
- local s=E.Settings('bags');local enabled=E.ModuleEnabled('bags')and s.autoSort~=false
- local unified=s.unified and s.unified.enabled==true or false
+ local s=E.Settings('bags');local enabled=E.ModuleEnabled('bags')and automatic(s)
+ local unified=categorized()and 'categories'or s.unified and s.unified.enabled==true or false
  bankOpen=BankFrame and BankFrame.IsShown and BankFrame:IsShown()or false
  merchantOpen=MerchantFrame and MerchantFrame:IsShown()or false
- if profile~=s or not enabled then
+ if profile~=s or not enabled or unifiedLayout~=unified then
   for _,key in ipairs(storages)do local state=A.states[key];cancelRequest(state);state.dirty=nil;state.changed=nil;state.last=nil end
- elseif unifiedLayout~=unified then
-  A.states.bags.dirty=true
  end
  profile=s;unifiedLayout=unified;A.enabled=enabled
  if enabled and not bagHooked and type(ToggleBag)=='function' then
   hooksecurefunc('ToggleBag',bagToggled);bagHooked=true
  end
+ if enabled and not splitHooked and StackSplitFrame and StackSplitFrame.HookScript then
+  StackSplitFrame:HookScript('OnHide',resume);splitHooked=true
+ end
  for _,event in ipairs(events)do if enabled then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
+ if enabled and categorized()then
+  if B.Unified.open then A.CategoryOpened(false)end
+  if bankOpen then A.CategoryOpened(true)end
+ end
  wake()
 end
 local prior=B.ApplySettings
@@ -205,13 +234,16 @@ driver:SetScript('OnEvent',function(_,event,unit)
  if not A.enabled then return end
  if event=='BANKFRAME_OPENED'then
   bankOpen=true
-  local state=A.states.bank;state.request=true;state.changed=GetTime();state.waiting=nil
+  local state=A.states.bank;state.manual=nil;state.request=true;state.changed=GetTime();state.waiting=nil
   wake()
  elseif event=='BANKFRAME_CLOSED'then bankOpen=false;cancelRequest(A.states.bank);wake()
  elseif event=='BAG_UPDATE'then
   if type(unit)=='number'and unit>=0 and unit<=4 then mark('bags')
   elseif type(unit)=='number'and(unit==-1 or unit>=5 and unit<=11)then mark('bank')end
  elseif event=='PLAYERBANKSLOTS_CHANGED'or event=='PLAYERBANKBAGSLOTS_CHANGED'then mark('bank')
+ elseif event=='LOOT_CLOSED'then
+  if categorized()and B.Unified.open then A.CategoryOpened(false)end
+  resume()
  elseif event=='MERCHANT_SHOW'then
   merchantOpen=true
   local state=A.states.bags

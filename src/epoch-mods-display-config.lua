@@ -31,6 +31,8 @@ E.CPA.schemas.displays={title='Loot & Text',noMaster=true,hideActions=true,secti
     return E.CPA.Get('displays','loot.enabled',false)or not E.CombatTextLoader and E.CPA.Get('displays','combat.enabled',false)
    end,tooltip='Move the enabled loot and progress displays. Lock layout to save their positions.'},
   loot('items','Items and equipment','Show self-looted items, including equipment, in their quality color.'),
+  loot('rolls','Track group loot rolls','Hover the roll item for choices. Open Loot rolls from the Storm UI minimap menu or use /suirolls.'),
+  {type='action',label='Recent loot rolls',action=function()M.Rolls.Toggle()end,tooltip='Review the last 12 group rolls from this session, including votes and winners.'},
   loot('money','Money and currency','Show colored coin amounts and icons for other currencies gained.'),
   loot('quests','Quest items','Show quest-class loot with a gold icon rim.'),
   loot('professions','Profession gains','Show the profession icon and the new rank.'),

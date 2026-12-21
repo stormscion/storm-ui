@@ -372,6 +372,20 @@ local function validRequest(request)
  local profile,profileName=swapProfile()
  return set and set.equip==request.source and request.profile==profile and request.profileName==profileName
 end
+function R.GetEditorSet()
+ local request=R.editorSetRequest
+ if not request then return end
+ if not validRequest(request)then R.editorSetRequest=nil;return end
+ if R.IsSetEquipped(request.name)then return request.name end
+ if not R.transaction and not R.queuedSet then R.editorSetRequest=nil end
+end
+local function completeEquip(name,old,request)
+ if name~=nil then
+  R.current=name or nil
+  R.editorSetRequest=name and request and request.selectInEditor and request or nil
+ end
+ if next(old)then R.previous=old end
+end
 local function releaseTransaction()
  R.transaction=nil
  driver:SetScript('OnUpdate',scheduled and nextWork or nil)
@@ -389,9 +403,7 @@ local function finish(ok,message)
   end
   setQueued(nil)
  end
- if ok then
-  if tx.name~=nil then R.current=tx.name or nil end
-  if next(tx.old)then R.previous=tx.old end
+ if ok then completeEquip(tx.name,tx.old,request)
  else notify(message or stopped)end
  R.Paint()
 end
@@ -540,7 +552,7 @@ local function startCombatSet(request)
  if matchesEquip(equip)or not startEquip(equip,request.resultName,true,request)
   or not matchesEquip(request.equip,true)then announceQueued(request)end
 end
-function R.EquipSet(name,automatic)
+function R.EquipSet(name,automatic,selectInEditor)
  local saved=R.Data()
  local set=saved.sets[name]
  if not set then return false end
@@ -551,14 +563,20 @@ function R.EquipSet(name,automatic)
  local profile,profileName=swapProfile()
  if not R.active or not profile then notify('Gear Rack is disabled.');return false end
  local queued=R.queuedSet
- if queued and queued.name==name and validRequest(queued)then return true end
+ if queued and queued.name==name and validRequest(queued)then
+  if selectInEditor then queued.selectInEditor=true end
+  return true
+ end
  local running=R.transaction and R.transaction.request
- if running and running.name==name and validRequest(running)then return true end
+ if running and running.name==name and validRequest(running)then
+  if selectInEditor then running.selectInEditor=true end
+  return true
+ end
  local equip,resultName=importItems(set.equip),name
  if saved.options.EquipToggle and R.current==name and R.previous and R.IsSetEquipped(name)then
   equip,resultName=importItems(R.previous),false
  end
- local request={name=name,source=set.equip,equip=equip,resultName=resultName,profile=profile,profileName=profileName,old={},
+ local request={name=name,source=set.equip,equip=equip,resultName=resultName,profile=profile,profileName=profileName,old={},selectInEditor=selectInEditor,
   previousSet=E.GearRack and E.GearRack.minimapSet}
  if InCombatLockdown()then
   if EquipItemByName then request.before=slots();request.checkGear=true end
@@ -730,7 +748,7 @@ function R.RefreshBindings()
    if not button then
     button=CreateFrame('Button','StormUIGearSetBinding'..index,bindOwner,'SecureActionButtonTemplate')
     button:RegisterForClicks('LeftButtonUp')
-    button:SetScript('PreClick',function(self)R.EquipSet(self.set)end)
+    button:SetScript('PreClick',function(self)R.EquipSet(self.set,false,true)end)
     button:Hide();bindButtons[index]=button
    end
    local buttonName=button:GetName()
@@ -938,8 +956,7 @@ nextWork=function()
     if (request.equip[slot]~=nil or slot==17 and request.equip[16])and R.GetID(slot)~=old then request.old[slot]=old end
    end
    if matchesEquip(request.equip)then
-    R.current=request.resultName or nil
-    if next(request.old)then R.previous=request.old end
+    completeEquip(request.resultName,request.old,request)
     setQueued(nil);R.Paint();return
    end
   end
@@ -991,6 +1008,7 @@ function R.SetActive(value)
   schedule()
  else
   R.CancelQueuedSet()
+  R.editorSetRequest=nil
   R.transaction=nil;scheduled=false;previousRules={}
   driver:UnregisterAllEvents();driver:SetScript('OnUpdate',nil)
   if R.CloseFlyout then R.CloseFlyout()end

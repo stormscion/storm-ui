@@ -127,6 +127,66 @@ controls.Ignored.click();controls.Target.click()
 assert(cfg.watch==''and cfg.ignore=='Skip, Raven')
 controls.Remove.click();assert(cfg.ignore=='Skip')
 N.ToggleMenu();assert(not panel.visible)
+
+E.QuestModel.NPCId=function(guid)return tonumber(guid:match('^(%d+):'))end
+E.QuestModel.units={[2]=objective(2,'Boss',1),[6]=objective(6,'Shade',1),[7]=objective(7,'Wraith',1)}
+N.ApplySettings()
+local function expire(at)
+ now=at;driver.scripts.OnUpdate(driver,1)
+ assert(not list.visible and not driver.scripts.OnUpdate)
+end
+local function checkAlerts(count,last)
+ assert(#alerts==count and sounds==count,('at %s expected %d alerts, got %d'):format(now,count,#alerts))
+ if last then assert(alerts[count]==last)end
+end
+local base=#alerts
+now=100;N.Plate('Boss','2:a');checkAlerts(base+1,'Quest target Boss')
+now=101;N.Plate('Boss','2:b');checkAlerts(base+1)
+now=102;N.Plate('Boss','2:c');checkAlerts(base+2,'Quest target Boss')
+expire(132)
+now=133;N.Plate('Boss','2:a');checkAlerts(base+2)
+assert(list.visible and first.entry.time==133)
+now=155;N.Plate('Boss');driver.scripts.OnUpdate(driver,1)
+assert(list.visible and first.entry.time==155 and first.amount.text=='now')
+expire(185)
+now=399.999;N.Plate('Boss','2:a');checkAlerts(base+2)
+now=400;N.Plate('Boss','2:a');checkAlerts(base+2)
+now=402;N.Plate('Boss','2:c');checkAlerts(base+3,'Quest target Boss')
+now=425;N.Plate('Boss','2:a');checkAlerts(base+3)
+now=450;N.Plate('Boss');checkAlerts(base+3)
+now=475;N.Plate('Boss','2:a');checkAlerts(base+3)
+expire(505)
+now=506;N.Plate('Boss','2:a');checkAlerts(base+4,'Quest target Boss')
+now=509;N.Plate('Boss','2:b');checkAlerts(base+5,'Quest target Boss')
+
+local mouseoverName,mouseoverGUID='Shade','6:a'
+function UnitExists()return true end
+function UnitIsDeadOrGhost()return false end
+function UnitIsUnit()return false end
+function UnitIsPlayer()return false end
+function UnitClassification()return 'normal' end
+function UnitName()return mouseoverName end
+function UnitGUID()return mouseoverGUID end
+function UnitLevel()return 40 end
+now=520;N.Plate('Shade');checkAlerts(base+6,'Quest target Shade')
+expire(550)
+now=551;N.Plate('Shade','');checkAlerts(base+6)
+assert(first.entry.time==551)
+now=555;event('UPDATE_MOUSEOVER_UNIT');checkAlerts(base+6)
+assert(first.entry.time==555 and first.entry.level==40)
+now=557;N.Plate('Shade','6:b');checkAlerts(base+7,'Quest target Shade')
+expire(587)
+now=820;event('UPDATE_MOUSEOVER_UNIT');checkAlerts(base+8,'Quest target Shade')
+now=824;N.Plate('Shade');checkAlerts(base+8)
+expire(854)
+now=855;N.Plate('Shade');checkAlerts(base+8)
+
+now=900;N.Plate('Wraith');checkAlerts(base+9,'Quest target Wraith')
+expire(930)
+now=931;N.Plate('Wraith');checkAlerts(base+9)
+expire(961)
+now=1200;N.Plate('Wraith');checkAlerts(base+10,'Quest target Wraith')
+
 local env=setmetatable({E={ApplyClassDefaults=noop,GearRack={Available=function()return true end}}}, {__index=_G})
 setfenv(assert(loadfile('epoch-mods-setup-policy.lua')),env)()
 for _,mode in ipairs({'basic','balanced','enhanced'})do
@@ -141,4 +201,4 @@ for _,mode in ipairs({'basic','balanced','enhanced'})do
  assert(p.nearby.enabled==(mode~='basic')and p.playerframe.targetRange==(mode~='basic'))
  assert(p.nearby.showList==(mode=='enhanced')and (p.nearby.sound>1)==(mode=='enhanced'))
 end
-print('PASS: Nearby alerts, duplicate suppression, quest watches, expiry, preview, instance and module gates')
+print('PASS: Nearby alerts, quest spawn and name cooldowns, global throttle, sighting refresh and expiry, preview, instance and module gates')

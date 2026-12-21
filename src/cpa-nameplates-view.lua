@@ -939,6 +939,7 @@ syncView=function(state)
  end
 end
 local unitBounds={{},{},{}}
+local cells={count=0}
 local function screenBounds(frame)
  local x,y=frame:GetLeft(),frame:GetBottom()
  if x and y then
@@ -954,10 +955,37 @@ end
 refreshUnitFrameBounds=function()
  readUnitFrameBounds(PlayerFrame,unitBounds[1]);readUnitFrameBounds(TargetFrame,unitBounds[2])
  readUnitFrameBounds(Minimap,unitBounds[3])
+ local groups=E.GroupFrames
+ local roster=groups and groups.VisibleCells and groups.VisibleCells()
+ cells.count=0
+ if not roster then return end
+ local l,b,r,t=math.huge,math.huge,-math.huge,-math.huge
+ for _,frames in pairs(roster)do
+  for _,frame in ipairs(frames)do
+   local tile=frame.tile
+   if tile and visible(tile)and (tile.GetEffectiveAlpha and tile:GetEffectiveAlpha()or tile:GetAlpha())>.001 then
+    local x,y,right,top=screenBounds(frame)
+    if x then
+     local i=cells.count+1
+     local rect=cells[i]or {}
+     cells[i],cells.count=rect,i
+     rect.left,rect.bottom,rect.right,rect.top=x,y,right,top
+     l,b,r,t=math.min(l,x),math.min(b,y),math.max(r,right),math.max(t,top)
+    end
+   end
+  end
+ end
+ cells.left,cells.bottom,cells.right,cells.top=l,b,r,t
 end
 local function overlapsUnitFrame(left,bottom,right,top)
  for _,bounds in ipairs(unitBounds)do
   if bounds.left and left<bounds.right and right>bounds.left and bottom<bounds.top and top>bounds.bottom then return true end
+ end
+ if cells.count>0 and left<cells.right and right>cells.left and bottom<cells.top and top>cells.bottom then
+  for i=1,cells.count do
+   local bounds=cells[i]
+   if left<bounds.right and right>bounds.left and bottom<bounds.top and top>bounds.bottom then return true end
+  end
  end
  return false
 end
@@ -967,7 +995,7 @@ local function pieceOverlapsUnitFrame(piece)
  return x and overlapsUnitFrame(x,y,right,top)
 end
 local function plateOverlapsUnitFrame(rec)
- if not(unitBounds[1].left or unitBounds[2].left or unitBounds[3].left)then return false end
+ if cells.count==0 and not(unitBounds[1].left or unitBounds[2].left or unitBounds[3].left)then return false end
  local x,y=rec.plate:GetCenter()
  if not(x and y)then return false end
  local plateScale=rec.plate:GetEffectiveScale()

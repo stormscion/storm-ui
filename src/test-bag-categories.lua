@@ -1,12 +1,13 @@
 local function noop()end
 function wipe(t)for k in pairs(t)do t[k]=nil end end
-function CreateFrame()return {SetScript=noop,RegisterEvent=noop,Hide=noop,Show=noop}end
+function CreateFrame()return {SetScript=function(self,key,fn)self[key]=fn end,RegisterEvent=noop,UnregisterEvent=noop,Hide=noop,Show=noop}end
 SlashCmdList={}
 local cfg={unified={enabled=true,categories=true}}
 EpochModsStormscion={Settings=function()return cfg end,ModuleEnabled=function()return true end}
 dofile('cpa-common.lua')
 dofile('epoch-mods-bags.lua')
 dofile('epoch-mods-unified-bags.lua')
+dofile('epoch-mods-bag-junk.lua')
 dofile('epoch-mods-bag-destroy.lua')
 function GetContainerItemQuestInfo()return false end
 local E=EpochModsStormscion
@@ -45,6 +46,18 @@ for columns=4,18 do
   assert(groups[2].label==(split and 'Healing'or'Sets'))
   assert(groups[#groups-1].label=='Junk')
   assert(slots[2].y<slots[1].y or slots[2].y==slots[1].y and slots[2].x<slots[1].x)
+  local positions,frames,_,width=U.DisplayCategories(cfg.unified,columns,{0})
+  for k,group in ipairs(groups)do
+   local box=frames[k]
+   assert(box.x+box.width<=width and box.y+box.height<=height)
+   assert(box.width==(group.span-1)*40+52)
+   for j,item in ipairs(group)do
+    local p=positions[item.position]
+    assert(p.x==box.x+8+(j-1)%group.span*40,'all categories use the same slot spacing')
+    assert(p.x>=box.x+8 and p.x+36<=box.x+box.width-8,'side padding')
+    assert(p.y>=box.y+8 and p.y+36<=box.y+box.height-8,'vertical padding')
+   end
+  end
   for i,item in ipairs(slots)do
    assert(item.position==i and item.x+40<=columns*40 and item.y+40<=height)
    for j=1,i-1 do
@@ -61,7 +74,20 @@ end
 assert(fangCategory({cap=0})=='Vendor')
 assert(fangCategory({grayJunk=false})=='Vendor')
 assert(fangCategory({markedJunk={[8]=true}})=='Review')
+cfg.junkMarks=nil
 assert(fangCategory({cap=1})=='Junk')
+do
+ cfg.vendorSell={markedJunk={[5]=true,[7]=true}}
+ cfg.unified.combineGear=true
+ local _,groups=U.CategoryLayout(cfg.unified,10,{0})
+ local labels={}
+ for _,group in ipairs(groups)do
+  for _,item in ipairs(group)do assert(not labels[item.id]or item.id==0);labels[item.id]=group.label end
+ end
+ assert(labels[3]=='Equipment'and labels[4]=='Equipment')
+ assert(labels[5]=='Review'and labels[7]=='Quests')
+ cfg.junkMarks=nil;cfg.vendorSell=nil;cfg.unified.combineGear=nil
+end
 -- Native slot coordinates survive sales, loot and incidental layout requests.
 do
  U.open=true
@@ -128,31 +154,40 @@ local function checkLayout(counts,columns,headings,alignedRows)
   groups[i]=g
  end
  local height=U.PackSections(groups,columns,alignedRows)
+ local area=0
  for i,g in ipairs(groups)do
-  assert(g.width>=(#g.label<=10 and 76 or 116))
+  area=area+(g.width+4)*g.height
+  assert(g.y+g.height-4-(g[#g].y+36)==8,'last row must have the same eight-unit padding as the sides')
+  assert(g.y+g.height<=height and g[#g].y+40<=g.y+g.height)
+  assert(g.width>=(#g==1 and #g.label<=6 and 36 or #g.label<=10 and 76 or 116))
   assert(g.x>=0 and g.y>=0 and g.x+g.width<=columns*40 and g[#g].y+40<=height)
   for j=1,i-1 do
    local other=groups[j]
    if alignedRows then assert(g.y==other.y or g.y>=other[#other].y+40,'all columns must finish before a new band')end
-   assert(g.x>=other.x+other.width or g.y>=other[#other].y+40,'headers and item blocks cannot overlap')
+   assert(g.x>=other.x+other.width+4 or g.y>=other.y+other.height,'section outlines cannot overlap')
   end
  end
+ assert(area<=columns*40*height,'category boundaries must stay within the grid')
  return height,groups
 end
+-- Full backpack with a short Travel column and uneven bottom row.
+checkLayout({1,5,17,2,13,26,2},10,{'Travel','Quests','Sets','Equipment','Consumables','Professions','Other'})
 local full={3,17,3,14,26,1,1,1}
-assert(checkLayout(full,10)<=358)
-assert(checkLayout(full,10)<=358,'reuse coordinates with new native slots')
+local compactHeight=8*40+2*34 -- two header bands including the rounded edges and gutters
+assert(checkLayout(full,10)<=compactHeight)
+assert(checkLayout(full,10)<=compactHeight,'reuse coordinates with new native slots')
 local height,aligned=checkLayout({1,4,17,2,14,26,1,1},10,
  {'Travel','Quests','Sets','Equipment','Consumables','Professions','Other','Free slots'})
 local travel,quests,sets,equipment,consumables,professions,other,free=unpack(aligned)
-assert(height<=358,'aligned categories fit in the compact ten-column layout')
+assert(travel.span==1 and other.span==1,'short single-item categories should fit one column')
+assert(height<=compactHeight,'aligned categories fit in the compact ten-column layout')
 assert(travel.y==0 and travel.y==quests.y and travel.y==professions.y)
 assert(sets.y==equipment.y and other.y==free.y)
 assert(travel[1].y==quests[1].y and quests[1].y==professions[1].y)
-assert(equipment.x==consumables.x and equipment.width==consumables.width)
-assert(professions.x==other.x and professions.x+professions.width==free.x+free.width)
+assert(equipment.x==consumables.x and equipment.span==2 and consumables.span==3)
+assert(professions.x==other.x and other.x+40==free.x and free.x+free.width<=professions.x+professions.width)
 local levelHeight,level=checkLayout({6,3},6)
-assert(levelHeight==99 and level[1].y==level[2].y and level[1][6].y==level[2][3].y,
+assert(levelHeight==114 and level[1].y==level[2].y and level[1][6].y==level[2][3].y,
  'adjacent categories share both item rows when the height ties')
 for _,counts in ipairs({full,{3,17,3,14,26,1,2},{1,2,1,4,3,1,8,2,6,1,12,2,3,7}})do
  local last=math.huge
@@ -164,18 +199,63 @@ for _,counts in ipairs({full,{3,17,3,14,26,1,2},{1,2,1,4,3,1,8,2,6,1,12,2,3,7}})
 end
 dofile('epoch-mods-bag-autosort.lua')
 local A=E.Bags.AutoSort
-function GetTime()return 5 end
+local now=5
+function GetTime()return now end
 function InCombatLockdown()return false end
 function UnitIsDeadOrGhost()return false end
 function GetCursorInfo()end
-A.enabled=true;A.states.bags.vendorRequest=true
-assert(not A.CanRun(false))
+cfg.autoSort=false
+U.open=true
 BankFrame={IsShown=function()return true end}
 A.ApplySettings()
-A.states.bank.request=true
-assert(not A.CanRun(true),'categorized bank must not trigger physical sorting')
+assert(A.CanRun(false)and A.CanRun(true),'stacking is independent of physical sorting')
+StackSplitFrame={IsShown=function()return true end}
+assert(not A.CanRun(false)and not A.CanRun(true))
+StackSplitFrame=nil
+A.ManualInput(false)
+A.driver:OnEvent('BAG_UPDATE',0)
+assert(not A.CanRun(false),'intentional splits cancel automatic stacking')
+A.CategoryOpened(false)
+assert(A.CanRun(false))
+do
+ local organize=E.Bags.Organize
+ local calls=0
+ E.Bags.Organize=function(bank,automatic)
+  assert(automatic and not bank);calls=calls+1
+  A.Started(false,true);A.Finished(false,true);return true
+ end
+ A.ManualInput(true)
+ now=6;A.driver:OnUpdate(.2)
+ assert(calls==1)
+ A.driver:OnEvent('BAG_UPDATE',0)
+ now=7;A.driver:OnUpdate(.2)
+ assert(calls==2,'new loot in an open category view can stack within 30 seconds')
+ E.Bags.Organize=organize
+end
+do
+ local function slot(bag,index,id,count)
+  local item=id and {id=id,link='item:'..id,count=count,maxStack=id==9 and 5 or 1,family=0}
+  return {bag=bag,slot=index,family=0,item=item}
+ end
+ for _,bank in ipairs({false,true})do
+  local plan=bank and E.Bags.PlanBank or E.Bags.PlanUnified
+  local first,last=bank and -1 or 0,bank and 5 or 1
+  local before={slot(first,1),slot(first,2,9,1),slot(first,3,6948,1),slot(last,1,9,5),slot(last,2,9,1),slot(last,3,3,1)}
+  local after={slot(first,1),slot(first,2,9,2),slot(first,3,6948,1),slot(last,1,9,5),slot(last,2),slot(last,3,3,1)}
+  local result=plan(before,cfg)
+  assert(#result.actions==1 and result.target==E.Bags.InventoryKey(after),'only two matching single potions should merge')
+  assert(#plan(after,cfg).actions==0,'full stacks, empty slots and unrelated items stay put')
+  before[2].item.count=4;before[5].item.count=3
+  after[2].item.count=5;after[5]=slot(last,2,9,2)
+  assert(plan(before,cfg).target==E.Bags.InventoryKey(after),'partial overflow must return to the source slot')
+ end
+end
+cfg.unified.autoStack=false;A.ApplySettings()
+assert(not A.CanRun(true)and not A.CanRun(false))
 cfg.unified.categories=false
+cfg.autoSort=true;A.ApplySettings()
+A.states.bank.request=true
 A.states.bags.vendorRequest=true
 assert(A.CanRun(true),'ordinary bank auto-sort remains available')
 assert(A.CanRun(false))
-print('PASS: grouped inventory layout, native slot identities, set/material splits and auto-sort suppression')
+print('PASS: grouped inventory layout, native slot identities and stack-only merges in bags and bank')

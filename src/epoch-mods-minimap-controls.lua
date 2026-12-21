@@ -62,10 +62,6 @@ local function SetScript(frame,event,fn)
  r.owned=function(...)if active()and generation==token then return fn(...)elseif base then return base(...)end end
  frame:SetScript(event,r.owned)
 end
-local function HookScript(frame,event,fn)
- local before=frame:GetScript(event)
- SetScript(frame,event,function(...)if before then before(...)end;return fn(...)end)
-end
 local function restoreScripts()
  generation=generation+1
  for event,r in pairs(scripts)do if r.owned then
@@ -176,9 +172,15 @@ local function applyWheel()
   setEnabled(MinimapZoomIn,zoom<last);setEnabled(MinimapZoomOut,zoom>0)
  end)
 end
-local function applyCalendar()
- HookScript(Minimap,'OnMouseUp',function(_,button)
-  if button=='MiddleButton'and yes(IsShiftKeyDown())and GameTimeFrame_OnClick then GameTimeFrame_OnClick(GameTimeFrame)end
+local function applyClicks(calendar)
+ local before=Minimap:GetScript('OnMouseUp')
+ SetScript(Minimap,'OnMouseUp',function(self,button,...)
+  if button=='RightButton'and E.ToggleMinimapArrangement and not InCombatLockdown()
+   and not yes(IsShiftKeyDown())and not yes(IsAltKeyDown())and not yes(IsControlKeyDown())then
+   E.ToggleMinimapArrangement();return
+  end
+  if before then before(self,button,...)end
+  if calendar and button=='MiddleButton'and yes(IsShiftKeyDown())and GameTimeFrame_OnClick then GameTimeFrame_OnClick(GameTimeFrame)end
  end)
 end
 local function makePing()
@@ -284,7 +286,7 @@ function N.ApplySettings()
  MinimapCluster:EnableMouse(false)
  MinimapCluster:SetScale(settings.cluster);Minimap:SetScale(settings.scale)
  applyMove(first,settings);applyDecor();applyWheel()
- if controls.calendar then applyCalendar()end
+ applyClicks(controls.calendar)
  setShown(MiniMapWorldMapButton,not controls.map)
  setShown(MinimapZoomIn,not controls.zoom);setShown(MinimapZoomOut,not controls.zoom)
  if controls.calendar then GameTimeFrame:Hide()else

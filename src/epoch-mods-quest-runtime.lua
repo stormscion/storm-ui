@@ -823,7 +823,7 @@ local function itemStarter(starts,nativeID)
  if starts then id,title=starts:match('^(%d+)|(.*)$')end
  id=tonumber(id)or nativeID
  if not id or M.active[id]or M.complete and M.complete[id]then return end
- local known=D.Quest(id)
+ local known=D.Quest(id,true)
  local quest=known or title and {id=id,title=title}
  if quest and M.QuestVisible(quest,settings)
   and (not known or M.CharacterCanAccept(known,M.EligibilityContext(settings)))then return quest end
@@ -844,7 +844,9 @@ local function appendBagItemQuests(tooltip,id,name,bag,slot)
  end
  local nativeQuest=nativeID and M.active[nativeID]
  local starter=itemStarter(D.ItemStarters(id),nativeID)
- if not(rows or nativeQuest or starter or isQuest==true or isQuest==1)then return end
+ local component=D.ComponentStarter(id)
+ local assembled=component and itemStarter(component)
+ if not(rows or nativeQuest or starter or assembled or isQuest==true or isQuest==1)then return end
  local seen,count={},0
  local function add(quest,line,label)
   if count==4 or seen[quest.id]or not quest.title or not M.QuestVisible(quest,settings)then return end
@@ -855,6 +857,11 @@ local function appendBagItemQuests(tooltip,id,name,bag,slot)
    local r,g,b=M.ProgressColor(progress)
    M.AddTooltipRow(tooltip,text,progress,r,g,b,1,.83,.49,true)
   else tooltip:AddLine(text,1,.83,.49,true)end
+  local chains=E.QuestChains
+  if chains and L.ChainsEnabled()then
+   local route,data,alternates=chains.ForQuest(quest.id)
+   if route then chains.Append(tooltip,quest.id,route,data,alternates,false)end
+  end
  end
  if rows then
   for _,detail in ipairs(rows)do add(detail.quest,detail.line,'Quest: ')end
@@ -869,6 +876,7 @@ local function appendBagItemQuests(tooltip,id,name,bag,slot)
  end
  if nativeQuest then add(nativeQuest,nil,'Quest: ')end
  if starter then add(starter,nil,'Starts quest: ')end
+ if assembled then add(assembled,nil,'Combine for quest: ')end
  if count>0 then tooltip:Show()end
 end
 local function appendTooltip(surface,tooltip,rows)
