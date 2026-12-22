@@ -16,8 +16,8 @@ local function imported(s,key)return M.On(s,key)end
 M.Register('chat','colors',function(s)return{classNames=imported(s,'ClassColorsInChat'),raid=imported(s,'UnivGroupColor')}end)
 M.Register('chat','history',function(s)return{extended=imported(s,'MaxChatHstory'),restore=imported(s,'RestoreChatMessages')}end)
 M.Register('chat','layout',function(s)return{buttons=imported(s,'NoChatButtons'),unclamp=imported(s,'UnclampChat'),resize=imported(s,'UseEasyChatResizing')}end)
-M.Register('chat','input',function(s)return{arrows=imported(s,'UseArrowKeysInChat'),fonts=imported(s,'MoreFontSizes'),invite=imported(s,'AltClickInv')}end)
-local features={classes={'colors','classNames'},raid={'colors','raid'},scrollback={'history','extended'},restore={'history','restore'},buttons={'layout','buttons'},unclamp={'layout','unclamp'},resize={'layout','resize'},arrows={'input','arrows'},fonts={'input','fonts'},invite={'input','invite'}}
+M.Register('chat','input',function(s)return{arrows=imported(s,'UseArrowKeysInChat'),invite=imported(s,'AltClickInv')}end)
+local features={classes={'colors','classNames'},raid={'colors','raid'},scrollback={'history','extended'},restore={'history','restore'},buttons={'layout','buttons'},unclamp={'layout','unclamp'},resize={'layout','resize'},arrows={'input','arrows'},invite={'input','invite'}}
 local function ownsChat()return E.ModuleEnabled('chat')and M.CanOwn()end
 local function active(key)local p=features[key];return ownsChat()and M.Group('chat',p[1])[p[2]]end
 local yes=C.IsClientFlag
@@ -564,16 +564,28 @@ local function setRaidColors(enabled)
   end
  end
 end
-local originalFonts,ownedFonts
-local function fontSizes(enabled)
- if enabled then
-  if not ownedFonts then
-   originalFonts=CHAT_FONT_HEIGHTS
-   ownedFonts={}
-   for size=10,28,2 do ownedFonts[#ownedFonts+1]=size end
+local function identity()return(UnitName('player')or'?')..'-'..(GetRealmName()or'?')end
+-- Retire only this character's old Storm UI choices. Never replace a later
+-- native selection or change the client's list of available heights.
+local function retireChatSizes()
+ local db=EpochModsStormscionDB
+ local all=db and db.chatFontSizes
+ if type(all)~='table' then return end
+ local key=identity()
+ local saved=all[key]
+ if type(saved)~='table' or not CHAT_FONT_HEIGHTS or not GetChatWindowInfo or not FCF_SetChatWindowFontSize then return end
+ local native={}
+ for _,size in ipairs(CHAT_FONT_HEIGHTS)do native[size]=true end
+ for id,size in pairs(saved)do
+  if type(id)=='number' and id>=1 and id<=(NUM_CHAT_WINDOWS or 10) and not native[size]then
+   local frame=_G['ChatFrame'..id]
+   if frame and select(2,GetChatWindowInfo(id))==size then
+    FCF_SetChatWindowFontSize(nil,frame,native[14]and 14 or CHAT_FONT_HEIGHTS[1])
+   end
   end
-  CHAT_FONT_HEIGHTS=ownedFonts
- elseif ownedFonts then if CHAT_FONT_HEIGHTS==ownedFonts then CHAT_FONT_HEIGHTS=originalFonts end;ownedFonts=nil;originalFonts=nil end
+ end
+ all[key]=nil
+ if not next(all)then db.chatFontSizes=nil end
 end
 local savedWindow=setmetatable({},{__mode='k'})
 local function windows()
@@ -623,7 +635,6 @@ local function chatWindowsWithHistory()
   end
  end
 end
-local function identity()return(UnitName('player')or'?')..'-'..(GetRealmName()or'?')end
 local function cache()
  EpochModsStormscionDB=EpochModsStormscionDB or{}
  local db=EpochModsStormscionDB;db.chatHistory=db.chatHistory or{}
@@ -701,7 +712,7 @@ function H.ApplySettings()
  end
  windows()
  restoreScripts('resize');if active('resize')then applyResize()elseif resizeWas and ChatFrame1 then ChatFrame1:StopMovingOrSizing()end;resizeWas=active('resize')
- fontSizes(active('fonts'));if active('invite')then installInvite()end
+ if active('invite')then installInvite()end
  if active('classes')then after('classes',.1,function()if active('classes')then applyClasses()end end)
  elseif classWas then cancel('classes');disableClasses()end;classWas=active('classes')
  local raid=active('raid')
@@ -722,7 +733,7 @@ C.RegisterModule('chat',H,{title='Chat',sectionColumns=2,collapsibleSections=fal
  {id='colors',title='Chat colors',fields={toggle('colors.classNames','Color names by class'),toggle('colors.raid','Use party colors in raids'),reset('colors')}},
  {id='history',title='History',fields={toggle('history.extended','4,096-line scrollback'),toggle('history.restore','Restore recent chat after reload','Restore up to 128 lines per chat window after a reload within 10 seconds. The combat log is excluded. Turning this off clears the saved history.'),reset('history')}},
  {id='layout',title='Frame controls',fields={toggle('layout.buttons','Hide chat buttons','Use the mouse wheel to scroll. Hold Shift to scroll a page or Control to jump to the top or bottom. Click the chat tab to return to the latest message.'),toggle('layout.unclamp','Allow dragging to screen edge'),toggle('layout.resize','Resize from the main chat tab'),reset('layout')}},
- {id='input',title='Typing and shortcuts',fields={toggle('input.arrows','Arrow keys without Alt'),toggle('input.fonts','More chat font sizes','Adds sizes 10 through 28 to the chat tab menu. Select a size there to apply it.'),toggle('input.invite','Alt-click names to invite'),reset('input')}},
+ {id='input',title='Typing and shortcuts',fields={toggle('input.arrows','Arrow keys without Alt'),toggle('input.invite','Alt-click names to invite'),reset('input')}},
 }})
 H.PreserveLegacyHistory=true
 driver:RegisterEvent('PLAYER_LOGIN');driver:RegisterEvent('PLAYER_LOGOUT');driver:RegisterEvent('ADDON_LOADED')
@@ -732,6 +743,7 @@ driver:SetScript('OnEvent',function(self,event,name)
   if name=='Blizzard_GMChatUI'then updateGMChat();applyChatCopy();self:UnregisterEvent(event)end
  else
   if GMChatFrame then self:UnregisterEvent('ADDON_LOADED')end
+  retireChatSizes()
   H.ApplySettings()
   if active('restore')then after('restore',1,restoreHistory)else restoreAttempted=true end
  end

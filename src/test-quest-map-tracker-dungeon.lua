@@ -85,6 +85,26 @@ do
  quest.driver.scripts.OnEvent(quest.driver,'QUEST_LOG_UPDATE')
  quest.BuildMatches()
  equal(#quest.matches,0,'log updates invalidate matches at the same entry count')
+ local panel,scroll,owner=frame(),frame(),frame()
+ local abandon,track,share=frame(panel),frame(panel),frame(panel)
+ QuestLogFrame,QuestLogControlPanel,QuestLogScrollFrame=owner,panel,scroll
+ QuestLogFrameAbandonButton,QuestLogFrameTrackButton,QuestLogFramePushQuestButton=abandon,track,share
+ scroll.buttons={frame(scroll)}
+ EpochModsStormscion.CPA.IsClientFlag=function(v)return v==true or v==1 end
+ function GetQuestLogSelection()return 5 end
+ function QuestLogControlPanel_UpdatePosition()panel.parent=owner;panel:Show()end
+ function track:IsEnabled()return self.enabled end
+ function QuestLogControlPanel_UpdateState()track.enabled=true end
+ for i=1,5 do
+  scroll.buttons[1]:SetFrameLevel(4+i)
+  panel.parent=nil;panel:Hide();track.enabled=false
+  quest.SyncFooter()
+  assert(panel:IsShown()and panel.parent==owner and track.enabled)
+  assert(abandon.level>panel.level and track.level>panel.level and panel.level>scroll.buttons[1].level)
+ end
+ QuestLogFrame,QuestLogControlPanel,QuestLogScrollFrame=nil,nil,nil
+ QuestLogFrameAbandonButton,QuestLogFrameTrackButton,QuestLogFramePushQuestButton=nil,nil,nil
+ GetQuestLogSelection,QuestLogControlPanel_UpdatePosition,QuestLogControlPanel_UpdateState=nil,nil,nil
 end
 
 do

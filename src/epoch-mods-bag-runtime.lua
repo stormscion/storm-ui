@@ -80,7 +80,7 @@ function Q.StopSelling()
 end
 local function finishSale()
  local total=sale.total
- local summary=sale.config.summary
+ local summary=sale.config.chatSummary
  Q.StopSelling()
  if total>0 then
   if summary then E.Print('Sold junk for '..FormatMerchantCoins(total)..'.')end
@@ -186,10 +186,7 @@ local function startSelling(now)
  for id in tostring(config.exclude or ''):gmatch('%d+')do exceptions[tonumber(id)]=true end
  sale={config=config,exceptions=exceptions,attempted={},pending={},total=0,next=now,untilTime=now+5}
  sale.general=Q.Active('vendorSell')
- sale.rules=B.DestroyItems and B.DestroyItems.VendorRules and B.DestroyItems.VendorRules()
- if sale.rules then
-  for id in tostring(config.smartKeep or ''):gmatch('%d+')do sale.rules.keep[tonumber(id)]=true end
- end
+ sale.rules=B.DestroyItems and B.DestroyItems.VendorRules and B.DestroyItems.VendorRules(config)
  sale.marks=B.JunkMarks and B.JunkMarks()
  sale.priority=sale.rules or sale.general and sale.marks and next(sale.marks)
  if sale.general then sale.questClass=select(6,GetItemInfo(2794))end

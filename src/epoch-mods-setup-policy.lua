@@ -20,7 +20,7 @@ function E.ConservativeProfile(module)
  p.bags.affinities={};p.bags.overflow={};p.bags.overrides={};p.bags.hearthstoneCorner='topleft';p.bags.equipmentQualityBorders=false;p.bags.autoSort=false
  p.gameplay.quests={enabled=false};p.gameplay.gossip={enabled=false};p.gameplay.camera={enabled=false};p.gameplay.weather={enabled=false}
  p.chat.colors={classNames=false,raid=false};p.chat.history={extended=true,restore=false}
- p.chat.layout={buttons=false,unclamp=false,resize=false};p.chat.input={arrows=true,fonts=false,invite=false}
+ p.chat.layout={buttons=false,unclamp=false,resize=false};p.chat.input={arrows=true,invite=false}
  p.interface.worldMapCoords=true;p.interface.worldMapDrag=false
  p.interface.stockAuraSwipes=false
  p.interface.questLogSearch=true;p.interface.spellBookFutureRanks=false;p.interface.mouseover={enabled=false}
@@ -183,6 +183,7 @@ function E.SetupPreset(mode,specialization)
  p.nameplates.npTankThreat=mode=='basic'and 1 or 2
  p.playerframe.targetRange=mode~='basic'
  p.nearby={enabled=mode~='basic',showList=mode=='enhanced',sound=mode=='enhanced'and 2 or 1,players=true,stealth=true,rares=true,quests=true,toast=true}
+ p.stormbar={enabled=enhanced}
  p.playerframe.animatedPortraits=mode=='enhanced'and 4 or 1
  if E.SeedDruidCastBudget then E.SeedDruidCastBudget(p)end
  p.conditionalColors.importedV1=true

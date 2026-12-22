@@ -7,7 +7,7 @@ local P={defaults={}};E.Profiles=P
 local root,key,live,state,assignment
 local customBaseline
 local layoutContext={}
-local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'}
+local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors','stormbar'}
 local accountKeys={'configScalePercent','uiFont','pendingUIFont','window','minimap'}
 local MAX_SETUP_BACKUPS=10
 local function clone(v)

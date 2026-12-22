@@ -3,6 +3,7 @@ local E=fixture.E
 local F=getmetatable(UIParent).__index
 function F:SetWordWrap()end
 function F:SetGradientAlpha(...)self.gradient={...}end
+function F:SetTexCoord(...)self.texCoord={...}end
 function F:SetMinMaxValues()end
 function F:SetStatusBarColor(...)self.tint={...}end
 function F:SetStatusBarTexture(texture)self.barTexture=texture end
@@ -40,6 +41,11 @@ dofile('cpa-combat-timers.lua')
 local T=E.PlayerAuras.CombatTimers
 T.Apply();assert(#fixture.frames==before)
 local cfg=T.Settings()
+local directionField
+for _,field in ipairs(E.CPA.schemas.auraTrackers.sections[1].fields)do
+ if field.key=='combatTimers.timelineUpwards'then directionField=field;break end
+end
+assert(directionField.type=='toggle'and directionField.default==false)
 assert(cfg.outOfCombat==false)
 assert(cfg.dots.schoolColors and cfg.buffs.schoolColors)
 cfg.dots.mode=2;cfg.buffs.mode=2;cfg.cooldowns.mode=3
@@ -189,17 +195,32 @@ T.Apply()
 assert(dots.rows[1].stem.color[1]==.69 and dots.rows[1].borderColor[1]==.69)
 assert(dots.axis.span==30 and dots:GetWidth()==320 and dots.axis.depth==2)
 do
+ local axis=dots.axis
  local normalHeight=dots:GetHeight()
- assert(cfg.timelineAuras==1 and not cfg.minimalTimeline)
+ local row=dots.rows[1]
+ local x,y=row.point[4],row.point[5]
+ assert(cfg.timelineAuras==1 and not cfg.minimalTimeline and not cfg.timelineUpwards)
+ assert(axis.ticks[1].texCoord[3]==0 and axis.ticks[1].texCoord[4]==1)
+ cfg.timelineUpwards=true;T.Apply()
+ assert(dots.point[1]=='BOTTOMLEFT'and dots.point[4]==cfg.dots.x and dots.point[5]==cfg.dots.y)
+ assert(axis.point[1]=='BOTTOMLEFT'and axis.line.point[1]=='BOTTOMLEFT'and axis.line.point[5]==17)
+ assert(axis.ticks[1].point[1]=='BOTTOM'and axis.ticks[1].texCoord[3]==1 and axis.ticks[1].texCoord[4]==0)
+ assert(axis.labels[1].point[1]=='TOP'and axis.labels[1].point[3]=='BOTTOM')
+ assert(row.point[1]=='BOTTOM'and row.point[4]==x and row.point[5]==-y)
+ assert(row.stem.point[1]=='TOP'and row.stem.point[3]=='BOTTOM'and row.title.point[5]==-y+axis.size/2)
+ assert(dots.rows[2].point[5]>row.point[5] and dots:GetHeight()==normalHeight)
  buffs.me={{'Barkskin','','bark',1,'Magic',12,39,'player',false,false,22812}}
  cfg.minimalTimeline=true;T.Apply()
  assert(dots.count==3 and dots.axis.depth==2 and dots:GetHeight()<normalHeight)
  assert(dots:GetWidth()==220 and dots.axis.size==22 and dots.axis.gutter==0)
- local axis=dots.axis
  assert(#axis.pins==3 and not axis.line:IsShown()and not axis.hot:IsShown())
+ assert(axis.point[1]=='BOTTOMLEFT'and dots.rows[1].point[1]=='BOTTOM')
  for style=1,5 do
   cfg.pinStyle=style;T.Apply()
-  for _,pin in ipairs(axis.pins)do assert(pin.art.texture:find('TimelinePin'..style..'.tga',1,true))end
+  for _,pin in ipairs(axis.pins)do
+   assert(pin.art.texture:find('TimelinePin'..style..'.tga',1,true))
+   assert(pin.art.texCoord[3]==1 and pin.art.texCoord[4]==0)
+  end
  end
  assert(not axis.shade[1]:IsShown()and not axis.shade[2]:IsShown())
  assert(not dots.rows[1].stem:IsShown())
@@ -207,6 +228,9 @@ do
   assert(pin:IsShown()and pin:GetWidth()<pin:GetHeight()and pin:GetHeight()<=7)
   assert(pin.point[4]==axis.pad+(i-1)*(axis:GetWidth()/2-axis.pad))
  end
+ cfg.timelineUpwards=false;T.Apply()
+ assert(axis.point[1]=='TOPLEFT'and dots.rows[1].point[1]=='TOP')
+ for _,pin in ipairs(axis.pins)do assert(pin.art.texCoord[3]==0 and pin.art.texCoord[4]==1)end
  for _,mark in pairs(axis.ticks)do assert(not mark:IsShown())end
  cfg.timelineBackground=false;T.Apply()
  assert(not axis.shade[1]:IsShown()and axis.pins[1]:IsShown())
@@ -220,6 +244,7 @@ do
  buffs.me=nil;cfg.timelineAuras=1;cfg.minimalTimeline=false;T.Apply()
  assert(dots:GetWidth()==320 and dots:GetHeight()==normalHeight and dots.axis.labels[1]:IsShown())
  assert(axis.line:IsShown()and axis.hot:IsShown()and dots.rows[1].stem:IsShown())
+ assert(axis.ticks[1].point[1]=='TOP'and axis.ticks[1].texCoord[3]==0)
  for _,tick in pairs(axis.ticks)do
   if tick:IsShown()then assert(tick.texture:find('TimelinePin'..cfg.pinStyle..'.tga',1,true))end
  end
@@ -325,6 +350,10 @@ cfg.dots.mode=2;fixture.clock=54;tick()
 cfg.horizon=1;cfg.buffs.mode=4
 local view=CreateFrame('Frame',nil,UIParent);view:SetSize(400,150)
 assert(T.Embedded(view)=='Enemy buffs'and view.timerSample.axis:IsShown())
+cfg.timelineUpwards=true
+assert(T.Embedded(view)=='Enemy buffs'and view.timerSample.axis.point[1]=='BOTTOMLEFT')
+assert(view.timerSample.rows[1].point[1]=='BOTTOM'and view.timerSample.axis.ticks[1].texCoord[3]==1)
+cfg.timelineUpwards=false
 cfg.buffs.mode=2
 assert(T.Embedded(view)=='My debuffs'and not view.timerSample.axis:IsShown())
 cfg.buffs.mode=4
@@ -344,8 +373,18 @@ assert(dotHandle and cdHandle and S.visibilityMenu.owner==dotHandle)
 axisHandle:Fire('OnMouseUp','LeftButton')
 assert(S.visibilityMenu.owner==axisHandle and S.visibilityMenu.inputs.width.box:IsShown())
 assert(S.visibilityMenu.choices.timelineAuras.button:IsShown()and S.visibilityMenu.toggles.minimalTimeline:IsShown())
+local upwards=S.visibilityMenu.toggles.timelineUpwards
+assert(upwards:IsShown()and upwards.label:GetText()=='Grow timeline upwards'and not upwards:GetChecked())
+local changeDirection=upwards:GetScript('OnClick')
+fixture.combat=true;changeDirection(true);fixture.combat=false
+assert(not cfg.timelineUpwards,'layout controls respect the combat lock')
+changeDirection(true)
+assert(cfg.timelineUpwards and S.previewMoved and buff.axis.point[1]=='BOTTOMLEFT')
 axisHandle.setOption('minimalTimeline',true);axisHandle.apply()
 assert(axisHandle.getOption('width')==220 and axisHandle.getOption('iconSize')==22)
+assert(buff.axis.pins[1].art.texCoord[3]==1 and buff.rows[1].point[1]=='BOTTOM')
+changeDirection(false)
+assert(not cfg.timelineUpwards and buff.axis.pins[1].art.texCoord[3]==0 and buff.rows[1].point[1]=='TOP')
 axisHandle.setOption('width',245);axisHandle.setOption('timelineAuras',3);axisHandle.apply()
 assert(buff:GetWidth()==245 and buff.count==0 and buff:IsShown())
 axisHandle.setOption('timelineAuras',1);axisHandle.setOption('minimalTimeline',false);axisHandle.apply()
@@ -356,12 +395,13 @@ assert(dots:GetWidth()==245 and dots:GetScale()==1.25 and cfg.dots.x==-279 and c
 assert(cfg.buffs.width==206 and cfg.cooldowns.scale==1)
 cdHandle:Fire('OnMouseUp','LeftButton')
 assert(S.visibilityMenu.owner==cdHandle and S.visibilityMenu.inputs.iconSize.box:IsShown())
+assert(not upwards:IsShown()and not upwards.label:IsShown())
 cdHandle:Fire('OnMouseUp','RightButton')
 assert(cfg.cooldowns.hidden)
 S.ClearHandles();S.EndLayout()
 assert(not dots:IsShown()and not cd:IsShown())
 a.enabled=false;T.Apply();assert(not next(driver.events))
-print('PASS: combat timer ownership, target changes, expiry, removal, hostile casts, reset, preview and sleep')
+print('PASS: combat timer lifecycle, normal and minimal timeline direction, preview and floating controls')
 dofile('cpa-timer-sharing.lua')
 local code=T.ExportLayout()
 assert(not T.ChangeLayout(code))

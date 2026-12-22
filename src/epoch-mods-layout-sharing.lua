@@ -175,6 +175,7 @@ for _,kind in ipairs({'dots','buffs','cooldowns'})do
  numbers(base,'scale',.5,2)
 end
 flags('auras.combatTimers','icons time timelineBackground minimalTimeline myBuffs')
+flags('auras.combatTimers','timelineUpwards',true)
 numbers('auras.combatTimers','pinStyle',1,5,true)
 integers('auras.combatTimers','timelineAuras',1,3)
 integers('auras.combatTimers','horizon',1,6)
@@ -244,6 +245,7 @@ end
 numbers('resources.horizontalTimers','castWidth swingWidth',0,460,true)
 numbers('resources.horizontalTimers','castHeight swingHeight',0,38,true)
 numbers('resources.horizontalTimers','castStyle',1,2,true)
+integers('resources.horizontalTimers','swingStyle',1,2,true)
 flags('resources.horizontalTimers','showSpellRank showCastIcon showCastSpark showLagSpark contextCastColors',true)
 for _,kind in ipairs({'cast','playerSwing','targetSwing'})do
  local base='resources.horizontalTimers.layouts.'..kind
@@ -281,7 +283,7 @@ numbers('interface.actionLayout.bags','gap',0,18,true)
 section('experience','Experience & Reputation')
 integers('interface.experience','mode',1,3)
 choices('interface.experience','anchor','actionBars screen',true)
-flags('interface.experience','hidden levelCircle',true)
+flags('interface.experience','hidden levelCircle hideReputation',true)
 position('interface.experience.position',nil,nil,'center',true)
 position('interface.experience.readoutPosition',nil,nil,'local',true)
 colors('interface.experience','color restedColor reputationColor')
@@ -438,6 +440,8 @@ numbers('healing','opacity',0,100)
 section('rings','Radial Rings Appearance')
 numbers('rings','scale',45,135)
 flags('rings','animate')
+section('stormbar','StormBar')
+field('stormbar.bars','stormbars',nil,nil,true)
 
 local function finite(value)
  return type(value)=='number'and value==value and math.abs(value)<math.huge
@@ -469,6 +473,10 @@ local function positionBounds(units,width,height)
 end
 local function encode(entry,value,second,width,height)
  local kind=entry.kind
+ if kind=='stormbars'then
+  if value and E.StormBar then return E.StormBar.ExportBars(value)end
+  return
+ end
  if value==nil and second==nil and entry.optional then return '~'end
  if kind=='position'then
   local sx,sy,limit=positionBounds(entry.min,width,height)
@@ -499,6 +507,10 @@ local function encode(entry,value,second,width,height)
  end
 end
 local function decode(entry,token,width,height)
+ if entry.kind=='stormbars'then
+  local bars=E.StormBar and E.StormBar.ImportBars(token)
+  return not not bars,bars
+ end
  if token=='~'and entry.optional then return true end
  local kind=entry.kind
  if kind=='position'then
@@ -598,7 +610,10 @@ function S.Export(scope)
    local value=valueForExport(env,entry,entry.path)
    local second=entry.second and valueForExport(env,entry,entry.second)
    local token=encode(entry,value,second,env.width,env.height)
-   if token then parts[#parts+1]=entry.id..'='..token end
+   if token then
+    if entry.kind=='stormbars'then parts[1]='SUIL2:'..scope end
+    parts[#parts+1]=entry.id..'='..token
+   end
   end
  end
  if #parts==1 then return nil,'This module has no shareable settings yet.'end
@@ -626,8 +641,7 @@ local function parse(code,width,height)
   end
   return entries,'timers'
  end
- if code:sub(1,#prefix)~=prefix then return nil,'Use a supported Storm UI layout code (SUIL1 or SUI1).'end
- local scope,body=code:match('^SUIL1:([%a]+);(.+)$')
+ local scope,body=code:match('^SUIL[12]:([%a]+);(.+)$')
  if not scope or not selected(scope)or body:sub(1,1)==';'or body:sub(-1)==';'or body:find(';;',1,true)then
   return nil,'Malformed layout code.'
  end
@@ -635,6 +649,7 @@ local function parse(code,width,height)
  for part in body:gmatch('[^;]+')do
   local id,token=part:match('^([%w.]+)=([^=]+)$')
   local entry=fieldByID[id]
+  if entry and entry.kind=='stormbars'and code:sub(1,#prefix)==prefix then return nil,'StormBar requires SUIL2.'end
   if not entry or seen[entry]or (scope~='all'and entry.group.id~=scope)then
    return nil,'The code contains an unknown, duplicate or out-of-scope setting.'
   end
@@ -643,6 +658,7 @@ local function parse(code,width,height)
   seen[entry]=true
   entries[#entries+1]={field=entry,value=value,second=second}
  end
+ if code:sub(1,6)=='SUIL2:'and not seen[fieldByID['stormbar.bars']]then return nil,'Missing StormBar layout.'end
  return entries,scope
 end
 
@@ -650,6 +666,7 @@ local plans=setmetatable({},{__mode='k'})
 local undo
 local function describe(entry,value,second,width,height)
  if value==nil and second==nil then return 'Default'end
+ if entry.kind=='stormbars'then return #value..' configured bars'end
  if entry.kind=='bool'and type(value)=='boolean'then return value and 'On'or 'Off'end
  local token=encode(entry,value,second,width,height)
  if not token then return 'Local value'end
@@ -800,7 +817,7 @@ local function buildWindow()
   end)
  end)
  choice:SetPoint('TOPLEFT',f,'TOPLEFT',16,-80)
- W.text(f,'Copy with Ctrl+C, or paste a SUIL1 or SUI1 timer code.',16,-116,11,666)
+ W.text(f,'Copy with Ctrl+C, or paste a SUIL1, SUIL2 or SUI1 timer code.',16,-116,11,666)
 
  local codeScroll=CreateFrame('ScrollFrame','StormUILayoutCodeScroll',f,'UIPanelScrollFrameTemplate')
  codeScroll:SetSize(640,72)

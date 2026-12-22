@@ -23,6 +23,10 @@ local function updateBadge()
     else state.badge:Hide()end
 end
 function E.SetGearRackMinimapIcon(name,texture,queued,queuedIcon)
+    if E.StormBar and E.StormBar.Dirty then
+        E.StormBar.queuedIcon=queued and queuedIcon or nil
+        E.StormBar.Dirty('gear')
+    end
     state.equippedSet=name
     state.queuedSet,state.queuedIcon=queued,queuedIcon
     updateBadge()
@@ -318,7 +322,7 @@ event:SetScript("OnEvent", function(self, name)
 end)
 
 local C,I=E.CPA,E.Interface
-if not(C and C.schemas and C.schemas.interface and I)then return end
+if C and C.schemas and C.schemas.interface and I then
 
 function I.ArrangeMinimap()
     if not E.Setup then return end
@@ -331,4 +335,5 @@ for _,section in ipairs((C.schemas.minimapControls or C.schemas.interface).secti
             tooltip='Move the minimap or select it to change its scale, opacity and visibility.'}
         break
     end
+end
 end

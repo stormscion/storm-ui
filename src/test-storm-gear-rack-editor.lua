@@ -120,6 +120,14 @@ local function assertGlow(button,quality)
  assert(button.borderColor[4]==0,'the flat edge does not show through the glow')
 end
 local cell=slots[13]
+assert(not cell.missing and not slots[17].missing)
+T.inventory[13]=nil
+editor:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED')
+assert(cell.missing and cell.icon.color[2]<.4)
+T.bags[0][2]=T.link(1200)
+editor:Fire('OnEvent','BAG_UPDATE')
+assert(not cell.missing and cell.icon.color[2]==1)
+T.inventory[13],T.bags[0][2]=T.link(1200),nil
 assertGlow(cell,2)
 assert(not slots[17].icon.epochLootBorder,'empty slots have no quality glow')
 assert(slots[1].point[4]==slots[15].point[4]and slots[1].point[4]<slots[10].point[4])

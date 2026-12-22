@@ -8,10 +8,13 @@ M.Rolls=R
 local actions={'Need','Greed','Disenchant','Pass'}
 local buttons={'needButton','greedButton','disenchantButton','passButton'}
 local events={'START_LOOT_ROLL','CANCEL_LOOT_ROLL'}
+local diceTexture=[[Interface\Buttons\UI-GroupLoot-Dice-Up]]
+local whiteTexture=[[Interface\Buttons\WHITE8X8]]
 local panel,card,render
 local open={}
-local function colored(name,v)
- local c=v and v.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[v.class]
+local function colored(name,v,fallbackClass)
+ local class=v and v.class or fallbackClass
+ local c=class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[class]
  return c and ('|cff%02x%02x%02x%s|r'):format(c.r*255,c.g*255,c.b*255,name)or name
 end
 local function score(n)
@@ -70,9 +73,10 @@ local function describe(r)
  if r.passed then return 'All passed' end
  if r.winner then
   local v=r.votes[r.winner]
-  return colored(r.winner,v or {class=r.winnerClass})..(v and ('  ·  '..actions[v.choice]..score(v.number))or '')
+  return '|cffffd45cWinner|r  '..colored(r.winner,v,r.winnerClass)..(v and ('  ·  '..actions[v.choice]..score(v.number))or '')
  end
- return GetTime()>r.expires and 'No result' or 'Rolling'
+ -- Arrangement samples have no deadline and never expire.
+ return r.expires and GetTime()>r.expires and 'No result' or 'Rolling'
 end
 local function names(r,i)
  if r.names and r.names[i]then return r.names[i]end
@@ -145,10 +149,36 @@ local function position(p)
  p.baseX,p.baseY=x,y
  p:ClearAllPoints();p:SetPoint('CENTER',UIParent,'CENTER',x/scale,y/scale)
 end
+local function panelArt(frame)
+ local shade=frame:CreateTexture(nil,'BACKGROUND')
+ shade:SetTexture(whiteTexture);shade:SetAllPoints(frame)
+ shade:SetGradientAlpha('HORIZONTAL',.055,.067,.089,.94,.022,.029,.044,.68)
+ for _,edge in ipairs({'TOP','BOTTOM','LEFT','RIGHT'})do
+  local line=frame:CreateTexture(nil,'BORDER')
+  line:SetTexture(whiteTexture);line:SetVertexColor(.43,.48,.56,.30)
+  if edge=='TOP'or edge=='BOTTOM'then
+   line:SetHeight(1)
+   line:SetPoint(edge..'LEFT',frame,edge..'LEFT');line:SetPoint(edge..'RIGHT',frame,edge..'RIGHT')
+  else
+   line:SetWidth(1)
+   line:SetPoint('TOP'..edge,frame,'TOP'..edge,0,-1);line:SetPoint('BOTTOM'..edge,frame,'BOTTOM'..edge,0,1)
+  end
+ end
+end
+local function dice(frame,size,x,y)
+ local icon=frame:CreateTexture(nil,'ARTWORK')
+ icon:SetTexture(diceTexture);icon:SetSize(size,size);icon:SetPoint('TOPLEFT',frame,'TOPLEFT',x,y)
+end
+local function winnerShade(row)
+ local shade=row:CreateTexture(nil,'BACKGROUND')
+ shade:SetTexture(whiteTexture);shade:SetAllPoints(row)
+ shade:SetGradientAlpha('HORIZONTAL',.66,.46,.17,.27,.40,.28,.12,0)
+ return shade
+end
 local function makeCard()
  local p=CreateFrame('Frame',nil,UIParent)
  p:SetSize(264,84);p:SetFrameStrata('DIALOG');p:SetClampedToScreen(true)
- C.SetArrangementPanelAppearance(p)
+ panelArt(p)
  local function button(x,y,width,fn)
   local b=CreateFrame('Button',nil,p)
   b:SetPoint('TOPLEFT',x,-y);b:SetSize(width,15)
@@ -158,7 +188,10 @@ local function makeCard()
   if fn then b:SetScript('OnClick',fn);b:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])end
   return b
  end
- p.title=button(7,4,180,function(self)if p.roll.link then HandleModifiedItemClick(p.roll.link)end end)
+ p.title=button(7,4,230,function()if p.roll.link then HandleModifiedItemClick(p.roll.link)end end)
+ dice(p.title,15,0,0)
+ p.title.label:ClearAllPoints()
+ p.title.label:SetPoint('LEFT',p.title,'LEFT',18,0);p.title.label:SetPoint('RIGHT',p.title,'RIGHT')
  p.title:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
   if p.roll.key then GameTooltip:SetHyperlink(p.roll.link)else GameTooltip:AddLine(p.roll.link or 'Loot roll')end
@@ -184,6 +217,7 @@ local function makeCard()
   end)
   p.rows[i]=b
  end
+ p.winnerShade=winnerShade(p.rows[1])
  p:EnableMouseWheel(true)
  p:SetScript('OnMouseWheel',function(_,delta)
   p.roll.offset=math.max(0,(p.roll.offset or 0)-delta);render()
@@ -243,6 +277,7 @@ render=function()
  for _,b in ipairs({p.prev,p.page,p.next})do if many then b:Show()else b:Hide()end end
  p.page.label:SetText(index..'/'..#open)
  p.title:SetWidth(many and 178 or 230);p.title.label:SetText(r.link or 'Waiting for item…')
+ if r.winner then p.winnerShade:Show()else p.winnerShade:Hide()end
  local list=lines(r)
  local fixed=(r.winner or r.passed)and 1 or 0
  local limit=math.max(0,#list+fixed-4)
@@ -257,7 +292,7 @@ render=function()
   local entry=list[i-fixed+r.offset]
   b.pass=false
   if i<=fixed then
-   b.label:SetText((r.winner and '|cffffd45cWinner  |r'or '')..describe(r));b:Show()
+   b.label:SetText(describe(r));b:Show()
   elseif entry then
    b.pass=entry[2]==4
    b.label:SetText(entry[1]);b:Show()
@@ -290,7 +325,8 @@ local function refresh()
   if r then
    row.item:SetText(r.link or 'Waiting for item…')
    row.result:SetText(describe(r))
-   row.result:SetTextColor(r.winner and .53 or 1,r.winner and 1 or .82,.56)
+   row.result:SetTextColor(r.winner and .96 or .83,r.winner and .94 or .83,r.winner and .88 or .83)
+   if r.winner then row.winnerShade:Show()else row.winnerShade:Hide()end
    row:Show()
   else row:Hide()end
  end
@@ -341,7 +377,7 @@ local function receive(text)
     if r.winner and not M.preview.loot then
      local v=r.votes[r.winner]
      local icon=r.icon or GetItemIcon and GetItemIcon(link)
-     M.Show(M.feeds.loot,r.winner..' won '..(link:match('|h%[(.-)%]|h')or 'the roll'),
+     M.ShowLoot(colored(r.winner,v,r.winnerClass)..' won '..(link:match('|h%[(.-)%]|h')or 'the roll'),
       icon or M.unknownIcon,v and v.number,.94,.81,.49,nil,nil,nil,nil,r.quality)
     end
    end
@@ -387,14 +423,15 @@ function R.Toggle()
   panel:SetFrameStrata('DIALOG');panel:SetSize(476,110);panel:SetPoint('CENTER')
   panel:SetClampedToScreen(true);panel:SetMovable(true);panel:EnableMouse(true)
   panel:RegisterForDrag('LeftButton');panel:SetScript('OnDragStart',panel.StartMoving);panel:SetScript('OnDragStop',panel.StopMovingOrSizing)
-  C.SetArrangementPanelAppearance(panel)
+  panelArt(panel)
+  dice(panel,18,15,-11)
   CreateFrame('Button',nil,panel,'UIPanelCloseButton'):SetPoint('TOPRIGHT',-3,-3)
   local function text(parent,size,x,y,width,align)
    local s=parent:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
    C.Font(s,size,'OUTLINE');s:SetWidth(width);s:SetWordWrap(false);s:SetJustifyH(align or 'LEFT')
    s:SetPoint('TOPLEFT',x,y);return s
   end
-  local title=text(panel,15,15,-13,400)
+  local title=text(panel,15,38,-13,377)
   title:SetText('Group loot rolls');title:SetTextColor(1,.81,.32)
   panel.empty=text(panel,12,15,-49,440)
   panel.rows={}
@@ -402,7 +439,8 @@ function R.Toggle()
    local row=CreateFrame('Button',nil,panel);panel.rows[i]=row
    row:SetSize(448,26);row:SetPoint('TOPLEFT',14,-40-(i-1)*27)
    row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]])
-   row.item=text(row,12,2,-5,232);row.result=text(row,11,237,-6,207,'RIGHT')
+   row.winnerShade=winnerShade(row)
+   row.item=text(row,12,2,-5,222);row.result=text(row,11,229,-6,215,'RIGHT')
    row:SetScript('OnEnter',function(self)
     local r=self.roll
     GameTooltip:SetOwner(self,'ANCHOR_RIGHT')

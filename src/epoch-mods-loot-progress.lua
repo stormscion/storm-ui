@@ -4,6 +4,10 @@ local E=EpochModsStormscion
 local M=E.TextDisplays
 local feed=M.NewFeed('loot',6,244,30,23,14)
 feed.group='loot'
+function M.ShowLoot(...)
+ local row=M.Show(feed,...)
+ if row and row.icon.epochLootBorderActive then E.SetItemBorderAlpha(row.icon,.64)end
+end
 local lootEvents={'CHAT_MSG_LOOT','CHAT_MSG_MONEY','CHAT_MSG_SKILL','CHAT_MSG_SYSTEM','CURRENCY_DISPLAY_UPDATE','SKILL_LINES_CHANGED'}
 local questEvents={'QUEST_LOG_UPDATE','PLAYER_ENTERING_WORLD'}
 local coins={
@@ -94,15 +98,14 @@ function M.ParseLootMoney(message)
  return copper
 end
 local function moneyText(copper)
- local text=''
+ local parts={}
  for _,coin in ipairs(coins)do
   local value=math.floor(copper/coin.copper);copper=copper%coin.copper
   if value>0 then
-   if text~=''then text=text..' 'end
-   text=text..'|c'..coin.color..value..'|r|TInterface\\MoneyFrame\\UI-'..coin.name..'Icon:14:14:1:0|t'
+   parts[#parts+1]='|c'..coin.color..value..'|r|TInterface\\MoneyFrame\\UI-'..coin.name..'Icon:14:14:0:0|t'
   end
  end
- return text
+ return '+ '..table.concat(parts,'  ')
 end
 local function queue(key,link,id,count)
  local now=GetTime();local job=byKey[key]
@@ -126,7 +129,7 @@ local function currency(name,count,extra,icon,id,notify)
   if notify and cfg.money and type(count)=='number'and type(old)=='number'and count>old then
    local faction=UnitFactionGroup and UnitFactionGroup('player')
    icon=icon or(extra==1 and [[Interface\PVPFrame\PVP-ArenaPoints-Icon]]or faction and('Interface\\TargetingFrame\\UI-PVP-'..faction))
-   M.Show(feed,'+'..(count-old),icon or coinIcon,nil,.98,.85,.50)
+   M.ShowLoot('+'..(count-old),icon or coinIcon,nil,.98,.85,.50)
   end
   return
  end
@@ -189,7 +192,7 @@ local function skill(message)
   skillIcons[name]=icon
  end
  if routed and combat.ShowSkillNotice(name,rank,icon)then return end
- if show then M.Show(feed,name,icon,rank,profession and .47 or .69,.84,profession and .68 or .97)end
+ if show then M.ShowLoot(name,icon,rank,profession and .47 or .69,.84,profession and .68 or .97)end
 end
 local function isQuest(class)
  if not class then return false end
@@ -232,7 +235,7 @@ end
 E.QuestObjectiveProgress={Parse=parseObjective,Lookup=itemProgress}
 local function finish(job,now)
  if job.key=='money'then
-  if cfg.money then M.Show(feed,moneyText(job.count),nil,nil,.98,.85,.50)end
+  if cfg.money then M.ShowLoot(moneyText(job.count),nil,nil,.98,.85,.50)end
   return true
  end
  local name,_,quality,_,_,class,_,_,_,icon,value=GetItemInfo(job.link)
@@ -241,7 +244,7 @@ local function finish(job,now)
  local token=tokens[job.id]
  if token==nil and name then token=tokenNames[name]end
  if token~=nil then
-  if cfg.money then M.Show(feed,'+'..job.count,token or icon or M.unknownIcon,nil,.98,.85,.50)end
+  if cfg.money then M.ShowLoot('+'..job.count,token or icon or M.unknownIcon,nil,.98,.85,.50)end
   return true
  end
  local quest=isQuest(class)
@@ -253,7 +256,7 @@ local function finish(job,now)
  local minimum=math.max(0,tonumber(cfg.minValue)or 0)
  if not quest and minimum>0 and (value or 0)*job.count<minimum then return true end
  local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality or 1]
- M.Show(feed,name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
+ M.ShowLoot(name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
   color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,quality or 1)
  return true
 end
@@ -301,12 +304,12 @@ function M.LootEvent(event,message)
 end
 function M.PreviewLoot()
  M.Clear(feed)
- M.Show(feed,'Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true,nil,1)
- M.Show(feed,'Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true,nil,3)
- M.Show(feed,'Quest Relic',[[Interface\Icons\INV_Misc_Gem_Pearl_05]],'x2',.98,.89,.57,true,nil,true,'3/10')
- M.Show(feed,moneyText(1205),nil,nil,.98,.85,.50,nil,nil,true)
- M.Show(feed,'Alchemy',[[Interface\Icons\Trade_Alchemy]],'259',.47,.84,.68,nil,nil,true)
- M.Show(feed,'Defense',defenseIcon,'226',.69,.84,.97,nil,nil,true)
+ M.ShowLoot('Elixir of Fortitude',[[Interface\Icons\INV_Potion_43]],'x3',.96,.96,.96,nil,nil,true,nil,1)
+ M.ShowLoot('Mooncloth Robe',[[Interface\Icons\INV_Chest_Cloth_20]],nil,.19,.63,1,nil,nil,true,nil,3)
+ M.ShowLoot('Quest Relic',[[Interface\Icons\INV_Misc_Gem_Pearl_05]],'x2',.98,.89,.57,true,nil,true,'3/10')
+ M.ShowLoot(moneyText(11205),nil,nil,.98,.85,.50,nil,nil,true)
+ M.ShowLoot('Alchemy',[[Interface\Icons\Trade_Alchemy]],'259',.47,.84,.68,nil,nil,true)
+ M.ShowLoot('Defense',defenseIcon,'226',.69,.84,.97,nil,nil,true)
 end
 end
 

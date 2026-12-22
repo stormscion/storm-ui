@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='8.5.0'}
+EpochModsStormscion = {version='9.0.0'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -478,7 +478,7 @@ function E.ConservativeProfile(module)
  p.bags.affinities={};p.bags.overflow={};p.bags.overrides={};p.bags.hearthstoneCorner='topleft';p.bags.equipmentQualityBorders=false;p.bags.autoSort=false
  p.gameplay.quests={enabled=false};p.gameplay.gossip={enabled=false};p.gameplay.camera={enabled=false};p.gameplay.weather={enabled=false}
  p.chat.colors={classNames=false,raid=false};p.chat.history={extended=true,restore=false}
- p.chat.layout={buttons=false,unclamp=false,resize=false};p.chat.input={arrows=true,fonts=false,invite=false}
+ p.chat.layout={buttons=false,unclamp=false,resize=false};p.chat.input={arrows=true,invite=false}
  p.interface.worldMapCoords=true;p.interface.worldMapDrag=false
  p.interface.stockAuraSwipes=false
  p.interface.questLogSearch=true;p.interface.spellBookFutureRanks=false;p.interface.mouseover={enabled=false}
@@ -641,6 +641,7 @@ function E.SetupPreset(mode,specialization)
  p.nameplates.npTankThreat=mode=='basic'and 1 or 2
  p.playerframe.targetRange=mode~='basic'
  p.nearby={enabled=mode~='basic',showList=mode=='enhanced',sound=mode=='enhanced'and 2 or 1,players=true,stealth=true,rares=true,quests=true,toast=true}
+ p.stormbar={enabled=enhanced}
  p.playerframe.animatedPortraits=mode=='enhanced'and 4 or 1
  if E.SeedDruidCastBudget then E.SeedDruidCastBudget(p)end
  p.conditionalColors.importedV1=true
@@ -801,7 +802,7 @@ end
 function E.SaveDefaults()
     if E.Profiles and E.Profiles.draft then E.Print('Finish or cancel setup before saving account defaults.');return false end
     local db=database();local profile={}
-    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'})do
+    for _,module in ipairs({'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','healing','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors','stormbar'})do
         local enabled=E.ModuleEnabled(module)
         local settings=E.Settings(module);local snapshot=copy(settings)
         local schema=E.CPA and E.CPA.schemas and E.CPA.schemas[module]
@@ -826,7 +827,7 @@ function E.ModuleEnabled(module)
     local settings=E.Settings(module)
     if interfaceModules[module] and settings.enabled==nil then E.MigrateInterfaceModule(module,settings,E.Settings('interface'))end
     local enabled=settings.enabled
-    if module=='nearby'or module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
+    if module=='stormbar'or module=='nearby'or module=='combatText'or module=='combatMeter'or module=='itemrack'or module=='auctions'or module=='rings'or module=='questing'or module=='groupFrames'or module=='dungeonLoot'then return enabled==true end
     return enabled~=false
 end
 function E.FeatureEnabled(module,feature)
@@ -846,12 +847,39 @@ function E.Status()
     end
     E.Print(E.version..' | '..table.concat(state,', '))
 end
+-- One delayed sample lets the user move off the chat input. Never read
+-- edit box contents or change the frame under investigation.
+local mouseProbe
+local function inspectMouse()
+    mouseProbe=mouseProbe or CreateFrame('Frame')
+    local timer=mouseProbe
+    timer:Show()
+    local remaining=3
+    E.Print('Hover the affected control. Checking mouse focus in 3 seconds.')
+    timer:SetScript('OnUpdate',function(self,elapsed)
+        remaining=remaining-elapsed
+        if remaining>0 then return end
+        self:SetScript('OnUpdate',nil);self:Hide()
+        local frame=GetMouseFocus()
+        if not frame then E.Print('No mouse focus.');return end
+        for i=1,6 do
+            local name=frame:GetName()or frame:GetObjectType()
+            local disabled=frame.IsEnabled and not frame:IsEnabled()
+            E.Print(('%s%s [%s %d, %.0f%%]%s'):format(i==1 and 'Mouse over 'or 'Parent ',name,
+                frame:GetFrameStrata(),frame:GetFrameLevel(),frame:GetEffectiveAlpha()*100,disabled and ' disabled'or ''))
+            frame=frame:GetParent()
+            if not frame or frame==UIParent then break end
+        end
+    end)
+end
 SLASH_EPOCHMODSSTORMSCION1='/sui'
 SLASH_EPOCHMODSSTORMSCION2='/epochmods'
 SLASH_EPOCHMODSSTORMSCION3='/cpa'
 SlashCmdList.EPOCHMODSSTORMSCION=function(message)
     message=(message or ''):lower():match('^%s*(.-)%s*$')
     if message=='status' then E.Status()
+    elseif message=='hit' then inspectMouse()
+    elseif (message=='bar'or message=='stormbar')and E.StormBar then E.StormBar.OpenSettings()
     elseif message=='savedefaults' then E.SaveDefaults()
     elseif E.ConfigSearch and E.ConfigSearch.Open and
         (message=='favorites'or message=='find'or message:match('^find%s'))then
@@ -906,7 +934,7 @@ local P={defaults={}};E.Profiles=P
 local root,key,live,state,assignment
 local customBaseline
 local layoutContext={}
-local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors'}
+local modules={'nameplates','playerframe','auras','resources','bags','gameplay','chat','interface','alerts','cooldowns','displays','automation','combatText','combatMeter','nearby','itemrack','auctions','rings','questing','groupFrames','spellRules','actionBars','minimapControls','tooltips','dungeonLoot','conditionalColors','stormbar'}
 local accountKeys={'configScalePercent','uiFont','pendingUIFont','window','minimap'}
 local MAX_SETUP_BACKUPS=10
 local function clone(v)
@@ -3307,7 +3335,7 @@ function M.CanOwnFeature(claim)
  return not(IsAddOnLoaded and IsAddOnLoaded('Leatrix_Plus'))or M.claimed and M[claim]
 end
 local keys={'AutoSellJunk','AutoRepairGear','FasterLooting','ShowBagSearchBox','AutomateQuests','AutomateGossip','MaxCameraZoom','SetWeatherDensity'}
-local chatKeys={'ClassColorsInChat','UnivGroupColor','MaxChatHstory','RestoreChatMessages','NoChatButtons','UnclampChat','UseEasyChatResizing','UseArrowKeysInChat','MoreFontSizes','AltClickInv'}
+local chatKeys={'ClassColorsInChat','UnivGroupColor','MaxChatHstory','RestoreChatMessages','NoChatButtons','UnclampChat','UseEasyChatResizing','UseArrowKeysInChat','AltClickInv'}
 -- Read-only handoff: the accepted effective geometry already belongs to MA.
 -- Do not import LTP's stale anchors or replace any native movement function.
 function M.FrameMoverReady()

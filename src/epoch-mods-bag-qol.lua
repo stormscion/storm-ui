@@ -7,7 +7,7 @@ if not B or not C or not M then return end
 local Q={};B.QoL=Q
 local function flag(s,key,default)return M.On(s,key,default)end
 M.Register('bags','vendorSell',function(s)
- return{enabled=flag(s,'AutoSellJunk'),summary=flag(s,'AutoSellShowSummary',true),exclude=tostring(s.AutoSellExcludeList or''),
+ return{enabled=flag(s,'AutoSellJunk'),chatSummary=false,exclude=tostring(s.AutoSellExcludeList or''),
   verifiedWhite=true,smartFood=false,smartMaterials=false,smartPercent=25,smartLevelGap=10,smartSilver=10,smartKeep=''}
 end)
 M.Register('bags','vendorRepair',function(s)return{enabled=flag(s,'AutoRepairGear'),summary=flag(s,'AutoRepairShowSummary',true)}end)
@@ -39,4 +39,4 @@ section('repair','Repairs',{toggle('vendorRepair.enabled','Repair at merchants')
  {type='readout',label='Last repair status',visibleWhen=enabled('vendorRepair'),
   readout=function()return Q.RepairStatus and Q.RepairStatus()or ''end},
  reset('vendorRepair')})
-section('sell','Sell junk',{toggle('vendorSell.enabled','Sell junk at merchants'),toggle('vendorSell.summary','Show sale summary',enabled('vendorSell')),{key='vendorSell.exclude',label='Sale exceptions (item IDs)',maxLetters=600,tooltip='Enter item IDs separated by commas or spaces. This list keeps unmarked gray items and sells eligible white items. Alt-right-click a gray or white item in your bags to mark it for priority sale.',type='text',validate=Q.ValidateIDs,visibleWhen=enabled('vendorSell')},reset('vendorSell')})
+section('sell','Sell junk',{toggle('vendorSell.enabled','Sell junk at merchants'),toggle('vendorSell.chatSummary','Show sale summary',enabled('vendorSell')),{key='vendorSell.exclude',label='Sale exceptions (item IDs)',maxLetters=600,tooltip='Enter item IDs separated by commas or spaces. This list keeps unmarked gray items and sells eligible white items. Alt-right-click a gray or white item in your bags to mark it for priority sale.',type='text',validate=Q.ValidateIDs,visibleWhen=enabled('vendorSell')},reset('vendorSell')})

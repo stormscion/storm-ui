@@ -32,6 +32,7 @@ S.items={
  {id='displays',tab=14,preview='displays',note='Loot, currencies and skill gains.'},
  {id='combatText',tab=16,preview='combatText',note='Scrolling damage, healing, notifications and Ready alerts.'},
  {id='nearby',tab=29,preview='nearby',note='Warn about hostile players, rares and individual quest targets.'},
+ {id='stormbar',name='StormBar',tab=30,preview='stormbar',note='Dock readouts and shortcuts at the screen edges. Right-click to customize.'},
  {id='combatMeter',tab=28,note='Party and raid damage and healing with pull and session totals.'},
  {id='rings',tab=21,note='Use ring shortcuts for spells, items, and equipment sets.'},
  {id='actionbars',page='actionBars',tab=25,preview='actionbars',note='Move and resize the native action and utility bars.'},
@@ -41,7 +42,7 @@ S.items={
  {id='mouseover',name='Mouseover casting',page='actionBars',tab=25,note='Cast eligible action-bar spells on the unit under your cursor.'},
 }
 S.presetGroups={
- {id='frames',label='Frames and layout',modules={'playerframe','groupFrames','nameplates','resources','conditionalColors'}},
+ {id='frames',label='Frames and layout',modules={'playerframe','groupFrames','nameplates','resources','conditionalColors','stormbar'}},
  {id='tracking',label='Combat tracking',modules={'auras','alerts','cooldowns','combatText','combatMeter','rings'}},
  {id='world',label='Maps and exploration',modules={'nearby','questing','minimapControls','dungeonLoot'}},
  {id='inventory',label='Inventory and progress',modules={'bags','itemrack','displays'}},
@@ -93,7 +94,7 @@ function S.Enabled(id)
  if id=='questing'then return d.questing and d.questing.enabled==true or false end
  if id=='groupFrames'then return d.groupFrames and d.groupFrames.enabled==true or false end
  if id=='displays'then return d.displays and d.displays.loot and d.displays.loot.enabled==true or false end
- if id=='nearby'or id=='combatText'or id=='combatMeter'or id=='dungeonLoot'or id=='rings'then return d[id] and d[id].enabled==true or false end
+ if id=='stormbar'or id=='nearby'or id=='combatText'or id=='combatMeter'or id=='dungeonLoot'or id=='rings'then return d[id] and d[id].enabled==true or false end
  if id=='automation'then return d.bags and d.bags.autoSort==true or false end
  if id=='characterStats'then return d.interface and d.interface.characterSheet and d.interface.characterSheet.extendedStats==true or false end
  local actionBars=d.actionBars
@@ -222,6 +223,7 @@ end
 function S.Preview(id)
  if not S.active then return false,'Open setup first.'end
  if not S.Enabled(id)then return false,'Select this module before previewing it.'end
+ if id=='stormbar'then return S.StartArrangement(id)end
  local ok,message=S.Available(id);if not ok then return false,message end
  if id=='nearby'or id=='displays'or id=='bags'or id=='actionbars'or id=='experience'then
   if S.PreviewPositioned then return S.PreviewPositioned(id)end

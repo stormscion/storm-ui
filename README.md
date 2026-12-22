@@ -8,7 +8,26 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
-## What's new in 8.5
+## What's new in 9.0
+
+**StormBar** puts frequently used controls and live readouts along any screen edge.
+Open `/sui bar`, right-click the strip to add widgets, and drag them while
+customizing. Try Compact, Normal or Full. The Enhanced preset starts with a
+top bar. Existing profiles keep their current layout.
+
+![StormBar in Tanaris showing performance, experience, Feral gear, location, gold, bags and time](docs/screenshots/stormbar-90.png)
+
+[Customize StormBar](docs/stormbar.md) to hide or dim it in combat, replace
+the minimap zone title, or show durability only below 20%.
+
+- **Character sheet** — One Stats button switches to extended stats, including
+  armor mitigation. Reopening the sheet restores the panel state.
+- **Bags and loot** — New items glow within their slots. Arrange frames shows
+  the bag outline. Junk-sale messages are opt-in under Bags → Sell junk.
+- **Chat** — The native font-size menu replaces experimental chat scaling.
+  Automatic NPC dialogue no longer prints a message on every interaction.
+
+## Highlights from 8.5
 
 **Use `/sui` for settings and `/suilayout` for layout sharing.** Update any
 macros that use the old shortcuts.

@@ -694,7 +694,7 @@ end
 -- stack shared by two saved outfits must still have exactly one click target.
 local sections={hearth={'0','Travel'},keys={'0k','Keys'},quest={'1','Quests'},sets={'2','Sets'},equipment={'3','Equipment'},
  consumables={'4','Consumables'},profession={'5','Professions'},misc={'6','Other'},
- review={'6r','Review'},vendor={'6v','Vendor'},junk={'7','Junk'},empty={'8','Free slots'}}
+ review={'6r','Destroy only'},vendor={'6v','Vendor'},junk={'7','Junk for sale'},empty={'8','Free slots'}}
 -- Split a band into columns or stacked sections. Prefer level bottoms beside
 -- each other and matching right edges between stacked sections when layouts
 -- have the same total height. Bound the search for split sets and materials.
@@ -866,14 +866,16 @@ local function categoryLayout(settings,columns,order,sizes)
     item._subgroup=B.Subgroup(item)
     item._sortName=(name or ''):lower()
     local set=sets and sets[itemID(link)]
-    local action=automatic and destroy.AutomaticCategory(automatic,bag,slot,item.id,q)
+    local action
+    if automatic and item.category~='quest' and not set then
+     action=destroy.AutomaticCategory(automatic,bag,slot,item.id,q,link,item.count)
+    end
     if item.id==6948 and settings.hearthstoneFirst~=false then add(item,'hearth')
     elseif set and settings.combineGear then add(item,'equipment')
     elseif set then add(item,'sets',settings.splitSets and set)
-    elseif marks and marks[item.id]and item.category~='quest'then add(item,'review')
-    elseif action and item.category~='quest'then add(item,action)
+    elseif action then add(item,action)
     elseif item.category=='profession'and settings.splitMaterials and sub and sub~=''then add(item,'profession',sub)
-    elseif item.category=='misc'and q==0 and value and value>0 then add(item,'vendor')
+    elseif item.category=='misc'and q==0 and value and value>0 and not (marks and marks[item.id])then add(item,'vendor')
     else add(item,item.category)end
     if not name then waiting=true end
    elseif icon then add(item,'misc');waiting=true
@@ -1220,6 +1222,7 @@ local function drawKeys(f,view,x,top)
    f.keys[i]=b
   end
   b:SetID(pos.slot);b.art:SetTexture(pos.icon)
+  if B.AttachLootGlow then B.AttachLootGlow(b,KEYRING)end
   b.quantity:SetText((pos.count or 1)>1 and pos.count or '')
   b:ClearAllPoints();b:SetPoint('TOPLEFT',f,'TOPLEFT',x+pos.x,-top-pos.y)
   attachSection(b,f.headings[pos.section]);if not b.stormFolded then b:Show()end
@@ -1237,7 +1240,7 @@ local function slotColumns(total,settings)
  local preferred=math.floor(tonumber(settings.columns)or 3)
  return math.max(4,math.min(18,preferred<=3 and nearest or preferred))
 end
-local function layout(total,settings)
+local function layout(total,settings,outline)
  if not panel then
   panel=build();U.frame=panel
   U.ApplyBackgroundOpacity(B.BackgroundOpacity())
@@ -1285,8 +1288,10 @@ local function layout(total,settings)
  local screenHeight=GetScreenHeight and GetScreenHeight()or 768
  local preferredScale=math.max(MIN_SCALE,math.min(MAX_SCALE,tonumber(settings.scale)or 100))/100
  local scale=math.min(preferredScale,math.max(.1,(screenWidth-(x and 12 or offsetX)-12)/width),math.max(.1,(screenHeight-(y and 12 or offsetY)-12)/height))
- panel:SetScale(scale);panel:ClearAllPoints()
- panel:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',(x or -offsetX)/scale,(y or offsetY)/scale);panel:SetSize(width,height)
+ local surface=outline or panel
+ surface:SetScale(scale);surface:ClearAllPoints()
+ surface:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',(x or -offsetX)/scale,(y or offsetY)/scale);surface:SetSize(width,height)
+ if outline then outline.columns=columns;return end
  panel.tray:ClearAllPoints();panel.tray:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX-5,-trayTop)
  panel.tray:SetSize(gridWidth+7,trayHeight)
  drawSections(panel,groups,gridX,gridTop)
@@ -1344,6 +1349,27 @@ local function layout(total,settings)
  if panel.destroy then
   if InCombatLockdown()then panel.destroy:Disable()else panel.destroy:Enable()end
  end
+end
+-- Size an empty, independent mover with the same layout calculation. Never
+-- open native containers, borrow their item buttons or start auto-stacking.
+function U.ArrangeOutline()
+ if not U.outline then
+  local f=CreateFrame('Frame',nil,UIParent)
+  f:SetMovable(true);f:SetClampedToScreen(true);f:EnableMouse(false)
+  U.outline=f
+ end
+ local total=0
+ local sizes,view,waiting=U.sizes,categoryView,U.waiting
+ U.sizes={};categoryView=nil
+ for id=0,LAST do
+  local n=GetContainerNumSlots(id)or 0
+  U.sizes[id]=n;total=total+n
+ end
+ local ok,err=pcall(layout,total,E.Settings('bags').unified,U.outline)
+ U.sizes,categoryView,U.waiting=sizes,view,waiting
+ if not ok then error(err)end
+ U.outline:Show()
+ return U.outline
 end
 local function refreshCarried()
  if panel and panel.movingBag then return end

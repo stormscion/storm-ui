@@ -568,11 +568,15 @@ local function reputationTooltip(widget)
  else GameTooltip:AddLine(reaction,1,1,1)end
  GameTooltip:Show()
 end
+local function hideReputation()
+ return E.ModuleEnabled('interface')and get('hideReputation',false)==true
+end
 local function updateReputation(showXP,hidden)
  local name,standing,lowest,highest,earned
  if mode==2 and GetWatchedFactionInfo then name,standing,lowest,highest,earned=GetWatchedFactionInfo()end
  local watched=name and name~='' and lowest and highest and earned
- if useCompactReputation(watched)and watched and not hidden then
+ local suppressed=hideReputation()
+ if useCompactReputation(suppressed or watched)and watched and not hidden and not suppressed then
   local rep=reputationBar
   if not rep then
    rep=CreateFrame('StatusBar',nil,frame);reputationBar=rep
@@ -669,7 +673,7 @@ function I.RefreshXPLevelCircle()
 end
 local function onEvent(_,event,argument,kind,source)
  if mode==1 then
-  if event=='PLAYER_REGEN_ENABLED'and useCompactReputation(false)then driver:UnregisterEvent(event)end
+  if event=='PLAYER_REGEN_ENABLED'and useCompactReputation(hideReputation())then driver:UnregisterEvent(event)end
   return
  end
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then
@@ -691,7 +695,14 @@ local function apply()
  if mode==1 then
   combat=nil
   if editor then editor:Hide()end
-  if not driver then return end
+  if not driver then
+   if not useCompactReputation(hideReputation())then
+    local retry=CreateFrame('Frame')
+    retry:RegisterEvent('PLAYER_REGEN_ENABLED')
+    retry:SetScript('OnEvent',function(self)self:UnregisterEvent('PLAYER_REGEN_ENABLED');apply()end)
+   end
+   return
+  end
   for _,event in ipairs(events)do driver:UnregisterEvent(event)end
   trackKills(false);killTrackingSeconds=0;xpAvailable=false
   handle:Hide();frame:Hide()
@@ -700,7 +711,7 @@ local function apply()
   levelVisibility(nil)
   if hadLevel and E.PlayerTimers and E.PlayerTimers.RefreshLevelCircle then E.PlayerTimers.RefreshLevelCircle()end
   nativeVisibility(false)
-  if not useCompactReputation(false)then driver:RegisterEvent('PLAYER_REGEN_ENABLED')end
+  if not useCompactReputation(hideReputation())then driver:RegisterEvent('PLAYER_REGEN_ENABLED')end
   if reputationBar then reputationBar:Hide()end
   started,previousXP=nil,nil
   return
@@ -718,6 +729,15 @@ local function apply()
   if mode~=3 or useCircle then readoutHandle:Hide()end
  end
  update()
+end
+function I.ReputationGuideTarget()
+ if not E.ModuleEnabled('interface')or not GetWatchedFactionInfo or not GetWatchedFactionInfo()then return end
+ if mode==2 then return reputationBar or frame end
+ return ReputationWatchBar
+end
+function I.SetReputationHidden(hidden)
+ C.Set('interface','experience.hideReputation',hidden)
+ apply()
 end
 local earlier=I.ApplySettings
 I.ApplySettings=function(...)earlier(...);apply()end
@@ -756,7 +776,10 @@ local function movable()
  local selected=get('mode',1)
  return selected==2 or selected==3 and not get('levelCircle',false)and not expandedPlayerName()
 end
+local reputationToggle={key='experience.hideReputation',label='Hide reputation tracking bar',type='toggle',default=false,
+ tooltip='Keep tracking your watched faction without displaying its bar. XP and StormBar stay visible.'}
 local barFields={
+ reputationToggle,
  {key='experience.hidden',label='Hide XP and reputation bars',type='toggle',default=false,visibleWhen=barOnly},
  {key='experience.width',label='Bar width',type='range',min=70,max=maxWidth,step=1,default=250,visibleWhen=barOnly},
  {key='experience.height',label='Bar height',type='range',min=3,max=24,step=1,default=9,visibleWhen=barOnly},
@@ -769,6 +792,7 @@ local barFields={
 }
 local fields={
  {key='experience.mode',label='XP display',type='select',default=1,options={'Blizzard','Compact bar','Player frame %'}},
+ reputationToggle,
  {key='experience.levelCircle',label='Use player level circle',type='toggle',default=false,visibleWhen={key='experience.mode',equals=3},
   tooltip='Show XP as a whole number in the level circle. In combat, an enabled five-second mana timer takes priority.'},
  {type='action',label='Arrange XP display',method='ToggleXPPosition',toolbar=true,width=140,visible=movable,

@@ -383,6 +383,7 @@ local function trackChoiceHover(menu,elapsed)
     end
 end
 function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
+    local storm=type(shortcuts)=='table' and shortcuts.stormbar==true
     local minimap=type(shortcuts)=='table'and shortcuts.minimap==true
     local hover=minimap and shortcuts.hover==true
     if choices and choices:IsShown()and choices.anchor==anchor and not(choices.hoverMenu and not hover)then
@@ -397,11 +398,12 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         end)
         registerEscape(choices,'EpochModsResourceChoices')
         choices:SetScript('OnMouseWheel',function(_,delta)
-            choices.offset=math.max(0,math.min(math.max(0,#choices.options-choices.count),choices.offset-delta));choices.refresh()
+            choices.offset=math.max(0,math.min(math.max(0,#choices.options-choices.count),choices.offset-delta*(choices.columns or 1)));choices.refresh()
         end)
         choices.continued=text(choices,'',8,0,9,160);choices.continued:ClearAllPoints();choices.continued:SetPoint('BOTTOMLEFT',choices,'BOTTOMLEFT',8,4)
     end
-    if choices.minimapStyle~=minimap then
+    if choices.minimapStyle~=minimap or choices.stormStyle~=storm then
+        choices.stormStyle=storm
         choices.minimapStyle=minimap
         if minimap and E.CPA and E.CPA.SetBagInsetAppearance then E.CPA.SetBagInsetAppearance(choices)
         elseif E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(choices,'popup')
@@ -410,25 +412,45 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
         end
         themePanel(choices)
+        if storm then choices:SetBackdropColor(.032,.043,.062,.93);choices:SetBackdropBorderColor(.48,.41,.28,.85) end
     end
     choices.options=options;choices.current=current;choices.choose=choose;choices.offset=0;choices.anchor=anchor
     choices:SetScale(E.GetConfigScale())
     local fontSize,padding=minimap and 12 or 11,minimap and 6 or 4
-    local width=math.max(120,anchor:GetWidth());for _,option in ipairs(options)do width=math.max(width,#option.label*(minimap and 7 or 6)+54)end
-    width=math.min(360,width);local count=math.min(10,#options);choices.count=count
+    if storm then fontSize,padding=12,7 end
+    local width=storm and 170 or math.max(120,anchor:GetWidth());for _,option in ipairs(options)do width=math.max(width,#option.label*((minimap or storm) and 7 or 6)+54)end
+    local columns=1
+    if storm and shortcuts.columns==2 and #options>6 and UIParent:GetWidth()/E.GetConfigScale()>480 then columns=2 end
+    choices.columns=columns
+    width=math.min(360,width)
+    if storm then
+        width=math.min(UIParent:GetWidth()/E.GetConfigScale()-20,columns*math.max(204,width))
+    end
+    local limit=storm and math.max(3,math.min(14,math.floor((UIParent:GetHeight()/E.GetConfigScale()-70)/26))) or 10
+    local count=math.min(limit*columns,#options);choices.count=count
     if #options==0 then E.HideChoiceMenu();return choices end
     local rowHeight=minimap and 30 or (shortcuts and 26 or 22)
     if shortcuts then width=math.max(minimap and 190 or 180,width)end
     local extra=#options>count and 16 or 0
     for index,option in ipairs(options)do if option.value==current and index>count then choices.offset=math.min(index-1,#options-count);break end end
-    local height=count*rowHeight+padding*2+extra
+    local rows=math.ceil(count/columns)
+    local height=rows*rowHeight+padding*2+extra
+    local cell=(width-padding*2)/columns
+    if columns>1 then
+        if not choices.split then
+            choices.split=choices:CreateTexture(nil,'BORDER')
+            choices.split:SetTexture(WHITE);choices.split:SetVertexColor(.72,.59,.36,.32)
+        end
+        choices.split:ClearAllPoints();choices.split:SetPoint('TOP',choices,'TOP',0,-padding)
+        choices.split:SetSize(1,rows*rowHeight);choices.split:Show()
+    elseif choices.split then choices.split:Hide() end
     choices:SetSize(width,height);E.PlaceConfigPopup(choices,anchor,width,height)
     if choices.SetFrameLevel and E.configWindow and E.configWindow.GetFrameLevel then choices:SetFrameLevel(E.configWindow:GetFrameLevel()+50)end
     choices.refresh=function()
         if extra>0 then choices.continued:SetText(('%d-%d of %d  •  Scroll'):format(choices.offset+1,choices.offset+count,#choices.options));choices.continued:Show()else choices.continued:Hide()end
         for i=1,count do
             local b=choices.buttons[i];if not b then b=choiceRow(choices,320);choices.buttons[i]=b end
-            b:SetSize(width-padding*2,rowHeight);b:ClearAllPoints();b:SetPoint('TOPLEFT',choices,'TOPLEFT',padding,-padding-(i-1)*rowHeight)
+            b:SetSize(cell,rowHeight);b:ClearAllPoints();b:SetPoint('TOPLEFT',choices,'TOPLEFT',padding+((i-1)%columns)*cell,-padding-math.floor((i-1)/columns)*rowHeight)
             local caption=b:GetFontString();if fontTargets[caption]~=fontSize then font(caption,fontSize)end
             local option=choices.options[i+choices.offset];b:SetText(option.label);b:SetOptionIcon(option,minimap and option.value~=choices.current)
             if option.selected and not b.selection then
@@ -628,6 +650,7 @@ local sidebarGroups={
     }},
     {'Interface & Tools',{
         {10,'interface','Interface','Customize Blizzard windows, widgets, and interface details.'},
+        {30,'stormbar','StormBar','Dock information and shortcuts on the edges of your screen.','titan panel data bar gold fps latency widgets'},
         {8,'gameplay','Gameplay','Set quest, NPC, camera, and other gameplay conveniences.'},
         {15,'automation','Automation','Set up repairs, junk selling, sorting, and restocking.'},
         {9,'chat','Chat','Customize chat colors, history, input, and layout.'},
@@ -1325,7 +1348,6 @@ local help={
   ['layout.unclamp']='Allows chat windows closer to the screen edges. Uncheck to restore normal screen clamping.',
   ['layout.resize']='Drag the main chat tab to resize the chat window.',
   ['input.arrows']='Allows arrow-key editing in the chat input without requiring Alt. Uncheck for the normal input behavior.',
-  ['input.fonts']='Offers extra chat-font sizes in the native chat menu. Existing font sizes remain unchanged until selected.',
   ['input.invite']='Alt-click a player name in chat to invite them.',
  },
  nameplates={

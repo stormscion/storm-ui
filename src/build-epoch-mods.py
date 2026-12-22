@@ -117,6 +117,10 @@ with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
             continue
         stream.write('\n;(function()\n'+(root/name).read_text(encoding='utf-8')+'\nend)()\n')
 shutil.copy2(root/'epoch-mods-minimap.lua',out/'Minimap.lua')
+with (out/'Minimap.lua').open('a',encoding='utf-8') as stream:
+    for unit in ('core','widgets','sharing','edges','editor','view','interact','runtime'):
+        stream.write('\n;(function()\n'+(root/f'epoch-mods-stormbar-{unit}.lua').read_text(encoding='utf-8')+'\nend)()\n')
+runpy.run_path(str(root/'build-stormbar-art.py'),init_globals=build_globals)
 shutil.copytree(root/'map-group-pin-media',out/'Media/Maps',dirs_exist_ok=True)
 (out/'Media').mkdir(exist_ok=True)
 if not portable_build:

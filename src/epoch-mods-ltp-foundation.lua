@@ -59,7 +59,7 @@ function M.CanOwnFeature(claim)
  return not(IsAddOnLoaded and IsAddOnLoaded('Leatrix_Plus'))or M.claimed and M[claim]
 end
 local keys={'AutoSellJunk','AutoRepairGear','FasterLooting','ShowBagSearchBox','AutomateQuests','AutomateGossip','MaxCameraZoom','SetWeatherDensity'}
-local chatKeys={'ClassColorsInChat','UnivGroupColor','MaxChatHstory','RestoreChatMessages','NoChatButtons','UnclampChat','UseEasyChatResizing','UseArrowKeysInChat','MoreFontSizes','AltClickInv'}
+local chatKeys={'ClassColorsInChat','UnivGroupColor','MaxChatHstory','RestoreChatMessages','NoChatButtons','UnclampChat','UseEasyChatResizing','UseArrowKeysInChat','AltClickInv'}
 -- Read-only handoff: the accepted effective geometry already belongs to MA.
 -- Do not import LTP's stale anchors or replace any native movement function.
 function M.FrameMoverReady()

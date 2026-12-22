@@ -273,7 +273,7 @@ local function make(id,parent)
  bar.face=foreground
  local time=label(foreground,'RIGHT','RIGHT',-5);bar.time=time
  bar.name=label(foreground,'LEFT','LEFT',5);bar.name:SetPoint('RIGHT',time,'LEFT',-3,0)
- bar.spark=(id=='cast'and surface or foreground):CreateTexture(nil,'OVERLAY')
+ bar.spark=surface:CreateTexture(nil,'OVERLAY')
  bar.spark:SetTexture([[Interface\CastingBar\UI-CastingBar-Spark]]);bar.spark:SetBlendMode('ADD')
  bar:Hide();return bar
 end
@@ -293,12 +293,13 @@ local function latency()
  local _,_,home,world=GetNetStats()
  return math.max(0,tonumber(world)or tonumber(home)or 0)/1000
 end
-local function styleCast(bar,width,height,cfg)
- local storm=cfg.castStyle~=1
+local function styleBar(bar,width,height,storm,cast)
+ local cfg=H.config
  bar.stormStyle=storm
- bar.showRank=cfg.showSpellRank==true
- bar.castSpark=cfg.showCastSpark~=false
- bar.lagEnabled=cfg.showLagSpark==true
+ bar.showRank=cast and cfg.showSpellRank==true
+ bar.castSpark=nil
+ if cast then bar.castSpark=cfg.showCastSpark~=false end
+ bar.lagEnabled=cast and cfg.showLagSpark==true
  if bar.lagEnabled and not bar.lag then
   bar.lag=bar.face:CreateTexture(nil,'ARTWORK')
   bar.lag:SetTexture(white)
@@ -328,7 +329,7 @@ local function styleCast(bar,width,height,cfg)
  bar.iconSpace=0
  if storm then
   local size=height
-  local icon=cfg.showCastIcon~=false and size>=12 and width>=100
+  local icon=(not cast or cfg.showCastIcon~=false)and size>=12 and width>=100
   setShown(t.bezel,icon);setShown(t.icon,icon)
   if icon then
    -- The rim covers the portrait's outer pixels at every UI scale.
@@ -344,15 +345,16 @@ local function styleCast(bar,width,height,cfg)
   t.divider:SetSize(pixel,half);t.divider:SetPoint('BOTTOMRIGHT',bar.time,'LEFT',-2,0)
   t.dividerLower:SetSize(pixel,half);t.dividerLower:SetPoint('TOP',t.divider,'BOTTOM',0,0)
  end
- -- Center both lines against the bar even when a long spell uses a smaller font.
+ -- Center both labels even when a long name uses a smaller font.
  -- Half a unit compensates for the lower edge of the outlined glyphs.
- bar.name:ClearAllPoints();bar.name:SetPoint('LEFT',bar,'LEFT',5+bar.iconSpace,.5)
+ local labelY=(cast or storm)and .5 or 0
+ bar.name:ClearAllPoints();bar.name:SetPoint('LEFT',bar,'LEFT',5+bar.iconSpace,labelY)
  bar.endPad=storm and math.max(5,bar.shapeVersion.radius)or 5
- bar.time:ClearAllPoints();bar.time:SetPoint('RIGHT',bar,'RIGHT',-bar.endPad,.5)
+ bar.time:ClearAllPoints();bar.time:SetPoint('RIGHT',bar,'RIGHT',-bar.endPad,labelY)
  bar.name:SetHeight(height);bar.name:SetJustifyV('MIDDLE')
  bar.time:SetHeight(height);bar.time:SetJustifyV('MIDDLE')
 end
-local function castGlass(bar,shape,width,inset,storm)
+local function styleGlass(bar,shape,width,inset,storm)
  if not storm then
   if bar.glass then paintLayer(bar,bar.glass,0,0)end
   return
@@ -378,7 +380,8 @@ local function layout(bar,id,preview)
  local saved=currentLayout(H.config,id)
  local inset=H.Borderless(id)and 0 or math.min(1,height*.16,width*.16)
  local radius=math.min(4,math.max(1.75,height*.23),height*.45,width*.45)
- local storm=cast and H.config.castStyle~=1
+ local style=cast and 'castStyle'or 'swingStyle'
+ local storm=H.config[style]~=1
  if storm then radius=math.min(height*.47,10)end
  bar.inset=inset;bar.visibleBar=preview or not H.IsHidden(id)
  local shapeVersion=bar.shapeVersion
@@ -389,7 +392,7 @@ local function layout(bar,id,preview)
   layoutLayer(bar.track,shape,width,inset)
   layoutLayer(bar.fill,shape,width,inset)
   layoutLayer(bar.zone,shape,width,inset)
-  if cast then castGlass(bar,shape,width,inset,storm)end
+  styleGlass(bar,shape,width,inset,storm)
   bar.r=nil
   if bar.visibleBar and inset>0 then
    layoutLayer(bar.rim,rimShape(width,height,inset,radius),width,0)
@@ -408,12 +411,10 @@ local function layout(bar,id,preview)
  local size=math.max(7,math.min(15,height-2))
  if storm then size=math.max(7,size-3)end
  bar.labelSize,bar.lastSpell,bar.timerSpace=size,nil,nil
- if cast then styleCast(bar,width,height,H.config)end
+ styleBar(bar,width,height,storm,cast)
  C.Font(bar.name,size,'OUTLINE');C.Font(bar.time,size,'OUTLINE')
- if cast then
-  bar.spark:SetTexture(storm and [[Interface\AddOns\EpochModsStormscion\Media\CPA\CastSpark.tga]]or [[Interface\CastingBar\UI-CastingBar-Spark]])
-  bar.spark:SetAlpha(1)
- end
+ bar.spark:SetTexture(storm and [[Interface\AddOns\EpochModsStormscion\Media\CPA\CastSpark.tga]]or [[Interface\CastingBar\UI-CastingBar-Spark]])
+ bar.spark:SetAlpha(1)
  bar.spark:SetSize(storm and math.min(7,height*.37)or 9,storm and bar.coreHeight*1.12 or height+5)
 end
 local function write(text,value)if text:GetText()~=value then text:SetText(value)end end
@@ -541,12 +542,20 @@ function H.PaintCastPreview(bar,progress,refresh)
  if refresh then layout(bar,'cast',true)end
  paint(bar,progress,2.5*(1-progress),2.5,'Healing Touch',false,false,castColor(false,nil,true),'7',[[Interface\Icons\Spell_Nature_HealingTouch]],.15)
 end
+local function paintSwing(bar,remaining,duration,kind,ready,sampleLabel)
+ local name,icon=sampleLabel
+ if bar.stormStyle then
+  if kind=='ranged'then name,icon='Ranged Attack',[[Interface\Icons\Ability_Marksmanship]]
+  else name,icon='Auto Attack',[[Interface\Icons\Ability_MeleeDamage]]end
+ end
+ paint(bar,1-remaining/duration,remaining,duration,name,false,ready,lanes.swingColor or defaults.swingColor,nil,icon)
+end
 local function paintLayout()
  for _,entry in ipairs(spec)do
   local bar=H.bars[entry.id]
   if bar and H.Replaces(entry.source)then
    if entry.id=='cast'then H.PaintCastPreview(bar,.62)
-   else paint(bar,.62,1.1,2.5,entry.title,false,false,lanes.swingColor or defaults.swingColor)end
+   else paintSwing(bar,.95,2.5,'main',false,entry.title)end
    setShown(bar.time,bar.visibleBar);setShown(bar.name,bar.visibleBar)
   end
  end
@@ -576,8 +585,7 @@ local function update()
   elseif bar then
    local state=not dead and H.Replaces(entry.source)and entry.unit and R.Swings.Get(entry.unit,now)
    if state then
-    local remaining=state.expires-now
-    paint(bar,1-remaining/state.duration,remaining,state.duration,nil,false,state.ready,lanes.swingColor or defaults.swingColor)
+    paintSwing(bar,state.expires-now,state.duration,state.kind,state.ready)
     if not state.ready then alive=true end
    elseif entry.source==2 and H.Replaces(2)and completed.untilTime then
     bar.downrank=completed.downrank
@@ -704,6 +712,9 @@ local function settingsSections()
  local swings={
   placement(9,'Player swing timer',{'Off','Horizontal','Resources'}),
   placement(10,'Target swing timer',{'Off','Horizontal','Resources'}),
+  {key=prefix..'swingStyle',label='Horizontal swing bar style',type='select',options={'Native-like','Storm (default)'},default=2,
+   visible=function()return H.Placement(9)==2 or H.Placement(10)==2 end,
+   tooltip='Storm uses the rounded cast bar frame, moving spark and gold countdown for horizontal swing timers.'},
  }
  for _,fields in ipairs({cast,swings})do
   for _,field in ipairs(fields)do field.module='resources'end

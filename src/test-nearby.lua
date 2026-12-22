@@ -191,6 +191,7 @@ local env=setmetatable({E={ApplyClassDefaults=noop,GearRack={Available=function(
 setfenv(assert(loadfile('epoch-mods-setup-policy.lua')),env)()
 for _,mode in ipairs({'basic','balanced','enhanced'})do
  local p=env.E.SetupPreset(mode)
+ assert(p.stormbar.enabled==(mode=='enhanced'))
  local t=p.auras.combatTimers
  assert(t.dots.schoolColors and t.buffs.schoolColors and p.cooldowns.actionReadyFlash)
  assert(t.dots.mode==({basic=1,balanced=2,enhanced=4})[mode])

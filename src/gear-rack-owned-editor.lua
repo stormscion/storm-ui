@@ -103,6 +103,7 @@ local function itemButton(parent,slot,x,y,click,size,inset)
     or type(self.item)=='string'and 'Waiting for item details.'
    if status then GameTooltip:AddLine(status,.75,.76,.8,true)end
   end
+  if self.missing then GameTooltip:AddLine('Missing from your bags and equipped gear.',1,.32,.25,true)end
   if self.hint then GameTooltip:AddLine(self.hint,.75,.76,.8,true)end
   GameTooltip:Show()
   if fixed then R.PlaceSetTooltip(self)end
@@ -296,11 +297,43 @@ local function createSets(frame)
   end
   return false
  end
+ -- Count by the same base-ID fallback as the equip planner. A ring or
+ -- trinket used twice needs two copies, including any already worn.
+ local function availability()
+  local counts={}
+  local function add(id)
+   if id~=0 then
+    local base=R.BaseID(id)
+    counts[base]=(counts[base]or 0)+1
+   end
+  end
+  for slot=0,19 do add(R.GetID(slot))end
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for index=1,GetContainerNumSlots(bag)do add(R.GetID(bag,index))end
+  end
+  for slot=0,19 do
+   local cell=view.cells[slot]
+   local id=view.draft[slot]
+   local missing=false
+   if type(id)=='string'then
+    local base=R.BaseID(id)
+    missing=(counts[base]or 0)<1
+    if not missing then counts[base]=counts[base]-1 end
+   end
+   cell.icon:SetVertexColor(1,missing and .25 or 1,missing and .2 or 1)
+   if cell.missing~=missing then
+    cell.missing=missing
+    if GameTooltip and GameTooltip:IsOwned(cell)then cell:ShowGearTooltip()end
+   end
+  end
+ end
+ frame.availability=availability
  function view:Paint()
   self.menu.value=self.name
   self.menu:SetText(self.name or 'New set')
   R.PaintItemArt(self.icon,self.texture or automaticIcon()or fallbackItem)
   for slot=0,19 do self.cells[slot]:Paint(self.draft[slot])end
+  availability()
   local set=self.name and R.Data().sets[self.name]
   if set then self.equip:Enable();self.unequip:Enable();self.delete:Enable()
   else self.equip:Disable();self.unequip:Disable();self.delete:Disable()end
@@ -339,6 +372,7 @@ local function createSets(frame)
     view.draft[slot],view.ignored[slot]=item,nil
    end
    owner:Paint(view.draft[slot])
+   availability()
    R.PaintItemArt(view.icon,view.texture or automaticIcon()or fallbackItem)
   end,size or paperDollSlotSize,1)
   if GetInventorySlotInfo then
@@ -687,15 +721,21 @@ function R.GetEditor()
  editor:SetSize(editorWidth,344)
  editor:Hide()
  editor:HookScript('OnHide',R.CloseFlyout)
- editor:SetScript('OnEvent',function()
+ editor:SetScript('OnEvent',function(_,event)
   local view=editor.views[editor.selected]
+  if event=='BAG_UPDATE'or event=='PLAYER_EQUIPMENT_CHANGED'then
+   if view and view.availability then view.availability()end
+   return
+  end
   if view and view.waitingForItem then R.RefreshEditor()end
  end)
  editor:HookScript('OnShow',function()
+  editor:RegisterEvent('BAG_UPDATE');editor:RegisterEvent('PLAYER_EQUIPMENT_CHANGED')
   editor.watchItems=pcall(editor.RegisterEvent,editor,'GET_ITEM_INFO_RECEIVED')
   R.RefreshEditor()
  end)
  editor:HookScript('OnHide',function()
+  editor:UnregisterEvent('BAG_UPDATE');editor:UnregisterEvent('PLAYER_EQUIPMENT_CHANGED')
   if editor.watchItems then editor:UnregisterEvent('GET_ITEM_INFO_RECEIVED');editor.watchItems=nil end
  end)
  editor.views={}

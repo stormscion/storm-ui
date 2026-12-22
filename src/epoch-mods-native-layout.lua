@@ -618,6 +618,8 @@ function N.Apply()
  if not layouts and not next(original)then return end
  pending=nil
  applying=true
+ local storm=E.StormBar
+ if storm and storm.ReleaseEdgePositions then storm.ReleaseEdgePositions()end
  if layouts and layouts[backpackAnchor]then N.BackpackAnchor()end
  local ok,err=pcall(applyLayouts,layouts or empty)
  local active=not not(original[backpackAnchor]and original[backpackAnchor].moved)
@@ -629,6 +631,7 @@ function N.Apply()
   end
  end
  finishApply(ok,err)
+ if storm and storm.QueueEdges then storm.QueueEdges()end
 end
 function N.RefreshVehicleExit()
  if original[vehicleExit] or original[standaloneExit] or previews[vehicleExit] or N.Get(vehicleExit)then N.Apply()end
@@ -647,10 +650,20 @@ local apply=I and I.ApplySettings
 if apply then I.ApplySettings=function(...)apply(...);N.Apply()end end
 local driver=CreateFrame('Frame')
 if type(UIParent_ManageFramePositions)=='function' and hooksecurefunc then
- hooksecurefunc('UIParent_ManageFramePositions',function()if next(original)then N.Apply()end end)
+ hooksecurefunc('UIParent_ManageFramePositions',function()
+  if next(original)then N.Apply()end
+  local storm=E.StormBar
+  if storm and storm.QueueEdges then storm.QueueEdges()end
+ end)
 end
 if hooksecurefunc then
- if type(updateContainerFrameAnchors)=='function'then hooksecurefunc('updateContainerFrameAnchors',attachBagColumns)end
+ if type(updateContainerFrameAnchors)=='function'then
+  hooksecurefunc('updateContainerFrameAnchors',function()
+   attachBagColumns()
+   local storm=E.StormBar
+   if storm and storm.QueueEdges then storm.QueueEdges()end
+  end)
+ end
  if type(VehicleMenuBar_SetSkin)=='function'then
   hooksecurefunc('VehicleMenuBar_SetSkin',N.RefreshVehicleExit)
  end

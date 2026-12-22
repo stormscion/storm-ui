@@ -121,6 +121,7 @@ local function applyBagBackground(frame,opacity)
     end
 end
 function B.ApplyVisualSetting(key)
+    if key=='newLootGlow' then B.ApplyLootGlow();return true end
     if key~='backgroundOpacity'then return false end
     local opacity=B.BackgroundOpacity()
     for i=1,NUM_CONTAINER_FRAMES or 13 do applyBagBackground(_G['ContainerFrame'..i],opacity)end
@@ -128,6 +129,269 @@ function B.ApplyVisualSetting(key)
     if B.Unified and B.Unified.ApplyBackgroundOpacity then B.Unified.ApplyBackgroundOpacity(opacity)end
     if B.DestroyItems and B.DestroyItems.ApplyBackgroundOpacity then B.DestroyItems.ApplyBackgroundOpacity(opacity)end
     return true
+end
+
+local driver = CreateFrame('Frame')
+do
+local glowDriver=CreateFrame('Frame')
+local buttons=setmetatable({},{__mode='k'})
+local fading={}
+local slots,loot,qualityPending={},{},{}
+local enabled,ready,scanAt,waitingForCursor
+local formats
+local keyring=KEYRING_CONTAINER or -2
+local settleTime,lootWindow,fadeTime=.12,1,.28
+local events={'BAG_UPDATE','CHAT_MSG_LOOT','CURSOR_UPDATE','GET_ITEM_INFO_RECEIVED','PLAYER_ENTERING_WORLD'}
+local lootFormats={'LOOT_ITEM_SELF_MULTIPLE','LOOT_ITEM_SELF','LOOT_ITEM_PUSHED_SELF_MULTIPLE','LOOT_ITEM_PUSHED_SELF'}
+
+local function itemID(link)
+    return link and tonumber(link:match('item:(%d+)'))
+end
+local function carried(bag)
+    return bag==keyring or type(bag)=='number' and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)
+end
+local function slotKey(bag,slot) return bag*1000+slot end
+local function snapshot()
+    local result,ordered={},{}
+    local function scan(bag)
+        for slot=1,GetContainerNumSlots(bag) or 0 do
+            local icon,count,_,quality,_,_,link=GetContainerItemInfo(bag,slot)
+            if icon and count and count>0 then
+                link=link or GetContainerItemLink(bag,slot)
+                local id=itemID(link)
+                if id then
+                    local key=slotKey(bag,slot)
+                    local entry={id=id,link=link,count=count,key=key,fresh=0,
+                        quality=type(quality)=='number' and quality>=0 and quality or nil}
+                    result[key]=entry
+                    ordered[#ordered+1]=entry
+                end
+            end
+        end
+    end
+    for bag=0,NUM_BAG_SLOTS or 4 do scan(bag) end
+    if KEYRING_CONTAINER or GetKeyRingSize then scan(keyring) end
+    return result,ordered
+end
+
+-- A slot increase can be a move or split. Account for losses of the same
+-- item across all carried bags before assigning any confirmed loot to gains.
+local function reconcile(now)
+    local current,ordered=snapshot()
+    local moved={}
+    for key,old in pairs(slots) do
+        local entry=current[key]
+        local retained=entry and entry.link==old.link and math.min(entry.count,old.count) or 0
+        local fresh=math.min(retained,old.fresh)
+        if retained>0 then
+            entry.fresh,entry.retained=fresh,retained
+            entry.quality=entry.quality or old.quality
+        end
+        if retained<old.count then
+            local change=moved[old.id] or {count=0,fresh=0}
+            moved[old.id]=change
+            change.count=change.count+old.count-retained
+            change.fresh=change.fresh+old.fresh-fresh
+        end
+    end
+    qualityPending={}
+    for _,entry in ipairs(ordered) do
+        local increase=entry.count-(entry.retained or 0)
+        local change=moved[entry.id]
+        if change and increase>0 then
+            local transfer=math.min(increase,change.count)
+            local fresh=math.min(transfer,change.fresh)
+            entry.fresh=entry.fresh+fresh
+            change.count,change.fresh=change.count-transfer,change.fresh-fresh
+            increase=increase-transfer
+        end
+        local acquired=loot[entry.id]
+        if acquired and acquired.expires>=now and increase>0 then
+            local fresh=math.min(increase,acquired.count)
+            entry.fresh=entry.fresh+fresh
+            acquired.count=acquired.count-fresh
+        end
+        if entry.fresh>0 and not entry.quality then
+            local quality=GetItemInfo and select(3,GetItemInfo(entry.link))
+            if type(quality)=='number' and quality>=0 then entry.quality=quality
+            else qualityPending[entry.id]=true end
+        end
+    end
+    for id,acquired in pairs(loot) do
+        if acquired.count==0 or acquired.expires<now then loot[id]=nil end
+    end
+    slots=current
+end
+
+local function buttonSlot(button,state)
+    local bag=state.bag or button:GetParent():GetID()
+    local slot=button:GetID()
+    if carried(bag) and type(slot)=='number' and slot>0 then return bag,slot end
+end
+local function clearGlow(button,state)
+    fading[button]=nil
+    if state.glow then state.glow:Hide() end
+end
+local function paint(button,state)
+    local bag,slot=buttonSlot(button,state)
+    local key=bag and slotKey(bag,slot)
+    local entry=key and slots[key]
+    local fade=fading[button]
+    if enabled and entry and (entry.fresh>0 or fade)
+        and entry.link==GetContainerItemLink(bag,slot) then
+        if entry.fresh>0 then
+            fading[button]=nil
+            if not state.glow then
+                local glow=button:CreateTexture(nil,'OVERLAY')
+                glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
+                glow:SetBlendMode('ADD')
+                glow.epochQualityDecoration=true
+                state.glow=glow
+            end
+            -- Crop the native glow's transparent margins and outer bloom.
+            -- Keep additive pixels inside this slot, even beside another drop.
+            local name=button:GetName()
+            local icon=(name and (_G[name..'IconTexture'] or _G[name..'Icon'])) or button.art or button.icon or button.Icon
+            if not icon or icon.epochQualityDecoration or not icon.GetWidth then icon=button end
+            if state.anchor~=icon then
+                local glow=state.glow
+                glow:ClearAllPoints()
+                glow:SetTexCoord(.17,.83,.17,.83)
+                glow:SetPoint('TOPLEFT',icon,'TOPLEFT',0,0)
+                glow:SetPoint('BOTTOMRIGHT',icon,'BOTTOMRIGHT',0,0)
+                state.anchor=icon
+            end
+            local color=entry.quality and entry.quality>=2 and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[entry.quality]
+            if color then state.glow:SetVertexColor(color.r,color.g,color.b)
+            else state.glow:SetVertexColor(1,.75,.22) end
+            state.glow:SetAlpha(1);state.glow:Show()
+            return
+        elseif fade.key==key and fade.link==entry.link then return end
+    end
+    clearGlow(button,state)
+end
+
+local function update()
+    local now=GetTime()
+    if scanAt and now>=scanAt then
+        scanAt=nil
+        if GetCursorInfo and GetCursorInfo()=='item' then
+            waitingForCursor=true
+        else
+            reconcile(now)
+            for button,state in pairs(buttons) do paint(button,state) end
+        end
+    end
+    for button,fade in pairs(fading) do
+        local left=1-(now-fade.started)/fadeTime
+        if left<=0 then clearGlow(button,buttons[button])
+        else buttons[button].glow:SetAlpha(left) end
+    end
+    if not scanAt and not next(fading) then glowDriver:SetScript('OnUpdate',nil) end
+end
+local function queueScan()
+    if waitingForCursor or scanAt then return end
+    scanAt=GetTime()+settleTime
+    glowDriver:SetScript('OnUpdate',update)
+end
+
+function B.AttachLootGlow(button,bag)
+    if not button or not button.HookScript then return end
+    local state=buttons[button]
+    if not state then
+        state={bag=bag}
+        buttons[button]=state
+        button:HookScript('OnShow',function(self) paint(self,state) end)
+        button:HookScript('OnHide',function(self) clearGlow(self,state) end)
+        button:HookScript('OnEnter',function(self)
+            paint(self,state)
+            local id,slot=buttonSlot(self,state)
+            local entry=id and slots[slotKey(id,slot)]
+            if enabled and entry and entry.fresh>0 and state.glow and state.glow:IsShown() then
+                entry.fresh=0
+                fading[self]={key=entry.key,link=entry.link,started=GetTime()}
+                for other,otherState in pairs(buttons) do
+                    if other~=self then paint(other,otherState) end
+                end
+                glowDriver:SetScript('OnUpdate',update)
+            end
+        end)
+    end
+    paint(button,state)
+end
+local function paintFrame(frame)
+    if not frame then return end
+    local prefix=frame:GetName()..'Item'
+    for index=1,frame.size or 0 do
+        local button=_G[prefix..index]
+        if carried(frame:GetID()) then B.AttachLootGlow(button)
+        elseif buttons[button] then clearGlow(button,buttons[button]) end
+    end
+end
+
+function B.ApplyLootGlow()
+    local wanted=E.ModuleEnabled('bags') and E.Settings('bags').newLootGlow~=false
+    if not ready or wanted==enabled then return end
+    enabled=wanted
+    for _,event in ipairs(events) do
+        if event=='GET_ITEM_INFO_RECEIVED' then
+            pcall(enabled and glowDriver.RegisterEvent or glowDriver.UnregisterEvent,glowDriver,event)
+        elseif enabled then glowDriver:RegisterEvent(event) else glowDriver:UnregisterEvent(event) end
+    end
+    if enabled then
+        slots=snapshot()
+        for i=1,NUM_CONTAINER_FRAMES or 13 do paintFrame(_G['ContainerFrame'..i]) end
+    else
+        slots,loot,qualityPending={},{},{}
+        scanAt,waitingForCursor=nil,nil
+        for button,state in pairs(buttons) do clearGlow(button,state) end
+        glowDriver:SetScript('OnUpdate',nil)
+    end
+end
+glowDriver:RegisterEvent('PLAYER_LOGIN')
+glowDriver:SetScript('OnEvent',function(self,event,value)
+    if event=='PLAYER_LOGIN' then
+        ready=true
+        self:UnregisterEvent(event)
+        for _,name in ipairs({'ContainerFrame_GenerateFrame','ContainerFrame_Update'}) do
+            if type(_G[name])=='function' then
+                hooksecurefunc(name,function(frame) if enabled then paintFrame(frame) end end)
+            end
+        end
+        B.ApplyLootGlow()
+    elseif event=='CHAT_MSG_LOOT' and enabled and type(value)=='string' then
+        if not formats then
+            formats={}
+            local compile=E.TextDisplays and E.TextDisplays.CompileLootFormat
+            if compile then
+                for _,name in ipairs(lootFormats) do
+                    local pattern=compile(_G[name],true)
+                    if pattern then formats[#formats+1]=pattern end
+                end
+            end
+        end
+        for _,format in ipairs(formats) do
+            local link,count=value:match(format.pattern)
+            if format.swap then link,count=count,link end
+            local id=itemID(link)
+            if id then
+                local now=GetTime()
+                local previous=loot[id]
+                local amount=previous and previous.expires>=now and previous.count or 0
+                loot[id]={count=amount+(tonumber(count) or 1),expires=now+lootWindow}
+                queueScan()
+                break
+            end
+        end
+    elseif event=='GET_ITEM_INFO_RECEIVED' then
+        if loot[value] or qualityPending[value] then queueScan() end
+    elseif event=='CURSOR_UPDATE' then
+        if waitingForCursor and GetCursorInfo()~='item' then
+            waitingForCursor=nil
+            queueScan()
+        end
+    elseif event~='BAG_UPDATE' or carried(value) then queueScan() end
+end)
 end
 
 -- Reference items supply localized class names on old clients lacking class IDs.
@@ -836,7 +1100,6 @@ function B.Report()
     end
 end
 
-local driver = CreateFrame('Frame')
 driver:Hide() -- Hidden event frames still receive events; idle sorting has no ticks.
 local job
 function B.IsOrganizing()return job~=nil,job and job.bank end
@@ -1127,6 +1390,7 @@ end
 function B.ApplySettings()
     settings()
     B.ApplyVisualSetting('backgroundOpacity')
+    B.ApplyLootGlow()
     if job then stop('Bag settings changed. Click Organize again.');end
     if menu and not showAffinities() then CloseDropDownMenus() end
     if refreshFrames then refreshFrames() end
@@ -1261,6 +1525,8 @@ schema.sections[3]={title='Equipment quality borders',fields={{key='equipmentQua
     tooltip='Adds equipment quality borders in bags, the bank, the character sheet, and the native equipment flyout.'},
     {key='excludeBagBarQualityBorders',label='Skip equipped bag buttons',type='toggle',default=true,
     tooltip='Hide Storm UI quality borders on the equipped bag buttons beside the action bars and on bank bag-slot buttons. Items inside bags and bank storage keep their quality borders. Uncheck to decorate equipped bag buttons too.'}}}
+schema.sections[4]={id='newLootGlow',title='New loot',fields={{key='newLootGlow',label='Glow on newly looted items',type='toggle',default=true,
+    tooltip='Highlights newly looted stacks in separate bags and the unified bag. Hover over a highlighted stack to fade its glow.'}}}
 for _,bag in ipairs(inventoryBags) do
     local fields={}
     for _,c in ipairs(categories) do

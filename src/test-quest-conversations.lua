@@ -31,4 +31,10 @@ shift=false;check(2);check(nil)
 game.gossipFrame:OnEvent('GOSSIP_CLOSED');check(2)
 options={'Option A','gossip','Option B','gossip'};check(nil)
 detail.line={done=true};check('offer')
+function GetNumGossipActiveQuests()return 0 end
+function GetNumGossipAvailableQuests()return 0 end
+function IsAltKeyDown()return false end
+function EpochModsStormscion.Print()error('Automatic dialogue must stay quiet')end
+options={'Shop','vendor'};result=nil
+game.gossipFrame:OnEvent('GOSSIP_SHOW');assert(result==1)
 print('PASS: ready quests before dialogue before offers, manual override and ambiguous options')

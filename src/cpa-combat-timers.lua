@@ -5,7 +5,7 @@ local T={keys={'dots','buffs','cooldowns'},frames={}}
 M.CombatTimers=T
 local labels={dots='My debuffs',buffs='Enemy buffs',cooldowns='Enemy cooldowns'}
 T.labels=labels
-local defaults={horizon=1,multiTarget=2,timelineBackground=true,myBuffs=true,outOfCombat=false,icons=true,time=true,names=1,targets=true,keep=true,texture=1,
+local defaults={horizon=1,multiTarget=2,timelineBackground=true,timelineUpwards=false,myBuffs=true,outOfCombat=false,icons=true,time=true,names=1,targets=true,keep=true,texture=1,
  dots={mode=1,schoolColors=true,x=-294,y=86},buffs={mode=1,schoolColors=true,x=294,y=86},cooldowns={mode=1,x=294,y=-78}}
 for _,key in ipairs(T.keys)do
  local d=defaults[key]
@@ -40,6 +40,8 @@ option('outOfCombat','Show outside combat','toggle',false,nil,'Show active timer
 option('dots.schoolColors','Color my debuffs by spell school','toggle',true,nil,'Tint bars, icon borders and timeline markers by spell school. Unrecognized spells stay purple.')
 option('buffs.schoolColors','Color enemy buffs by spell school','toggle',true,nil,'Use spell school colors for enemy buffs. Unrecognized spells stay gold.')
 option('minimalTimeline','Minimal timeline','toggle',false,nil,'Use three pins at the start, center and end of the scale. Hover an icon for unit names. Minimal width and icon size are saved separately.')
+local upwardsLabel='Grow timeline upwards'
+option('timelineUpwards',upwardsLabel,'toggle',false,nil,'Put the scale at the bottom and stack timer rows above it.')
 option('pinStyle','Timeline pins','select',1,{'Classic','Broad spear','Lancet','Heavy','Needle'},'Choose the gold and iron markers for both timeline layouts.')
 option('timelineAuras','Timeline auras','select',1,{'Both','Buffs','Debuffs'},'Filter active timelines by aura type. Enemy cooldowns, timer bars and standalone icons are unchanged.')
 option('myBuffs','Show my major buffs on the timeline','toggle',true,nil,'Show major buffs, bursts of speed such as Dash and Sprint, and enabled spell procs lasting up to 60 seconds. Enable Show outside combat to see them between fights.')
@@ -324,10 +326,13 @@ local function stripe(parent,layer)
  return t
 end
 -- Reuse the same dark metal T and gold inlay on both timeline scales.
-local function stylePin(texture,style)
- if texture.stormPinStyle==style then return end
- texture:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\TimelinePin]]..style..'.tga')
- texture.stormPinStyle=style
+local function stylePin(texture,style,up)
+ if texture.stormPinStyle==style and texture.stormPinUp==up then return end
+ if texture.stormPinStyle~=style then
+  texture:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\TimelinePin]]..style..'.tga')
+ end
+ texture:SetTexCoord(0,1,up and 1 or 0,up and 0 or 1)
+ texture.stormPinStyle,texture.stormPinUp=style,up
 end
 local function scalePin(axis,index)
  local pin=CreateFrame('Frame',nil,axis)
@@ -341,7 +346,6 @@ local function prepareAxis(f,key,g,settings,tint)
  local a=f.axis
  if not a then
   a=CreateFrame('Frame',nil,f);f.axis=a
-  a:SetPoint('TOPLEFT',f,'TOPLEFT',0,0)
   a.ticks={};a.labels={};a.lanes={};a.ordered={}
   -- Fade the tinted backing to transparent at both ends of the scale.
   a.shade={}
@@ -363,6 +367,14 @@ local function prepareAxis(f,key,g,settings,tint)
  a.span=spans[settings.horizon]or 0
  if a.span==0 then a.span=key=='cooldowns'and 300 or 60 end
  local mini=settings.minimalTimeline
+ local up=settings.timelineUpwards==true
+ local edge=up and 'BOTTOM'or 'TOP'
+ local opposite=up and 'TOP'or 'BOTTOM'
+ local direction=up and 1 or -1
+ if a.up~=up then
+  a:ClearAllPoints();a:SetPoint(edge..'LEFT',f,edge..'LEFT',0,0)
+  a.up=up
+ end
  local width=mini and g.miniWidth or g.timelineWidth
  local size=mini and g.miniSize or g.size
  local margin=math.max(mini and 11 or 16,math.ceil(size/2))
@@ -384,7 +396,7 @@ local function prepareAxis(f,key,g,settings,tint)
   for i=1,3 do
    local pin=a.pins[i]or scalePin(a,i)
    a.pins[i]=pin
-   stylePin(pin.art,style)
+   stylePin(pin.art,style,up)
    pin:SetScale(math.min(1.5,math.max(1,1/(g.scale or 1))))
    pin:SetPoint('CENTER',a,'LEFT',(a.pad+(i-1)*length/2)/pin:GetScale(),0)
    pin:Show()
@@ -400,7 +412,7 @@ local function prepareAxis(f,key,g,settings,tint)
   a.shade[2]:SetGradientAlpha('HORIZONTAL',r,g,b,.76,r,g,b,0)
  end
  for _,bg in ipairs(a.shade)do if settings.timelineBackground then bg:Show()else bg:Hide()end end
- a.line:SetPoint('TOPLEFT',a,'TOPLEFT',a.pad,-17)
+ a.line:ClearAllPoints();a.line:SetPoint(edge..'LEFT',a,edge..'LEFT',a.pad,direction*17)
  a.line:SetWidth(length)
  a.hot:SetPoint('LEFT',a.line,'LEFT',0,0);a.hot:SetWidth(axisX(a,3)-a.pad)
  -- Reserve space for both endpoints even on narrow timelines.
@@ -413,16 +425,17 @@ local function prepareAxis(f,key,g,settings,tint)
    if not tick then
     tick=stripe(a,'OVERLAY');a.ticks[i]=tick
     local text=a:CreateFontString(nil,'OVERLAY');a.labels[i]=text
-    C.Font(text,10,'OUTLINE');text:SetPoint('BOTTOM',tick,'TOP',0,1)
+    C.Font(text,10,'OUTLINE')
     text:SetText(seconds==0 and 'Now'or seconds<60 and seconds..'s'or (seconds/60)..'m')
     if seconds<=3 then text:SetTextColor(unpack(amber))
     else text:SetTextColor(.80,.84,.88)end
    end
    local endpoint=seconds==0 or seconds==a.span
-   stylePin(tick,style)
+   stylePin(tick,style,up)
    tick:SetSize(endpoint and 4 or 3.5,endpoint and 5 or 4)
-   tick:SetPoint('TOP',a,'TOPLEFT',x,-17);tick:Show()
-   a.labels[i]:Show()
+   tick:ClearAllPoints();tick:SetPoint(edge,a,edge..'LEFT',x,direction*17);tick:Show()
+   local text=a.labels[i]
+   text:ClearAllPoints();text:SetPoint(opposite,tick,edge,0,-direction);text:Show()
    last=x
   elseif tick then tick:Hide();a.labels[i]:Hide()end
  end
@@ -523,11 +536,15 @@ local function layout(f,key,settings,list,preview,now)
   if f.timeline then
    if not r.stem then
     r.stem=stripe(r,'BACKGROUND');r.stem:SetWidth(1)
-    r.stem:SetPoint('BOTTOM',r,'TOP',0,0)
    end
    r.firstUnit=not mini and (i==1 or list[i-1].guid~=v.guid)
    if mini then r.stem:Hide()
-   else r.stem:SetVertexColor(tint[1],tint[2],tint[3],.78);r.stem:Show()end
+   else
+    r.stem:ClearAllPoints()
+    if f.axis.up then r.stem:SetPoint('TOP',r,'BOTTOM',0,0)
+    else r.stem:SetPoint('BOTTOM',r,'TOP',0,0)end
+    r.stem:SetVertexColor(tint[1],tint[2],tint[3],.78);r.stem:Show()
+   end
   else
    if r.stem then r.stem:Hide()end
    r:SetPoint('TOPLEFT',f,'TOPLEFT',bars and 0 or (i-1)*step,bars and -(i-1)*step or 0)
@@ -590,6 +607,8 @@ end
 local fadeIn,fadeOut=.14,.22
 local function updateRows(f,settings,now)
  local a=f.timeline and f.axis
+ local edge=a and a.up and 'BOTTOM'or 'TOP'
+ local direction=a and a.up and 1 or -1
  local depth,opacity,firstLane=0,0,1
  local animate=not (E.ReducedMotion and E.ReducedMotion())
  f.nextFade=math.huge
@@ -615,11 +634,11 @@ local function updateRows(f,settings,now)
    a.lanes[lane]=x;depth=math.max(depth,lane)
    if row.lane~=lane or math.abs(row.x-x)>=.1 then
     local y=a.start+(lane-1)*a.pitch
-    row:SetPoint('TOP',f,'TOPLEFT',x,-y)
+    row:SetPoint(edge,f,edge..'LEFT',x,direction*y)
     if row.lane~=lane then
      if not settings.minimalTimeline then row.stem:SetHeight(lane==1 and 7 or 4)end
      if row.firstUnit and settings.targets then
-      row.title:SetPoint('RIGHT',f,'TOPLEFT',a.gutter-5,-y-a.size/2)
+      row.title:SetPoint('RIGHT',f,edge..'LEFT',a.gutter-5,direction*(y+a.size/2))
      end
     end
     row.x,row.lane=x,lane
@@ -643,12 +662,14 @@ local function updateRows(f,settings,now)
  end
  if a and f.count==0 then opacity=.5 end
  if a and a.opacity~=opacity then a:SetAlpha(opacity);a.opacity=opacity end
- if a and depth~=a.depth then a.depth=depth;f:SetHeight(depth==0 and 23 or a.start+depth*a.pitch)end
+ if a and depth~=a.depth then a.depth=depth;f:SetHeight(depth==0 and a:GetHeight()or a.start+depth*a.pitch)end
 end
 local function frame(key,parent)
  local f=CreateFrame('Frame',nil,parent or UIParent)
  f.rows={};f.list={}
- if not parent then f:SetClampedToScreen(true);T.frames[key]=f end
+ if not parent then
+  f:SetClampedToScreen(true);T.frames[key]=f
+ end
  return f
 end
 local function sample(f,key,settings)
@@ -707,7 +728,8 @@ local function render(now)
   if dirty and (preview or visible and (active[key]and counts[key]>0 or personal))then
    f=f or frame(key)
    if not f.stormLayoutDragging then
-    f:SetScale(g.scale);f:ClearAllPoints();f:SetPoint('TOPLEFT',UIParent,'CENTER',g.x/g.scale,g.y/g.scale)
+    local origin=g.mode==4 and cfg.timelineUpwards==true and 'BOTTOMLEFT'or 'TOPLEFT'
+    f:SetScale(g.scale);f:ClearAllPoints();f:SetPoint(origin,UIParent,'CENTER',g.x/g.scale,g.y/g.scale)
    end
    if preview then sample(f,key,cfg)
    else

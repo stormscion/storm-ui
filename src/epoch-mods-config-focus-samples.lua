@@ -962,6 +962,18 @@ function setupExamples.dungeonLoot(view)
   text(view,entry[3],view:GetWidth()-117,y+10,95,10,colors.muted,'RIGHT')
  end
 end
+function setupExamples.stormbar(view)
+ local width=view:GetWidth()
+ top(view,'StormBar')
+ paint(view,8,34,width-16,30,colors.back)
+ paint(view,8,63,width-16,1,colors.gold)
+ icon(view,'INV_Misc_Bag_08',15,39,20,colors.gold)
+ text(view,'12/66',40,41,52,11,colors.gold)
+ text(view,'Gadgetzan',width/2-55,41,110,11,colors.gold,'CENTER')
+ text(view,'19:15',width-78,41,40,11,colors.muted,'RIGHT')
+ icon(view,'INV_Misc_Gear_01',width-34,39,20,colors.gold)
+ text(view,'Right-click to customize. Drag in Arrange frames.',13,78,width-26,10,colors.muted)
+end
 function setupExamples.nearby(view)
  local rows=E.Nearby and E.Nearby.SampleRows
  local palette=E.ProgressBanners and E.ProgressBanners.NearbyColors

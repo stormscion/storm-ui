@@ -4,16 +4,15 @@ local E=EpochModsStormscion
 local C,I=E.CPA,E.Interface
 if not C or not I then return end
 local S={};I.ExtendedStats=S
-local button,panel,dirty,elapsed
+local panel,dirty,elapsed
 local events={'PLAYER_EQUIPMENT_CHANGED','UNIT_STATS','UNIT_AURA','COMBAT_RATING_UPDATE',
  'PLAYER_TALENT_UPDATE','UPDATE_SHAPESHIFT_FORM','PLAYER_LEVEL_UP','DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED',
  'UNIT_ATTACK_POWER','UNIT_RANGED_ATTACK_POWER','UNIT_RESISTANCES','UNIT_DEFENSE','PLAYER_DAMAGE_DONE_MODS',
  'PLAYER_TARGET_CHANGED','UNIT_ATTACK','SKILL_LINES_CHANGED'}
 local paperDollHooked
-local icon=[[Interface\Icons\INV_Misc_Book_11]]
 local COLUMN_WIDTH,COLUMN_GAP=168,4
 local PANEL_PADDING_HEIGHT=49
-local RIGHT_INSET,LEFT_EDGE,TOP_EDGE=34,5,-9
+local RIGHT_INSET,LEFT_EDGE,TOP_EDGE=34,5,-14
 local path='characterSheet.extendedStats'
 local function percent(value)
  return type(value)=='number'and string.format('%.2f%%',value)or'—'
@@ -57,20 +56,27 @@ local function meleeTarget(level)
  end
  return level+3,true
 end
+local comparisonLevel
+local function mitigation()
+ if not UnitArmor or not PaperDollFrame_GetArmorReduction then return end
+ local _,armor=UnitArmor('player')
+ local level=comparisonLevel()
+ if level and type(armor)=='number'then return PaperDollFrame_GetArmorReduction(armor,level)end
+end
 local statGroups={
  {'Melee',{{'Attack power','AttackPower'},{'Hit','Rating',6},{'Crit','MeleeCritChance',nil,9},
    {'Haste',nil,nil,18,'EPOCH_MELEE_HASTE'},{'Expertise','Expertise',nil,24},
    {'Armor penetration',nil,nil,CR_ARMOR_PENETRATION or 25,nil,armorPenetration},{'Glancing dealt'}}},
   {'Ranged',{{'Attack power','RangedAttackPower'},{'Hit','Rating',7},{'Crit','RangedCritChance',nil,10},
    {'Haste',nil,nil,19,'EPOCH_RANGED_HASTE'}}},
-  {'Defense',{{'Armor','Armor'},{'Defense','Defense'},{'Dodge','Dodge',nil,3},
+  {'Defense',{{'Armor','Armor'},{'Mitigation',nil,nil,nil,nil,mitigation},{'Defense','Defense'},{'Dodge','Dodge',nil,3},
    {'Parry','Parry',nil,4},{'Block','Block',nil,5},{'Resilience','Resilience'},{'Crushing taken'}}},
   {'Spell combat',{{'Hit','Rating',8},{'Crit','SpellCritChance',nil,11},{'Haste','SpellHaste',nil,20},
    {'Penetration','SpellPenetration'},{'Bonus healing','SpellBonusHealing'},{'Mana per 5 sec','ManaRegen'}}},
 }
 local layouts={
  {{'Melee','Ranged','Defense','Spell combat','Spell damage','Resistances','Movement'}},
- {{'Melee','Ranged','Defense','Movement'},{'Spell combat','Spell damage','Resistances'}},
+ {{'Melee','Ranged','Defense'},{'Spell combat','Spell damage','Resistances','Movement'}},
  {{'Melee','Ranged','Movement'},{'Spell combat','Spell damage'},{'Defense','Resistances'}},
 }
 local schools={{'Holy',1,.86,.39},{'Fire',1,.46,.26},{'Nature',.48,.91,.43},
@@ -114,14 +120,7 @@ local function placePanel()
  if side=='left'then panel:SetPoint('TOPRIGHT',CharacterFrame,'TOPLEFT',LEFT_EDGE,TOP_EDGE)
  else panel:SetPoint('TOPLEFT',CharacterFrame,'TOPRIGHT',-RIGHT_INSET,TOP_EDGE)end
 end
-local function syncButton()
- if not button then return end
- local native=I.Character and I.Character.stats and I.Character.stats.button
- button:ClearAllPoints()
- if native and native:IsShown()then button:SetPoint('LEFT',native,'RIGHT',2,0)
- else button:SetPoint('TOPLEFT',PaperDollFrame,'TOPLEFT',76,-52)end
-end
-local function comparisonLevel()
+comparisonLevel=function()
  local target=UnitCanAttack and UnitCanAttack('player','target')and UnitLevel('target')
  if target and target>0 then return target end
  local level=UnitLevel('player')
@@ -186,11 +185,12 @@ local function showTooltip(row)
  if type(row.resistanceValue)=='number'then
   local level=comparisonLevel()
   if level then tipValue('Resist vs. level '..level..' (est.)',percent(math.min(75,math.max(0,row.resistanceValue)*15/math.max(20,level))))end
- elseif row.native=='Armor' and UnitArmor and PaperDollFrame_GetArmorReduction then
-  local _,armor=UnitArmor('player')
+ elseif row.native=='Armor' or row.readout==mitigation then
+  local reduction=mitigation()
   local level,estimated=comparisonLevel()
-  if type(armor)=='number'and level then
-   tipValue('Reduction vs. level '..level..(estimated and ' (est.)' or ''),percent(PaperDollFrame_GetArmorReduction(armor,level)))
+  tipNote('Physical damage reduced by armor against your target or an equal-level attacker.')
+  if reduction and level then
+   tipValue('Reduction vs. level '..level..(estimated and ' (est.)' or ''),percent(reduction))
   end
  elseif row.school and GetSpellCritChance then
   local crit=GetSpellCritChance(row.school)
@@ -302,13 +302,11 @@ local function layoutPanel(p)
  local contentWidth=visibleColumns*columnWidth+(visibleColumns-1)*COLUMN_GAP
  local scale=p:GetEffectiveScale()
  local screenHeight=UIParent:GetHeight()*UIParent:GetEffectiveScale()/scale
- local visibleHeight=math.min(contentHeight,416,math.max(90,screenHeight-66))
- if p.columns==1 then
-  local characterHeight=CharacterFrame:GetHeight()*CharacterFrame:GetEffectiveScale()/scale
-  visibleHeight=math.max(1,math.min(characterHeight,screenHeight-17)-PANEL_PADDING_HEIGHT)
- end
+ -- CharacterFrame includes transparent space below the paper doll for its tabs.
+ local characterHeight=(CharacterFrame:GetHeight()-84+TOP_EDGE)*CharacterFrame:GetEffectiveScale()/scale
+ local visibleHeight=math.max(90,math.min(characterHeight,screenHeight-17)-PANEL_PADDING_HEIGHT)
  p.scrollRange=math.max(0,contentHeight-visibleHeight)
- local scrollSpace=p.columns~=1 and p.scrollRange>0 and 17 or 0
+ local scrollSpace=p.scrollRange>0 and 17 or 0
  p:SetSize(contentWidth+22+scrollSpace,visibleHeight+PANEL_PADDING_HEIGHT)
  p.scroll:SetSize(contentWidth,visibleHeight)
  p.content:SetSize(contentWidth,contentHeight)
@@ -322,12 +320,11 @@ end
 local function build()
  local p=CreateFrame('Frame','StormUICharacterStats',PaperDollFrame)
  p:EnableMouse(true);p:SetClampedToScreen(true)
- C.SetPanelAppearance(p,'window')
- local art=p:CreateTexture(nil,'ARTWORK');art:SetSize(20,20);art:SetPoint('TOPLEFT',p,'TOPLEFT',12,-11)
- art:SetTexture(icon);art:SetTexCoord(.08,.92,.08,.92)
- p.title=addText(p,nil,'Character Stats',14);p.title:SetPoint('LEFT',art,'RIGHT',7,0);p.title:SetTextColor(1,.82,.15)
+ p:SetBackdrop({bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],
+  tile=true,tileSize=32,edgeSize=20,insets={left=5,right=5,top=5,bottom=5}})
+ p.title=addText(p,nil,'Character Stats',13);p.title:SetPoint('TOPLEFT',p,'TOPLEFT',13,-14);p.title:SetTextColor(1,.82,.15)
  local close=CreateFrame('Button',nil,p,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',p,'TOPRIGHT',-4,-4);p.close=close
- local function dismiss()C.Set('interface',path..'Open',false);p:Hide()end
+ local function dismiss()C.Set('interface',path..'Open',false);p:Hide();I.Character.SyncStats()end
  close:SetScript('OnClick',dismiss)
  p.columnButtons={}
  for i=1,3 do
@@ -367,7 +364,7 @@ local function build()
  local function row(parent,y,caption)
   serial=serial+1;local name='StormUICharacterStat'..serial
   local line=CreateFrame('Frame',name,parent)
-  line:SetSize(153,15);line:SetPoint('TOPLEFT',parent,'TOPLEFT',8,y);line:EnableMouse(true)
+  line:SetSize(153,14);line:SetPoint('TOPLEFT',parent,'TOPLEFT',8,y);line:EnableMouse(true)
   line:SetPoint('TOPRIGHT',parent,'TOPRIGHT',-8,y)
   line.label=addText(line,name..'Label',caption,10)
   line.label:SetPoint('LEFT',line,'LEFT');line.label:SetWidth(110);line.label:SetJustifyH('LEFT')
@@ -379,8 +376,10 @@ local function build()
  end
  local function group(title,count)
   local f=CreateFrame('Frame',nil,p.content)
-  f:SetSize(COLUMN_WIDTH,27+count*15);p.groups[title]=f
-  C.SetPanelAppearance(f,'inset')
+  f:SetSize(COLUMN_WIDTH,25+count*14);p.groups[title]=f
+  f:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
+   edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
+  f:SetBackdropColor(0,0,0,.62);f:SetBackdropBorderColor(.55,.51,.44,.8)
   local art=makeIcon(f,[[Interface\Icons\]]..groupIcons[title],12)
   art:SetPoint('TOPLEFT',f,'TOPLEFT',8,-6)
   local h=addText(f,nil,title,11);h:SetPoint('LEFT',art,'RIGHT',4,0);h:SetTextColor(.92,.8,.55)
@@ -389,7 +388,7 @@ local function build()
  for _,spec in ipairs(statGroups)do
   local box=group(spec[1],#spec[2])
   for index,item in ipairs(spec[2])do
-   local line=row(box,-21-(index-1)*15,item[1])
+   local line=row(box,-21-(index-1)*14,item[1])
    line.native,line.arg,line.rating,line.haste,line.readout=item[2],item[3],item[4]or item[3],item[5],item[6]
    line.meleeEstimate=meleeEstimates[item[1]]
    p.rows[#p.rows+1]=line
@@ -399,11 +398,11 @@ local function build()
  local resists=group('Resistances',#schools-1)
  for index,school in ipairs(schools)do
   local name=_G['DAMAGE_SCHOOL'..(index+1)]or school[1]
-  local line=row(damage,-21-(index-1)*15,name)
+  local line=row(damage,-21-(index-1)*14,name)
   line.school=index+1;line.label:SetTextColor(school[2],school[3],school[4])
   p.rows[#p.rows+1]=line
   if index>1 then
-   local resistance=row(resists,-21-(index-2)*15,name)
+   local resistance=row(resists,-21-(index-2)*14,name)
    resistance.resistance=index;resistance.label:SetTextColor(school[2],school[3],school[4])
    p.rows[#p.rows+1]=resistance
   end
@@ -425,7 +424,6 @@ local function build()
   local parent=owner and owner:GetParent()
   if parent==p or (parent and parent:GetParent()==p.content)then GameTooltip:Hide()end
  end)
- C.RegisterEscapeWindow(p,dismiss)
  return p
 end
 local function setOpen(open)
@@ -437,35 +435,30 @@ end
 local function restoreOpen()
  if enabled()and PaperDollFrame:IsVisible()then setOpen(C.Get('interface',path..'Open',false)==true)end
 end
-local function toggle()
+S.Enabled=enabled
+function S.Toggle()
  if not enabled()or not PaperDollFrame:IsVisible()then return end
  local open=not(panel and panel:IsShown())
- C.Set('interface',path..'Open',open);setOpen(open)
+ C.Set('interface',path..'Open',open);setOpen(open);I.Character.SyncStats()
 end
 local driver=CreateFrame('Frame')
 function S.ApplySettings()
  if not enabled()then
   if panel then panel:Hide()end
-  if button then button:Hide()end
+  I.Character.SyncStats()
   driver:UnregisterEvent('ADDON_LOADED')
   return
  end
  if not PaperDollFrame or not CharacterFrame then driver:RegisterEvent('ADDON_LOADED');return end
  driver:UnregisterEvent('ADDON_LOADED')
- if not button then
-  button=CreateFrame('Button',nil,PaperDollFrame,'UIPanelButtonTemplate');S.button=button;button:SetSize(24,23)
-  local art=button:CreateTexture(nil,'OVERLAY',nil,3);button.icon=art
-  art:SetSize(16,16);art:SetPoint('CENTER',button,'CENTER',0,0)
-  art:SetTexture(icon);art:SetTexCoord(.08,.92,.08,.92);art:Show()
-  button:SetScript('OnClick',toggle)
-  button:SetScript('OnEnter',function(self)GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetText('Extended character stats');GameTooltip:Show()end)
-  button:SetScript('OnLeave',GameTooltip_Hide)
-  PaperDollFrame:HookScript('OnShow',function()syncButton();restoreOpen()end)
+ if not S.hooked then
+  S.hooked=true
+  PaperDollFrame:HookScript('OnShow',restoreOpen)
   PaperDollFrame:HookScript('OnHide',function()if panel then panel:Hide()end end)
  end
  if not paperDollHooked and type(PaperDollFrame_UpdateStats)=='function'then
   hooksecurefunc('PaperDollFrame_UpdateStats',function()if panel and panel:IsVisible()then dirty=true end end);paperDollHooked=true
  end
- syncButton();button:Show();restoreOpen()
+ I.Character.SyncStats();restoreOpen()
 end
 driver:SetScript('OnEvent',S.ApplySettings)

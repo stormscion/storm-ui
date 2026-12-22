@@ -1,4 +1,5 @@
 local function noop()end
+bit={band=function(family,flag)return math.floor(family/flag)%2*flag end}
 function wipe(t)for k in pairs(t)do t[k]=nil end end
 function CreateFrame()return {SetScript=function(self,key,fn)self[key]=fn end,RegisterEvent=noop,UnregisterEvent=noop,Hide=noop,Show=noop}end
 SlashCmdList={}
@@ -10,6 +11,8 @@ dofile('epoch-mods-unified-bags.lua')
 dofile('epoch-mods-bag-junk.lua')
 dofile('epoch-mods-bag-destroy.lua')
 function GetContainerItemQuestInfo()return false end
+function GetItemSpell()end
+function GetItemFamily()return 0 end
 local E=EpochModsStormscion
 local U=E.Bags.Unified
 for columns=4,18 do
@@ -44,7 +47,7 @@ for columns=4,18 do
   assert(#slots==12 and #groups==(split and 9 or 7))
   assert(groups[1].label=='Quests'and groups[#groups].label=='Free slots')
   assert(groups[2].label==(split and 'Healing'or'Sets'))
-  assert(groups[#groups-1].label=='Junk')
+  assert(groups[#groups-1].label=='Junk for sale')
   assert(slots[2].y<slots[1].y or slots[2].y==slots[1].y and slots[2].x<slots[1].x)
   local positions,frames,_,width=U.DisplayCategories(cfg.unified,columns,{0})
   for k,group in ipairs(groups)do
@@ -73,9 +76,9 @@ local function fangCategory(options)
 end
 assert(fangCategory({cap=0})=='Vendor')
 assert(fangCategory({grayJunk=false})=='Vendor')
-assert(fangCategory({markedJunk={[8]=true}})=='Review')
+assert(fangCategory({cap=0,markedJunk={[8]=true}})=='Junk for sale')
 cfg.junkMarks=nil
-assert(fangCategory({cap=1})=='Junk')
+assert(fangCategory({cap=1})=='Junk for sale')
 do
  cfg.vendorSell={markedJunk={[5]=true,[7]=true}}
  cfg.unified.combineGear=true
@@ -85,8 +88,40 @@ do
   for _,item in ipairs(group)do assert(not labels[item.id]or item.id==0);labels[item.id]=group.label end
  end
  assert(labels[3]=='Equipment'and labels[4]=='Equipment')
- assert(labels[5]=='Review'and labels[7]=='Quests')
+ assert(labels[5]=='Junk for sale'and labels[7]=='Quests')
  cfg.junkMarks=nil;cfg.vendorSell=nil;cfg.unified.combineGear=nil
+end
+do
+ local info,quest,spell,family,slotInfo=GetItemInfo,GetContainerItemQuestInfo,GetItemSpell,GetItemFamily,GetContainerItemInfo
+ local function check(mark,expected)
+  cfg.junkMarks={[8]=mark}
+  assert(fangCategory({cap=0})==expected)
+ end
+ for _,mark in ipairs({'vendor',true})do
+  check(mark,'Junk for sale')
+  GetContainerItemQuestInfo=function(_,slot)if slot==8 then return false,nil,1 end end
+  check(mark,'Other');GetContainerItemQuestInfo=quest
+  E.QuestModel={itemGoals={[8]={}}}
+  check(mark,'Other');E.QuestModel=nil
+  GetItemSpell=function(link)if link=='item:8' then return 'Use' end end
+  check(mark,'Other');GetItemSpell=spell
+  GetItemFamily=function(link)return link=='item:8' and 1 or 0 end
+  check(mark,'Other');GetItemFamily=family
+  GetContainerItemInfo=function(bag,slot)
+   if slot==8 then return 'icon',1,nil,0,1 end
+   return slotInfo(bag,slot)
+  end
+  check(mark,'Other');GetContainerItemInfo=slotInfo
+ end
+ cfg.vendorSell={smartKeep='8'}
+ check(true,'Other');check('vendor','Junk for sale')
+ cfg.vendorSell=nil
+ GetItemInfo=function(link)
+  if link=='item:8' then return 'Fang',link,0,1,1,'Misc','',1,'',nil,0 end
+  return info(link)
+ end
+ check('vendor','Other');check('destroyOnly','Destroy only')
+ GetItemInfo=info;cfg.junkMarks=nil
 end
 -- Native slot coordinates survive sales, loot and incidental layout requests.
 do
@@ -97,11 +132,13 @@ do
  data[7]=nil
  local read=GetContainerItemInfo
  GetContainerItemInfo=function()error('stable layouts must not rescan the inventory')end
+ cfg.junkMarks={[5]='vendor'}
  local after,headings,h=U.DisplayCategories(settings,10,{0})
  assert(after==slots and headings==groups and h==height)
  data[11]=old
  assert(U.DisplayCategories(settings,10,{0})==slots)
  GetContainerItemInfo=read
+ cfg.junkMarks=nil
  U.RefreshCategories()
  local rebuilt=U.DisplayCategories(settings,10,{0})
  assert(rebuilt~=slots and rebuilt[11].x==slots[7].x and rebuilt[11].y==slots[7].y)
@@ -145,7 +182,7 @@ for columns=4,18 do
 end
 assert(previous<400)
 -- Ten columns, one free slot. A fixed-height row per band needed 436 units.
-local labels={'Quests','Sets','Equipment','Consumables','Professions','Other','Junk','Free slots'}
+local labels={'Quests','Sets','Equipment','Consumables','Professions','Other','Junk for sale','Free slots'}
 local function checkLayout(counts,columns,headings,alignedRows)
  local groups={}
  for i,count in ipairs(counts)do

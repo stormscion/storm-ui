@@ -180,7 +180,7 @@ end
 local function available(group)
  if group.id=='vehicle'and E.NativeLayout and E.NativeLayout.Get(group.mover)then return end
  if (group.page and not pages.ShowPage(group.page)) or (group.id=='xp'and C.Get('interface','experience.mode',1)~=1)
-   or (group.id=='reputation'and C.Get('interface','experience.mode',1)==2)
+   or (group.id=='reputation'and (C.Get('interface','experience.mode',1)==2 or C.Get('interface','experience.hideReputation',false)))
    or (group.id=='paging'and (get('hideArt',false) or pages and pages.WantsPager()))
    or (group.id=='menu'and UnitHasVehicleUI and UnitHasVehicleUI('player'))then return end
  if group.stockPage and _G[group.mover] and not _G[group.mover]:IsShown()then return end
@@ -297,7 +297,7 @@ local function applyGroup(group,active)
   else col=dir==2 and across-1-step or step;row=line end
   local ratio=scale(widget)
   setAnchor(widget,'CENTER',anchor,'TOPLEFT',(inset+width/2+col*dx)/ratio,-(inset+height/2+row*dy-hitTop*fit/2)/ratio)
-  local hidden=s.hidden or not group.essential and index>visibleCount
+  local hidden=s.hidden or s.opacity==0 or not group.essential and index>visibleCount
   if widget.EnableMouse and widget.IsMouseEnabled then
    if hidden then
     local mouse=not not widget:IsMouseEnabled()

@@ -602,6 +602,7 @@ local function trackChoiceHover(menu,elapsed)
     end
 end
 function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
+    local storm=type(shortcuts)=='table' and shortcuts.stormbar==true
     local minimap=type(shortcuts)=='table'and shortcuts.minimap==true
     local hover=minimap and shortcuts.hover==true
     if choices and choices:IsShown()and choices.anchor==anchor and not(choices.hoverMenu and not hover)then
@@ -616,11 +617,12 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         end)
         registerEscape(choices,'EpochModsResourceChoices')
         choices:SetScript('OnMouseWheel',function(_,delta)
-            choices.offset=math.max(0,math.min(math.max(0,#choices.options-choices.count),choices.offset-delta));choices.refresh()
+            choices.offset=math.max(0,math.min(math.max(0,#choices.options-choices.count),choices.offset-delta*(choices.columns or 1)));choices.refresh()
         end)
         choices.continued=text(choices,'',8,0,9,160);choices.continued:ClearAllPoints();choices.continued:SetPoint('BOTTOMLEFT',choices,'BOTTOMLEFT',8,4)
     end
-    if choices.minimapStyle~=minimap then
+    if choices.minimapStyle~=minimap or choices.stormStyle~=storm then
+        choices.stormStyle=storm
         choices.minimapStyle=minimap
         if minimap and E.CPA and E.CPA.SetBagInsetAppearance then E.CPA.SetBagInsetAppearance(choices)
         elseif E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(choices,'popup')
@@ -629,25 +631,45 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
         end
         themePanel(choices)
+        if storm then choices:SetBackdropColor(.032,.043,.062,.93);choices:SetBackdropBorderColor(.48,.41,.28,.85) end
     end
     choices.options=options;choices.current=current;choices.choose=choose;choices.offset=0;choices.anchor=anchor
     choices:SetScale(E.GetConfigScale())
     local fontSize,padding=minimap and 12 or 11,minimap and 6 or 4
-    local width=math.max(120,anchor:GetWidth());for _,option in ipairs(options)do width=math.max(width,#option.label*(minimap and 7 or 6)+54)end
-    width=math.min(360,width);local count=math.min(10,#options);choices.count=count
+    if storm then fontSize,padding=12,7 end
+    local width=storm and 170 or math.max(120,anchor:GetWidth());for _,option in ipairs(options)do width=math.max(width,#option.label*((minimap or storm) and 7 or 6)+54)end
+    local columns=1
+    if storm and shortcuts.columns==2 and #options>6 and UIParent:GetWidth()/E.GetConfigScale()>480 then columns=2 end
+    choices.columns=columns
+    width=math.min(360,width)
+    if storm then
+        width=math.min(UIParent:GetWidth()/E.GetConfigScale()-20,columns*math.max(204,width))
+    end
+    local limit=storm and math.max(3,math.min(14,math.floor((UIParent:GetHeight()/E.GetConfigScale()-70)/26))) or 10
+    local count=math.min(limit*columns,#options);choices.count=count
     if #options==0 then E.HideChoiceMenu();return choices end
     local rowHeight=minimap and 30 or (shortcuts and 26 or 22)
     if shortcuts then width=math.max(minimap and 190 or 180,width)end
     local extra=#options>count and 16 or 0
     for index,option in ipairs(options)do if option.value==current and index>count then choices.offset=math.min(index-1,#options-count);break end end
-    local height=count*rowHeight+padding*2+extra
+    local rows=math.ceil(count/columns)
+    local height=rows*rowHeight+padding*2+extra
+    local cell=(width-padding*2)/columns
+    if columns>1 then
+        if not choices.split then
+            choices.split=choices:CreateTexture(nil,'BORDER')
+            choices.split:SetTexture(WHITE);choices.split:SetVertexColor(.72,.59,.36,.32)
+        end
+        choices.split:ClearAllPoints();choices.split:SetPoint('TOP',choices,'TOP',0,-padding)
+        choices.split:SetSize(1,rows*rowHeight);choices.split:Show()
+    elseif choices.split then choices.split:Hide() end
     choices:SetSize(width,height);E.PlaceConfigPopup(choices,anchor,width,height)
     if choices.SetFrameLevel and E.configWindow and E.configWindow.GetFrameLevel then choices:SetFrameLevel(E.configWindow:GetFrameLevel()+50)end
     choices.refresh=function()
         if extra>0 then choices.continued:SetText(('%d-%d of %d  •  Scroll'):format(choices.offset+1,choices.offset+count,#choices.options));choices.continued:Show()else choices.continued:Hide()end
         for i=1,count do
             local b=choices.buttons[i];if not b then b=choiceRow(choices,320);choices.buttons[i]=b end
-            b:SetSize(width-padding*2,rowHeight);b:ClearAllPoints();b:SetPoint('TOPLEFT',choices,'TOPLEFT',padding,-padding-(i-1)*rowHeight)
+            b:SetSize(cell,rowHeight);b:ClearAllPoints();b:SetPoint('TOPLEFT',choices,'TOPLEFT',padding+((i-1)%columns)*cell,-padding-math.floor((i-1)/columns)*rowHeight)
             local caption=b:GetFontString();if fontTargets[caption]~=fontSize then font(caption,fontSize)end
             local option=choices.options[i+choices.offset];b:SetText(option.label);b:SetOptionIcon(option,minimap and option.value~=choices.current)
             if option.selected and not b.selection then
@@ -847,6 +869,7 @@ local sidebarGroups={
     }},
     {'Interface & Tools',{
         {10,'interface','Interface','Customize Blizzard windows, widgets, and interface details.'},
+        {30,'stormbar','StormBar','Dock information and shortcuts on the edges of your screen.','titan panel data bar gold fps latency widgets'},
         {8,'gameplay','Gameplay','Set quest, NPC, camera, and other gameplay conveniences.'},
         {15,'automation','Automation','Set up repairs, junk selling, sorting, and restocking.'},
         {9,'chat','Chat','Customize chat colors, history, input, and layout.'},
@@ -1544,7 +1567,6 @@ local help={
   ['layout.unclamp']='Allows chat windows closer to the screen edges. Uncheck to restore normal screen clamping.',
   ['layout.resize']='Drag the main chat tab to resize the chat window.',
   ['input.arrows']='Allows arrow-key editing in the chat input without requiring Alt. Uncheck for the normal input behavior.',
-  ['input.fonts']='Offers extra chat-font sizes in the native chat menu. Existing font sizes remain unchanged until selected.',
   ['input.invite']='Alt-click a player name in chat to invite them.',
  },
  nameplates={
@@ -3723,6 +3745,18 @@ function setupExamples.dungeonLoot(view)
   text(view,entry[2],58,y+10,224,12,colors.blue)
   text(view,entry[3],view:GetWidth()-117,y+10,95,10,colors.muted,'RIGHT')
  end
+end
+function setupExamples.stormbar(view)
+ local width=view:GetWidth()
+ top(view,'StormBar')
+ paint(view,8,34,width-16,30,colors.back)
+ paint(view,8,63,width-16,1,colors.gold)
+ icon(view,'INV_Misc_Bag_08',15,39,20,colors.gold)
+ text(view,'12/66',40,41,52,11,colors.gold)
+ text(view,'Gadgetzan',width/2-55,41,110,11,colors.gold,'CENTER')
+ text(view,'19:15',width-78,41,40,11,colors.muted,'RIGHT')
+ icon(view,'INV_Misc_Gear_01',width-34,39,20,colors.gold)
+ text(view,'Right-click to customize. Drag in Arrange frames.',13,78,width-26,10,colors.muted)
 end
 function setupExamples.nearby(view)
  local rows=E.Nearby and E.Nearby.SampleRows
@@ -14669,6 +14703,8 @@ function N.Apply()
  if not layouts and not next(original)then return end
  pending=nil
  applying=true
+ local storm=E.StormBar
+ if storm and storm.ReleaseEdgePositions then storm.ReleaseEdgePositions()end
  if layouts and layouts[backpackAnchor]then N.BackpackAnchor()end
  local ok,err=pcall(applyLayouts,layouts or empty)
  local active=not not(original[backpackAnchor]and original[backpackAnchor].moved)
@@ -14680,6 +14716,7 @@ function N.Apply()
   end
  end
  finishApply(ok,err)
+ if storm and storm.QueueEdges then storm.QueueEdges()end
 end
 function N.RefreshVehicleExit()
  if original[vehicleExit] or original[standaloneExit] or previews[vehicleExit] or N.Get(vehicleExit)then N.Apply()end
@@ -14698,10 +14735,20 @@ local apply=I and I.ApplySettings
 if apply then I.ApplySettings=function(...)apply(...);N.Apply()end end
 local driver=CreateFrame('Frame')
 if type(UIParent_ManageFramePositions)=='function' and hooksecurefunc then
- hooksecurefunc('UIParent_ManageFramePositions',function()if next(original)then N.Apply()end end)
+ hooksecurefunc('UIParent_ManageFramePositions',function()
+  if next(original)then N.Apply()end
+  local storm=E.StormBar
+  if storm and storm.QueueEdges then storm.QueueEdges()end
+ end)
 end
 if hooksecurefunc then
- if type(updateContainerFrameAnchors)=='function'then hooksecurefunc('updateContainerFrameAnchors',attachBagColumns)end
+ if type(updateContainerFrameAnchors)=='function'then
+  hooksecurefunc('updateContainerFrameAnchors',function()
+   attachBagColumns()
+   local storm=E.StormBar
+   if storm and storm.QueueEdges then storm.QueueEdges()end
+  end)
+ end
  if type(VehicleMenuBar_SetSkin)=='function'then
   hooksecurefunc('VehicleMenuBar_SetSkin',N.RefreshVehicleExit)
  end
@@ -15282,7 +15329,8 @@ local moverNumbers={{'scale','Scale (%)'},{'alpha','Opacity (%)'},{'width','Widt
  {'barSpacing','Bar spacing'},{'shieldSpacing','Shield spacing'},{'backdrop','Backdrop (%)'}}
 local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'},
  {'showCastIcon','Show spell icon'},{'contextCastColors','Color by spell type'},{'showCastSpark','Moving spark'},{'showLagSpark','Lag spark'},
- {'minimalTimeline','Minimal timeline'},{'myBuffs','My major buffs'},{'timelineBackground','Timeline background'}}
+ {'minimalTimeline','Minimal timeline'},{'timelineUpwards','Grow timeline upwards'},
+ {'myBuffs','My major buffs'},{'timelineBackground','Timeline background'}}
 local function backpackSlider(menu)
  if menu.backpackScale then return menu.backpackScale end
  local W,controls=E.ConfigWidgets,E.UIControls
@@ -15888,14 +15936,14 @@ end
 function S.AttachUnifiedBag()
  if not S.layoutEditing or not S.editingBags then return end
  local U=E.Bags and E.Bags.Unified
- local frame=U and U.frame
- if not frame or not frame:IsShown()then return end
+ if not U or not U.ArrangeOutline then return end
+ local frame=U.ArrangeOutline()
  local cfg=E.Settings('bags').unified
  local x,y
  local h=add(frame,'Backpack',function()return (cfg.scale or 100)/100 end,function(dx,dy,f)
   if f~=1 then cfg.scale=math.max(50,math.min(150,math.floor((cfg.scale or 100)*f+.5)))
   elseif x and y and (dx~=0 or dy~=0)then cfg.position={x=x+dx/uiScale(),y=y+dy/uiScale()}end
- end,U.Apply,.5,1.5,nil,'bags',true)
+ end,U.ArrangeOutline,.5,1.5,nil,'bags',true)
  h.settingsModule,h.settingsSection='bags','unified'
  h.backpackSlider=true
  h.grip:ClearAllPoints();h.grip:SetPoint('BOTTOMLEFT',h,'BOTTOMLEFT')
@@ -15904,27 +15952,22 @@ function S.AttachUnifiedBag()
   local relative=frame:GetEffectiveScale()/uiScale()
   x,y=frame:GetRight()*relative-UIParent:GetRight(),frame:GetBottom()*relative-UIParent:GetBottom()
  end
- h.gridSize=function()return U.columns,40*frame:GetEffectiveScale()end
+ h.gridSize=function()return frame.columns,40*frame:GetEffectiveScale()end
  h.reflow=function(dx,_,columns,pitch)
   local value=math.max(4,math.min(18,columns+math.floor(-dx/pitch+.5)))
-  if value==((cfg.columns or 3)>=4 and cfg.columns or U.columns)then return false end
+  if value==((cfg.columns or 3)>=4 and cfg.columns or frame.columns)then return false end
   cfg.columns=value;return true
  end
  h.getOption=function(key)
   if key=='scale'then return cfg.scale or 100 end
-  if key=='columns'then return (cfg.columns or 3)>=4 and cfg.columns or U.columns end
+  if key=='columns'then return (cfg.columns or 3)>=4 and cfg.columns or frame.columns end
  end
  h.setOption=function(key,value)
   if key=='scale'then cfg.scale=math.max(50,math.min(150,math.floor(value+.5)))
   elseif key=='columns'then cfg.columns=math.max(4,math.min(18,math.floor(value+.5)))end
  end
  h.visibilitySubject='backpack'
- guideVisibility(h,'Backpack',S.bagSampleHidden,function(hidden)
-  if hidden and GetCursorInfo and GetCursorInfo()then return false,'Clear the cursor before hiding the backpack.'end
-  S.bagSampleHidden=hidden or nil
-  if hidden then U.Close()
-  elseif not IsBagOpen(0)then OpenBag(0)end
- end)
+ guideVisibility(h,'Backpack',false,nil)
 end
 local function attachCombatMeter()
  local loader=E.CombatMeterLoader
@@ -15973,10 +16016,13 @@ local function positioned(id,overview)
   S.editingActions=I and I.SetAllActionMovers and I.SetAllActionMovers(true)
   return S.editingActions
  elseif id=='bags'then
-  if not OpenBag or not IsBagOpen then return false end
+  local U=E.Bags and E.Bags.Unified
+  if not U or not U.ArrangeOutline then return false end
+  if U.open then
+   if GetCursorInfo and GetCursorInfo()then return false,'Clear the cursor before arranging bags.'end
+   S.restoreUnifiedBag=true;U.Close()
+  end
   S.editingBags=true
-  S.openedBackpack=not IsBagOpen(0)
-  if S.openedBackpack then OpenBag(0)end
   S.AttachUnifiedBag()
   return true
  elseif id=='combatText'and E.CombatTextLoader then
@@ -16142,7 +16188,7 @@ local function attachCombatTimers()
     return option=='iconSize'and'size'or option
    end
    local function shared(option)
-    return g.mode==4 and (option=='minimalTimeline'or option=='timelineAuras'or option=='timelineBackground'
+    return g.mode==4 and (option=='minimalTimeline'or option=='timelineUpwards'or option=='timelineAuras'or option=='timelineBackground'
      or option=='myBuffs'and settings.timelineAuras~=3)
    end
    h.getOption=function(option)
@@ -16317,10 +16363,15 @@ function S.Arrange(feature)
  local tracker=trackerKey and E.PlayerAuras and E.PlayerAuras.Trackers
  local featureModule=(trackerKey or feature=='tracker_combatTimers')and'auras'or feature
  if featureModule and featureModule~='minimap'and not S.Enabled(featureModule)then return false,'Enable this feature before arranging it.'end
+ if E.StormBar then E.StormBar.RestoreEdges()end
  S.layoutEditing=true;S.holdPreview=true;S.layoutOverview=feature==nil or nil;S.layoutFeature=feature
  local shown,problem=false,nil
  local scope=S.arrangementScope or 'storm'
  local storm=feature and feature~='playerframe' or not feature and scope=='storm'
+ if E.StormBar then
+  E.StormBar.SetEditing(storm and (not feature or feature=='stormbar')and S.Enabled('stormbar'))
+  if feature=='stormbar'then shown=true end
+ end
  local native=feature=='playerframe'or not feature and scope=='native'
  if native then
   for name,m in pairs(S.moves)do
@@ -16332,6 +16383,19 @@ function S.Arrange(feature)
   if N then N.Apply()end
   for _,entry in ipairs(nativeUnits)do if attachNativeGuide(entry[1],entry[2])then shown=true end end
   if not feature then
+   local interface=E.Interface
+   local rep=interface and interface.ReputationGuideTarget and interface.ReputationGuideTarget()
+   if rep then
+    local guide=placeGuide('ReputationWatchBar',rep,nil,nil,1)
+    if guide then
+     local h=add(guide,'Reputation bar',nil,nil,nil,nil,nil,true,'interface')
+     h:SetScript('OnDragStart',nil);h:SetScript('OnDragStop',nil)
+     h:EnableMouseWheel(false);h.nudge=nil;h.visibilitySubject='reputation bar'
+     h.settingsModule,h.settingsSection='interface','experience'
+     guideVisibility(h,'Reputation bar',E.CPA.Get('interface','experience.hideReputation',false),interface.SetReputationHidden)
+     shown=true
+    end
+   end
    local nativeCast=E.Resources and E.Resources.NativeCastVisibility
    for _,entry in ipairs(nativeExtras)do
     if not(nativeCast and nativeCast.IsHiding and nativeCast.IsHiding(_G[entry[1]]))then attachNativeGuide(entry[1],entry[2])end
@@ -16347,8 +16411,8 @@ function S.Arrange(feature)
    if attachNativeGuide(minimapHeader,'Minimap zone title')then shown=true end
    if N and N.BackpackAnchor and N.BackpackAnchor()then
     local bags=E.Settings('bags')
-    if OpenBag and IsBagOpen and not IsBagOpen(0)and not(bags.enabled~=false and bags.unified and bags.unified.enabled)then
-     S.openedBackpack=true;OpenBag(0)
+    if IsBagOpen and IsBagOpen(0)and not(bags.enabled~=false and bags.unified and bags.unified.enabled)then
+     showNativeBags(true)
     end
     if attachNativeGuide(backpackAnchor,'Backpack anchor')then shown=true end
    end
@@ -16410,6 +16474,7 @@ function S.SetArrangementFilter(scope)
  return S.Arrange()
 end
 function S.EndLayout(keepArrangement)
+ local restoreBar=S.layoutEditing
  local I=E.Interface
  if focusButton then focusButton:Hide()end
  if S.layoutEditing then E.CPA.CloseArrangementPanel()end
@@ -16457,10 +16522,12 @@ function S.EndLayout(keepArrangement)
  if S.featureSample then S.featureSample:Hide()end
  for _,guide in pairs(nativeGuides)do guide:Hide()end
  if S.hiddenNativeBags then showNativeBags(false)end
- if S.openedBackpack then
-  local unified=E.Bags and E.Bags.Unified
-  if unified and unified.open then unified.Close()elseif CloseBag then CloseBag(0)end
-  S.openedBackpack=nil
+ local unified=E.Bags and E.Bags.Unified
+ if unified and unified.outline then unified.outline:Hide()end
+ if S.restoreUnifiedBag and OpenBag and not IsBagOpen(0)then OpenBag(0)end
+ S.restoreUnifiedBag=nil
+ if restoreBar and E.StormBar then
+  if E.StormBar.Editing()then E.StormBar.SetEditing(false)else E.StormBar.Refresh()end
  end
 end
 local function layoutNameplateLabels(driver)
@@ -16725,6 +16792,7 @@ local HEIGHT=642
 local TOOLBAR_WIDTH=380
 local moduleIcons={
  nearby='Ability_Hunter_EagleEye',general='INV_Misc_Gear_01',bags='INV_Misc_Bag_08',playerframe='INV_Misc_Head_Human_02',
+ stormbar='INV_Misc_PocketWatch_01',
  nameplates='Ability_Hunter_MarkedForDeath',auras='Spell_Holy_PowerWordShield',auraRows='Spell_Nature_HealingWay',resources='INV_Potion_76',
  healing='Spell_Holy_FlashHeal',alerts='Ability_Gouge',cooldowns='Spell_Nature_TimeStop',
  displays='INV_Misc_Coin_01',combatText='Ability_Warrior_BattleShout',actionbars='INV_Sword_04',experience='INV_Misc_Book_11',
@@ -16961,7 +17029,7 @@ function S.Refresh()
  f.inspectorState:SetText(available and(S.Enabled(selected.id)and'Enabled in this draft.'or'Off in this draft.')or'Unavailable')
  if f.sample then
   local id,section=selected.id
-  if id=='general'or id=='dungeonLoot'or id=='itemrack'or id=='nearby'or id=='rings'or id=='mouseover'then section={id='setupExample',title=itemLabel(selected)}
+  if id=='stormbar'or id=='general'or id=='dungeonLoot'or id=='itemrack'or id=='nearby'or id=='rings'or id=='mouseover'then section={id='setupExample',title=itemLabel(selected)}
   elseif id=='actionbars'then section={id='action_layout'};id='actionBars'
   elseif id=='experience'or id=='characterStats'then
    section={id=id=='experience'and'experience'or'characterSheet'};id='interface'
@@ -17199,6 +17267,7 @@ function S.ShowPreviewBack(id)
   end
  end
  local toolbar=S.previewBack
+ if E.StormBar and E.StormBar.PositionToolbar then E.StormBar.PositionToolbar()end
  toolbar.feature=id
  toolbar.back:SetText(S.globalLayout and'Lock layout'or'Back to setup')
  local I=E.Interface
@@ -17899,6 +17968,7 @@ for _,kind in ipairs({'dots','buffs','cooldowns'})do
  numbers(base,'scale',.5,2)
 end
 flags('auras.combatTimers','icons time timelineBackground minimalTimeline myBuffs')
+flags('auras.combatTimers','timelineUpwards',true)
 numbers('auras.combatTimers','pinStyle',1,5,true)
 integers('auras.combatTimers','timelineAuras',1,3)
 integers('auras.combatTimers','horizon',1,6)
@@ -17968,6 +18038,7 @@ end
 numbers('resources.horizontalTimers','castWidth swingWidth',0,460,true)
 numbers('resources.horizontalTimers','castHeight swingHeight',0,38,true)
 numbers('resources.horizontalTimers','castStyle',1,2,true)
+integers('resources.horizontalTimers','swingStyle',1,2,true)
 flags('resources.horizontalTimers','showSpellRank showCastIcon showCastSpark showLagSpark contextCastColors',true)
 for _,kind in ipairs({'cast','playerSwing','targetSwing'})do
  local base='resources.horizontalTimers.layouts.'..kind
@@ -18005,7 +18076,7 @@ numbers('interface.actionLayout.bags','gap',0,18,true)
 section('experience','Experience & Reputation')
 integers('interface.experience','mode',1,3)
 choices('interface.experience','anchor','actionBars screen',true)
-flags('interface.experience','hidden levelCircle',true)
+flags('interface.experience','hidden levelCircle hideReputation',true)
 position('interface.experience.position',nil,nil,'center',true)
 position('interface.experience.readoutPosition',nil,nil,'local',true)
 colors('interface.experience','color restedColor reputationColor')
@@ -18162,6 +18233,8 @@ numbers('healing','opacity',0,100)
 section('rings','Radial Rings Appearance')
 numbers('rings','scale',45,135)
 flags('rings','animate')
+section('stormbar','StormBar')
+field('stormbar.bars','stormbars',nil,nil,true)
 
 local function finite(value)
  return type(value)=='number'and value==value and math.abs(value)<math.huge
@@ -18193,6 +18266,10 @@ local function positionBounds(units,width,height)
 end
 local function encode(entry,value,second,width,height)
  local kind=entry.kind
+ if kind=='stormbars'then
+  if value and E.StormBar then return E.StormBar.ExportBars(value)end
+  return
+ end
  if value==nil and second==nil and entry.optional then return '~'end
  if kind=='position'then
   local sx,sy,limit=positionBounds(entry.min,width,height)
@@ -18223,6 +18300,10 @@ local function encode(entry,value,second,width,height)
  end
 end
 local function decode(entry,token,width,height)
+ if entry.kind=='stormbars'then
+  local bars=E.StormBar and E.StormBar.ImportBars(token)
+  return not not bars,bars
+ end
  if token=='~'and entry.optional then return true end
  local kind=entry.kind
  if kind=='position'then
@@ -18322,7 +18403,10 @@ function S.Export(scope)
    local value=valueForExport(env,entry,entry.path)
    local second=entry.second and valueForExport(env,entry,entry.second)
    local token=encode(entry,value,second,env.width,env.height)
-   if token then parts[#parts+1]=entry.id..'='..token end
+   if token then
+    if entry.kind=='stormbars'then parts[1]='SUIL2:'..scope end
+    parts[#parts+1]=entry.id..'='..token
+   end
   end
  end
  if #parts==1 then return nil,'This module has no shareable settings yet.'end
@@ -18350,8 +18434,7 @@ local function parse(code,width,height)
   end
   return entries,'timers'
  end
- if code:sub(1,#prefix)~=prefix then return nil,'Use a supported Storm UI layout code (SUIL1 or SUI1).'end
- local scope,body=code:match('^SUIL1:([%a]+);(.+)$')
+ local scope,body=code:match('^SUIL[12]:([%a]+);(.+)$')
  if not scope or not selected(scope)or body:sub(1,1)==';'or body:sub(-1)==';'or body:find(';;',1,true)then
   return nil,'Malformed layout code.'
  end
@@ -18359,6 +18442,7 @@ local function parse(code,width,height)
  for part in body:gmatch('[^;]+')do
   local id,token=part:match('^([%w.]+)=([^=]+)$')
   local entry=fieldByID[id]
+  if entry and entry.kind=='stormbars'and code:sub(1,#prefix)==prefix then return nil,'StormBar requires SUIL2.'end
   if not entry or seen[entry]or (scope~='all'and entry.group.id~=scope)then
    return nil,'The code contains an unknown, duplicate or out-of-scope setting.'
   end
@@ -18367,6 +18451,7 @@ local function parse(code,width,height)
   seen[entry]=true
   entries[#entries+1]={field=entry,value=value,second=second}
  end
+ if code:sub(1,6)=='SUIL2:'and not seen[fieldByID['stormbar.bars']]then return nil,'Missing StormBar layout.'end
  return entries,scope
 end
 
@@ -18374,6 +18459,7 @@ local plans=setmetatable({},{__mode='k'})
 local undo
 local function describe(entry,value,second,width,height)
  if value==nil and second==nil then return 'Default'end
+ if entry.kind=='stormbars'then return #value..' configured bars'end
  if entry.kind=='bool'and type(value)=='boolean'then return value and 'On'or 'Off'end
  local token=encode(entry,value,second,width,height)
  if not token then return 'Local value'end
@@ -18524,7 +18610,7 @@ local function buildWindow()
   end)
  end)
  choice:SetPoint('TOPLEFT',f,'TOPLEFT',16,-80)
- W.text(f,'Copy with Ctrl+C, or paste a SUIL1 or SUI1 timer code.',16,-116,11,666)
+ W.text(f,'Copy with Ctrl+C, or paste a SUIL1, SUIL2 or SUI1 timer code.',16,-116,11,666)
 
  local codeScroll=CreateFrame('ScrollFrame','StormUILayoutCodeScroll',f,'UIPanelScrollFrameTemplate')
  codeScroll:SetSize(640,72)

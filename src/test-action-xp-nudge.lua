@@ -197,5 +197,13 @@ T.combat=false
 press('RIGHT');assert(S.Finish()and not readoutMover:IsShown())
 movedX,movedY=screenCenter(readout)
 near(movedX,rx);near(movedY,ry+8)
+ReputationWatchBar=CreateFrame('Frame',nil,UIParent)
+ReputationWatchBar:SetAlpha(.8);ReputationWatchBar:EnableMouse(true)
+for _,mode in ipairs({1,3,2})do
+ xp().mode=mode;xp().hideReputation=true;E.Interface.ApplySettings()
+ assert(ReputationWatchBar:GetAlpha()==0)
+ xp().hideReputation=false;E.Interface.ApplySettings()
+ assert(ReputationWatchBar:GetAlpha()==.8)
+end
 assert(#T.messages==0,table.concat(T.messages,'\n'))
 print('PASS: action bar and XP Arrange arrows, scale, draft, drag and combat')

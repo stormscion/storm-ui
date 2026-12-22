@@ -6,6 +6,7 @@ local HEIGHT=642
 local TOOLBAR_WIDTH=380
 local moduleIcons={
  nearby='Ability_Hunter_EagleEye',general='INV_Misc_Gear_01',bags='INV_Misc_Bag_08',playerframe='INV_Misc_Head_Human_02',
+ stormbar='INV_Misc_PocketWatch_01',
  nameplates='Ability_Hunter_MarkedForDeath',auras='Spell_Holy_PowerWordShield',auraRows='Spell_Nature_HealingWay',resources='INV_Potion_76',
  healing='Spell_Holy_FlashHeal',alerts='Ability_Gouge',cooldowns='Spell_Nature_TimeStop',
  displays='INV_Misc_Coin_01',combatText='Ability_Warrior_BattleShout',actionbars='INV_Sword_04',experience='INV_Misc_Book_11',
@@ -242,7 +243,7 @@ function S.Refresh()
  f.inspectorState:SetText(available and(S.Enabled(selected.id)and'Enabled in this draft.'or'Off in this draft.')or'Unavailable')
  if f.sample then
   local id,section=selected.id
-  if id=='general'or id=='dungeonLoot'or id=='itemrack'or id=='nearby'or id=='rings'or id=='mouseover'then section={id='setupExample',title=itemLabel(selected)}
+  if id=='stormbar'or id=='general'or id=='dungeonLoot'or id=='itemrack'or id=='nearby'or id=='rings'or id=='mouseover'then section={id='setupExample',title=itemLabel(selected)}
   elseif id=='actionbars'then section={id='action_layout'};id='actionBars'
   elseif id=='experience'or id=='characterStats'then
    section={id=id=='experience'and'experience'or'characterSheet'};id='interface'
@@ -480,6 +481,7 @@ function S.ShowPreviewBack(id)
   end
  end
  local toolbar=S.previewBack
+ if E.StormBar and E.StormBar.PositionToolbar then E.StormBar.PositionToolbar()end
  toolbar.feature=id
  toolbar.back:SetText(S.globalLayout and'Lock layout'or'Back to setup')
  local I=E.Interface

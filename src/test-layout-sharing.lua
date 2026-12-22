@@ -230,4 +230,16 @@ fail=nil
 assert(S.Apply(freshArea)and fresh.areas.outgoing.name=='Outgoing'and fresh.areas.outgoing.style=='Three Lanes')
 near(fresh.areas.outgoing.x,100);near(fresh.areas.outgoing.y,-160)
 assert(S.Undo()and fresh.areas.outgoing.x==180 and fresh.areas.outgoing.style=='Parabola')
+dofile('epoch-mods-stormbar-core.lua')
+dofile('epoch-mods-stormbar-widgets.lua')
+dofile('epoch-mods-stormbar-sharing.lua')
+local bar=E.StormBar.DB().bars[1]
+bar.intensity=.4;bar.rows[1][1].bagTray=false
+local barCode=assert(S.Export('stormbar'))
+assert(barCode:match('^SUIL2:stormbar;') and not barCode:find('PRIVATE'))
+bar.size='normal'
+assert(S.Apply(assert(S.Preview(barCode))))
+local imported=E.StormBar.DB().bars[1]
+assert(imported.size=='compact' and imported.intensity==.4 and imported.rows[1][1].bagTray==false)
+assert(S.Undo() and E.StormBar.DB().bars[1].size=='normal')
 print('Layout sharing passed private data isolation, scoped transfer, resolution scaling, malformed input, preview, undo, timer compatibility and window controls')

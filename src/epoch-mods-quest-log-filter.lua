@@ -87,6 +87,28 @@ end
 local function abandoningQuest()
  return StaticPopup_Visible and (StaticPopup_Visible('ABANDON_QUEST') or StaticPopup_Visible('ABANDON_QUEST_WITH_ITEMS'))
 end
+-- FrameXML reparents this footer between the detail and full log windows.
+-- Keep its buttons above the recycled list rows without changing strata or
+-- overriding the client's eligibility checks and confirmation dialogs.
+function Q.SyncFooter()
+ local panel,scroll=QuestLogControlPanel,QuestLogScrollFrame
+ if not panel or not scroll or not shown()or abandoningQuest()or InCombatLockdown()then return end
+ if panel:GetParent()~=QuestLogFrame or not panel:IsShown()then
+  if QuestLogControlPanel_UpdatePosition then QuestLogControlPanel_UpdatePosition()end
+ end
+ if panel:GetParent()~=QuestLogFrame then return end
+ local level=math.max(QuestLogFrame:GetFrameLevel()+1,scroll:GetFrameLevel()+1)
+ local row=scroll.buttons and scroll.buttons[1]
+ if row then level=math.max(level,row:GetFrameLevel()+2)end
+ if panel:GetFrameLevel()<level then panel:SetFrameLevel(level)end
+ local function place(button)
+  if button and button:GetFrameLevel()<=panel:GetFrameLevel()then button:SetFrameLevel(panel:GetFrameLevel()+1)end
+ end
+ place(QuestLogFrameAbandonButton);place(QuestLogFrameTrackButton);place(QuestLogFramePushQuestButton)
+ local selected=GetQuestLogSelection()
+ if selected and selected>0 and QuestLogFrameTrackButton and not yes(QuestLogFrameTrackButton:IsEnabled())
+  and QuestLogControlPanel_UpdateState then QuestLogControlPanel_UpdateState()end
+end
 local function revealAccepted(retry)
  local id=Q.pendingSelection
  if not Q.revealAccepted or not id or Q.selectingAccepted or not QuestLog_SetSelection or abandoningQuest()then return end
@@ -223,6 +245,7 @@ local function layout()
 end
 function Q.Render(reveal)
  if Q.busy or not shown()or not supported()then return end
+ if E.ModuleEnabled('interface')then Q.SyncFooter()end
  if not enabled()then paintRowDetails();return end
  layout();if Q.query==''then paintRowDetails();return end
  Q.busy=true

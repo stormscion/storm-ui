@@ -9,14 +9,20 @@ end
 methods.CreateTexture,methods.CreateFontString=frame,frame
 function methods:SetPoint(...)self.point={...}end
 function methods:SetText(text)self.text=text end
+function methods:SetAlpha(alpha)self.alpha=alpha end
+function methods:SetSize(width,height)self.width,self.height=width,height end
 function methods:GetStringWidth()return #self.text*7 end
 function methods:SetGradientAlpha(dir,_,_,_,left,_,_,_,right)
  assert(dir=='HORIZONTAL')
  self.left,self.right=left,right
 end
 CreateFrame=frame
-function GetTime()return 1 end
+local now=1
+function GetTime()return now end
+function wipe(t)for key in pairs(t)do t[key]=nil end end
 EpochModsStormscion={CPA={modules={},Font=noop,RegisterModule=noop}}
+ITEM_QUALITY_COLORS={[1]={r=1,g=1,b=1},[3]={r=.19,g=.63,b=1}}
+dofile('epoch-mods-quality-style.lua')
 dofile('epoch-mods-display-core.lua')
 local M=EpochModsStormscion.TextDisplays
 local feed=M.NewFeed('loot',1,244,30,21,13)
@@ -34,8 +40,36 @@ dofile('epoch-mods-loot-progress.lua')
 local loot=M.feeds.loot
 M.Place(loot,0,0,100,40)
 M.PreviewLoot()
-assert(loot.fontSize==14 and loot.iconSize==23)
+assert(loot.width==244 and loot.step==30 and loot.capacity==6 and loot.fontSize==14 and loot.iconSize==23)
 assert(loot.rows[4].name.point[4]==loot.rows[1].icon.point[4])
-assert(loot.rows[4].name.text:find('SilverIcon:14:14',1,true))
+local gold= [[|cffffd56a1|r|TInterface\MoneyFrame\UI-GoldIcon:14:14:0:0|t]]
+local silver= [[|cffd4dbe312|r|TInterface\MoneyFrame\UI-SilverIcon:14:14:0:0|t]]
+local copper= [[|cffe398615|r|TInterface\MoneyFrame\UI-CopperIcon:14:14:0:0|t]]
+local money='+ '..gold..'  '..silver..'  '..copper
+assert(loot.rows[4].name.text==money and loot.rows[4].amount.text=='')
+for i=1,3 do assert(loot.rows[i].icon.epochLootBorder[1].alpha==.64)end
 assert(loot.rows[3].progress.text=='3/10')
-print('PASS: loot gradient, row reuse and transparent backdrop')
+
+GOLD_AMOUNT='%d Gold'
+SILVER_AMOUNT='%d Silver'
+COPPER_AMOUNT='%d Copper'
+YOU_LOOT_MONEY='You loot %s'
+LOOT_MONEY_SPLIT='Your share is %s'
+local settings={enabled=true,money=true,x=0,y=0,scale=100,backdrop=0}
+M.ApplyLoot(settings)
+local firstRow=loot.rows[1]
+local firstBorder=firstRow.icon.epochLootBorder[1]
+M.LootEvent('CHAT_MSG_MONEY','You loot 1 Gold 12 Silver')
+M.LootEvent('CHAT_MSG_MONEY',[[Your share is 5 |TInterface\MoneyFrame\UI-CopperIcon:0|t]])
+assert(M.LootTick(now) and firstRow.started==nil)
+now=now+.25
+assert(not M.LootTick(now) and loot.rows[1]==firstRow and firstRow.name.text==money)
+assert(firstBorder.alpha==0 and firstRow.back.right==0 and firstRow.tail.left==0)
+M.LootEvent('CHAT_MSG_MONEY','You loot 1 Gold')
+now=now+.25
+assert(not M.LootTick(now) and loot.rows[2].name.text=='+ '..gold)
+settings.money=false
+M.LootEvent('CHAT_MSG_MONEY','You loot 1 Gold')
+now=now+.25
+assert(not M.LootTick(now) and loot.rows[3].started==nil)
+print('PASS: loot gradients, subtle quality rims, compact progress and aggregated money')

@@ -9,7 +9,8 @@ function E.ModuleEnabled(module) assert(module=='chat');return enabled end
 function E.FeatureSettings.CanOwn() return owns end
 function E.FeatureSettings.Register() end
 function E.FeatureSettings.Initialize() end
-function E.FeatureSettings.Group(_,group) return group=='history' and history or {} end
+local input={}
+function E.FeatureSettings.Group(_,group) return group=='history' and history or group=='input' and input or {} end
 function E.CPA.RegisterModule(module,object) assert(module=='chat' and object==E.Chat) end
 function E.CPA.IsClientFlag(value) return value==1 or value==true end
 local escapeWindow
@@ -18,7 +19,8 @@ function UnitName() return 'Storm' end
 function GetRealmName() return 'Epoch' end
 function GetTime() return now end
 function time() return now end
-function GetChatWindowInfo(index) return nil,nil,nil,nil,nil,nil,index==1 end
+local sizes={[1]=26,[2]=16,[3]=12}
+function GetChatWindowInfo(index) return 'Chat',sizes[index],nil,nil,nil,nil,index==1 end
 
 local Frame={}
 local copyButton,focusedEdit,mouseFocus,mouseDown,typing
@@ -219,6 +221,13 @@ tradeTab:SetScript('OnClick',nativeClick)
 tradeTab:SetScript('OnEnter',nativeEnter)
 trade:SetScript('OnMouseWheel',nativeWheel)
 
+local stockSizes={9,12,14,16}
+CHAT_FONT_HEIGHTS=stockSizes
+function FCF_SetChatWindowFontSize(_,frame,value)
+ assert(frame==general and value==14)
+ sizes[1]=value
+end
+local nativeSetter=FCF_SetChatWindowFontSize
 dofile('epoch-mods-chat-controls.lua')
 local driver=E.Chat.driver
 E.Chat.ApplySettings()
@@ -228,7 +237,7 @@ assert(not copyButton and nativeEnters==1,'disabled Chat leaves native hover alo
 
 enabled=true
 E.Chat.ApplySettings()
-E.Chat.ApplySettings()
+assert(CHAT_FONT_HEIGHTS==stockSizes and #stockSizes==4 and FCF_SetChatWindowFontSize==nativeSetter)
 assert(#tradeTab.hooks.OnEnter==1 and trade.reads==0,'one hook per tab, no history scrape at setup')
 assert(tradeTab:GetScript('OnClick')==nativeClick and trade:GetScript('OnMouseWheel')==nativeWheel)
 emit(tradeTab,'OnClick','LeftButton')
@@ -386,7 +395,11 @@ EpochModsStormscionDB.chatHistory['Storm-Epoch']={name='Storm-Epoch',time=now,wi
 general.GetNumMessages=function() error('message count unavailable') end
 general.GetMessageInfo=false
 general:SetMaxLines(128)
+EpochModsStormscionDB.chatFontSizes={['Storm-Epoch']={26,16,25},Other={27}}
 emit(driver,'OnEvent','PLAYER_LOGIN')
+assert(sizes[1]==14 and sizes[2]==16 and sizes[3]==12)
+assert(not EpochModsStormscionDB.chatFontSizes['Storm-Epoch'] and EpochModsStormscionDB.chatFontSizes.Other[1]==27)
+assert(CHAT_FONT_HEIGHTS==stockSizes and FCF_SetChatWindowFontSize==nativeSetter)
 now=now+1
 emit(driver,'OnUpdate',1)
 general:AddMessage('[20:32] Live after restore')

@@ -41,7 +41,6 @@ local function maySelectGossip(alt,count,...)
  return alt or count==1 and directService[kind]==true
 end
 local gossipFrame=CreateFrame('Frame');G.gossipFrame=gossipFrame
-local gossipNotified=false
 local spokenNPC,spokenOption
 local function pendingConversation()
  local model=E.QuestModel
@@ -68,7 +67,7 @@ local function selectConversation(id,count,...)
  SelectGossipOption(choice)
 end
 gossipFrame:SetScript('OnEvent',function(_,event)
- if event=='GOSSIP_CLOSED'then gossipNotified=false;spokenNPC,spokenOption=nil,nil;return end
+ if event=='GOSSIP_CLOSED'then spokenNPC,spokenOption=nil,nil;return end
  if event~='GOSSIP_SHOW'or not active('gossip')or manualDialogue(event)then return end
  if not (GetNumGossipOptions and GetNumGossipAvailableQuests and GetNumGossipActiveQuests and GetGossipOptions and SelectGossipOption)then return end
  if GetNumGossipAvailableQuests()~=0 or GetNumGossipActiveQuests()~=0 then return end
@@ -76,10 +75,6 @@ gossipFrame:SetScript('OnEvent',function(_,event)
  local count=GetNumGossipOptions()
  if type(count)~='number'or count<1 or count>32 then return end
  if not maySelectGossip(yes(IsAltKeyDown()),count,GetGossipOptions())then return end
- if not gossipNotified then
-  gossipNotified=true
-  E.Print('Selected an NPC dialogue option. Hold Shift to pause this shortcut.')
- end
  SelectGossipOption(1)
 end)
 local addon=CreateFrame('Frame')
@@ -328,7 +323,7 @@ function G.ApplySettings()
  if quests and not questsActive then addon:QUEST_LOG_UPDATE()end;questsActive=quests
  local gossip=not not active('gossip')
  if gossip then gossipFrame:RegisterEvent('GOSSIP_SHOW')
- else gossipFrame:UnregisterAllEvents();gossipNotified=false end
+ else gossipFrame:UnregisterAllEvents()end
  if gossip or quests then gossipFrame:RegisterEvent('GOSSIP_CLOSED')end
  local camera=not not active('camera');if camera or cameraActive then applyCamera()end;cameraActive=camera
  local weather=not not active('weather');if weather or weatherActive then applyWeather()end;weatherActive=weather

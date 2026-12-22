@@ -196,14 +196,22 @@ local function makeSide()
  end
 end
 local syncVanity
+local function extended()
+ return I.ExtendedStats and I.ExtendedStats.Enabled()
+end
+local function hideSmallStats()
+ return extended() and C.Get('interface','characterSheet.extendedStatsOpen',false)==true
+  or active('dressup')and M.Group('interface','dressup').hideStats
+end
 local function makeStats()
  local button=CreateFrame('Button',nil,PaperDollFrame,'UIPanelButtonTemplate')
  button:SetPoint('TOPLEFT',PaperDollFrame,'TOPLEFT',64,-47)
  button:SetSize(45,21)
  button:SetText('Stats')
- buttonTip('dressup',button,'Toggle character stats')
+ button:SetScript('OnEnter',function(self)showTooltip(self,extended()and 'Toggle extended stats' or 'Toggle character stats')end)
+ button:SetScript('OnLeave',hideTooltip);button:SetScript('OnHide',hideTooltip)
  local function apply()
-  local hide=M.Group('interface','dressup').hideStats
+  local hide=hideSmallStats()
   if hide then
    CharacterResistanceFrame:Hide();CharacterAttributesFrame:Hide()
   else
@@ -215,31 +223,49 @@ local function makeStats()
   syncVanity()
  end
  local function toggle()
+  if extended()then return I.ExtendedStats.Toggle()end
+  if not active('dressup')then return end
   local settings=M.Group('interface','dressup')
   settings.hideStats=not settings.hideStats
   apply();refreshOptions()
  end
- HookScript('dressup',CharacterModelFrame,'OnMouseDown',function(_,mouse)if mouse=='MiddleButton'then toggle()end end)
- SetScript('dressup',button,'OnClick',toggle)
+ CharacterModelFrame:HookScript('OnMouseDown',function(_,mouse)if mouse=='MiddleButton'then toggle()end end)
+ button:SetScript('OnClick',toggle)
  return {apply=apply,button=button}
 end
-local original
+local original,model
 local function captureDress()
- local f=CharacterModelFrame;original={width=f:GetWidth(),height=f:GetHeight(),points={},resistance=CharacterResistanceFrame:IsShown(),attributes=CharacterAttributesFrame:IsShown(),resetText=DressUpFrameResetButton:GetText(),resetWidth=DressUpFrameResetButton:GetWidth()}
- for i=1,f:GetNumPoints()do original.points[i]={f:GetPoint(i)}end
+ original={resetText=DressUpFrameResetButton:GetText(),resetWidth=DressUpFrameResetButton:GetWidth()}
 end
-local function restoreDress()
- if not original then return end
+function N.SyncStats()
+ if not (CharacterModelFrame and CharacterAttributesFrame and CharacterResistanceFrame and PaperDollFrame)then return end
+ if original or extended()then
+  if not model then
+   local f=CharacterModelFrame
+   model={width=f:GetWidth(),height=f:GetHeight(),points={},resistance=CharacterResistanceFrame:IsShown(),attributes=CharacterAttributesFrame:IsShown()}
+   for i=1,f:GetNumPoints()do model.points[i]={f:GetPoint(i)}end
+  end
+  if not N.stats then N.stats=makeStats()end
+  N.stats.button:Show();N.stats.apply()
+  return
+ end
+ if not model then return end
+ N.stats.button:Hide()
+ local original=model;model=nil
  CharacterModelFrame:ClearAllPoints();CharacterModelFrame:SetSize(original.width,original.height)
  for _,p in ipairs(original.points)do CharacterModelFrame:SetPoint(unpack(p,1,5))end
  if checked(original.resistance)then CharacterResistanceFrame:Show()else CharacterResistanceFrame:Hide()end
  if checked(original.attributes)then CharacterAttributesFrame:Show()else CharacterAttributesFrame:Hide()end
+ syncVanity()
+end
+local function restoreDress()
+ if not original then return end
  DressUpFrameResetButton:SetText(original.resetText);DressUpFrameResetButton:SetWidth(original.resetWidth)
  original=nil
 end
 syncVanity=function()
  if not N.vanity then return end
- local shown=active('vanity')and not(active('dressup')and M.Group('interface','dressup').hideStats)
+ local shown=active('vanity')and not hideSmallStats()
  for _,key in ipairs({'ShowHelm','ShowCloak'})do
   local cb=controls[key];if shown then cb:Show()else cb:Hide()end
   if key=='ShowHelm'then cb:SetChecked(checked(ShowingHelm()))else cb:SetChecked(checked(ShowingCloak()))end
@@ -279,8 +305,6 @@ function N.ApplySettings()
    DressUpFrameResetButton:SetText('R')
    DressUpFrameResetButton:SetWidth(26)
   end
-  if not N.stats then N.stats=makeStats()end
-  N.stats.button:Show();N.stats.apply()
   if not N.sideCreated then
    if SideDressUpModel and SideDressUpModelResetButton and SideDressUpModel.Undress then
     makeSide();N.sideCreated=true;N.tabardSupported=type(SideDressUpModel.UndressSlot)=='function'
@@ -288,8 +312,9 @@ function N.ApplySettings()
   end
  else
   if active('dressup')then waiting=true end
-  if N.stats then N.stats.button:Hide()end;restoreDress()
+  restoreDress()
  end
+ N.SyncStats()
  local showDress=active('dressup')and original~=nil
  for _,name in ipairs(dressNames)do local button=controls[name];if button then if showDress then button:Show()else button:Hide()end end end
  syncVanity()

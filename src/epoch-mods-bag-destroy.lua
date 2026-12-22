@@ -150,19 +150,20 @@ end
 function D.AutomaticRules()
  local config=settings()
  local limit=silver(config.cap or DEFAULT_CAP)
- if limit and GetContainerItemQuestInfo then return rules(config,limit)end
-end
-function D.AutomaticCategory(rule,bag,slot,id,quality)
- if not rule then return end
- if rule.marks[id]then return 'review'end
- if quality~=0 and not (quality==1 and rule.verifiedWhite)then return end
- if eligible(bag,slot,rule)then return 'junk'end
+ if not GetContainerItemQuestInfo then return end
+ local rule=rules(config,limit or 0,true)
+ rule.automatic=limit~=nil
+ rule.vendor=D.VendorRules()
+ return rule
 end
 -- Selling preserves the stack's value, so only destruction needs the price cap.
 -- Revalidate the live slot with the same protections used when marking it.
-function D.VendorRules()
+function D.VendorRules(saleConfig)
  if not D.HasVendorMarks()then return end
- local rule=rules(settings(),MAX_SILVER,true)
+ local config,profile=settings()
+ local rule=rules(config,MAX_SILVER,true)
+ saleConfig=saleConfig or profile.vendorSell or {}
+ for id in tostring(saleConfig.smartKeep or ''):gmatch('%d+')do rule.keep[tonumber(id)]=true end
  rule.selling=true
  return rule
 end
@@ -173,6 +174,19 @@ function D.VendorPrice(rule,bag,slot,link,count)
   return stack.value/count
  end
  return nil,reason
+end
+function D.AutomaticCategory(rule,bag,slot,id,quality,link,count)
+ if not rule then return end
+ local mark=rule.marks[id]
+ if mark=='vendor'then
+  if B.MarkedVendorPrice(bag,slot,link,count)then return 'junk'end
+ elseif mark==true and rule.vendor then
+  if D.VendorPrice(rule.vendor,bag,slot,link,count)then return 'junk'end
+ elseif mark==destroyOnlyMark then
+  if eligible(bag,slot,rule,true)then return 'review'end
+ elseif not mark and rule.automatic and (quality==0 or quality==1 and rule.verifiedWhite)then
+  if eligible(bag,slot,rule)then return 'junk'end
+ end
 end
 local function sameStack(a,b)
  return a and b and a.bag==b.bag and a.slot==b.slot and a.key==b.key

@@ -549,7 +549,8 @@ local moverNumbers={{'scale','Scale (%)'},{'alpha','Opacity (%)'},{'width','Widt
  {'barSpacing','Bar spacing'},{'shieldSpacing','Shield spacing'},{'backdrop','Backdrop (%)'}}
 local moverToggles={{'stacks','Show stack counts'},{'borderless','Hide border'},
  {'showCastIcon','Show spell icon'},{'contextCastColors','Color by spell type'},{'showCastSpark','Moving spark'},{'showLagSpark','Lag spark'},
- {'minimalTimeline','Minimal timeline'},{'myBuffs','My major buffs'},{'timelineBackground','Timeline background'}}
+ {'minimalTimeline','Minimal timeline'},{'timelineUpwards','Grow timeline upwards'},
+ {'myBuffs','My major buffs'},{'timelineBackground','Timeline background'}}
 local function backpackSlider(menu)
  if menu.backpackScale then return menu.backpackScale end
  local W,controls=E.ConfigWidgets,E.UIControls
@@ -1155,14 +1156,14 @@ end
 function S.AttachUnifiedBag()
  if not S.layoutEditing or not S.editingBags then return end
  local U=E.Bags and E.Bags.Unified
- local frame=U and U.frame
- if not frame or not frame:IsShown()then return end
+ if not U or not U.ArrangeOutline then return end
+ local frame=U.ArrangeOutline()
  local cfg=E.Settings('bags').unified
  local x,y
  local h=add(frame,'Backpack',function()return (cfg.scale or 100)/100 end,function(dx,dy,f)
   if f~=1 then cfg.scale=math.max(50,math.min(150,math.floor((cfg.scale or 100)*f+.5)))
   elseif x and y and (dx~=0 or dy~=0)then cfg.position={x=x+dx/uiScale(),y=y+dy/uiScale()}end
- end,U.Apply,.5,1.5,nil,'bags',true)
+ end,U.ArrangeOutline,.5,1.5,nil,'bags',true)
  h.settingsModule,h.settingsSection='bags','unified'
  h.backpackSlider=true
  h.grip:ClearAllPoints();h.grip:SetPoint('BOTTOMLEFT',h,'BOTTOMLEFT')
@@ -1171,27 +1172,22 @@ function S.AttachUnifiedBag()
   local relative=frame:GetEffectiveScale()/uiScale()
   x,y=frame:GetRight()*relative-UIParent:GetRight(),frame:GetBottom()*relative-UIParent:GetBottom()
  end
- h.gridSize=function()return U.columns,40*frame:GetEffectiveScale()end
+ h.gridSize=function()return frame.columns,40*frame:GetEffectiveScale()end
  h.reflow=function(dx,_,columns,pitch)
   local value=math.max(4,math.min(18,columns+math.floor(-dx/pitch+.5)))
-  if value==((cfg.columns or 3)>=4 and cfg.columns or U.columns)then return false end
+  if value==((cfg.columns or 3)>=4 and cfg.columns or frame.columns)then return false end
   cfg.columns=value;return true
  end
  h.getOption=function(key)
   if key=='scale'then return cfg.scale or 100 end
-  if key=='columns'then return (cfg.columns or 3)>=4 and cfg.columns or U.columns end
+  if key=='columns'then return (cfg.columns or 3)>=4 and cfg.columns or frame.columns end
  end
  h.setOption=function(key,value)
   if key=='scale'then cfg.scale=math.max(50,math.min(150,math.floor(value+.5)))
   elseif key=='columns'then cfg.columns=math.max(4,math.min(18,math.floor(value+.5)))end
  end
  h.visibilitySubject='backpack'
- guideVisibility(h,'Backpack',S.bagSampleHidden,function(hidden)
-  if hidden and GetCursorInfo and GetCursorInfo()then return false,'Clear the cursor before hiding the backpack.'end
-  S.bagSampleHidden=hidden or nil
-  if hidden then U.Close()
-  elseif not IsBagOpen(0)then OpenBag(0)end
- end)
+ guideVisibility(h,'Backpack',false,nil)
 end
 local function attachCombatMeter()
  local loader=E.CombatMeterLoader
@@ -1240,10 +1236,13 @@ local function positioned(id,overview)
   S.editingActions=I and I.SetAllActionMovers and I.SetAllActionMovers(true)
   return S.editingActions
  elseif id=='bags'then
-  if not OpenBag or not IsBagOpen then return false end
+  local U=E.Bags and E.Bags.Unified
+  if not U or not U.ArrangeOutline then return false end
+  if U.open then
+   if GetCursorInfo and GetCursorInfo()then return false,'Clear the cursor before arranging bags.'end
+   S.restoreUnifiedBag=true;U.Close()
+  end
   S.editingBags=true
-  S.openedBackpack=not IsBagOpen(0)
-  if S.openedBackpack then OpenBag(0)end
   S.AttachUnifiedBag()
   return true
  elseif id=='combatText'and E.CombatTextLoader then
@@ -1409,7 +1408,7 @@ local function attachCombatTimers()
     return option=='iconSize'and'size'or option
    end
    local function shared(option)
-    return g.mode==4 and (option=='minimalTimeline'or option=='timelineAuras'or option=='timelineBackground'
+    return g.mode==4 and (option=='minimalTimeline'or option=='timelineUpwards'or option=='timelineAuras'or option=='timelineBackground'
      or option=='myBuffs'and settings.timelineAuras~=3)
    end
    h.getOption=function(option)
@@ -1584,10 +1583,15 @@ function S.Arrange(feature)
  local tracker=trackerKey and E.PlayerAuras and E.PlayerAuras.Trackers
  local featureModule=(trackerKey or feature=='tracker_combatTimers')and'auras'or feature
  if featureModule and featureModule~='minimap'and not S.Enabled(featureModule)then return false,'Enable this feature before arranging it.'end
+ if E.StormBar then E.StormBar.RestoreEdges()end
  S.layoutEditing=true;S.holdPreview=true;S.layoutOverview=feature==nil or nil;S.layoutFeature=feature
  local shown,problem=false,nil
  local scope=S.arrangementScope or 'storm'
  local storm=feature and feature~='playerframe' or not feature and scope=='storm'
+ if E.StormBar then
+  E.StormBar.SetEditing(storm and (not feature or feature=='stormbar')and S.Enabled('stormbar'))
+  if feature=='stormbar'then shown=true end
+ end
  local native=feature=='playerframe'or not feature and scope=='native'
  if native then
   for name,m in pairs(S.moves)do
@@ -1599,6 +1603,19 @@ function S.Arrange(feature)
   if N then N.Apply()end
   for _,entry in ipairs(nativeUnits)do if attachNativeGuide(entry[1],entry[2])then shown=true end end
   if not feature then
+   local interface=E.Interface
+   local rep=interface and interface.ReputationGuideTarget and interface.ReputationGuideTarget()
+   if rep then
+    local guide=placeGuide('ReputationWatchBar',rep,nil,nil,1)
+    if guide then
+     local h=add(guide,'Reputation bar',nil,nil,nil,nil,nil,true,'interface')
+     h:SetScript('OnDragStart',nil);h:SetScript('OnDragStop',nil)
+     h:EnableMouseWheel(false);h.nudge=nil;h.visibilitySubject='reputation bar'
+     h.settingsModule,h.settingsSection='interface','experience'
+     guideVisibility(h,'Reputation bar',E.CPA.Get('interface','experience.hideReputation',false),interface.SetReputationHidden)
+     shown=true
+    end
+   end
    local nativeCast=E.Resources and E.Resources.NativeCastVisibility
    for _,entry in ipairs(nativeExtras)do
     if not(nativeCast and nativeCast.IsHiding and nativeCast.IsHiding(_G[entry[1]]))then attachNativeGuide(entry[1],entry[2])end
@@ -1614,8 +1631,8 @@ function S.Arrange(feature)
    if attachNativeGuide(minimapHeader,'Minimap zone title')then shown=true end
    if N and N.BackpackAnchor and N.BackpackAnchor()then
     local bags=E.Settings('bags')
-    if OpenBag and IsBagOpen and not IsBagOpen(0)and not(bags.enabled~=false and bags.unified and bags.unified.enabled)then
-     S.openedBackpack=true;OpenBag(0)
+    if IsBagOpen and IsBagOpen(0)and not(bags.enabled~=false and bags.unified and bags.unified.enabled)then
+     showNativeBags(true)
     end
     if attachNativeGuide(backpackAnchor,'Backpack anchor')then shown=true end
    end
@@ -1677,6 +1694,7 @@ function S.SetArrangementFilter(scope)
  return S.Arrange()
 end
 function S.EndLayout(keepArrangement)
+ local restoreBar=S.layoutEditing
  local I=E.Interface
  if focusButton then focusButton:Hide()end
  if S.layoutEditing then E.CPA.CloseArrangementPanel()end
@@ -1724,10 +1742,12 @@ function S.EndLayout(keepArrangement)
  if S.featureSample then S.featureSample:Hide()end
  for _,guide in pairs(nativeGuides)do guide:Hide()end
  if S.hiddenNativeBags then showNativeBags(false)end
- if S.openedBackpack then
-  local unified=E.Bags and E.Bags.Unified
-  if unified and unified.open then unified.Close()elseif CloseBag then CloseBag(0)end
-  S.openedBackpack=nil
+ local unified=E.Bags and E.Bags.Unified
+ if unified and unified.outline then unified.outline:Hide()end
+ if S.restoreUnifiedBag and OpenBag and not IsBagOpen(0)then OpenBag(0)end
+ S.restoreUnifiedBag=nil
+ if restoreBar and E.StormBar then
+  if E.StormBar.Editing()then E.StormBar.SetEditing(false)else E.StormBar.Refresh()end
  end
 end
 local function layoutNameplateLabels(driver)

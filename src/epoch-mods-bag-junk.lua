@@ -148,6 +148,9 @@ local function markClick(item,mouse)
  end
  updateMerchantButton()
  if B.DestroyItems then B.DestroyItems.RefreshMarks()end
+ -- An explicit mark changes its section. Ordinary merchant sales keep
+ -- the existing layout so the next stack stays under the pointer.
+ if B.Unified and B.Unified.RefreshCategories then B.Unified.RefreshCategories()end
  if GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner()==item and ContainerFrameItemButton_OnEnter then
   ContainerFrameItemButton_OnEnter(item)
  end

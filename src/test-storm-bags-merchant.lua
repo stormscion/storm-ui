@@ -80,7 +80,7 @@ function GetItemInfo(link)
  return entry.name or 'Item '..id,nil,entry.quality,nil,nil,entry.class or 'Trade Goods',nil,nil,entry.equip or '',nil,entry.price
 end
 function UseContainerItem(_,index)uses[#uses+1]=index end
-local saleConfig={enabled=true,summary=true,exclude='4 5 6'}
+local saleConfig={enabled=true,chatSummary=true,exclude='4 5 6'}
 local repairConfig={}
 local destroy={cap=0,markedJunk={[7]=true,[8]=true}}
 local profile={vendorSell=saleConfig,destroy=destroy}
@@ -134,13 +134,15 @@ assert(messages[1]=='Sold junk for 85c.'and #messages==1,'summary counts partial
 assert(saleFinished==1 and idle==1 and not Q.IsMerchantBusy()and not Q.driver.OnUpdate,'sale finishes and scheduler sleeps')
 MerchantFrame:Hide();Q.repairFrame:OnEvent('MERCHANT_CLOSED');tick()
 saleConfig.enabled=false
+saleConfig.chatSummary=nil;saleConfig.summary=true
 stocks[7]={id=7,count=2,quality=1,price=30,locked=1}
 MerchantFrame:Show();Q.repairFrame:OnEvent('MERCHANT_SHOW');tick()
 assert(#uses==4 and Q.IsSelling(),'locked marked stack waits')
 stocks[7].locked=nil;tick()
 assert(#uses==5 and uses[5]==7,'only explicitly destroy-marked items sell with general sales off')
 stocks[7]=nil;tick()
-assert(messages[2]=='Sold junk for 60c.'and not Q.IsMerchantBusy()and #uses==5)
+assert(#messages==1 and not Q.IsMerchantBusy()and #uses==5,'old default summary stays quiet')
+saleConfig.chatSummary=true
 MerchantFrame:Hide();Q.repairFrame:OnEvent('MERCHANT_CLOSED');tick()
 stocks[7]={id=7,count=1,quality=1,price=30}
 shift=1

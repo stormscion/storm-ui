@@ -23,6 +23,37 @@ local function pingTick()
 end
 local records={};local owned=false
 local layoutHidden,layoutWasShown,moving
+local replaceZone,zoneRegions
+local function protected(region)
+ return region and region.IsProtected and yes(region:IsProtected())
+end
+local function canMaskZone(region)
+ if not region or not region.Hide or not region.Show or not region.IsShown then return false end
+ return not protected(region) and not protected(region.GetParent and region:GetParent())
+end
+local function maskZone(hide)
+ -- The header button can own the Storm UI launcher while the map is hidden.
+ -- Keep the button, its anchors and its mouse handling intact.
+ if hide and zoneRegions then
+  for _,record in ipairs(zoneRegions)do
+   if record[1]:IsShown() and canMaskZone(record[1])then record[1]:Hide()end
+  end
+ elseif hide then
+  local text,cap=MinimapZoneText,MinimapBorderTop
+  if not (canMaskZone(text) and canMaskZone(cap))then return end
+  zoneRegions={{text,yes(text:IsShown())},{cap,yes(cap:IsShown())}}
+  text:Hide();cap:Hide()
+ elseif not hide and zoneRegions then
+  for _,record in ipairs(zoneRegions)do
+   if record[2]then record[1]:Show()end
+  end
+  zoneRegions=nil
+ end
+end
+function N.SetStormBarZoneReplacement(hidden)
+ replaceZone=not not hidden
+ maskZone(replaceZone)
+end
 local hiddenDecor={}
 local bodyDecor={'MinimapBorder','MinimapNorthTag','MinimapZoomIn','MinimapZoomOut',
  'MiniMapTracking','MiniMapTrackingButton','MiniMapMailFrame','MiniMapBattlefieldFrame',
@@ -87,6 +118,7 @@ local function restore()
  restoreScripts();stopPing()
  if N.ping then N.ping:UnregisterEvent('MINIMAP_PING');N.ping:Hide()end
  if not owned then return end;owned=false
+ maskZone(false)
  releaseNativeHeader()
  restoreMapDecor()
  if layoutHidden and layoutWasShown then Minimap:Show()end
@@ -111,6 +143,9 @@ local function restore()
  driver:UnregisterEvent('ADDON_LOADED')
  refreshNativeHeader()
  if E.RefreshMinimapLauncherVisibility then E.RefreshMinimapLauncherVisibility()end
+ maskZone(replaceZone)
+ local storm=E.StormBar
+ if storm and storm.QueueEdges then storm.QueueEdges()end
 end
 local function begin()
  owned=true;saveFlags()
@@ -151,6 +186,8 @@ local function applyMove(first,settings)
  place(MinimapBackdrop,'TOP',Minimap,'TOP',-9,2)
  SetScript(Minimap,'OnDragStart',function(self,button)
   if button~='LeftButton'or not yes(IsAltKeyDown())or InCombatLockdown()then return end
+  local storm=E.StormBar
+  if storm and storm.ReleaseEdgePositions then storm.ReleaseEdgePositions()end
   moving=true;self:StartMoving()
  end)
  SetScript(Minimap,'OnDragStop',function(self)
@@ -160,6 +197,8 @@ local function applyMove(first,settings)
   if not point then return end
   local current=layout()
   current.point,current.relative,current.x,current.y=point,relative or point,x or 0,y or 0
+  local storm=E.StormBar
+  if storm and storm.QueueEdges then storm.QueueEdges()end
  end)
 end
 local function applyWheel()
@@ -235,6 +274,7 @@ end
 function N.LayoutSettings()
  if owned and active()then return layout()end
 end
+function N.IsMoving()return moving==true end
 function N.IsHidden()return owned and layoutHidden==true end
 local function applyVisibility()
  local settings=N.LayoutSettings()
@@ -274,10 +314,13 @@ function N.SetHidden(hidden)
  if not hidden and settings.alpha==0 then settings.alpha=nil end
  releaseNativeHeader()
  applyVisibility()
+ local storm=E.StormBar
+ if storm and storm.QueueEdges then storm.QueueEdges()end
 end
 function N.ApplySettings()
  if not active()then driver:UnregisterEvent('ADDON_LOADED');restore();clockCaptured=false;return end
  if not Minimap or not MinimapCluster or not MinimapBackdrop or not MinimapBorderTop or not MinimapZoneTextButton or not MiniMapInstanceDifficulty or not MinimapZoomIn or not MinimapZoomOut or not MiniMapWorldMapButton or not GameTimeFrame then return end
+ maskZone(false)
  releaseNativeHeader()
  local first=not owned
  if first then begin()else restoreScripts();restoreMapDecor()end
@@ -295,6 +338,9 @@ function N.ApplySettings()
  if not N.ping then N.ping,N.setPing=makePing()end
  hookMap();hideNativeToggle();clock()
  applyVisibility()
+ maskZone(replaceZone)
+ local storm=E.StormBar
+ if storm and storm.QueueEdges then storm.QueueEdges()end
  if not(IsAddOnLoaded and IsAddOnLoaded('Blizzard_TimeManager'))then driver:RegisterEvent('ADDON_LOADED')end
 end
 I.RegisterSurfaceApply('minimapControls',N.ApplySettings)
