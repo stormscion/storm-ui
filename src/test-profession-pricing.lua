@@ -72,6 +72,7 @@ function Frame:AddDoubleLine(left,right)self:AddLine(left..' = '..right)end
 function Frame:SetTexture(texture)self.texture=texture end
 local noop=function()end
 Frame.SetVertexColor=noop
+Frame.SetGradientAlpha=noop
 for _,method in ipairs({
  'SetPoint','ClearAllPoints','SetAllPoints','SetBackdrop','SetBackdropColor','SetTexCoord',
  'SetWordWrap','SetJustifyH','SetJustifyV','SetOrientation','SetValueStep','EnableMouseWheel',
@@ -86,9 +87,10 @@ function CreateFrame(kind,name,parent,template)
  if name then _G[name]=frame end
  return frame
 end
-function hooksecurefunc(name,callback)
- local original=assert(_G[name],name)
- _G[name]=function(...)original(...);callback(...)end
+function hooksecurefunc(owner,name,callback)
+ if not callback then owner,name,callback=_G,owner,name end
+ local original=assert(owner[name],name)
+ owner[name]=function(...)original(...);callback(...)end
 end
 local function tick()
  for _=1,3 do
@@ -309,6 +311,7 @@ EpochModsStormscion={
  },
 }
 EpochModsStormscionDB={}
+dofile('cpa-common.lua')
 dofile('epoch-mods-ui-search.lua')
 dofile('epoch-mods-toolbar.lua')
 dofile('epoch-mods-profession-browser.lua')
@@ -337,10 +340,13 @@ box:SetText('variable');tick();assert(box.clearButton:IsShown()and not box.place
 click(box.clearButton);assert(box:GetText()=='' and box.placeholder:IsShown())
 local panel=button(craft,'Buy missing mats').parent
 assert(panel:GetHeight()<100 and panel.parent.product.statPadding>0,'separate stats card follows a compact summary')
+local summaryTrim,productTrim=panel.stormTrim,panel.parent.product.stormTrim
+assert(panel.uiRole=='inset'and panel.parent.product.uiRole=='inset'and #summaryTrim==12 and #productTrim==12)
+assert(summaryTrim~=productTrim and panel.parent.product:IsVisible())
 visibleText(craft,'Materials  0/2 ready')
 visibleText(craft,'AH 200c')
 local info=hoverSummary()
-assert(info:find('Item 10 = 1 / 3')and info:find('AH 100c each')and info:find('Vendor 10c each'))
+assert(info:find('Item 10 = 1 / 3')and info:find('AH 100c each · 300c for 3')and info:find('Vendor buy 10c each · 30c for 3'))
 assert(not pcall(visibleText,craft,'Required 3')and not pcall(visibleText,craft,'Visit bank'))
 local variableRow=recipeButton('Variable')
 variableRow.scripts.OnEnter(variableRow)
@@ -441,7 +447,6 @@ list:SetHeight(height);list:Refresh(list.entries)
 -- The catalogue adds just the profit line, only when all inputs are priced.
 function UnitRace()end
 function UnitClass()end
-E.CPA.SetPanelAppearance=noop
 E.CPA.RegisterEscapeWindow=noop
 E.ProfessionMinimumCraftYield[9999]=1
 table.insert(E.ProfessionRecipes[202],{9999,202,50,20,5,1,8800,0,0,10,3})
@@ -508,6 +513,7 @@ local openCatalogue=button(craft,'Unlearned recipes')
 openCatalogue.scripts.OnClick(openCatalogue)
 local unlearned=catalogueRow('Unlearned gloves')
 local catalogue=unlearned.parent
+assert(catalogue.uiRole=='inset'and #catalogue.stormTrim==12 and catalogue.parent.uiRole=='window')
 local catalogueHeight=catalogue:GetHeight()
 catalogue:SetHeight(67);catalogue:Refresh(catalogue.entries)
 assert(not bindingScans[8800],'Rendering rows must defer tooltip scans')
@@ -570,6 +576,9 @@ for _,frame in ipairs(frames)do
 end
 assert(trainingSearch and trainingSearch.template=='InputBoxTemplate' and trainingSearch.height==20)
 visibleText(trainer,'Est. profit 570c')
+local trainerDetails
+for _,frame in ipairs(frames)do if frame.parent==trainer and frame.reagents then trainerDetails=frame end end
+assert(trainerDetails.uiRole=='inset'and #trainerDetails.stormTrim==12 and trainerDetails.product:IsVisible())
 visibleText(trainer,'Yield 2 · 10.0% AH cut · Configured fee')
 fee=nil
 notify();tick()
@@ -591,8 +600,10 @@ settings={professionPricing=false}
 apply()
 assert(next(subscriptions)==nil and #entries()==0)
 assert(nativeBar:GetAlpha()==.8 and nativeBar:IsMouseEnabled())
+assert(not panel:IsShown()and panel.parent.product:IsVisible(),'no blank pricing card when pricing is off')
 settings={}
 apply()
+assert(panel.stormTrim==summaryTrim and panel.parent.product.stormTrim==productTrim and panel:IsVisible())
 assert(next(subscriptions)~=nil and #entries()>0)
 interfaceOn=false
 apply()

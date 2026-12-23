@@ -1,4 +1,4 @@
--- Disenchant outcomes, cached valuation, and a Alt companion to item tooltips.
+-- Disenchant outcomes, cached valuation, and the Alt item price readout.
 do
 local E=EpochModsStormscion
 local D={MaxQuoteAge=86400,RefreshLimit=24}
@@ -43,15 +43,16 @@ end
 local function details(item,id,readInfo)
  local input=type(item)=='table' and item or {}
  local link=itemLink(item)
- local name,quality,level,class,vendor,bindType,classKnown
+ local name,quality,level,class,vendor,bindType,classKnown,stackSize
  if GetItemInfo and readInfo and not (input.classID and input.quality and input.itemLevel) then
-  local cachedName,_,q,ilvl,_,kind,_,_,_,_,price,numericClass,_,binding=GetItemInfo(link or id)
+  local cachedName,_,q,ilvl,_,kind,_,stack,_,_,price,numericClass,_,binding=GetItemInfo(link or id)
+  stackSize=stack
   name,quality,level,class,vendor,bindType=cachedName,q,ilvl,numericClass or classID(kind),price,binding
   classKnown=numericClass~=nil or kind~=nil
  end
  return {id=id,link=link or ('item:'..id),name=name or input.name or ('Item '..id),
   classID=input.classID or class,quality=input.quality or quality,itemLevel=input.itemLevel or level,
-  vendor=input.vendor or vendor,bindType=input.bindType or bindType},input.classID~=nil or classKnown
+  stackSize=stackSize,vendor=input.vendor or vendor,bindType=input.bindType or bindType},input.classID~=nil or classKnown
 end
 
 local function rebornRealm()
@@ -356,9 +357,6 @@ local function render(tip,result)
   tip:AddDoubleLine(result.complete and 'Expected materials (AH gross)' or 'Priced materials only (AH gross)',
    coins(result.knownGross),.7,.9,1,1,1,1)
  end
- if result.vendor and result.vendor>0 then
-  tip:AddDoubleLine('Vendor sell price',coins(result.vendor),.8,.8,.8,1,1,1)
- end
  if result.directGross then
   local label=result.directNet and 'Direct AH quote (net, if tradable)' or 'Direct AH quote (gross, if tradable)'
   tip:AddDoubleLine(label,coins(result.directNet or result.directGross),.8,.8,.8,1,1,1)
@@ -368,11 +366,27 @@ local function render(tip,result)
  end
 end
 
--- Use the source recorded by the native item hooks. An item ID alone cannot
--- tell which of several differently sized stacks is under the pointer.
-local function stackCount(tip,owner,link)
+-- The same item can have a different count in every slot. Only trust the
+-- hovered source, and keep the actual offer separate from the AH estimate.
+local function matches(a,b)
+ a,b=itemLink(a),itemLink(b)
+ if not a or not b then return false end
+ if a==b then return true end
+ local key=E.MarketPrices and E.MarketPrices.Key
+ if key then local k=key(a);return k and k==key(b)end
+ return a:match('item:[^|]+')==b:match('item:[^|]+')
+end
+local function stackContext(tip,owner,link)
+ if tip.stormPriceOwner==owner and tip.stormPriceLink==link then
+  return tip.stormPriceCount,tip.stormPriceKind,tip.stormPriceTotal
+ end
  local lot=owner and owner.lot
- if lot and lot.link==link then return lot.count end
+ if type(lot)=='table'and matches(lot.link,link)then
+  if lot.price then return lot.count,'Listed',lot.price end
+  return lot.count,'In bags'
+ end
+ local stack=owner and owner.stack
+ if type(stack)=='table'and matches(stack.link,link)then return stack.count,'Stack' end
  if tip.stormDetailOwner~=owner then return end
  local method,a,b=tip.stormDetailMethod,tip.stormDetailA,tip.stormDetailB
  if method=='SetInventoryItem' then
@@ -381,22 +395,63 @@ local function stackCount(tip,owner,link)
   if not b then return end
   a=BANK_CONTAINER or -1
  elseif method=='SetAuctionItem' and GetAuctionItemInfo then
-  return (select(3,GetAuctionItemInfo(a,b)))
+  if GetAuctionItemLink and not matches(GetAuctionItemLink(a,b),link)then return end
+  local _,_,n,_,_,_,_,_,buyout=GetAuctionItemInfo(a,b)
+  return n,'Listed',buyout
  elseif method=='SetAuctionSellItem' and GetAuctionSellItemInfo then
   return (select(3,GetAuctionSellItemInfo()))
  elseif method=='SetMerchantItem' and GetMerchantItemInfo then
-  return (select(4,GetMerchantItemInfo(a)))
+  if GetMerchantItemLink and not matches(GetMerchantItemLink(a),link)then return end
+  local _,_,price,n,_,_,extended=GetMerchantItemInfo(a)
+  return n,'Bundle',(not extended or extended==0)and price or nil
  elseif method~='SetBagItem' then return end
  local read=E.Client and E.Client.GetContainerItem
  if read then
   local _,current,count=read(a,b)
-  if current==link then return count end
+  if matches(current,link)then return count end
+ elseif GetContainerItemLink and GetContainerItemInfo and matches(GetContainerItemLink(a,b),link)then
+  return (select(2,GetContainerItemInfo(a,b)))
  end
+end
+
+local function unitCoins(unit)
+ if unit%1==0 then return coins(unit)end
+ local auction=E.AuctionHouse
+ if auction and auction.UnitPriceText then return auction.UnitPriceText(unit,1)end
+ return ('%.2fc'):format(unit)
+end
+local function priceRows(tip,unit,vendor,full,count,kind,total)
+ local function row(label,n)
+  local parts={}
+  if total then
+   local source=kind=='Bundle'and 'Buy' or 'Buyout'
+   if n~=count and n>1 then source='At rate' end
+   parts[#parts+1]='|cff9ce5ff'..source..'|r '..(n==count and coins(total)or unitCoins(total/count*n))
+  end
+  if unit then parts[#parts+1]='|cffffd36bAH|r '..(n==1 and unitCoins(unit)or coins(unit*n))end
+  if vendor then parts[#parts+1]='|cffb4c6d8Sell|r '..coins(vendor*n)end
+  tip:AddDoubleLine(label,table.concat(parts,'   '),.91,.91,.91,1,1,1)
+ end
+ row('Each',1)
+ if count>1 then
+  local label=kind or 'Stack'
+  if count==full and label=='Stack'then label='Full' end
+  row(label..' ×'..count,count)
+ end
+ if full and full>1 and full~=count then row('Full ×'..full,full)end
 end
 
 local driver=CreateFrame('Frame')
 local panel,shownTip,shownOwner,shownLink,shownCount,shownDE,subscribed
+local shownKind,shownTotal,pendingItem
+local function waitForItem(id)
+ if pendingItem==id then return end
+ pendingItem=id
+ if id then driver:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+ else driver:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+end
 local function hide()
+ waitForItem(nil)
  if panel then panel:Hide() end
  if subscribed then subscribed.Unsubscribe(driver);subscribed=nil end
  shownTip,shownOwner,shownLink,shownCount,shownDE=nil,nil,nil,nil,nil
@@ -404,6 +459,7 @@ end
 
 local function currentItem(tip)
  if not (tip and tip:IsShown()) then return end
+ if tip.stormPriceOwner==tip:GetOwner()and tip.stormPriceLink then return tip.stormPriceLink end
  local name,link=tip:GetItem()
  if name and link then return link end
 end
@@ -411,6 +467,15 @@ end
 local update
 local function schedule()
  driver:SetScript('OnUpdate',update)
+end
+
+-- For custom rows and native sources that do not expose their context via
+-- GetItem(). Store only the current hover, even if Alt is pressed later.
+function D.PriceContext(tip,link,kind,count,total)
+ if not itemLink(link)then return end
+ tip.stormPriceOwner,tip.stormPriceLink=tip:GetOwner(),link
+ tip.stormPriceKind,tip.stormPriceCount,tip.stormPriceTotal=kind,count,total
+ if active()then schedule()end
 end
 
 update=function()
@@ -421,15 +486,30 @@ update=function()
  if not link then tip=ItemRefTooltip;link=currentItem(tip) end
  if not link then hide();return end
  local owner=tip:GetOwner()
- local count=tonumber(stackCount(tip,owner,link) or 1) or 1
+ local count,kind,total=stackContext(tip,owner,link)
+ count=type(count)=='number'and count>=1 and count%1==0 and count or 1
+ total=type(total)=='number'and total>0 and total or nil
  local showDE=C.Get('interface',setting,false)
  if tip==shownTip and owner==shownOwner and link==shownLink and count==shownCount and showDE==shownDE
-  and panel:IsShown() then return end
+  and kind==shownKind and total==shownTotal and panel:IsShown() then return end
  local auction=E.AuctionHouse
  local unit=auction and auction.LastPrice and auction.LastPrice(link)
+ unit=type(unit)=='number'and unit>0 and unit<math.huge and unit or nil
  local result=showDE and lookup(link,true)
+ local full,vendor
+ if result then full,vendor=result.item.stackSize,result.item.vendor
+ elseif GetItemInfo then
+  local _,_,_,_,_,_,_,size,_,_,sell=GetItemInfo(link)
+  full,vendor=size,sell
+ end
+ vendor=type(vendor)=='number'and vendor>0 and vendor or nil
+ full=type(full)=='number'and full>=1 and full or nil
  if result and result.isGear then result=value(result) or result else result=nil end
- if not unit and not result then hide();return end
+ -- A single vendor amount on its own already has a native Sell Price row.
+ if not unit and not total and not result and (not vendor or count==1 and (full or 1)==1)then
+  hide();if not full then waitForItem(itemID(link))end;return
+ end
+ waitForItem(not full and itemID(link)or nil)
  if not panel then
   panel=CreateFrame('GameTooltip','StormUIDisenchantTooltip',UIParent,'GameTooltipTemplate')
   panel:SetClampedToScreen(true)
@@ -439,12 +519,7 @@ update=function()
  -- Anchor to the native tip, but do not inherit its temporary hide.
  panel:SetOwner(UIParent,'ANCHOR_NONE')
  panel:ClearLines()
- if unit then
-  panel:AddDoubleLine(count>1 and 'AH each' or 'AH price',coins(unit),1,.82,.35,1,1,1)
-  if count>1 then
-   panel:AddDoubleLine('Stack ×'..count,coins(unit*count),.78,.88,1,1,1,1)
-  end
- end
+ if unit or vendor or total then priceRows(panel,unit,vendor,full,count,kind,total)end
  if result then render(panel,result) end
  panel:ClearAllPoints()
  local below=(tip:GetBottom() or 0)*tip:GetEffectiveScale()
@@ -455,6 +530,7 @@ update=function()
   panel:SetPoint('BOTTOMLEFT',tip,'TOPLEFT',0,4)
  end
  shownTip,shownOwner,shownLink,shownCount,shownDE=tip,owner,link,count,showDE
+ shownKind,shownTotal=kind,total
  local prices=E.MarketPrices
  if not subscribed and prices and prices.Subscribe and prices.Unsubscribe then
   subscribed=prices
@@ -466,6 +542,7 @@ local function install(tip)
  if not tip or not tip.HookScript then return end
  tip:HookScript('OnTooltipSetItem',function() if active() then schedule() end end)
  local function onReset()
+  tip.stormPriceOwner,tip.stormPriceLink,tip.stormPriceKind,tip.stormPriceCount,tip.stormPriceTotal=nil,nil,nil,nil,nil
   -- Resolve the final owner and item once after native callbacks finish.
   if shownTip==tip or active() then schedule() end
  end
@@ -474,9 +551,40 @@ local function install(tip)
 end
 install(GameTooltip)
 install(ItemRefTooltip)
+-- These native tooltips carry a quantity but have no bag or auction slot.
+-- Remember the source even when Alt is pressed after entering the item.
+if hooksecurefunc then
+ local function source(method,info,kind)
+  if not GameTooltip[method]or not info then return end
+  hooksecurefunc(GameTooltip,method,function(tip,a,b)
+   local _,link=tip:GetItem()
+   if not link then return end
+   local count,scope=info(a,b)
+   D.PriceContext(tip,link,scope or kind,count)
+  end)
+ end
+ source('SetTradeSkillItem',function(index,reagent)
+  if reagent and reagent>0 and GetTradeSkillReagentInfo then
+   return (select(3,GetTradeSkillReagentInfo(index,reagent))),'Need'
+  elseif GetTradeSkillNumMade then
+   local lo,hi=GetTradeSkillNumMade(index)
+   if not hi or lo==hi then return lo,'Makes' end
+  end
+ end)
+ source('SetLootItem',GetLootSlotInfo and function(i)return (select(3,GetLootSlotInfo(i)))end,'Loot')
+ source('SetInboxItem',GetInboxItem and function(i,slot)return (select(3,GetInboxItem(i,slot or 1)))end,'Mail')
+ source('SetBuybackItem',GetBuybackItemInfo and function(i)return (select(4,GetBuybackItemInfo(i)))end,'Stack')
+ source('SetQuestItem',GetQuestItemInfo and function(kind,i)return (select(3,GetQuestItemInfo(kind,i)))end,'Quest')
+ source('SetQuestLogItem',function(kind,i)
+  local info=kind=='reward'and GetQuestLogRewardInfo or kind=='choice'and GetQuestLogChoiceInfo
+  if info then return (select(3,info(i)))end
+ end,'Reward')
+end
 driver:RegisterEvent('MODIFIER_STATE_CHANGED')
-driver:SetScript('OnEvent',function(_,_,key)
- if key=='LALT' or key=='RALT' then
+driver:SetScript('OnEvent',function(_,event,key)
+ if event=='GET_ITEM_INFO_RECEIVED'then
+  if key==pendingItem then waitForItem(nil);shownLink=nil;schedule()end
+ elseif key=='LALT' or key=='RALT' then
   if active() then schedule() else hide() end
  end
 end)

@@ -4069,8 +4069,7 @@ local function showTray(t,list)
  if not tray then
   tray=CreateFrame('Frame',nil,UIParent)
   tray:SetFrameStrata('FULLSCREEN_DIALOG');tray:SetClampedToScreen(true);tray:EnableMouse(true)
-  tray:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Buttons\WHITE8X8]],edgeSize=1})
-  tray:SetBackdropColor(.03,.04,.06,.97);tray:SetBackdropBorderColor(.42,.35,.22,.95)
+  E.CPA.SetPanelAppearance(tray,'popup',.97)
   tray.buttons={}
   tray:EnableMouseWheel(true)
   tray:SetScript('OnMouseWheel',function(self,d)

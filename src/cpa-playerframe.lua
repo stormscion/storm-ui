@@ -717,7 +717,7 @@ C.schemas.playerframe={title='Unit Frames',sections={
  {title='Visibility outside combat',fields={
   {key='playerFadeOutOfCombat',label='Fade player frame',type='toggle',default=false,tooltip='Dim the player frame outside combat. Hover the frame to see it at its normal opacity.'},
   {key='targetFadeOutOfCombat',label='Fade target frame',type='toggle',default=false,tooltip='Dim the target frame outside combat. Hover the frame to see it at its normal opacity.'},
-  number('unitFadeOpacity','Outside combat opacity (%)',10,100,5,35)}},
+  number('unitFadeOpacity','Outside combat opacity (%)',0,100,1,35)}},
  {title='Portraits',fields={
  {key='animatedPortraits',label='Animated portraits',type='select',menu=true,default=1,
   options={'Off','Player only','Target only','Both'},

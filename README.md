@@ -8,6 +8,28 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## What's new in 9.9.2
+
+- **Keep your bags organized.** One Bag groups your class's auto-buy
+  reagents under **Consumables** in both bags and bank. Open the trash
+  button's **My marks** list to remove saved sale and destruction rules,
+  even for items you no longer carry.
+- **Check a set before equipping it.** Gear Rack flags missing pieces,
+  distinguishes spare copies and asks before equipping gear that would
+  bind to your character. Set hotkeys use the same confirmation.
+- **Compare prices and keep posting.** Hold **Alt** to compare unit,
+  current stack and full stack prices. Hover the selected item in
+  **Market → Sell** to inspect it. After a post, the item stays selected
+  while you still have more to sell.
+- **Tune your combat display.** Set trinket and action bar opacity
+  independently from 0% to 100% outside combat. In **Resources → Combo
+  points**, choose **Number in a circle** for a count that clears at zero.
+- **Spot panel boundaries more easily.** Rounded gradient borders now
+  separate sections in character stats, professions, settings and other
+  panels. Right-clicking the minimap once again uses the game's controls.
+
+[Try the new controls in-game](docs/roadmap.md#992--release-guide)
+
 ## What's new in 9.9.1
 
 **One Bag now covers your bank.** Search a single grid, switch categories

@@ -87,7 +87,7 @@ nextNotice()
 assert(live.kind=='reputation'and live:GetScale()==1 and live:GetWidth()==286 and live:GetHeight()==44)
 assertOffset(live,0,-220)
 nextNotice()
-assert(live.kind=='nearby'and live.edges[1][1].color[1]==B.NearbyColors.rare[1])
+assert(live.kind=='nearby'and live.edges[1][1].gradient[2]==B.NearbyColors.rare[1])
 assertOffset(live,0,-220)
 
 assert(S.SetArrangementFilter('combatText'))

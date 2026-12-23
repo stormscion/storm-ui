@@ -6,7 +6,7 @@ for _, method in ipairs({
     'SetAllPoints', 'SetAutoFocus', 'SetClampedToScreen', 'SetFrameStrata',
     'SetHitRectInsets', 'SetHorizontalScroll', 'SetJustifyH',
     'SetJustifyV', 'SetMovable', 'SetOrientation', 'SetScrollChild', 'SetTexCoord',
-    'SetTexture', 'SetValueStep', 'SetVerticalScroll', 'SetWordWrap',
+    'SetTexture', 'SetValueStep', 'SetVerticalScroll', 'SetWordWrap','SetGradientAlpha',
     'EnableMouseWheel', 'RegisterEvent', 'RegisterForClicks', 'RegisterForDrag',
 }) do Frame[method] = noop end
 
@@ -127,6 +127,9 @@ local E={Profiles=P,setupSavedVariablesReady=true,
     Print=function(message)lastMessage=message end,
 }
 EpochModsStormscion=E
+local fixtureGet=E.CPA.Get
+dofile('cpa-common.lua')
+E.CPA.Get=fixtureGet
 dofile('epoch-mods-fonts.lua')
 dofile('epoch-mods-ui-controls.lua')
 dofile('epoch-mods-config.lua')
@@ -147,7 +150,7 @@ E.OpenConfig()
 local window=E.configWindow
 local page=window.pages[1]
 local rail=page.generalFocus
-assert(window.backdrop.edgeSize>0 and page.profile.backdrop.edgeSize>0)
+assert(#window.stormTrim==12 and #page.profile.stormTrim==12)
 assert(#page.searchGroups==4 and page.generalSamples.Profiles and page.generalSamples.Readability)
 assert(not page.generalSamples['Window and minimap'] and not page.generalSamples['Configuration scale'])
 assert(page.profile:IsShown() and not page.center:IsShown() and not page.configScaleEdit:IsShown())
@@ -219,15 +222,16 @@ local function clickCheck(control,value)
     control:SetChecked(value)
     control:Fire('OnClick')
 end
-local windowBorder=window.border[1]
-local normalBorder=page.configScaleEdit.border[1]
+local windowBorder=window.stormTrim.r
+local normalBorder=page.configScaleEdit.stormTrim.r
 clickCheck(page.higherContrast,true)
-assert(E.HigherContrast() and window.border[1]>windowBorder and page.configScaleEdit.border[1]>normalBorder)
-assert(window.fill[1]<.04 and page.generalSamples.Readability.border[1]>.7 and example.ink[1]==1)
+assert(E.HigherContrast() and window.stormTrim.r>windowBorder and page.configScaleEdit.stormTrim.r>normalBorder)
+assert(window.fill[1]<.04 and page.generalSamples.Readability.stormTrim.r>.7 and example.ink[1]==1)
 clickCheck(page.higherContrast,false)
-assert(not E.HigherContrast() and window.border[1]==windowBorder and page.configScaleEdit.border[1]==normalBorder)
+assert(not E.HigherContrast() and window.stormTrim.r==windowBorder and page.configScaleEdit.stormTrim.r==normalBorder)
 
 local sample=E.CreateConfigSample(UIParent,420,117)
+assert(sample.uiRole=='preview')
 local inspector=E.AttachConfigPreviewControls(sample)
 E.DisplayConfigInspector(inspector,'cooldowns',{id='cooldown_numbers'})
 inspector.play:Fire('OnClick')
@@ -243,15 +247,15 @@ assert(not E.ReducedMotion() and inspector.play:GetText()=='Play')
 local scale=page.configScaleEdit
 local slider=page.configScale
 assert(scale:IsShown() and page.fontChoice:IsShown())
-local resting=scale.border
+local resting=scale.stormTrim.r
 scale:SetFocus()
-local focused=scale.border
-assert(focused[1]>resting[1] and scale.insets[3]==scale.insets[4])
+local focused=scale.stormTrim.r
+assert(focused>resting and scale.insets[3]==scale.insets[4])
 scale:SetText('1e999')
 scale:Fire('OnEnterPressed')
-assert(scale.focused and scale.uiNumericError and scale.border[1]>focused[1] and E.GetConfigScalePercent()==67)
+assert(scale.focused and scale.uiNumericError and scale.stormTrim.r>focused and E.GetConfigScalePercent()==67)
 scale:Fire('OnEscapePressed')
-assert(not scale.focused and not scale.uiNumericError and scale:GetText()=='67' and scale.border[1]==resting[1])
+assert(not scale.focused and not scale.uiNumericError and scale:GetText()=='67' and scale.stormTrim.r==resting)
 scale:SetFocus()
 scale:SetText('120')
 scale:Fire('OnEnterPressed')

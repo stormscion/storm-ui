@@ -31,7 +31,8 @@ local function paintTab(tab,active)
  if active==tab.active then return end
  tab.active=active
  if active then
-  tab:SetBackdropColor(.24,.17,.09,1);tab:SetBackdropBorderColor(.65,.49,.26,1)
+  E.UIControls.ThemeColor(tab,'SetBackdropColor',{.24,.17,.09,1},{.22,.14,.04,1})
+  E.UIControls.ThemeColor(tab,'SetBackdropBorderColor',{1,.78,.32,1},{1,.94,.68,1})
   tab.caption:SetTextColor(1,.9,.65,1)
  else
   C.SetPanelAppearance(tab,'control')
@@ -62,7 +63,7 @@ local function highlightMover(frame)
  glow:SetSize(math.min(150,width)+16,23)
  glow:Show()
  label:SetTextColor(1,.91,.62,1)
- frame:SetBackdropBorderColor(1,.80,.41,1)
+ C.SetPanelBorderColor(frame,1,.80,.41,1)
 end
 local function refresh()
  if not editor.frame or not editor.frame:IsShown()then return end

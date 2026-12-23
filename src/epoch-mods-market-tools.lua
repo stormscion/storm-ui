@@ -15,6 +15,12 @@ local function tooltip(row)
  if row.entry and row.entry.link then
   GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
   GameTooltip:SetHyperlink(row.entry.link)
+  local entry,D=row.entry,E.Disenchant
+  if D and D.PriceContext then
+   if entry.need then D.PriceContext(GameTooltip,entry.link,'Need',entry.need)
+   elseif entry.index and entry.price then D.PriceContext(GameTooltip,entry.link,'Listed',entry.count,entry.price)
+   elseif entry.count then D.PriceContext(GameTooltip,entry.link,'Stack',entry.count)end
+  end
   GameTooltip:Show()
  end
 end
@@ -71,7 +77,9 @@ local function tablePanel(parent,anchor,columns,selectRow,top,base)
   if reset then offset=0 end
   for i,row in ipairs(rows) do
    local entry=i<=slots and data[offset+i]
+   local old=row.entry
    row.entry=entry or nil
+   if row.entry~=old and A.RefreshRowTooltip then A.RefreshRowTooltip(row,row.entry)end
    if entry then
     local values={render(entry)}
     for j,cell in ipairs(row.cells) do cell:SetText(values[j] or '') end

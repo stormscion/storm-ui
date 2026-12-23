@@ -268,8 +268,59 @@ local function swapProfile()
  if host and host.GetSwapProfile then return host.GetSwapProfile()end
  return R
 end
+local bindAttempt,pendingBind
+local bindPopups={EQUIP_BIND_CONFIRM='EQUIP_BIND',AUTOEQUIP_BIND_CONFIRM='AUTOEQUIP_BIND'}
+local acceptHooks={}
+local declinedQueueItems={}
+local function findBindPopup(bind)
+ local popup=StaticPopup_FindVisible and StaticPopup_FindVisible(bind.which)
+ if popup and popup.data==bind.slot then return popup end
+end
+local function waitingForBindAnswer(bind)
+ return bind and not bind.accepted and not bind.interrupted and bind.popup and findBindPopup(bind)==bind.popup
+end
+local function watchBindPopup(bind)
+ if bind.popup then return end
+ local popup=findBindPopup(bind)
+ if not popup then return end
+ bind.popup=popup
+ local name=popup:GetName()
+ local yes,no=popup.button1 or _G[name..'Button1'],popup.button2 or _G[name..'Button2']
+ if yes and no then yes:SetText(YES or 'Yes');no:SetText(NO or 'No')end
+end
+local function onBindConfirm(which,slot)
+ local attempt=bindAttempt
+ local change=attempt and attempt.change
+ local item=change and change.target==slot and change.expect or attempt and attempt.equip and attempt.equip[slot]
+ if not item then
+  if pendingBind and not pendingBind.accepted then pendingBind.interrupted=true end
+  return
+ end
+ local dialog=StaticPopupDialogs and StaticPopupDialogs[which]
+ if not (dialog and dialog.OnAccept and hooksecurefunc)then return end
+ if not acceptHooks[dialog]then
+  hooksecurefunc(dialog,'OnAccept',function(popup,target)
+   local bind=pendingBind
+   if bind and not bind.interrupted and popup==bind.popup and bind.slot==target then
+    bind.accepted=true;bind.deadline=GetTime()+2
+   end
+  end)
+  acceptHooks[dialog]=true
+ end
+ local before=change and change.displaced or R.GetID(slot)
+ pendingBind={which=which,slot=slot,item=item,before=before,change=change,request=attempt.request,tx=attempt.tx}
+ R.Schedule()
+end
+local function attemptEquip(change,tx,action,...)
+ -- Associate the native event with this bag-to-equipment call, never a later manual equip.
+ if change.from.bag then bindAttempt={change=change,request=tx.request,tx=tx}end
+ action(...)
+ bindAttempt=nil
+ if pendingBind then watchBindPopup(pendingBind);return true end
+end
 local function equipBlocked()
  if not R.active or not swapProfile()then return 'Gear Rack is disabled.'end
+ if pendingBind then return 'Answer the equipment binding prompt before swapping gear.'end
  if UnitIsDeadOrGhost and flag(UnitIsDeadOrGhost('player'))then return 'You cannot swap equipment while dead.','dead'end
  if cursorOccupied()or SpellIsTargeting and flag(SpellIsTargeting())then return 'Clear the cursor before swapping equipment.','cursor'end
  if not PickupInventoryItem or not PickupContainerItem then return 'Equipment swapping is unavailable.'end
@@ -277,7 +328,7 @@ end
 local function canEquip()
  return not InCombatLockdown()and not equipBlocked()
 end
-local function moveItem(change)
+local function moveItem(change,tx)
  local target,source=change.target,change.from
  if InCombatLockdown()and (not combatSlots[target]or source and source.slot and not combatSlots[source.slot])then return false end
  if invLocked(target)or R.GetID(target)~=change.displaced then return false end
@@ -288,7 +339,7 @@ local function moveItem(change)
   if bagLocked(source)or R.GetID(source.bag,source.index)~=source.id then return false end
   local link=GetContainerItemLink(source.bag,source.index)
   if not link then return false end
-  EquipItemByName(link,target)
+  attemptEquip(change,tx,EquipItemByName,link,target)
   return true
  end
  if target==0 then
@@ -314,7 +365,7 @@ local function moveItem(change)
    if ClearCursor then ClearCursor()end
    return false
   end
-  PickupInventoryItem(target)
+  if attemptEquip(change,tx,PickupInventoryItem,target)then return true end
   if cursorOccupied()then
    if source.slot then PickupInventoryItem(source.slot)
    else PickupContainerItem(source.bag,source.index)end
@@ -359,6 +410,10 @@ local function setQueued(request)
 end
 function R.CancelQueuedSet()
  if not R.queuedSet then return false end
+ local bind=pendingBind
+ if waitingForBindAnswer(bind)and bind.request==R.queuedSet then
+  bind.popup:Hide()
+ end
  setQueued(nil)
  return true
 end
@@ -406,6 +461,53 @@ local function finish(ok,message)
  if ok then completeEquip(tx.name,tx.old,request)
  else notify(message or stopped)end
  R.Paint()
+end
+local function bindEquipped(bind,worn)
+ return worn==bind.item or worn~=bind.before and R.BaseID(worn)==R.BaseID(bind.item)
+end
+local function returnBindCursor(bind,equipped)
+ local change=bind.change
+ if change and not bind.interrupted and GetCursorInfo then
+  local kind,id,link=GetCursorInfo()
+  local held=kind=='item'and itemID(link or id)
+  local wanted=equipped and change.displaced or change.expect
+  if held==wanted then
+   local source=change.from
+   if equipped and not bagLocked(source)and R.GetID(source.bag,source.index)==0 then
+    PickupContainerItem(source.bag,source.index)
+   end
+   if cursorOccupied()and ClearCursor then ClearCursor()end
+  end
+ end
+end
+local function settleBind()
+ local bind=pendingBind
+ if not bind then return end
+ if not bind.interrupted then watchBindPopup(bind)end
+ if waitingForBindAnswer(bind)then return true end
+ local worn=R.GetID(bind.slot)
+ local expected=bindEquipped(bind,worn)
+ if bind.accepted and not expected and GetTime()<bind.deadline then return true end
+ pendingBind=nil
+ returnBindCursor(bind,bind.accepted and expected)
+ if bind.accepted and expected then
+  if bind.tx then bind.tx.deadline=GetTime()+2
+  elseif R.queuedSet==bind.request then bind.request.checkGear=true end
+  return
+ end
+ if bind.change and not bind.accepted then
+  -- Bag and cooldown events can revisit a queue while the same item is still cooling.
+  local declined=declinedQueueItems[bind.slot]
+  if not declined or declined.worn~=worn then
+   declined={worn=worn,items={}};declinedQueueItems[bind.slot]=declined
+  end
+  declined.items[bind.item]=true
+ end
+ scheduled=false
+ if R.queuedSet and R.queuedSet==bind.request then setQueued(nil)end
+ local message=bind.accepted and stopped or 'Equipment swap canceled.'
+ if bind.tx and R.transaction==bind.tx then finish(false,message)
+ else notify(message);R.Paint()end
 end
 local function pauseForCombat(tx)
  -- Replan from current inventory once combat ends, keeping the original undo gear.
@@ -496,7 +598,7 @@ local function step()
  tx.index=tx.index+1
  tx.wait=change;tx.deadline=GetTime()+2
  tx.offhand=change.target==16 and R.GetID(17)
- if not moveItem(change)then
+ if not moveItem(change,tx)then
   tx.wait=nil
   reconcile(tx,change.target)
  end
@@ -553,6 +655,7 @@ local function startCombatSet(request)
   or not matchesEquip(request.equip,true)then announceQueued(request)end
 end
 function R.EquipSet(name,automatic,selectInEditor)
+ if pendingBind then return false end
  local saved=R.Data()
  local set=saved.sets[name]
  if not set then return false end
@@ -1345,22 +1448,32 @@ function R.RefreshBindings()
    if not button then
     button=CreateFrame('Button','StormUIGearSetBinding'..index,bindOwner,'SecureActionButtonTemplate')
     button:RegisterForClicks('LeftButtonUp')
-    button:SetScript('PreClick',function(self)R.EquipSet(self.set,false,true)end)
+    button:SetScript('PreClick',function(self)
+     if R.EquipSet(self.set,false,true)and InCombatLockdown()and R.queuedSet and EquipItemByName then
+      bindAttempt={request=R.queuedSet,equip=self.combatEquip}
+     end
+    end)
+    button:SetScript('PostClick',function()
+     bindAttempt=nil
+     if pendingBind then watchBindPopup(pendingBind)end
+    end)
     button:Hide();bindButtons[index]=button
    end
    local buttonName=button:GetName()
    -- Bind the item identity, never bag coordinates that change after sorting.
-   local lines={}
+   local lines,equip={},{}
    for _,slot in ipairs({16,17,18,0})do
     local item=saved.sets[name].equip[slot]
     if item and item~=0 and R.BaseID(item)>0 then
      local command=slot==0 and '/equip [combat] 'or '/equipslot [combat] '..slot..' '
      lines[#lines+1]=command..R.ItemLink(R.ItemID(item))
+     if slot~=0 then equip[slot]=item end
     end
    end
    button:SetAttribute('type','macro')
    button:SetAttribute('macrotext',table.concat(lines,'\n'))
-   button.set=name;SetOverrideBindingClick(bindOwner,false,key,buttonName,'LeftButton');used[key]=true
+   button.set,button.combatEquip=name,equip
+   SetOverrideBindingClick(bindOwner,false,key,buttonName,'LeftButton');used[key]=true
    activeKeys[key]='CLICK '..buttonName..':LeftButton'
   end
  end
@@ -1437,11 +1550,14 @@ local function applyQueues(saved)
  end
  for slot,queue in pairs(saved.queues)do
   local current=R.GetID(slot)
-  if queue.enabled and not ready(current)and not activeBuff(slot)
+  local cooling=not ready(current)
+  local declined=declinedQueueItems[slot]
+  if declined and (declined.worn~=current or not cooling)then declinedQueueItems[slot]=nil;declined=nil end
+  if queue.enabled and cooling and not activeBuff(slot)
    and (slot~=13 and slot~=14 or not activeBuff(27-slot))then
    local choices=R.Choices(slot,false)
    for _,id in ipairs(queue.items)do
-    if ready(id)then
+    if (not declined or not declined.items[id])and ready(id)then
      for _,choice in ipairs(choices)do
       if choice.id==id and choice.bag and R.Equip({[slot]=id})then return end
      end
@@ -1540,6 +1656,8 @@ local function runRules(saved,observe)
  end
 end
 nextWork=function()
+ bindAttempt=nil
+ if settleBind()then return end
  if R.transaction then step();return end
  driver:SetScript('OnUpdate',nil)
  if not scheduled or not R.active then return end
@@ -1594,7 +1712,7 @@ R.Schedule=schedule
 local events={'BAG_UPDATE','BAG_UPDATE_COOLDOWN','PLAYER_REGEN_ENABLED','PLAYER_REGEN_DISABLED','PLAYER_ALIVE','PLAYER_UNGHOST',
  'PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_MOUNT_DISPLAY_CHANGED','UPDATE_SHAPESHIFT_FORM',
  'UNIT_AURA','PLAYER_CONTROL_GAINED','ZONE_CHANGED','ZONE_CHANGED_INDOORS','ZONE_CHANGED_NEW_AREA',
- 'ACTIVE_TALENT_GROUP_CHANGED','UPDATE_BINDINGS'}
+ 'ACTIVE_TALENT_GROUP_CHANGED','UPDATE_BINDINGS','EQUIP_BIND_CONFIRM','AUTOEQUIP_BIND_CONFIRM'}
 function R.SetActive(value)
  if R.active==value then return true end
  if InCombatLockdown()then return false end
@@ -1604,8 +1722,15 @@ function R.SetActive(value)
   for _,event in ipairs(events)do driver:RegisterEvent(event)end
   schedule()
  else
+  local bind=pendingBind
+  if bind then
+   if waitingForBindAnswer(bind)then bind.popup:Hide()end
+   returnBindCursor(bind,bind.accepted and bindEquipped(bind,R.GetID(bind.slot)))
+  end
+  pendingBind=nil
   R.CancelQueuedSet()
   R.editorSetRequest=nil
+  declinedQueueItems={}
   R.transaction=nil;scheduled=false;previousRules={}
   driver:UnregisterAllEvents();driver:SetScript('OnUpdate',nil)
   if R.CloseFlyout then R.CloseFlyout()end
@@ -1616,6 +1741,7 @@ function R.SetActive(value)
 end
 driver:SetScript('OnEvent',function(_,event,unit)
  if not R.active or event=='UNIT_AURA'and unit~='player'then return end
+ if bindPopups[event]then onBindConfirm(bindPopups[event],unit);return end
  if R.queuedSet and (event=='PLAYER_EQUIPMENT_CHANGED'or event=='BAG_UPDATE'or event=='PLAYER_REGEN_ENABLED')then
   R.queuedSet.checkGear=true
  end

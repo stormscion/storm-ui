@@ -173,7 +173,7 @@ function E.CreateFocusToggle(rail,row)
  badge:SetFrameLevel(row:GetFrameLevel()+1)
  badge:EnableMouse(true)
  if badge.RegisterForClicks then badge:RegisterForClicks('LeftButtonUp')end
- badge:SetBackdrop({bgFile=white,edgeFile=white,edgeSize=1})
+ controls.StyleField(badge)
  badge.label=U.Text(badge,'',0,0,10,BADGE_WIDTH);badge.label:SetAllPoints(badge);badge.label:SetJustifyH('CENTER')
  badge.label:SetJustifyV('MIDDLE');U.Font(badge.label,10,'OUTLINE')
  if badge.SetHighlightTexture and badge.GetHighlightTexture then
@@ -182,7 +182,8 @@ function E.CreateFocusToggle(rail,row)
  return badge
 end
 function E.SetFocusToggle(badge,on)
-  badge:SetBackdropColor(on and .13 or .15,on and .25 or .13,on and .16 or .13,1)
+  controls.ThemeColor(badge,'SetBackdropColor',on and {.13,.25,.16,1}or{.15,.13,.13,1},
+   on and {.04,.17,.08,1}or{.09,.06,.06,1})
   controls.ThemeColor(badge,'SetBackdropBorderColor',on and {.39,.67,.45,1}or{.51,.49,.48,1},
    on and {.68,.94,.71,1}or{.81,.76,.74,1})
   badge.label:SetText(on and'On'or'Off')

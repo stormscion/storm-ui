@@ -48,16 +48,17 @@ local source={
  nameplates={npScalePercent=95,npNameHoverColor='a0b0c0',npSpellIds='PRIVATE_SPELLS'},
  auras={Buffs={x=640,y=800,point='TOPRIGHT',flowOrigin=true},
   combatTimers={dots={},buffs={},cooldowns={},keep=true},trackers={missing={x=80,y=200,size=28,items={PRIVATE_TRACKER=true}}}},
- resources={enabled=true,parallelX=-240,parallelY=120,lanes={castColor={.125,.5,1},castWidth=20,otherOutsideIds='PRIVATE_IDS',comboSpacing=8},
+ resources={enabled=true,parallelX=-240,parallelY=120,lanes={castColor={.125,.5,1},castWidth=20,otherOutsideIds='PRIVATE_IDS',comboSpacing=8,comboStyle=3},
   horizontalTimers={layouts={cast={x=320,y=-200,scale=1.2}}}},
- interface={nativeLayout={PlayerFrame={x=-320,y=200,scale=1.1,attachment={target='TargetFrame',x=10,y=12},visibilityRule='combat'},
+ interface={actionBarOutsideCombatOpacity={main=10,right=0},actionBarFadeHover={main=false},
+  nativeLayout={PlayerFrame={x=-320,y=200,scale=1.1,attachment={target='TargetFrame',x=10,y=12},visibilityRule='combat'},
   TargetFrame={comboPoints={anchor='left',x=7.5,y=-13,hidden=true}},
   TargetFrameToT={parentOffsetX=70,parentOffsetY=-8}},
   actionLayout={enabled=true,main={custom=true,columns=8,position={x=160,y=-350},prowlPage=true},paging={enabled=true}},
   experience={mode=2,opacity=80},minimapLayout={enabled=true,x=-160,y=-100,point='TOPRIGHT',relative='TOPRIGHT'},
   tooltipStyle={scale=1.2},customBinding='PRIVATE_KEY'},
  bags={backgroundOpacity=60,unified={enabled=true,columns=12,position={x=-160,y=100}},vendorSell={enabled=true},overrides={PRIVATE_ITEMS=true}},
- itemrack={x=320,y=80,scale=1.2,trinkets=true,sets={PRIVATE_SET=true}},
+ itemrack={x=320,y=80,scale=1.2,trinkets=true,trinketOocOpacity=0,sets={PRIVATE_SET=true}},
  questing={iconScale=125,completionBannerLayout={x=160,y=-100,width=300},ignored={PRIVATE_QUEST=true}},
  displays={loot={x=200,y=100,scale=85},combat={readySpells='PRIVATE_READY'}},
  alerts={loc={frameScale=.6,framePoint='CENTER',frameRelative='CENTER',frameX=80,frameY=-100},announcements={message='PRIVATE_MESSAGE'}},
@@ -85,7 +86,7 @@ EpochModsStormscionDB={characters={[name..' - PRIVATE_REALM']=source,['Receiver 
 local originalSource=E.Settings('nameplates')
 local legacy=timers.ExportLayout()
 local code=assert(S.Export())
-assert(#code<65536 and code:match('^SUIL2:all;')and S.Export()==code)
+assert(#code<65536 and code:match('^SUIL3:all;')and S.Export()==code)
 assert(not code:find('PRIVATE',1,true)and not code:find('attachment',1,true)and not code:find('visibilityRule',1,true))
 local comboID='interface.nativeLayout.TargetFrame.comboPoints'
 local legacyID='interface.nativeLayout.ComboFrame.'
@@ -95,7 +96,8 @@ assert(unitCode:match('^SUIL2:playerframe;')and unitCode:find(comboID..'=left,7.
 assert(not unitCode:find(legacyID,1,true))
 for _,scope in ipairs({'groupFrames','nameplates','auras','resources','actionBars','experience','minimapControls',
  'questing','bags','itemrack','displays','alerts','nearby','combatText','combatMeter','cooldowns','chat','healing','rings','tooltips'})do
- assert(S.Export(scope):match('^SUIL1:'..scope..';'),scope)
+ local version=(scope=='itemrack'or scope=='actionBars')and 3 or 1
+ assert(S.Export(scope):match('^SUIL'..version..':'..scope..';'),scope)
 end
 local platesCode=assert(S.Export('nameplates'))
 assert(not platesCode:find('auras.',1,true))
@@ -132,6 +134,9 @@ near(live.resources.parallelX,-150);near(live.resources.parallelY,96)
 near(live.resources.horizontalTimers.layouts.cast.x,200);near(live.resources.horizontalTimers.layouts.cast.y,-160)
 assert(live.resources.lanes.castColor[1]==.125)
 assert(live.resources.lanes.comboSpacing==8)
+assert(live.resources.lanes.comboStyle==3 and live.itemrack.trinketOocOpacity==0)
+assert(live.interface.actionBarOutsideCombatOpacity.main==10 and live.interface.actionBarOutsideCombatOpacity.right==0)
+assert(live.interface.actionBarFadeHover.main==false)
 assert(live.auras.combatTimers.dots.hidden==false and live.auras.combatTimers.dots.schoolColors==false and live.auras.combatTimers.keep==false)
 assert(live.interface.actionLayout.main.prowlPage==false and live.interface.actionLayout.paging.enabled==false)
 assert(live.automation.enabled==false and live.chat.history.lines[1]=='local chat'and not live.chat.history.restore)
@@ -197,6 +202,9 @@ for _,bad in ipairs({false,'','SUIL2:nameplates;nameplates.npScalePercent=91','S
  'SUIL1:resources;resources.parallelX=0.9,0','SUIL1:resources;resources.parallelX=0,0,0',
  'SUIL1:resources;resources.lanes.castColor=1,2,0','SUIL1:resources;resources.lanes.castColor=1,0,0,0',
  'SUIL1:resources;resources.lanes.comboSpacing=21',
+ 'SUIL1:resources;resources.lanes.comboStyle=4',
+ 'SUIL1:itemrack;itemrack.trinketOocOpacity=50','SUIL2:playerframe;playerframe.unitFadeOpacity=0',
+ 'SUIL3:itemrack;itemrack.trinketOocOpacity=-1','SUIL3:actionBars;interface.actionBarOutsideCombatOpacity.main=101',
  'SUIL1:all;chat.colors.classNames=1;lua=EvilFunction()',string.rep(' ',65536),string.rep(' ',65537),'SUI1:1:2:3'})do
  assert(not S.Preview(bad),tostring(bad):sub(1,100))
 end

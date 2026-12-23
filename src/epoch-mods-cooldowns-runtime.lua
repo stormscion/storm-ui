@@ -264,7 +264,7 @@ function D.Preview(value)
  if not D.Enabled()or InCombatLockdown()then return false end
  if not D.preview then
   local f=CreateFrame('Frame',nil,UIParent);D.preview=f;f:SetSize(280,100);f:SetPoint('CENTER',UIParent,'CENTER',0,220);f:SetFrameStrata('DIALOG');f:EnableMouse(false)
-  f:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=12});f:SetBackdropColor(.04,.05,.07,.9)
+  E.CPA.SetPanelAppearance(f,'inset',.9)
   D.samples={}
   local textures={'Spell_Holy_PowerWordShield','INV_Misc_PocketWatch_01','Spell_Shadow_ShadowWordPain'}
   for i,scope in ipairs({'actions','equipment','nameplates'})do

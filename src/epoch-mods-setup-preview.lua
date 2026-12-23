@@ -783,10 +783,6 @@ local function guideVisibility(h,label,hidden,save,open)
  if save or h.setOption or open then
   h:SetScript('OnMouseUp',function(self,button)
    if self.drag or InCombatLockdown()then return end
-   if button=='RightButton'and (self.nativeName=='MinimapCluster'or self.settingsSection=='minimapLayout')
-    and E.ToggleMinimapArrangement and not E.CPA.IsClientFlag(IsShiftKeyDown())then
-    E.ToggleMinimapArrangement();return
-   end
    if (button=='LeftButton'or button=='RightButton')and E.SelectLayoutMover then E.SelectLayoutMover(self)end
    if button=='LeftButton'then
     if open then open(self)else showVisibilityMenu(self)end

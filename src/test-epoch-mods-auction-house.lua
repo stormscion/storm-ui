@@ -29,6 +29,7 @@ local function fixture(auctionator,saved,withSell)
  function methods:Show()if not self.shown then visibility(self,true)end end
  function methods:Hide()if self.shown then visibility(self,false)end end
  function methods:SetScript(key,callback)self.scripts[key]=callback end
+ function methods:GetScript(key)return self.scripts[key]end
  function methods:HookScript(key,callback)
   local prior=self.scripts[key]
   self.scripts[key]=function(...)
@@ -44,6 +45,7 @@ local function fixture(auctionator,saved,withSell)
  function methods:SetID(value)self.id=value end
  function methods:GetID()return self.id end
  function methods:GetName()return self.name end
+ function methods:SetBackdropColor(...)self.fill={...}end
  function methods:GetHeight()return 435 end
  function methods:GetFrameLevel()return 1 end
  function methods:Enable()self.enabled=true end
@@ -205,6 +207,7 @@ local function fixture(auctionator,saved,withSell)
     h.checked[#h.checked+1]={item=item,status=status,context=context}
    end,
   }}
+ dofile((source:gsub('epoch%-mods%-auction%-house.lua','cpa-common.lua')))
  dofile((source:gsub('epoch%-mods%-auction%-house.lua','epoch-mods-ui-search.lua')))
  dofile(source)
  local A=EpochModsStormscion.AuctionHouse
@@ -310,6 +313,9 @@ local function exactBuyAndPurchase()
  A.buyNext:Click()
  local prompt=A.orderPrompt
  assert(prompt:IsVisible()and prompt.order==lot and A.selected==lot and prompt.anchor==A.buyNext)
+ assert(prompt.uiRole=='confirmation'and prompt.fill[4]==1 and prompt.stormTrim.radius==12)
+ assert(prompt.prices[1].label:GetText()=='Total price'and prompt.prices[1].value:GetText()==tostring(lot.price))
+ assert(not prompt.warning:IsShown())
  assert(UISpecialFrames[1]=='StormUIMarketOrder')
  prompt.no:Click();assert(not prompt:IsShown()and not prompt.order)
  prompt.yes:Click();assert(#h.bids==0,'a dismissed prompt cannot submit a stale order')
@@ -1125,12 +1131,246 @@ do
  assert(post and post:IsVisible()and post.enabled)
  post:Click()
  local prompt=A.orderPrompt
- assert(prompt:IsVisible()and prompt.anchor==post and prompt.message:GetText():find('Deposit  14',1,true))
+ assert(prompt:IsVisible()and prompt.anchor==post and prompt.message:GetText():find('Post 1 × 1',1,true))
+ assert(prompt.prices[3].label:GetText()=='Deposit'and prompt.prices[3].value:GetText()=='14')
+ assert(prompt.prices[1].label:GetText()=='Bid per stack'and prompt.prices[2].label:GetText()=='Buyout per stack')
  assert(A.SetMode('buy')and not prompt:IsShown()and not prompt.order)
+ local trim=prompt.stormTrim
+ A.ConfirmOrder(A.buy,'Buy Medium Leather?',{},function()error('unexpected submission')end,{{'Total price','31'}})
+ assert(prompt.stormTrim==trim and prompt.prices[1].value:GetText()=='31'and not prompt.warning:IsShown())
+ for i=2,3 do assert(not prompt.prices[i].label:IsShown()and not prompt.prices[i].value:IsShown())end
+ prompt.no:Click()
  assert(A.SetMode('sell'))
- post:Click();fee=15;prompt.yes:Click()
+ post:Click();assert(prompt.prices[3].label:IsShown()and prompt.prices[3].value:IsShown())
+ fee=15;prompt.yes:Click()
  equal(posted,0,'changed deposit invalidates the confirmation')
  post:Click();prompt.yes:Click();prompt.yes:Click()
  equal(posted,1,'the current order can be submitted only once')
+end
+do
+ local function sellFixture()
+  local bidField={HookScript=function(self,_,callback)self.onChange=callback end}
+  StormUIMarketSellBidCopper=bidField
+  local h,A=fixture(false,nil,true)
+  local item=h.item(2319,'Medium Leather')
+  local variant={name=item.name,link=item.link:gsub(':0|h',':-69|h')}
+  local other=h.item(4234,'Heavy Leather')
+  h.bags,h.pickups,h.posts={},{},{}
+  local create=CreateFrame
+  CreateFrame=function(kind,name,parent,template)
+   local widget=create(kind,name,parent,template)
+   if kind=='GameTooltip'then widget.NumLines=function()return 1 end end
+   return widget
+  end
+  h.bags[1]={item=item,count=8}
+  local cursor
+  GetContainerNumSlots=function(bag)return bag==0 and 5 or 0 end
+  GetContainerItemLink=function(_,slot)return h.bags[slot]and h.bags[slot].item.link end
+  GetContainerItemInfo=function(_,slot)
+   local bag=h.bags[slot]
+   if bag then return 'texture',bag.count,bag.locked end
+  end
+  GetItemInfo=function(link)
+   local id=tonumber(link:match('item:(%d+)'))
+   local found=h.items[id]
+   if found then return found.name,link,1,nil,nil,'Trade Goods',nil,20,nil,nil,10 end
+  end
+  GetCursorInfo=function()if cursor then return 'item'end end
+  ClearCursor=function()cursor=nil end
+  PickupContainerItem=function(_,slot)
+   assert(not cursor and h.bags[slot]and not h.bags[slot].locked)
+   h.pickups[#h.pickups+1]=slot
+   cursor=h.bags[slot]
+  end
+  ClickAuctionSellItemButton=function()
+   if h.sell then cursor,h.sell=h.sell,nil
+   elseif cursor then
+    local total=0
+    for _,bag in pairs(h.bags)do if bag.item==cursor.item then total=total+bag.count end end
+    h.sell={item=cursor.item,count=cursor.count,total=total}
+    cursor=nil
+   end
+   h.fire('NEW_AUCTION_UPDATE')
+  end
+  GetAuctionSellItemInfo=function()
+   local sell=h.sell
+   if sell then return sell.item.name,'texture',sell.count,1,nil,nil,nil,nil,sell.total end
+  end
+  GetAuctionSellItemLink=function()return h.sell and h.sell.item.link end
+  MoneyInputFrame_SetCopper=function(frame,value)frame.copper=value end
+  MoneyInputFrame_GetCopper=function(frame)return frame.copper or 0 end
+  CalculateAuctionDeposit=function(duration,units)return duration*units end
+  StartAuction=function(bid,buyout,duration,size,stacks)
+   h.posts[#h.posts+1]={bid=bid,buyout=buyout,duration=duration,size=size,stacks=stacks}
+  end
+  EpochModsStormscion.MarketPrices.Cut=function()return .05,'AH fee'end
+  A.GetSellPriceRecord=function()return nil end
+  A.RequestSellQuote=function()return false end
+  assert(A.Show()and A.SetMode('sell'))
+  local duration,inputs
+  for _,widget in ipairs(h.frames)do
+   if widget:GetText()=='Post auctions'then h.post=widget end
+   if widget:GetText()=='48h'then duration=widget end
+  end
+  inputs={}
+  for _,widget in ipairs(h.frames)do
+   if widget.parent==h.post.parent and widget.template=='InputBoxTemplate'then inputs[#inputs+1]=widget end
+  end
+  h.size,h.stacks=unpack(inputs)
+  h.bid,h.buyout=StormUIMarketSellBid,StormUIMarketSellBuyout
+  function h.select(quantity,stacks,bid,buyout)
+   -- Refresh the bag list before using the same selection entry point as owned auctions.
+   h.fire('BAG_UPDATE');h.advance(.05)
+   assert(A.sell.StageItem(item.link,quantity))
+   h.stacks:SetText(tostring(stacks))
+   duration:Click()
+   if bid then
+    h.bid.copper,h.buyout.copper=bid,buyout
+    bidField.onChange(bidField,true)
+   end
+  end
+  function h.submit()
+   assert(h.post.enabled and h.post:IsVisible())
+   h.post:Click();A.orderPrompt.yes:Click()
+  end
+  return h,A,item,variant,other
+ end
+
+ local h,A,item,variant=sellFixture()
+ h.bags[2]={item=item,count=3}
+ h.bags[3]={item=variant,count=20}
+ h.select(4,2,120,160)
+ do
+  local hover,pricing,old
+  for _,widget in ipairs(h.frames)do
+   if widget.parent==h.post.parent and widget.scripts.OnEnter and widget.scripts.OnHide then hover=widget end
+  end
+  assert(hover,'the selected Sell item has an interactive header')
+  old=GameTooltip
+  GameTooltip={SetOwner=function(self,owner)self.owner=owner end,IsOwned=function(self,owner)return self.owner==owner end,
+   SetHyperlink=function(self,link)self.link=link end,Show=function(self)self.shown=true end,Hide=function(self)self.shown=false end}
+  EpochModsStormscion.Disenchant={PriceContext=function(_,link,kind,count,total)pricing={link,kind,count,total}end}
+  hover.scripts.OnEnter(hover)
+  assert(GameTooltip.owner==hover and GameTooltip.shown and GameTooltip.link==item.link and item.link~=variant.link)
+  assert(pricing[1]==item.link and pricing[2]=='Posting'and pricing[3]==4 and pricing[4]==160)
+  hover.scripts.OnHide(hover);assert(not GameTooltip.shown)
+  GameTooltip=old;EpochModsStormscion.Disenchant=nil
+ end
+ h.submit()
+ h.fire('AUCTION_MULTISELL_UPDATE',1,2);h.advance(.1)
+ equal(#h.pickups,1,'a partial batch does not restage')
+ h.sell=nil
+ h.fire('AUCTION_MULTISELL_UPDATE',2,2);h.fire('NEW_AUCTION_UPDATE');h.advance(.1)
+ equal(#h.pickups,1,'a success event waits for the posted units to leave the bags')
+ assert(h.post:IsVisible()and not h.post.enabled,'the item form stays visible but cannot post stale stock')
+ h.bags[1],h.bags[2]=nil,nil
+ h.bags[5]={item=item,count=3,locked=true}
+ h.fire('BAG_UPDATE');h.advance(.1)
+ equal(#h.pickups,1,'a locked matching stack is left alone')
+ h.bags[5].locked=nil
+ h.fire('ITEM_LOCK_CHANGED',0,5);h.advance(.1)
+ equal(h.pickups[2],5,'restage finds the moved stack by its exact link')
+ equal(#h.posts,1,'successful restaging never submits')
+ assert(not A.orderPrompt:IsShown()and h.post.enabled)
+ equal(h.size:GetText(),'3','the stack size clamps to the remainder')
+ equal(h.stacks:GetText(),'1','the stack count clamps to the remainder')
+ equal(h.bid.copper,90,'manual bid keeps its unit price on a smaller stack')
+ equal(h.buyout.copper,120,'manual buyout keeps its unit price on a smaller stack')
+ h.post:Click()
+ equal(A.orderPrompt.order.fee,9,'the remainder has a fresh deposit')
+ A.orderPrompt.yes:Click()
+ equal(h.posts[2].duration,3,'a fresh confirmation keeps the posted duration')
+ equal(h.posts[2].size,3,'a fresh confirmation submits the adjusted size')
+ h.bags[5],h.sell=nil,nil
+ h.fire('AUCTION_OWNED_LIST_UPDATE');h.fire('BAG_UPDATE');h.advance(.1)
+ equal(#h.pickups,2,'the final stack never restages another variant of the same item')
+ assert(not h.post.enabled and not h.post:IsVisible())
+
+ h,A,item=sellFixture()
+ h.select(3,1,1,0);h.post:Click()
+ assert(A.orderPrompt.warning:IsShown()and A.orderPrompt.warning:GetText():find('Below vendor value',1,true))
+ assert(A.orderPrompt.prices[2].value:GetText()=='None')
+ A.orderPrompt.no:Click()
+ h.select(3,1,81,0);h.post:Click()
+ assert(not A.orderPrompt.warning:IsShown())
+ A.orderPrompt.no:Click()
+
+ h,A,item=sellFixture()
+ h.select(3,1,81,0);h.submit()
+ h.fire('AUCTION_OWNED_LIST_UPDATE');h.advance(.1)
+ assert(A.sell.posting,'an owned-list event alone is insufficient while the old quantity is present')
+ h.bags[1].count=5
+ h.sell.count,h.sell.total=5,5
+ h.fire('NEW_AUCTION_UPDATE');h.advance(.1)
+ assert(not A.sell.posting and h.post.enabled)
+ equal(#h.pickups,1,'a matching remainder already in the sell slot needs no pickup')
+ equal(h.size:GetText(),'3','a stack size that still fits is preserved')
+ equal(h.stacks:GetText(),'1','the requested stack count is preserved when more are available')
+ equal(h.bid.copper,81,'an unchanged size preserves the manual bid')
+ equal(h.buyout.copper,0,'restaging preserves an optional zero buyout')
+ equal(#h.posts,1,'a retained sell slot never submits')
+
+ local function delayedSale()
+  local sale,auction,leather,_,other=sellFixture()
+  sale.bags[2]={item=other,count=4}
+  sale.select(4,1);sale.submit()
+  sale.sell=nil
+  sale.fire('AUCTION_OWNED_LIST_UPDATE');sale.advance(.1)
+  equal(#sale.pickups,1,'the single-stack path also waits for inventory')
+  return sale,auction,leather,other
+ end
+ local other
+ h,A,item=delayedSale()
+ local getCursor=GetCursorInfo
+ GetCursorInfo=function()return 'item'end
+ h.bags[1].count=3
+ h.fire('BAG_UPDATE');h.advance(.1)
+ equal(#h.pickups,1,'restaging waits for the occupied cursor')
+ GetCursorInfo=getCursor
+ GetMoney=function()return 0 end
+ h.fire('CURSOR_UPDATE');h.advance(.1)
+ equal(h.sell.item,item,'clearing the cursor restages the remaining item')
+ equal(h.buyout.copper,38,'automatic pricing is recalculated for the remainder')
+ assert(h.post:IsVisible()and not h.post.enabled,'restaging checks the deposit against current funds')
+ equal(#h.posts,1,'a deferred single-stack restage never submits')
+
+ h,A,item,other=delayedSale()
+ assert(A.sell.StageItem(other.link,1))
+ h.bags[1].count=4
+ h.fire('BAG_UPDATE');h.advance(.1)
+ equal(h.sell.item,other,'a different selection cancels delayed restaging')
+ equal(#h.pickups,2,'the bag update leaves the manually selected item alone')
+ equal(#h.posts,1,'changing the selection does not submit')
+
+ h,A,item,other=delayedSale()
+ h.sell={item=other,count=4,total=4}
+ h.fire('NEW_AUCTION_UPDATE')
+ h.bags[1].count=4
+ h.fire('BAG_UPDATE');h.advance(.1)
+ equal(h.sell.item,other,'a native sell slot selection takes precedence')
+ equal(#h.pickups,1,'restaging leaves a native selection alone')
+ assert(h.post.enabled)
+
+ for _,stop in ipairs({'failure','timeout','close','close while posting','hide','expired'})do
+  if stop=='close'or stop=='hide'or stop=='expired'then
+   h,A,item=delayedSale()
+   if stop=='close'then h.reopen()
+   elseif stop=='hide'then assert(A.SetMode('buy')and A.SetMode('sell'))
+   else h.advance(6)end
+  else
+   h,A,item=sellFixture()
+   h.select(3,2);h.submit()
+   h.fire('AUCTION_MULTISELL_UPDATE',1,2)
+   h.sell=nil
+   if stop=='failure'then h.fire('AUCTION_MULTISELL_FAILURE')
+   elseif stop=='close while posting'then h.reopen();h.fire('AUCTION_MULTISELL_UPDATE',2,2)
+   else h.advance(31)end
+  end
+  h.bags[1].count=4
+  h.fire('BAG_UPDATE');h.fire('NEW_AUCTION_UPDATE');h.advance(.1)
+  equal(#h.pickups,1,stop..' cancels restaging')
+  equal(#h.posts,1,stop..' never submits again')
+  assert(not A.sell.posting and not h.post.enabled)
+ end
 end
 print('Auction coordinator tests passed')

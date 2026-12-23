@@ -367,19 +367,18 @@ local function build()
   line:SetSize(153,14);line:SetPoint('TOPLEFT',parent,'TOPLEFT',8,y);line:EnableMouse(true)
   line:SetPoint('TOPRIGHT',parent,'TOPRIGHT',-8,y)
   line.label=addText(line,name..'Label',caption,10)
-  line.label:SetPoint('LEFT',line,'LEFT');line.label:SetWidth(110);line.label:SetJustifyH('LEFT')
+  line.label:SetPoint('LEFT',line,'LEFT');line.label:SetJustifyH('LEFT')
   line.label:SetTextColor(1,.83,.42)
   line.value=addText(line,name..'StatText','—',10)
   line.value:SetPoint('RIGHT',line,'RIGHT',0,0)
+  line.label:SetPoint('RIGHT',line.value,'LEFT',-5,0);line.label:SetWordWrap(false)
   line.caption=caption;line:SetScript('OnEnter',showTooltip);line:SetScript('OnLeave',GameTooltip_Hide)
   return line
  end
  local function group(title,count)
   local f=CreateFrame('Frame',nil,p.content)
   f:SetSize(COLUMN_WIDTH,25+count*14);p.groups[title]=f
-  f:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-   edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
-  f:SetBackdropColor(0,0,0,.62);f:SetBackdropBorderColor(.55,.51,.44,.8)
+  C.SetPanelAppearance(f,'inset',.82)
   local art=makeIcon(f,[[Interface\Icons\]]..groupIcons[title],12)
   art:SetPoint('TOPLEFT',f,'TOPLEFT',8,-6)
   local h=addText(f,nil,title,11);h:SetPoint('LEFT',art,'RIGHT',4,0);h:SetTextColor(.92,.8,.55)

@@ -224,6 +224,7 @@ local function nativeBagBackground(frame,inset,shade,state)
  layout(frame)
 end
 function C.SetBagPanelAppearance(frame,native)
+ C.HideGradientBorder(frame)
  frame:SetBackdrop({edgeFile=[[Interface\DialogFrame\UI-DialogBox-Border]],edgeSize=24})
  local state={textures={},opacity=1,border={1,1,1,1}}
  bagAppearance[frame]=state
@@ -237,6 +238,7 @@ function C.SetBagPanelAppearance(frame,native)
  state.textures[1]=background
 end
 function C.SetBagInsetAppearance(frame,native)
+ C.HideGradientBorder(frame)
  frame:SetBackdrop({bgFile=not native and [[Interface\Tooltips\UI-Tooltip-Background]]or nil,
   edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
   insets={left=4,right=4,top=4,bottom=4}})
@@ -262,22 +264,104 @@ function C.SetBagBackgroundOpacity(frame,opacity)
  frame:SetBackdropBorderColor(r,g,b,a*opacity)
 end
 local white=[[Interface\Buttons\WHITE8X8]]
-local panelBackdrop={bgFile=white,edgeFile=white,edgeSize=1}
-local panelFill,panelBorder={.035,.045,.06,.98},{.35,.48,.56,1}
+-- Mirror one rounded corner of the native tooltip atlas. Each half edge
+-- starts at the tangent of the curve and fades into its opposite half.
+-- The 12 regions belong to the surface, so resizing needs no update script.
+local trimTile=[[Interface\Tooltips\UI-Tooltip-Border]]
+local function buildBorder(frame,radius)
+ local trim={radius=radius}
+ local function piece(u,v,s,t)
+  local tex=frame:CreateTexture(nil,'ARTWORK')
+  trim[#trim+1]=tex
+  tex:SetTexture(trimTile);tex:SetTexCoord(u,s,v,t)
+  return tex
+ end
+ local u0,u1,v0,v1=64/128,72/128,0,8/16
+ for _,vertical in ipairs({'TOP','BOTTOM'})do
+  local top=vertical=='TOP'
+  local v,t=top and v0 or v1,top and v1 or v0
+  for _,horizontal in ipairs({'LEFT','RIGHT'})do
+   local left=horizontal=='LEFT'
+   local u,s=left and u0 or u1,left and u1 or u0
+   local corner=vertical..horizontal
+   local cap=piece(u,v,s,t)
+   cap:SetPoint(corner,frame,corner,0,0);cap:SetSize(radius,radius)
+   local across=piece(u1,v,u1+1/128,t)
+   across:SetPoint(corner,frame,corner,left and radius or -radius,0)
+   across:SetPoint(vertical..(left and 'RIGHT'or 'LEFT'),frame,vertical,0,0)
+   across:SetHeight(radius)
+   local down=piece(u,v1,s,v1+1/16)
+   down:SetPoint(corner,frame,corner,0,top and -radius or radius)
+   down:SetPoint((top and 'BOTTOM'or 'TOP')..horizontal,frame,horizontal,0,0)
+   down:SetWidth(radius)
+  end
+ end
+ frame.stormTrim=trim
+ return trim
+end
+local function fadeEdge(edge,axis,reverse,r,g,b,a,ma)
+ local mr,mg,mb=r*.82,g*(.65/.78),math.min(1,b*1.25)
+ if reverse then edge:SetGradientAlpha(axis,mr,mg,mb,ma,r,g,b,a)
+ else edge:SetGradientAlpha(axis,r,g,b,a,mr,mg,mb,ma)end
+end
+function C.SetPanelBorderColor(frame,r,g,b,a)
+ local trim=frame.stormTrim
+ if not trim or trim.hidden then frame:SetBackdropBorderColor(r,g,b,a);return end
+ a=a or 1
+ if trim.r==r and trim.g==g and trim.b==b and trim.a==a then return end
+ trim.r,trim.g,trim.b,trim.a=r,g,b,a
+ -- A confirmation floats over a similarly colored panel. Keep its long
+ -- edges visible even halfway between the illuminated corners.
+ local middle=a*(frame.uiRole=='confirmation'and .76 or .42)
+ for index=1,12,3 do
+  trim[index]:SetVertexColor(r,g,b,a)
+  fadeEdge(trim[index+1],'HORIZONTAL',index==4 or index==10,r,g,b,a,middle)
+  fadeEdge(trim[index+2],'VERTICAL',index<=4,r,g,b,a,middle)
+ end
+end
+function C.HideGradientBorder(frame)
+ local trim=frame.stormTrim
+ if trim and not trim.hidden then
+  for _,region in ipairs(trim)do region:Hide()end
+  trim.hidden=true
+  if E.UIControls and E.UIControls.ClearTheme then E.UIControls.ClearTheme(frame)end
+ end
+end
+function C.GradientBorder(frame,radius,r,g,b,a)
+ local trim=frame.stormTrim or buildBorder(frame,radius)
+ if trim.hidden then
+  for _,region in ipairs(trim)do region:Show()end
+  trim.hidden=nil
+ end
+ if r then C.SetPanelBorderColor(frame,r,g,b,a)end
+ return trim
+end
+local panelBackdrop={bgFile=white,insets={left=2,right=2,top=2,bottom=2}}
+local panelFill,panelBorder={.035,.045,.06,.98},{.95,.76,.41,.96}
 local panelRoles={
  window={panelFill,panelBorder},
  toolbar={panelFill,panelBorder},
- popup={{.042,.054,.071,1},{.46,.59,.66,1}},
- inset={{.055,.069,.085,1},{.23,.32,.39,1}},
- control={{.10,.12,.15,1},{.28,.32,.37,1}},
+ popup={{.042,.054,.071,1},{.92,.74,.43,.92}},
+ confirmation={{.053,.072,.102,1},{1,.82,.41,1}},
+ preview={{.64,.64,.67,1},{.74,.62,.44,.78},
+  {bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],insets=panelBackdrop.insets}},
+ inset={{.055,.069,.085,1},{.74,.62,.44,.78}},
+ control={{.10,.12,.15,1},{.64,.56,.43,.85}},
 }
+local contrastRim={1,.93,.68,1}
 function C.SetPanelAppearance(frame,role,opacity)
  local style=panelRoles[role]
- local r,g,b,a=unpack(style[1])
+ local fill=style[1]
+ if opacity and opacity~=fill[4]then fill={fill[1],fill[2],fill[3],opacity}end
  frame.uiRole=role
- frame:SetBackdrop(panelBackdrop)
- frame:SetBackdropColor(r,g,b,opacity or a)
- frame:SetBackdropBorderColor(unpack(style[2]))
+ frame:SetBackdrop(style[3]or panelBackdrop)
+ C.GradientBorder(frame,role=='control'and 6 or role=='confirmation'and 12 or 9)
+ if E.UIControls and E.UIControls.ThemeBackdrop then
+  E.UIControls.ThemeBackdrop(frame,fill,style[2],contrastRim)
+ else
+  frame:SetBackdropColor(unpack(fill))
+  C.SetPanelBorderColor(frame,unpack(style[2]))
+ end
 end
 function C.SetArrangementPanelAppearance(frame)
  C.SetPanelAppearance(frame,'toolbar')
@@ -1615,7 +1699,8 @@ end
 function L.MakeView(parent,actions,onRowCreated)
  actions=actions or {}
  local frame=CreateFrame('Frame',nil,parent)
- frame:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
+ frame:SetBackdrop({bgFile=WHITE,insets={left=2,right=2,top=2,bottom=2}})
+ C.GradientBorder(frame,9,.84,.69,.43,.9)
  frame.rows,frame.onRowCreated={},onRowCreated
  local header=CreateFrame('Frame',nil,frame)
  header:SetPoint('TOPLEFT',frame,'TOPLEFT',0,0)
@@ -1730,7 +1815,7 @@ end
 function L.PaintBackground(frame,cfg)
  local background=L.BackgroundAlpha(cfg)
  frame:SetBackdropColor(.033,.042,.052,background)
- frame:SetBackdropBorderColor(.39,.46,.52,background>0 and .9 or 0)
+ C.SetPanelBorderColor(frame,.84,.69,.43,background>0 and .9 or 0)
  for _,row in ipairs(frame.rows)do row:SetBackdropColor(.065,.075,.087,background)end
 end
 function L.LayoutView(frame,cfg,expanded,unitTexture)

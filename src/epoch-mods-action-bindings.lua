@@ -105,8 +105,7 @@ end
 local function buildHiddenPanel()
     local panel=CreateFrame('Frame',nil,banner)
     panel:SetPoint('TOP',banner,'BOTTOM',0,-4)
-    panel:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    panel:SetBackdropColor(.045,.055,.07,.94);panel:SetBackdropBorderColor(.45,.54,.59,1)
+    C.SetPanelAppearance(panel,'popup',.94)
     panel.rows={}
     local title=panel:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',panel,'TOPLEFT',10,-8);C.Font(title,11,'OUTLINE')
@@ -304,8 +303,7 @@ local function build()
     banner=CreateFrame('Frame','StormUIQuickBinding',UIParent)
     banner:SetFrameStrata('DIALOG');banner:SetFrameLevel(46)
     banner:SetSize(400,66);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
-    banner:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    banner:SetBackdropColor(.045,.055,.07,.94);banner:SetBackdropBorderColor(.45,.54,.59,1)
+    C.SetPanelAppearance(banner,'toolbar',.94)
     local title=banner:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',banner,'TOPLEFT',12,-7);C.Font(title,13,'OUTLINE')
     title:SetText('Bind Mode');title:SetTextColor(1,.84,.5)
@@ -330,7 +328,13 @@ local function build()
         if event=='PLAYER_REGEN_DISABLED'then stop(false)
         else self.refreshSlots=true end
     end)
+    local function refreshOpacity()
+        local presentation=E.PlayerFrame and E.PlayerFrame.Presentation
+        if presentation and presentation.Refresh then presentation.Refresh(true)end
+    end
+    banner:SetScript('OnShow',refreshOpacity)
     banner:SetScript('OnHide',function(self)
+        refreshOpacity()
         pending=nil
         halo:Hide();self:EnableKeyboard(false);self:SetScript('OnUpdate',nil)
         if hiddenPanel then hiddenPanel:Hide()end

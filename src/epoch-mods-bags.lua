@@ -518,6 +518,7 @@ function B.Classify(id, class, isQuest, s, equipLoc, quality)
     if isQuest then return 'quest' end
     if quality==0 then return 'misc' end -- gray equipment is vendor junk
     if equipmentOrder[equipLoc] then return 'equipment' end
+    if E.ClassReagentIDs and E.ClassReagentIDs[id] and classGroups[class]~='quest' then return 'consumables' end
     return classGroups[class] or 'misc'
 end
 function B.Rank(s, item, bag)

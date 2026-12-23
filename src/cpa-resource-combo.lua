@@ -7,6 +7,8 @@ R.ComboPoints=N
 local keys=L.keys
 local native=[[Interface\ComboFrame\ComboPoint]]
 local circle=[[Interface\AddOns\EpochModsStormscion\Media\CPA\Circle.tga]]
+local numberStyle=3
+N.numberStyle=numberStyle
 -- The native atlas has transparent padding around the painted points.
 local nativeArtScale=1.25
 local function overhang(style,horizontal)
@@ -57,6 +59,7 @@ function N.Scan(baseline)
   if not baseline and guid==N.guid and points>old and i>old and i<=points then N.starts[i]=now
   elseif i>points or baseline or guid~=N.guid then N.starts[i]=nil end
  end
+ if points~=old or baseline or guid~=N.guid then N.numberGain=points>old and N.starts[points]or nil end
  N.guid=guid;N.available=not not valid;N.state.points=points
 end
 local previewState={duration=0,expires=0,tag='combo',points=3}
@@ -64,14 +67,14 @@ function N.Get(_,preview)
  if preview then return previewState end
  return N.enabled and N.available and N.state or nil
 end
-local function cell(parent)
+function N.CreateCell(parent)
  local f=CreateFrame('Frame',nil,parent);f:EnableMouse(false)
  f.empty=f:CreateTexture(nil,'BACKGROUND');f.ready=f:CreateTexture(nil,'ARTWORK');f.shine=f:CreateTexture(nil,'OVERLAY');f.shine:SetBlendMode('ADD')
  return f
 end
-local function look(f,size,style)
- if f.size==size and f.style==style then return end
- f.size,f.style=size,style;f:SetSize(size,size)
+local function look(f,size,style,scale)
+ if f.size==size and f.style==style and f.artScale==scale then return end
+ f.size,f.style,f.artScale=size,style,scale;f:SetSize(size,size)
  for _,t in ipairs({f.empty,f.ready,f.shine})do t:ClearAllPoints()end
  if style==1 then
   if f.border then f.border:Hide()end
@@ -91,7 +94,7 @@ local function look(f,size,style)
    f.border:SetAllPoints(f);N.StyleCustomCircleBorder(f.border,1)
   end
   f.border:Show()
-  local fillSize=N.CustomCircleFillSize(size)
+  local fillSize=N.CustomCircleFillSize(size,scale)
   for _,t in ipairs({f.empty,f.ready})do
    t:SetTexture(circle);t:SetTexCoord(0,1,0,1);t:SetPoint('CENTER',f,'CENTER');t:SetSize(fillSize,fillSize)
   end
@@ -101,9 +104,43 @@ end
 local function rgba(t,r,g,b,a)
  if t.r~=r or t.g~=g or t.b~=b or t.a~=a then t:SetVertexColor(r,g,b,a);t.r,t.g,t.b,t.a=r,g,b,a end
 end
+local function paintCustom(f,color,empty,fill,glow,alpha)
+ rgba(f.empty,empty[1],empty[2],empty[3],alpha)
+ rgba(f.ready,color[1],color[2],color[3],fill*alpha)
+ rgba(f.shine,color[1]+(1-color[1])*.5,color[2]+(1-color[2])*.5,color[3]+(1-color[3])*.5,glow*.65*alpha)
+end
+function N.PaintNumber(f,size,points,color,empty,fill,glow,scale,alpha)
+ look(f,size,numberStyle,scale)
+ alpha=alpha or 1
+ rgba(f.border,0,0,0,alpha)
+ paintCustom(f,color,empty,fill,glow,alpha)
+ L.PaintReadoutValue(f,size,points>0 and points,nil,math.max(1,math.floor(size*.65)))
+ if f.readoutText and f.textAlpha~=alpha then f.readoutText:SetAlpha(alpha);f.textAlpha=alpha end
+end
+local function animate(f,filled,gained,now,preview)
+ local glow,fill,alive=0,filled and 1 or 0,false
+ if f.filled~=nil and f.filled~=filled and not preview then f.fadeStart=now;f.fadeFrom=f.fill or(f.filled and 1 or 0)end
+ f.filled=filled
+ if preview then f.fadeStart=nil end
+ if f.fadeStart then
+  local t=math.min(1,math.max(0,(now-f.fadeStart)/.24));t=t*t*(3-2*t)
+  fill=f.fadeFrom+(fill-f.fadeFrom)*t
+  if t>=1 then f.fadeStart=nil else alive=true end
+ end
+ local age=gained and now-gained
+ if age and age>=0 and age<.7 and filled and not preview then
+  -- Native rhythm: highlight rises, then a short additive shine fades away.
+  fill=math.min(1,age/.16)
+  glow=age<.2 and age/.2 or math.max(0,1-(age-.2)/.5)
+  alive=true
+ end
+ f.fill=fill
+ return fill,glow,alive
+end
 function N.Render(now)
  if R.IsDisplaySuspended()then return false end
- if not N.available and not N.visible and not API.Preview()then return false end
+ local preview=API.Preview()
+ if not N.available and not N.visible and not preview then return false end
  N.visible=false
  local alive=false
  for _,slot in pairs(L.slots)do
@@ -115,7 +152,7 @@ function N.Render(now)
   end
   if h then
    local on=not not wanted
-   if not L.enabled or not L.db.enabled or API.Preview()then h.fade=on and 1 or 0;h.fadeStart=nil;h.target=on
+   if not L.enabled or not L.db.enabled or preview then h.fade=on and 1 or 0;h.fadeStart=nil;h.target=on
    elseif h.target~=on then h.from=h.fade or 0;h.target=on;h.fadeStart=now end
    if h.fadeStart then
     local t=math.min(1,math.max(0,(now-h.fadeStart)/.24));t=t*t*(3-2*t)
@@ -126,6 +163,7 @@ function N.Render(now)
    if h.alpha~=alpha then h:SetAlpha(alpha);h.alpha=alpha end
    if not wanted and(h.fade or 0)<=0 then h:Hide()
    elseif not h:IsShown()then h:Show()end
+   if not wanted and h.number then L.PaintReadoutValue(h.number,0,nil)end
    if h.fadeStart then N.visible=true end
   end
   if wanted then
@@ -137,46 +175,55 @@ function N.Render(now)
    local level=slot.fill.clip:GetFrameLevel()+2
    if h.level~=level then h:SetFrameLevel(level);h.level=level end
    local style=L.config.comboStyle
+   local numbered=style==numberStyle
    local bounds=slot.fill.bounds;local horizontal=bounds.horizontal
    local span=horizontal and bounds.right-bounds.left or bounds.top-bounds.bottom
    local g=slot.meter.geometry
    local centerSpan=(R.SegmentCount(L.db.segmentCount)-1)*g.spacing
    local meterSpan=centerSpan+2*(slot.meter.segmentEndPadding or L.padding)
-   local size,pitch=N.PointLayout(L.CurrentWidth(11,L.config),math.min(span,meterSpan),style,horizontal,
-    L.config.comboCompact,L.config.comboSpacing)
    local laneCenter=g.offset+slot.fill.laneOffset
    local amplitude=16*g.curvature*g.mirror
    local points=slot.selected.points or 0;local color=slot.currentItem and slot.currentItem.color or L.config.comboColor
    local empty=L.config.comboEmptyColor
-   for i=1,5 do
-    local f=h.cells[i];if not f then f=cell(h);h.cells[i]=f end
-    look(f,size,style)
-    if f.pitch~=pitch or f.centerSpan~=centerSpan or f.laneCenter~=laneCenter or f.amplitude~=amplitude or f.horizontal~=horizontal then
-     local along=(i-3)*pitch
-     local cross=laneCenter+N.PointBend(along,centerSpan,amplitude)
-     local x,y
-     if horizontal then x,y=along,-cross else x,y=cross,along end
-     if f.x~=x or f.y~=y then f:ClearAllPoints();f:SetPoint('CENTER',slot.host,'CENTER',x,y);f.x,f.y=x,y end
-     f.pitch,f.centerSpan,f.laneCenter,f.amplitude,f.horizontal=pitch,centerSpan,laneCenter,amplitude,horizontal
+   if h.numbered~=numbered then
+    for _,f in ipairs(h.cells)do
+     if numbered then f:Hide()else f:Show()end
+     f.filled,f.fadeStart=nil,nil
     end
-    local gained=N.starts[i];local age=gained and now-gained;local glow,fill=0,i<=points and 1 or 0
-    if f.filled~=nil and f.filled~=(i<=points)and not API.Preview()then f.fadeStart=now;f.fadeFrom=f.fill or(f.filled and 1 or 0)end
-    f.filled=i<=points
-    if API.Preview()then f.fadeStart=nil end
-    if f.fadeStart then
-     local t=math.min(1,math.max(0,(now-f.fadeStart)/.24));t=t*t*(3-2*t)
-     fill=f.fadeFrom+(fill-f.fadeFrom)*t
-     if t>=1 then f.fadeStart=nil else alive=true end
+    if h.number and not numbered then h.number:Hide();h.number.filled,h.number.fadeStart=nil,nil end
+    h.numbered=numbered
+   end
+   local width=L.CurrentWidth(11,L.config)
+   span=math.min(span,meterSpan)
+   if numbered then
+    local f=h.number
+    if not f then f=N.CreateCell(h);h.number=f end
+    local cross=laneCenter+amplitude
+    local x,y=0,-cross
+    if not horizontal then x,y=cross,0 end
+    if f.x~=x or f.y~=y then f:ClearAllPoints();f:SetPoint('CENTER',slot.host,'CENTER',x,y);f.x,f.y=x,y end
+    local fill,glow,active=animate(f,points>0,N.numberGain,now,preview)
+    alive=alive or active
+    N.PaintNumber(f,math.min(width,span),points,color,empty,fill,glow)
+    if not f:IsShown()then f:Show()end
+   else
+    local size,pitch=N.PointLayout(width,span,style,horizontal,L.config.comboCompact,L.config.comboSpacing)
+    for i=1,5 do
+     local f=h.cells[i];if not f then f=N.CreateCell(h);h.cells[i]=f end
+     look(f,size,style)
+     if f.pitch~=pitch or f.centerSpan~=centerSpan or f.laneCenter~=laneCenter or f.amplitude~=amplitude or f.horizontal~=horizontal then
+      local along=(i-3)*pitch
+      local cross=laneCenter+N.PointBend(along,centerSpan,amplitude)
+      local x,y
+      if horizontal then x,y=along,-cross else x,y=cross,along end
+      if f.x~=x or f.y~=y then f:ClearAllPoints();f:SetPoint('CENTER',slot.host,'CENTER',x,y);f.x,f.y=x,y end
+      f.pitch,f.centerSpan,f.laneCenter,f.amplitude,f.horizontal=pitch,centerSpan,laneCenter,amplitude,horizontal
+     end
+     local fill,glow,active=animate(f,i<=points,N.starts[i],now,preview)
+     alive=alive or active
+     if style==1 then rgba(f.empty,1,1,1,1);rgba(f.ready,1,1,1,fill);rgba(f.shine,1,1,1,glow*.85)
+     else paintCustom(f,color,empty,fill,glow,1)end
     end
-    if age and age>=0 and age<.7 and i<=points and not API.Preview()then
-     -- Native rhythm: highlight rises, then a short additive shine fades away.
-     fill=math.min(1,age/.16)
-     glow=age<.2 and age/.2 or math.max(0,1-(age-.2)/.5)
-     alive=true
-    end
-    f.fill=fill
-    if style==1 then rgba(f.empty,1,1,1,1);rgba(f.ready,1,1,1,fill);rgba(f.shine,1,1,1,glow*.85)
-    else rgba(f.empty,empty[1],empty[2],empty[3],1);rgba(f.ready,color[1],color[2],color[3],fill);rgba(f.shine,color[1]+(1-color[1])*.5,color[2]+(1-color[2])*.5,color[3]+(1-color[3])*.5,glow*.65)end
    end
   end
  end

@@ -342,7 +342,7 @@ if arg[2]=='--hold-active-lanes'then
  print('PASS: cast holds in both layouts and orientations, empty swing gaps, ready swings, and facing arrivals')
  os.exit(0)
 end
-if arg[2]=='--combo-spacing'then
+if arg[2]=='--combo-spacing' or arg[2]=='--combo-number'then
  local directory=modulePath:match('^(.*[/\\])')or''
  function frame:GetEffectiveScale()return self.scale*(self.parent and self.parent:GetEffectiveScale()or 1)end
  function frame:GetScript(key)return self.scripts[key]end
@@ -363,6 +363,92 @@ if arg[2]=='--combo-spacing'then
   local x,y=cell.points[4],cell.points[5]
   if slot.meter.geometry.horizontal then return x,-y end
   return y,x
+ end
+ if arg[2]=='--combo-number'then
+  EpochModsStormscion.CPA.Font=function(fs,size,flags)fs:SetFont([[Fonts\FRIZQT__.TTF]],size,flags)end
+  local N=R.ComboPoints
+  local slot,playlistSlot=L.slots.anchorFree,L.slots.otherOutside
+  local host=slot.comboHost
+  check(R.Get('lanes.comboStyle')==1 and R.Get('lanes.comboNative'),'legacy defaults show native dots')
+  check(#host.cells==5 and not host.number,'default preview only allocates dots')
+  assert(R.Set('lanes.comboCompact',true,true))
+  assert(R.Set('lanes.comboSpacing',20,true))
+  assert(R.Set('lanes.otherOutsideSource',8,true))
+  local tint={.2,.4,.6}
+  c.otherOutsideItems={{type='timer',source=11,color=tint}}
+  c.anchorFreeOpacity=80;c.anchorFreeOocFade=true;c.anchorFreeOocOpacity=50
+  assert(R.Set('lanes.comboStyle',3))
+  for _,horizontal in ipairs({false,true})do
+   assert(R.Set('parallelCurvature',1.5,true))
+   assert(R.Set('parallelHorizontal',horizontal))
+   local number=assert(host.number)
+   local along,cross=coordinates(slot,number)
+   local g=slot.meter.geometry
+   near(along,0,'the readout sits at the midpoint')
+   near(cross,g.offset+slot.fill.laneOffset+16*g.curvature*g.mirror,'the circle follows the same lane and bend as the dots')
+   near(number:GetWidth(),14,'dot compactness and spacing leave circle size at the configured diameter')
+   near(playlistSlot.comboHost.number.ready.color[2],tint[2],'priority-list tint carries through to the circle')
+   check(number.readoutText:IsShown()and number.readoutText.text=='3','preview displays the sample count')
+   check(number.readoutText.points[1]=='CENTER'and number.readoutText.points[2]==number,'numeral is centered in the circle')
+   for _,f in ipairs(host.cells)do check(not f:IsShown(),'number mode hides reused dots')end
+  end
+  local points,playerClass,power=0,'ROGUE',3
+  local target,attackable,targetDead,playerDead='enemy-a',true,false,false
+  UnitClass=function()return playerClass,playerClass end
+  UnitPowerType=function()return power end
+  UnitGUID=function(unit)return unit=='target'and target or unit=='player'and'player'or nil end
+  UnitExists=function(unit)return UnitGUID(unit)~=nil end
+  UnitCanAttack=function()return attackable end
+  UnitIsDeadOrGhost=function(unit)return unit=='player'and playerDead or unit=='target'and targetDead end
+  GetComboPoints=function(unit,against)check(unit=='player'and against=='target');return points end
+  local function event(name,unit)N.driver.scripts.OnEvent(N.driver,name,unit)end
+  local function update(count)points=count;event('UNIT_COMBO_POINTS','player')end
+  local function step(dt)now=now+dt;return N.Render(now)end
+  R.Preview(false)
+  local number=host.number
+  step(.3)
+  check(host:IsShown()and number:IsShown()and not number.readoutText:IsShown(),'valid zero shows an empty circle without a numeral')
+  near(host:GetAlpha(),.4,'number inherits lane and out-of-combat opacity')
+  near(number.empty.color[1],c.comboEmptyColor[1],'empty circle retains its color')
+  update(2)
+  check(number.readoutText:IsShown()and number.readoutText.text=='2','a multi-point gain updates the numeral immediately')
+  check(step(.1),'gain animation keeps the scheduler active')
+  near(number.ready.color[4],.1/.16,'gain uses the custom dot fill rise')
+  near(number.shine.color[4],.5*.65,'gain uses the custom dot shine')
+  check(number.shine.blend=='ADD','gain shine uses additive blending')
+  update(3);step(.1)
+  near(number.shine.color[4],.5*.65,'gain restarts the pulse while already filled')
+  update(2)
+  near(number.shine.color[4],0,'spending a point does not replay an earlier gain')
+  update(0)
+  check(not number.readoutText:IsShown(),'spending the last point hides the numeral immediately')
+  step(.3);near(number.ready.color[4],0,'the circle returns to empty')
+  update(9);check(number.readoutText.text=='5','count stays in the supported range')
+  target='enemy-b';points=4;event('PLAYER_TARGET_CHANGED')
+  check(number.readoutText.text=='4'and number.shine.color[4]==0,'target swaps establish a baseline without a gain pulse')
+  attackable=false;event('PLAYER_TARGET_CHANGED');step(.3)
+  check(not host:IsShown()and not number.readoutText:IsShown(),'friendly targets hide the combo readout')
+  attackable=true;targetDead=true;event('PLAYER_TARGET_CHANGED')
+  check(not N.Get(now,false),'dead targets are ineligible')
+  targetDead=false;target=nil;event('PLAYER_TARGET_CHANGED')
+  check(not N.Get(now,false),'missing targets are ineligible')
+  target='enemy-c';playerDead=true;event('PLAYER_DEAD')
+  check(not N.Get(now,false),'dead players are ineligible')
+  playerDead=false;playerClass='DRUID';power=0;event('UPDATE_SHAPESHIFT_FORM')
+  check(not N.Get(now,false),'non-energy Druid forms are ineligible')
+  power=3;event('UPDATE_SHAPESHIFT_FORM')
+  check(number.readoutText:IsShown()and number.readoutText.text=='4','energy forms restore combo points')
+  settings.layoutHidden=true;assert(R.ApplySettings())
+  check(R.IsDisplaySuspended()and not next(N.driver.events)and not N.Render(now),'hidden layouts stop combo tracking and animation')
+  settings.layoutHidden=false;assert(R.ApplySettings())
+  check(number.readoutText:IsShown()and N.driver.events.UNIT_COMBO_POINTS,'resuming the layout restores tracking')
+  assert(R.Set('lanes.comboStyle',2))
+  check(not number:IsShown()and host.cells[3]:IsShown()and host.cells[3].border:IsShown(),'custom dots return without a leftover numeral')
+  assert(R.Set('lanes.comboStyle',1))
+  check(host.cells[3]:IsShown()and not host.cells[3].border:IsShown(),'native dots still use the original art')
+  check(R.Get('lanes.comboCompact')and R.Get('lanes.comboSpacing')==20,'style changes preserve dot preferences')
+  print('PASS: numeric combo layout, gain animation, target guards, tints, preview, and legacy dots')
+  return
  end
  local function measure(slot)
   local meter=slot.meter

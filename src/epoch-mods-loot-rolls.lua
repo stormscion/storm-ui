@@ -151,19 +151,10 @@ local function position(p)
 end
 local function panelArt(frame)
  local shade=frame:CreateTexture(nil,'BACKGROUND')
- shade:SetTexture(whiteTexture);shade:SetAllPoints(frame)
+ shade:SetTexture(whiteTexture)
+ shade:SetPoint('TOPLEFT',frame,'TOPLEFT',2,-2);shade:SetPoint('BOTTOMRIGHT',frame,'BOTTOMRIGHT',-2,2)
  shade:SetGradientAlpha('HORIZONTAL',.055,.067,.089,.94,.022,.029,.044,.68)
- for _,edge in ipairs({'TOP','BOTTOM','LEFT','RIGHT'})do
-  local line=frame:CreateTexture(nil,'BORDER')
-  line:SetTexture(whiteTexture);line:SetVertexColor(.43,.48,.56,.30)
-  if edge=='TOP'or edge=='BOTTOM'then
-   line:SetHeight(1)
-   line:SetPoint(edge..'LEFT',frame,edge..'LEFT');line:SetPoint(edge..'RIGHT',frame,edge..'RIGHT')
-  else
-   line:SetWidth(1)
-   line:SetPoint('TOP'..edge,frame,'TOP'..edge,0,-1);line:SetPoint('BOTTOM'..edge,frame,'BOTTOM'..edge,0,1)
-  end
- end
+ C.GradientBorder(frame,9,.92,.74,.43,.9)
 end
 local function dice(frame,size,x,y)
  local icon=frame:CreateTexture(nil,'ARTWORK')

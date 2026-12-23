@@ -1,5 +1,56 @@
 # Storm UI release plan
 
+## 9.9.2 · Release guide
+
+- Open One Bag or the bank and search for `#consumables`. Your class's
+  auto-buy reagents stay here even if you turn off restocking. Crafting
+  materials keep their usual category. Quest indicators and your manual
+  category choices still take priority.
+
+- In **Arrange frames**, click the trinkets and set **Outside combat opacity**
+  to 10%. Hover either slot to reveal both. Try 0% to hide the slots until
+  combat and 100% to keep them visible. **Gear Rack → Trinket Mode** has
+  the same slider. Check that Arrange and Bind Mode still reveal both slots.
+- On each action bar, use **Outside combat opacity** for hiding and dimming.
+  Check the bar after changing the trinket setting. They work independently.
+- In **Resources → Combo points**, set **Combo point style** to **Number in
+  a circle**. Build points, spend them and change targets. The numeral
+  disappears at zero. Dot style and spacing preferences are preserved.
+- Left-click the bag trash button and open **My marks**. Review saved items
+  even after they leave your bags. **Remove** clears one item type and
+  **Clear all marks** asks for confirmation. Neither action sells or destroys
+  items. Automatic gray-item rules still apply. At a merchant the saved list
+  opens directly.
+- Check the rounded borders on settings, floating editors, loot rolls and
+  the combat meter. Try high contrast, switch between help and spell
+  tooltips and check the visibility of selected and hidden layout guides.
+- Switch **Character → Stats** between one, two and three columns. Check
+  the section borders and change the filter. In a profession, compare the
+  materials and value panel with the item preview, unlearned list and trainer.
+- In **Market**, compare the buy and post confirmations. Post part of a stack
+  and check that the same item stays selected, the quantity fits the remaining
+  stock and the deposit updates. Each new post needs its own confirmation.
+  Posting the last stack should clear the selection.
+- Hold **Alt** on a partial bag stack, a reagent and a Market listing. Compare
+  **Each**, the hovered quantity and **Full**. A full stack needs only two rows.
+  **Sell** is the vendor payout, **AH** is the cached estimate and **Buyout**
+  is the listing price. **At rate** projects that offer to a full stack.
+- In **Gear Rack**, try a set containing unbound gear with **Equip** and then
+  with the set hotkey. Decline first and check that the swap stops. Only
+  accept if you want the item permanently bound to that character.
+- Save one ring and put two identical rings in the bag. Check **Sets**,
+  the gold badge, the tooltip and searches for `#set` and `#spare`. A second
+  set can share one ring. A set with both ring slots filled needs two.
+- In **Market → Sell**, hover the selected icon, item name and availability
+  line. Check that the tooltip shows the selected variant and that **Alt**
+  includes the price for the stack you are posting.
+- Right-clicking the map passes through to the game's minimap controls.
+  The Storm UI button still has its own Arrange Frames shortcut.
+
+The 9.9.2 baseline build passed 110 Lua 5.1 regression cases. The package
+validator checked 76 Lua files and 50 addon manifests across 265 files.
+These checks do not exercise the live client.
+
 ## 9.9.1 · Release guide
 
 Open `/sui` with your usual profile. This release combines the changes since 9.0. Gear comparison, party quest sharing, progress tracks and spell tints on resource values are opt-in.

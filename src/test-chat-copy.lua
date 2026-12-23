@@ -15,6 +15,7 @@ function E.CPA.RegisterModule(module,object) assert(module=='chat' and object==E
 function E.CPA.IsClientFlag(value) return value==1 or value==true end
 local escapeWindow
 function E.CPA.RegisterEscapeWindow(frame) escapeWindow=frame end
+function E.CPA.SetPanelAppearance(frame,role)frame.uiRole=role end
 function UnitName() return 'Storm' end
 function GetRealmName() return 'Epoch' end
 function GetTime() return now end
@@ -266,6 +267,7 @@ local function open(tab)
 end
 
 local panel,scroll,edit=open(tradeTab)
+assert(panel.uiRole=='popup')
 local expected=table.concat({
  '[19:42] [Trade] [Storm]: [Café Sword]',
  '[19:43] https://example.com ||cffff0000',

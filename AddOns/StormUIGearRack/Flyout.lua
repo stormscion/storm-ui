@@ -199,7 +199,9 @@ local function create()
  frame:HookScript('OnHide',function()
   stopFade()
   for _,button in ipairs(buttons)do closeTooltip(button)end
+  local previous=owner
   owner=nil
+  if previous and previous.OnGearFlyoutChanged then previous:OnGearFlyoutChanged()end
  end)
  E.CPA.RegisterEscapeWindow(frame)
  return frame
@@ -242,6 +244,7 @@ function R.ShowFlyout(anchor,slot,pitch,scale,choose,includeEmpty,setEditor)
  panel:SetSize(width,rows*pitch+10)
  local offset=setEditor and gap/factor or gap
  place(panel,openLeft and'TOPRIGHT'or'TOPLEFT',anchor,openLeft and'TOPLEFT'or'TOPRIGHT',openLeft and-offset or offset,0)
+ local previous=owner
  owner=anchor
  if not ownerHooks[anchor]then
   ownerHooks[anchor]=true
@@ -256,6 +259,11 @@ function R.ShowFlyout(anchor,slot,pitch,scale,choose,includeEmpty,setEditor)
  end
  for i=#choices+1,#buttons do buttons[i].item=nil;buttons[i]:Hide()end
  panel:Show()
+ local changed=anchor.OnGearFlyoutChanged
+ if changed then changed(anchor)end
+ if previous and previous.OnGearFlyoutChanged and previous.OnGearFlyoutChanged~=changed then
+  previous:OnGearFlyoutChanged()
+ end
  if setEditor then
   fadeTo(panel.openAlpha,.09,false)
   if GameTooltip and GameTooltip:IsOwned(anchor)and anchor.ShowGearTooltip then anchor:ShowGearTooltip()end

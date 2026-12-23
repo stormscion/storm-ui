@@ -126,6 +126,7 @@ assert(loadfile('epoch-mods-client.lua'))(nil,E)
 E.Settings=function()return cfg end
 E.CPA={
  BarTextureNames={'Default'},defaults={},RegisterModule=noop,SetPanelAppearance=noop,RegisterEscapeWindow=noop,
+ GradientBorder=noop,SetPanelBorderColor=noop,
  Font=noop,ApplyFont=noop,ResolveBarTexture=noop,Number=tostring,Get=function()return 1 end,
  Color=function(color)return unpack(color)end,
  MergeMissing=function(target,defaults)

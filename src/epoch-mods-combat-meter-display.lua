@@ -81,7 +81,8 @@ end
 function L.MakeView(parent,actions,onRowCreated)
  actions=actions or {}
  local frame=CreateFrame('Frame',nil,parent)
- frame:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
+ frame:SetBackdrop({bgFile=WHITE,insets={left=2,right=2,top=2,bottom=2}})
+ C.GradientBorder(frame,9,.84,.69,.43,.9)
  frame.rows,frame.onRowCreated={},onRowCreated
  local header=CreateFrame('Frame',nil,frame)
  header:SetPoint('TOPLEFT',frame,'TOPLEFT',0,0)
@@ -196,7 +197,7 @@ end
 function L.PaintBackground(frame,cfg)
  local background=L.BackgroundAlpha(cfg)
  frame:SetBackdropColor(.033,.042,.052,background)
- frame:SetBackdropBorderColor(.39,.46,.52,background>0 and .9 or 0)
+ C.SetPanelBorderColor(frame,.84,.69,.43,background>0 and .9 or 0)
  for _,row in ipairs(frame.rows)do row:SetBackdropColor(.065,.075,.087,background)end
 end
 function L.LayoutView(frame,cfg,expanded,unitTexture)

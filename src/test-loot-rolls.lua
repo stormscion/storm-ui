@@ -34,6 +34,8 @@ local messages={}
 local M={NewFeed=function()return {}end,Register=noop,preview={},feeds={loot={}},
  Show=function(_,text,_,number)messages[#messages+1]={text,number}end}
 EpochModsStormscion={TextDisplays=M,CPA={Font=noop}}
+dofile('cpa-common.lua')
+EpochModsStormscion.CPA.Font=noop
 local f=widget()
 GroupLootFrame1=f
 for _,key in ipairs({'needButton','greedButton','disenchantButton','passButton'})do
@@ -88,7 +90,8 @@ local function checkPanelArt(frame)
  local background=frame.textures[1]
  assert(background.layer=='BACKGROUND'and background.gradient[1]=='HORIZONTAL')
  assert(background.gradient[5]<1 and background.gradient[9]<background.gradient[5])
- for i=2,5 do assert(frame.textures[i].layer=='BORDER'and frame.textures[i].color[4]==.30)end
+ assert(#frame.stormTrim==12 and frame.stormTrim[1].color[4]==.9)
+ assert(frame.stormTrim[2].gradient[1]=='HORIZONTAL'and frame.stormTrim[3].gradient[1]=='VERTICAL')
 end
 local dice=[[Interface\Buttons\UI-GroupLoot-Dice-Up]]
 checkPanelArt(p)
@@ -101,7 +104,7 @@ assert(clickedLink==link)
 R.Toggle()
 local history=StormUIRollHistory
 checkPanelArt(history)
-assert(history.width==476 and history.textures[6].texture==dice)
+assert(history.width==476 and history.textures[14].texture==dice)
 assert(history.rows[2].winnerShade.visible and not history.rows[1].winnerShade.visible)
 assert(history.rows[2].result.text==p.rows[1].label.text and history.rows[1].result.text=='Rolling')
 clickedLink=nil

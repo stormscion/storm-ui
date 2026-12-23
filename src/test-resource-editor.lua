@@ -21,6 +21,7 @@ UnitClass=function()return 'Druid','DRUID'end
 local U={Tip=noop,Divider=noop,Font=E.CPA.Font}
 E.ResourceConfigUI=U
 E.RefreshConfigFooterAfterEdit=noop;E.ConfigTooltip=noop
+E.CPA.SetPanelAppearance=noop
 frame.SetBackdrop=noop;frame.SetBackdropBorderColor=noop;frame.SetChecked=noop;frame.SetKind=noop
 frame.Enable=function(b)b.disabled=nil end;frame.Disable=function(b)b.disabled=true end
 function frame:GetFontString()return self.caption end
@@ -156,7 +157,6 @@ do
  EpochModsStormscionDB={}
  E.CPA.ConfigureArrangementPanel=function(w)w.close=CreateFrame('Button',nil,w)end
  E.CPA.ShowArrangementPanel=function(w)w:Show()end
- E.CPA.SetPanelAppearance=noop
  E.CPA.Copy=function(t)
   if type(t)~='table'then return t end
   local out={};for k,v in pairs(t)do out[k]=E.CPA.Copy(v)end;return out
@@ -305,6 +305,7 @@ print('PASS: bottom ticker size, vertical gap, attachment alignment and collisio
 do
  local lane='anchorFree'
  local path='lanes.comboSpacing'
+ local stylePath='lanes.comboStyle'
  L.GetSettings()[lane..'Deleted']=nil
  assert(R.Set('lanes.'..lane..'Source',11,true))
  assert(R.Set('lanes.comboNative',false,true))
@@ -313,13 +314,15 @@ do
  assert(R.Set('parallelSpacing',9,true))
  assert(R.Set('parallelCurvature',1.5,true))
  assert(R.Set('segmentCount',21,true))
- local descriptor
+ local descriptor,styleField
  for _,section in ipairs(schema.sections)do
   for _,field in ipairs(section.fields)do
    if field.key==path then descriptor=field;assert(section.id=='combo'and not section.editorOnly and section.visible())end
+   if field.key==stylePath then styleField=field end
   end
  end
  assert(descriptor and descriptor.default==0 and descriptor.min==0 and descriptor.max==20 and descriptor.applyMode=='live')
+ assert(styleField and styleField.default==1 and styleField.type=='select' and styleField.options[3]=='Number in a circle')
  for _,horizontal in ipairs({false,true})do
   assert(R.Set('parallelHorizontal',horizontal,true))
   assert(R.Set(path,20))
@@ -362,13 +365,56 @@ do
    assert(x-radius>=0 and x+radius<=panel:GetWidth()and y-radius>=(panel.previewTop or 22)
     and y+radius<=(panel.previewBottom or 182),'expanded row stays inside the floating preview')
   end
+  assert(R.Set(stylePath,3))
+  editor.Refresh()
+  local number=assert(panel.comboNumbers[lane])
+  assert(number:IsShown()and number.readoutText:IsShown()and number.readoutText.text=='3')
+  assert(number.readoutText.points[1]=='CENTER'and number.readoutText.points[2]==number)
+  assert(number.ready.texture:find('Circle.tga',1,true)and not descriptor.visible())
+  if horizontal then
+   near(number.points[4],panel.previewCenters[lane],'horizontal preview centers the count along the meter')
+   near(number.points[5],-panel.previewMidY+panel.previewPositions[lane]-panel.previewCenters[lane]+combo.curve*16*panel.previewScale)
+  else
+   near(number.points[4],panel.previewCenters[lane]+combo.curve*16*panel.previewScale)
+   near(number.points[5],-panel.previewMidY,'vertical preview centers the count along the meter')
+  end
+  for _,layer in pairs(panel.previewLayers)do
+   for i=1,layer.used do
+    local art=layer.textures[i]
+    assert(art.previewItemKey~=lane or not (art.texture or ''):find('Circle.tga',1,true),
+     'number mode leaves no dot textures on the combo lane')
+   end
+  end
+  local sample=CreateFrame('Frame',nil,UIParent);sample:SetSize(400,140)
+  assert(E.RenderResourceConfigSample(sample))
+  local sampleCount=0
+  for _,samplePanel in ipairs(sample.resourceLayoutSample.panels)do
+   local cell=samplePanel.comboNumbers and samplePanel.comboNumbers[lane]
+   if cell and cell:IsShown()then
+    assert(cell.readoutText.text=='3')
+    sampleCount=sampleCount+1
+   end
+  end
+  assert(sampleCount==1,'settings summary previews a single numbered circle')
+  assert(R.Set(stylePath,2))
+  editor.Refresh()
+  assert(not number:IsShown()and descriptor.visible(),'switching back restores dots and hides the preview numeral')
  end
  local inspector=openDetails('lane',lane,true)
- local floatingField
- for _,row in ipairs(inspector.current.controls)do if row.field.key==path then floatingField=row.field end end
+ local floatingField,floatingStyle,colors
+ for _,row in ipairs(inspector.current.controls)do
+  if row.field.key==path then floatingField=row.field end
+  if row.field.key==stylePath then floatingStyle=row.field end
+  if row.field.key=='lanes.comboColor'then colors=row.field end
+ end
  assert(floatingField and floatingField.visible()and floatingField.default==descriptor.default and floatingField.applyMode=='live')
+ assert(floatingStyle and floatingStyle.visible()and floatingStyle.menu)
+ assert(R.Set(stylePath,3))
+ assert(floatingStyle.visible()and not floatingField.visible()and colors.visible())
+ assert(R.Set(stylePath,1))
+ assert(floatingField.visible()and not colors.visible())
  inspector:Hide();inspector.scripts.OnHide()
 end
-print('PASS: combo spacing is shared by the main and floating controls and drawn in both preview orientations')
+print('PASS: combo spacing and style controls, single-circle previews in both orientations, and legacy dots')
 ]=]
 assert(loadstring(prefix..fixture..tests,'Resources editor'))()

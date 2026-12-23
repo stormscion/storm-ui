@@ -28,7 +28,7 @@ GetItemInfo=function(item)
  local row=assert(gear[id], 'unexpected item metadata lookup for '..tostring(id))
  -- Stock Wrath layout through sell price. The localized class is returned at six.
  local labels={[0]='Verbrauchbar',[2]='Waffe',[4]='Rüstung'}
- return 'Fixture '..id,link(id),row[1],row[3],4,labels[row[2]],'Fixture subclass',1,
+ return 'Fixture '..id,link(id),row[1],row[3],4,labels[row[2]],'Fixture subclass',row[5]or 1,
   'INVTYPE_CHEST','Interface\\Icons\\Fixture',row[4]
 end
 time=function() return 100000 end
@@ -46,12 +46,25 @@ local function nativeTooltip()
 end
 UIParent={}
 GameTooltip,ItemRefTooltip=nativeTooltip(),nativeTooltip()
+local sourceHooks={}
+function hooksecurefunc(tip,name,fn)assert(tip==GameTooltip);sourceHooks[name]=fn end
+for _,name in ipairs({'SetTradeSkillItem','SetInboxItem','SetLootItem','SetQuestItem','SetQuestLogItem','SetBuybackItem'})do
+ GameTooltip[name]=function()end
+end
+function GetTradeSkillReagentInfo()return 'Reagent',0,3,15 end
+function GetTradeSkillNumMade()return 2,2 end
+function GetInboxItem()return 'Mail',0,6 end
+function GetLootSlotInfo()return 0,'Loot',5 end
+function GetQuestItemInfo()return 'Quest',0,7 end
+function GetQuestLogChoiceInfo()return 'Choice',0,8 end
+function GetBuybackItemInfo()return 'Buyback',0,250,9 end
 local panel,driver
 CreateFrame=function(kind)
  if kind=='Frame' then
   driver={scripts={}}
   function driver:SetScript(script,fn) self.scripts[script]=fn end
-  function driver:RegisterEvent(event) self.event=event end
+  function driver:RegisterEvent(event)self[event]=true end
+  function driver:UnregisterEvent(event)self[event]=nil end
   return driver
  end
  assert(kind=='GameTooltip')
@@ -60,7 +73,7 @@ CreateFrame=function(kind)
  function panel:EnableMouse(state) assert(not state) end
  function panel:SetOwner(owner) self.owner=owner end
  function panel:ClearLines() self.lines={} end
- function panel:AddLine(text) self.lines[#self.lines+1]=text end
+ function panel:AddLine(text) self.lines[#self.lines+1]=text:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')end
  function panel:AddDoubleLine(left,right) self:AddLine(left..' '..right) end
  function panel:ClearAllPoints() end
  function panel:SetPoint(point,anchor) self.point,self.anchor=point,anchor end
@@ -136,7 +149,7 @@ assert(E.CPA.schemas.tooltips.sections[1].fields[1]==setting)
 local function tick()
  if driver.scripts.OnUpdate then driver.scripts.OnUpdate(driver) end
 end
-local function modifier(key) driver.scripts.OnEvent(driver,driver.event,key) end
+local function modifier(key) driver.scripts.OnEvent(driver,'MODIFIER_STATE_CHANGED',key) end
 local function has(pattern)
  for _,row in ipairs(panel.lines) do if row:find(pattern,1,true) then return true end end
 end
@@ -257,7 +270,7 @@ enabled=true
 apply()
 tick()
 assert(panel.shown and panel.anchor==GameTooltip and panel.point=='BOTTOMLEFT' and notice)
-assert(has('75% × 2–4') and has('Vendor sell price 121c') and has('Expected materials (AH net) 27c'))
+assert(has('75% × 2–4') and has('Sell 121c') and has('Expected materials (AH net) 27c'))
 local reads,draws=infoCalls,panel.draws
 for _=1,8 do
  GameTooltip.hooks.OnTooltipCleared()
@@ -293,9 +306,10 @@ tick()
 assert(not enabled and not panel.shown)
 
 -- Alt uses the market cache even when the optional disenchant readout is off.
--- It prices only the hovered stack, and rounds the total from the raw quote.
+-- The hovered quantity and full stack use the unrounded per-item quote.
 do
  local current,quantity,reads=link(108,-7),4,0
+ gear[108][5]=20
  local before=loads
  E.AuctionHouse.LastPrice=function(request)
   reads=reads+1
@@ -310,7 +324,8 @@ do
  GameTooltip.stormDetailMethod,GameTooltip.stormDetailA,GameTooltip.stormDetailB='SetBagItem',0,3
  GameTooltip.stormDetailOwner=GameTooltip.owner
  alt=true;modifier('LALT');tick()
- assert(panel.shown and #panel.lines==2 and has('AH each 10c') and has('Stack ×4 41c'))
+ assert(panel.shown and #panel.lines==3 and has('Each AH 10.25c')and has('Stack ×4 AH 41c   Sell 60c'))
+ assert(has('Full ×20 AH 205c   Sell 300c'))
  assert(not has('Disenchant') and loads==before and queryCalls==1)
  GameTooltip.hooks.OnTooltipSetItem();tick()
  assert(reads==1,'native hover rebuilds reuse the quote')
@@ -333,20 +348,64 @@ do
  GameTooltip.link=current;GameTooltip.hooks.OnTooltipSetItem();tick()
  assert(panel.shown and panel.anchor==GameTooltip and notice)
  quantity=8;GameTooltip.hooks.OnTooltipSetItem();tick()
- assert(has('Stack ×8 82c') and #panel.lines==2)
+ assert(has('Stack ×8 AH 82c') and #panel.lines==3)
  GameTooltip.stormDetailMethod='SetInventoryItem'
  GameTooltip.owner.GetName=function()return 'BankFrameItem2'end
  quantity=12;GameTooltip.hooks.OnTooltipSetItem();tick()
- assert(has('Stack ×12 123c'))
+ assert(has('Stack ×12 AH 123c'))
  GameTooltip.owner.lot={link=current,count=20}
  GameTooltip.hooks.OnTooltipSetItem();tick()
- assert(has('Stack ×20 205c'))
+ assert(has('In bags ×20 AH 205c')and #panel.lines==2)
+ GameTooltip.owner.lot={link=current,count=4,price=41}
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Each Buyout 10.25c   AH 10.25c')and has('Listed ×4 Buyout 41c   AH 41c   Sell 60c'))
+ GameTooltip.owner.lot.price=52
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Listed ×4 Buyout 52c')and has('Full ×20 At rate 260c   AH 205c   Sell 300c'))
+ GameTooltip.owner.lot=nil
+ GameTooltip.stormDetailMethod='SetAuctionItem'
+ GetAuctionItemInfo=function()return 'Item',0,4,1,nil,nil,nil,nil,50 end
+ GetAuctionItemLink=function()return current end
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Listed ×4 Buyout 50c   AH 41c   Sell 60c'))
+ GetAuctionItemLink=function()return link(108,1)end
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(not has('Listed')and not has('Buyout')and #panel.lines==2,'reused row must not price a different variant')
+ GameTooltip.stormDetailMethod='SetMerchantItem'
+ GetMerchantItemLink=function()return current end
+ GetMerchantItemInfo=function()return 'Item',0,300,5,-1,true,false end
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Bundle ×5 Buy 300c   AH 51c   Sell 75c'))
+ GetMerchantItemInfo=function()return 'Item',0,300,5,-1,true,true end
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Bundle ×5 AH 51c')and not has('Buy '),'a token cost is not a cash price')
+ GameTooltip.stormDetailMethod=nil
+ D.PriceContext(GameTooltip,current,'Need',3);tick()
+ assert(has('Need ×3 AH 31c   Sell 45c')and has('Full ×20 AH 205c'))
+ for _,case in ipairs({
+  {'SetTradeSkillItem','Need ×3',2,1},{'SetTradeSkillItem','Makes ×2',2},
+  {'SetInboxItem','Mail ×6',1,1},{'SetLootItem','Loot ×5',1},
+  {'SetQuestItem','Quest ×7','required',1},{'SetQuestLogItem','Reward ×8','choice',1},
+  {'SetBuybackItem','Stack ×9',1},
+ })do
+  GameTooltip.hooks.OnTooltipCleared()
+  sourceHooks[case[1]](GameTooltip,case[3],case[4]);tick()
+  assert(has(case[2]..' AH ')and has('Each AH 10.25c')and has('Full ×20 AH 205c'),case[1])
+ end
+ GameTooltip.hooks.OnTooltipCleared()
+ local original=GetItemInfo
+ GetItemInfo=function()end
+ tick()
+ assert(driver.GET_ITEM_INFO_RECEIVED and #panel.lines==1 and has('Each AH 10.25c'))
+ GetItemInfo=original
+ driver.scripts.OnEvent(driver,'GET_ITEM_INFO_RECEIVED',108,true);tick()
+ assert(not driver.GET_ITEM_INFO_RECEIVED and has('Full ×20 AH 205c   Sell 300c'))
  alt=false;modifier('LALT');assert(not panel.shown and not notice)
  GameTooltip.link=nil;ItemRefTooltip.link=current
  alt=true;modifier('RALT');tick()
- assert(panel.anchor==ItemRefTooltip and #panel.lines==1 and has('AH price 10c'))
+ assert(panel.anchor==ItemRefTooltip and #panel.lines==2 and has('Each AH 10.25c')and has('Full ×20 AH 205c'))
  ItemRefTooltip.link=link(108,1);ItemRefTooltip.hooks.OnTooltipSetItem();tick()
- assert(not panel.shown and not notice and loads==before and queryCalls==1,'no quote for a different suffix')
+ assert(panel.shown and has('Each Sell 15c')and not has('AH ')and loads==before and queryCalls==1,'no AH quote for a different suffix')
  alt=false;modifier('RALT')
  E.AuctionHouse.LastPrice=nil
 end

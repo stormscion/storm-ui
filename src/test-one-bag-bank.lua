@@ -264,6 +264,13 @@ EpochModsStormscion={
   end,Organize=unexpected,OrganizeBank=unexpected,MerchantActionsPending=function()return false end,
   IsOrganizing=function()return false end},
 }
+-- Use the production trim while keeping this fixture's other UI adapters.
+local bagCPA=EpochModsStormscion.CPA
+EpochModsStormscion.CPA={}
+dofile('cpa-common.lua')
+bagCPA.GradientBorder=EpochModsStormscion.CPA.GradientBorder
+EpochModsStormscion.CPA=bagCPA
+driver=nil
 dofile('epoch-mods-unified-bags.lua')
 local B=EpochModsStormscion.Bags
 local function fire(event,...)

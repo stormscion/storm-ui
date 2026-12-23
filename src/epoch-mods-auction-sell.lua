@@ -4,6 +4,7 @@ if not A then return end
 
 local floor,min,max=math.floor,math.min,math.max
 local ROW_HEIGHT=23
+local RESTAGE_WINDOW=5
 local LIST_TOP,LIST_BOTTOM,LIST_PADDING=62,4,3
 local function itemKey(link)return link and (link:match('|H(item:[^|]+)|h')or link)end
 local function coin(value)
@@ -102,7 +103,25 @@ function A.BuildSell(parent,buyPanel)
  local durations={}
  local duration=2
  local rows,catalog,filtered={},{},{}
- local stage,lastPrice,cachedQuote,market,looking,posting,scanning,busy
+ local stage,lastPrice,cachedQuote,market,looking,posting,restage,scanning,busy
+ local itemHover=CreateFrame('Frame',nil,form)
+ itemHover:SetPoint('TOPLEFT',portrait,'TOPLEFT',-2,2)
+ itemHover:SetPoint('BOTTOMRIGHT',form,'TOPRIGHT',-12,-53)
+ itemHover:EnableMouse(true)
+ local function showSelectedItem(self)
+  if not stage or not stage.link then return end
+  GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(stage.link)
+  local D,n=E.Disenchant,editNumber(size)
+  if D and D.PriceContext and n>0 and n<=stage.maxStack then
+   D.PriceContext(GameTooltip,stage.link,'Posting',n,MoneyInputFrame_GetCopper(buyout))
+  end
+  GameTooltip:Show()
+  local rack=E.GearRack
+  if rack and rack.WatchItemTooltip then rack.WatchItemTooltip(self,showSelectedItem)end
+ end
+ itemHover:SetScript('OnEnter',showSelectedItem)
+ itemHover:SetScript('OnLeave',GameTooltip_Hide)
+ itemHover:SetScript('OnHide',function(self)if GameTooltip and GameTooltip:IsOwned(self)then GameTooltip:Hide()end end)
  local function preferences()
   local settings=E.Settings('auctions')
   settings.postingPreferences=settings.postingPreferences or {}
@@ -129,14 +148,30 @@ function A.BuildSell(parent,buyPanel)
   tooltip:Hide()
   return false
  end
- local function rebuild()
+ -- Posting needs an exact quantity, including the locked stack in the sell
+ -- slot. Don't rescan tooltips or replace the visible catalogue to count it.
+ local function countStock(wanted)
+  local stock=0
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for slot=1,GetContainerNumSlots(bag)do
+    if itemKey(GetContainerItemLink(bag,slot))==wanted then
+     local _,count=GetContainerItemInfo(bag,slot)
+     stock=stock+(count or 0)
+    end
+   end
+  end
+  return stock
+ end
+ local function rebuild(wanted)
   local grouped={}
+  local stock=0
   catalog={}
   for bag=0,NUM_BAG_SLOTS or 4 do
    for slot=1,GetContainerNumSlots(bag)do
     local link=GetContainerItemLink(bag,slot)
     local texture,count,locked=GetContainerItemInfo(bag,slot)
     local key=itemKey(link)
+    if wanted and key==wanted then stock=stock+(count or 0)end
     if key and count and count>0 and not locked then
      local name,_,quality,_,_,category,_,stackSize,_,_,vendor=GetItemInfo(link)
      if name and not bound(bag,slot)then
@@ -156,21 +191,25 @@ function A.BuildSell(parent,buyPanel)
    if a.name~=b.name then return a.name<b.name end
    return a.key<b.key
   end)
+  return stock
  end
  local function showRows()
+  local selection=stage or restage and restage.order.stage
   local maxRows=min(#rows,max(0,floor((panel:GetHeight()-LIST_TOP-LIST_BOTTOM-LIST_PADDING)/ROW_HEIGHT)))
   offset=max(0,min(offset,#filtered-maxRows))
   for i,row in ipairs(rows)do
    local entry=i<=maxRows and filtered[offset+i]
    local lot=entry and entry.lot
+   local old=row.lot
    row.lot=lot
+   if lot~=old then A.RefreshRowTooltip(row,lot)end
    if entry then
     row.label:SetText(lot and lot.name or entry.category)
     local palette=lot and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[lot.quality]
     if palette then row.label:SetTextColor(palette.r,palette.g,palette.b)else row.label:SetTextColor(1,.82,.35)end
     row.count:SetText(lot and tostring(lot.count)or '')
     row.icon:SetTexture(lot and lot.texture or nil)
-    if lot and stage and lot.key==stage.key then row.selected:Show()else row.selected:Hide()end
+    if lot and selection and lot.key==selection.key then row.selected:Show()else row.selected:Hide()end
     row:Show()
    else row:Hide()end
   end
@@ -219,13 +258,21 @@ function A.BuildSell(parent,buyPanel)
    vendor=vendor,belowVendor=start<vendor}
  end
  local function details()
+  if restage then
+   -- Keep the selected item on screen while waiting for the server to
+   -- remove the posted units. The previous quote is no longer actionable.
+   amount:SetText('Updating remaining stock…');deposit:SetText('')
+   marketRefresh:Disable();post:Disable()
+   return
+  end
   local _,_,_,_,total=sellSlot()
-  if not stage then form:Hide();prompt:Show();return end
+  if not stage then post:Disable();form:Hide();prompt:Show();return end
   prompt:Hide();form:Show()
   item:SetText(stage.name);portrait:SetTexture(stage.texture)
   local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[stage.quality]
   if color then item:SetTextColor(color.r,color.g,color.b)else item:SetTextColor(.98,.90,.74)end
   amount:SetText(('%d available · Max stack %d'):format(total,stage.maxStack))
+  if GameTooltip and GameTooltip:IsOwned(itemHover)then showSelectedItem(itemHover)end
   local n=editNumber(size)
   local listing,matched=competition(n)
   marketLabel:SetText(listing and (matched and 'Matching stack estimate' or 'Unit price estimate')or 'Competing buyout')
@@ -298,17 +345,24 @@ function A.BuildSell(parent,buyPanel)
   stage,lastPrice,cachedQuote,market,looking,manualPrice=nil,nil,nil,nil,nil,nil
   A.CancelSellQuote()
  end
- local function stageItem(lot,name,texture,quality,total)
+ local function stageItem(lot,name,texture,quality,total,previous)
   stage={name=name,texture=texture,quality=quality,key=lot.key,link=lot.link,maxStack=lot.maxStack,vendor=lot.vendor}
   cachedQuote=A.GetSellPriceRecord(lot.link)
   lastPrice=cachedQuote and cachedQuote.unitPrice
   local key=P and P.Key(lot.link) or lot.key
-  local saved=preferences()[key]
+  local saved=previous and previous.order or preferences()[key]
   duration=saved and saved.duration or 2
   if duration<1 or duration>#durations then duration=2 end
   for index,control in ipairs(durations)do if index==duration then control:Disable()else control:Enable()end end
   local n=max(1,min(saved and saved.size or lot.maxStack,lot.maxStack,total))
-  size:SetText(tostring(n));stacks:SetText(tostring(max(1,floor(total/n))))
+  local q=max(1,floor(total/n))
+  if previous then q=min(q,saved.stacks)end
+  size:SetText(tostring(n));stacks:SetText(tostring(q))
+  if previous and previous.manual then
+   manualPrice=true
+   MoneyInputFrame_SetCopper(bid,max(1,floor(saved.bid*n/saved.size+.5)))
+   MoneyInputFrame_SetCopper(buyout,saved.buyout>0 and max(1,floor(saved.buyout*n/saved.size+.5))or 0)
+  end
   applyPrice();refreshQuote()
  end
  function panel.StageItem(link,quantity)
@@ -343,26 +397,29 @@ function A.BuildSell(parent,buyPanel)
   end
   details()
  end
+ local function stageBagLot(lot,previous)
+  if GetAuctionSellItemInfo()or GetCursorInfo()or itemKey(GetContainerItemLink(lot.bag,lot.slot))~=lot.key then return end
+  PickupContainerItem(lot.bag,lot.slot)
+  if GetCursorInfo()=='item'then ClickAuctionSellItemButton(AuctionsItemButton,'LeftButton')end
+  if GetCursorInfo()then ClearCursor()end
+  local name,texture,count,quality,total,key=sellSlot()
+  if count and count>0 and name==lot.name and texture==lot.texture and (not key or key==lot.key)then
+   stageItem(lot,name,texture,quality,previous and min(lot.count,total)or total,previous)
+  end
+ end
  selectLot=function(lot)
   if not lot or posting or GetCursorInfo()then return end
   if itemKey(GetContainerItemLink(lot.bag,lot.slot))~=lot.key then
    status:SetText('Your bags changed. Select the item again.');rebuild();filter();return
   end
+  restage=nil
   busy=true
   clearStage()
   if GetAuctionSellItemInfo()then
    ClickAuctionSellItemButton(AuctionsItemButton,'LeftButton')
    if GetCursorInfo()then ClearCursor()end
   end
-  if not GetAuctionSellItemInfo()and not GetCursorInfo()and itemKey(GetContainerItemLink(lot.bag,lot.slot))==lot.key then
-   PickupContainerItem(lot.bag,lot.slot)
-   if GetCursorInfo()=='item'then ClickAuctionSellItemButton(AuctionsItemButton,'LeftButton')end
-   if GetCursorInfo()then ClearCursor()end
-   local name,texture,count,quality,total,key=sellSlot()
-   if count and name==lot.name and texture==lot.texture and (not key or key==lot.key)then
-    stageItem(lot,name,texture,quality,total)
-   end
-  end
+  stageBagLot(lot)
   busy=nil
   status:SetText(stage and '' or 'The auction house could not accept that item.')
   details();showRows()
@@ -419,15 +476,63 @@ function A.BuildSell(parent,buyPanel)
    for i=257,#keys do book[keys[i]]=nil end
   end
  end
- local function finish(message)
+ local function finish(message,succeeded)
   if posting and posting.completed>0 then remember(posting.order) end
+  restage=succeeded and not posting.hidden and panel:IsVisible() and posting or nil
   posting,panel.posting=nil,nil
   clearStage()
-  watcher:SetScript('OnUpdate',nil)
+  scanning=nil
   if panel:IsVisible()then
    status:SetText(message)
-   rebuild();filter();details()
+   if restage then
+    restage.deadline=GetTime()+RESTAGE_WINDOW
+    scanning=true
+    details()
+   else rebuild();filter();details()end
   else watcher:UnregisterAllEvents()end
+  if not restage then watcher:SetScript('OnUpdate',nil)end
+ end
+ local function tryRestage(stock)
+  local previous=restage
+  local sold=previous.order.stage
+  local name,texture,_,quality,total,key=sellSlot()
+  if name then
+   if name~=sold.name or texture~=sold.texture or quality~=sold.quality or key and key~=sold.key then
+    restage=nil;syncSellSlot()
+   elseif key==sold.key and total>0 and total<=previous.slotRemaining and not GetCursorInfo()then
+    restage=nil
+    busy=true
+    stageItem(sold,name,texture,quality,total,previous)
+    busy=nil
+   end
+   return
+  end
+  -- The sell slot may clear before the bags lose the posted units.
+  if stock>previous.bagRemaining or GetCursorInfo()then return end
+  for _,lot in ipairs(catalog)do
+   if lot.key==sold.key then
+    busy=true
+    stageBagLot(lot,previous)
+    busy=nil
+    if stage then restage=nil end
+    return
+   end
+  end
+  if stock==0 and previous.bagRemaining==0 then restage=nil end
+ end
+ local function update()
+  if posting then
+   if GetTime()>posting.deadline then finish('Posting status unknown. Check the Auctions tab before trying again.')end
+   return
+  end
+  if restage and GetTime()>restage.deadline then restage=nil;scanning=true end
+  if scanning then
+   scanning=nil
+   local stock=rebuild(restage and restage.order.stage.key)
+   if restage then tryRestage(stock)end
+   filter();details()
+  end
+  if not restage then watcher:SetScript('OnUpdate',nil)end
  end
  local function submit(self,order)
   local current=validate()
@@ -437,22 +542,25 @@ function A.BuildSell(parent,buyPanel)
    status:SetText('The auction details changed. Review them and try again.')
    return
   end
+  local units=order.size*order.stacks
+  local _,_,_,_,total=sellSlot()
+  local stock=countStock(order.stage.key)
+  if stock<units then stock=total end
   panel.posting=true
   A.CancelSellQuote();looking=nil
-  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0,order=order}
-  watcher:SetScript('OnUpdate',function()
-   if posting and GetTime()>posting.deadline then finish('Posting status unknown. Check the Auctions tab before trying again.')end
-  end)
+  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0,order=order,manual=manualPrice,
+   bagRemaining=stock-units,slotRemaining=total-units}
+  watcher:SetScript('OnUpdate',update)
   status:SetText(('Posting %d stacks…'):format(order.stacks));details()
   StartAuction(order.bid,order.buyout,order.duration,order.size,order.stacks)
  end
  post=button('Post auctions',135,0,0,function()
   local order=validate()
   if order and order.fee<=GetMoney()then
-   local summary=('Bid per stack  %s\nBuyout per stack  %s\nDeposit  %s'):format(
-    coin(order.bid),order.buyout>0 and coin(order.buyout)or 'None',coin(order.fee))
-   if order.belowVendor then summary=summary..'\n|cffff804dBelow vendor value per stack  '..coin(order.vendor)..'|r'end
-   A.ConfirmOrder(post,('Post %d × %d %s?\n%s'):format(order.stacks,order.size,stage.name,summary),order,submit)
+   local prices={{'Bid per stack',coin(order.bid)},{'Buyout per stack',order.buyout>0 and coin(order.buyout)or 'None'},
+    {'Deposit',coin(order.fee)}}
+   local warning=order.belowVendor and 'Below vendor value per stack  '..coin(order.vendor)
+   A.ConfirmOrder(post,('Post %d × %d %s?'):format(order.stacks,order.size,stage.name),order,submit,prices,warning)
   end
  end)
  post:ClearAllPoints();post:SetPoint('BOTTOMRIGHT',form,'BOTTOMRIGHT',-14,12)
@@ -470,7 +578,7 @@ function A.BuildSell(parent,buyPanel)
    end)end
   end
  end
- local events={'BAG_UPDATE','NEW_AUCTION_UPDATE','AUCTION_OWNED_LIST_UPDATE','AUCTION_MULTISELL_START',
+ local events={'BAG_UPDATE','ITEM_LOCK_CHANGED','CURSOR_UPDATE','NEW_AUCTION_UPDATE','AUCTION_OWNED_LIST_UPDATE','AUCTION_MULTISELL_START',
   'AUCTION_MULTISELL_UPDATE','AUCTION_MULTISELL_FAILURE','AUCTION_HOUSE_CLOSED'}
  watcher:SetScript('OnEvent',function(_,event,created,total)
   if event=='AUCTION_HOUSE_CLOSED'then
@@ -478,23 +586,28 @@ function A.BuildSell(parent,buyPanel)
   elseif posting then
    if event=='AUCTION_MULTISELL_UPDATE'and type(created)=='number'then
     posting.deadline=GetTime()+30;posting.completed=created
-    if created>=posting.stacks then finish(('Posted %d stacks.'):format(created))
+    if created>=posting.stacks then finish(('Posted %d stacks.'):format(created),true)
     else status:SetText(('Posting %d of %d stacks…'):format(created,total or posting.stacks))end
    elseif event=='AUCTION_MULTISELL_FAILURE'then
     finish(('Posting stopped after %d of %d stacks. Check the Auctions tab.'):format(posting.completed,posting.stacks))
    elseif event=='AUCTION_MULTISELL_START'then posting.deadline=GetTime()+30
-   elseif event=='AUCTION_OWNED_LIST_UPDATE'and posting.stacks==1 and not GetAuctionSellItemInfo()then
-    posting.completed=1;finish('Posted 1 stack.')
+   elseif posting.stacks==1 then
+    if event=='AUCTION_OWNED_LIST_UPDATE'then posting.ownedUpdated=true end
+    if posting.ownedUpdated and (event=='AUCTION_OWNED_LIST_UPDATE'or event=='NEW_AUCTION_UPDATE'or event=='BAG_UPDATE')then
+     local name,_,_,_,available,key=sellSlot()
+     if not name or key==posting.order.stage.key and available<=posting.slotRemaining then
+      posting.completed=1;finish('Posted 1 stack.',true)
+     end
+    end
    end
   elseif panel:IsVisible()and not busy then
-   if event=='NEW_AUCTION_UPDATE'then
+   if restage and (event=='NEW_AUCTION_UPDATE'or event=='BAG_UPDATE'or event=='ITEM_LOCK_CHANGED'or event=='CURSOR_UPDATE')then
+    scanning=true
+   elseif event=='NEW_AUCTION_UPDATE'then
     syncSellSlot();showRows()
    elseif event=='BAG_UPDATE'and not scanning then
     scanning=true
-    watcher:SetScript('OnUpdate',function()
-     scanning=nil;watcher:SetScript('OnUpdate',nil)
-     if panel:IsVisible()and not posting then rebuild();filter();details()end
-    end)
+    watcher:SetScript('OnUpdate',update)
    end
   end
  end)
@@ -504,8 +617,9 @@ function A.BuildSell(parent,buyPanel)
  end)
  panel:SetScript('OnHide',function()
   A.DismissOrder()
-  if not posting then
-   scanning=nil;watcher:SetScript('OnUpdate',nil);watcher:UnregisterAllEvents()
+  if posting then posting.hidden=true
+  else
+   restage,scanning=nil,nil;watcher:SetScript('OnUpdate',nil);watcher:UnregisterAllEvents()
    clearStage()
   end
  end)

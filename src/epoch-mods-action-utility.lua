@@ -2,7 +2,6 @@ local E = EpochModsStormscion
 local I = E.Interface
 if not I then return end
 local WHITE = [[Interface\Buttons\WHITE8X8]]
-local BORDER = [[Interface\Tooltips\UI-Tooltip-Border]]
 local FADE, CLOSE_DELAY = .12, .22
 
 function I.CreateUtilityTray(host)
@@ -15,10 +14,7 @@ function I.CreateUtilityTray(host)
     body:SetFrameStrata('DIALOG')
     body:SetClampedToScreen(true)
     body:EnableMouse(true)
-    body:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=BORDER,edgeSize=12,
-        insets={left=3,right=3,top=3,bottom=3}})
-    body:SetBackdropColor(.36,.34,.34,.98)
-    body:SetBackdropBorderColor(.77,.64,.41,.95)
+    E.CPA.SetPanelAppearance(body,'popup',.98)
     body:SetAlpha(0)
     body:Hide()
     UISpecialFrames = UISpecialFrames or {}
@@ -27,9 +23,7 @@ function I.CreateUtilityTray(host)
     trigger:SetFrameStrata('MEDIUM')
     trigger:RegisterForClicks('LeftButtonUp','RightButtonUp')
     trigger:SetAllPoints(host)
-    trigger:SetBackdrop({bgFile=WHITE,edgeFile=BORDER,edgeSize=11,insets={left=2,right=2,top=2,bottom=2}})
-    trigger:SetBackdropColor(.09,.09,.095,1)
-    trigger:SetBackdropBorderColor(.73,.62,.44,1)
+    E.CPA.SetPanelAppearance(trigger,'control')
     local icon = trigger:CreateTexture(nil,'ARTWORK')
     icon:SetPoint('TOPLEFT',trigger,'TOPLEFT',5,-5)
     icon:SetPoint('BOTTOMRIGHT',trigger,'BOTTOMRIGHT',-5,5)

@@ -65,9 +65,7 @@ local function showPresetReview(owner,mode)
   panel=CreateFrame('Frame',nil,owner);owner.presetReview=panel
   panel:SetSize(438,364);panel:SetPoint('CENTER',owner,'CENTER',0,-5)
   panel:SetFrameLevel(owner:GetFrameLevel()+12);panel:EnableMouse(true)
-  panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
-   insets={left=3,right=3,top=3,bottom=3}})
-  panel:SetBackdropColor(.05,.055,.065,.99);panel:SetBackdropBorderColor(.59,.47,.31,.95)
+  E.CPA.SetPanelAppearance(panel,'popup',.99)
   panel.title=W.text(panel,'',18,-14,16,400)
   panel.edge=panel:CreateTexture(nil,'BACKGROUND')
   panel.edge:SetPoint('TOPLEFT',panel,'TOPLEFT',18,-41);panel.edge:SetSize(402,23)

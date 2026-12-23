@@ -471,4 +471,227 @@ assert(not R.queuedSet and R.IsSetEquipped('Secure weapon'))
 assertSelected('Secure weapon')
 T.combat=false
 EquipItemByName=nil
-print('Storm UI Gear Rack editor covers sets, queues, built-in and custom rules, and floating slots')
+
+do
+ local E,C=T.E,T.E.CPA
+ getmetatable(UIParent).__index.SetJustifyV=function()end
+ dofile('epoch-mods-ui-controls.lua')
+ dofile('epoch-mods-config.lua')
+ local U=E.ResourceConfigUI
+ local makeField=U.Field
+ local widgets=getmetatable(UIParent).__index
+ for _,method in ipairs({'SetOrientation','SetMinMaxValues','SetValueStep','SetAutoFocus','SetTextInsets','SetFontObject'})do
+  widgets[method]=function()end
+ end
+ function widgets:SetThumbTexture()self.thumb=self:CreateTexture()end
+ function widgets:GetThumbTexture()return self.thumb end
+ function widgets:SetValue(value)self.value=value;self:Fire('OnValueChanged',value)end
+ function widgets:GetValue()return self.value end
+ U.Field=function(panel,module,field)
+  if field.type=='toggle'or field.key=='trinketOocOpacity'then return makeField(panel,module,field)end
+  return {layoutHeight=30,SetPoint=function()end,refresh=function()end}
+ end
+ C.RequestApply=function(module)
+  assert(module=='itemrack')
+  host.ApplySettings()
+ end
+ E.Setup={layoutEditing=true,editingGearRack=true}
+ settings.trinkets=true
+ dofile('epoch-mods-trinket-editor.lua')
+ local mover=CreateFrame('Frame',nil,UIParent)
+ local panel=assert(host.OpenTrinketEditor(mover))
+ local fade
+ for _,row in ipairs(panel.rows)do
+  if row.field and row.field.key=='trinketOocOpacity'then
+   assert(not fade and row.module=='itemrack'and row.field.default==100 and row.field.min==0 and row.field.max==100)
+   fade=row.input
+  end
+ end
+ assert(fade and fade.kind=='Slider'and fade:GetValue()==100)
+ local before=optionUpdates
+ fade:SetValue(10)
+ assert(settings.trinketOocOpacity==10 and optionUpdates==before+1)
+ host.CloseTrinketEditor()
+ assert(not panel:IsShown()and host.OpenTrinketEditor(mover)==panel and fade:GetValue()==10)
+ fade:SetValue(0)
+ assert(settings.trinketOocOpacity==0 and optionUpdates==before+2)
+ fade:SetValue(100)
+end
+
+do
+ local pickup=PickupInventoryItem
+ local cursor=GetCursorInfo
+ local popup=CreateFrame('Frame','GearRackTestBindPopup')
+ popup.button1=CreateFrame('Button',nil,popup)
+ popup.button2=CreateFrame('Button',nil,popup)
+ popup:Hide()
+ local apply,pickupOrigin,accepted,prompts=nil,nil,0,0
+ local boe={[2301]=true,[2303]=true}
+ local function findPopup(which)return popup:IsShown()and popup.which==which and popup or nil end
+ StaticPopup_FindVisible=findPopup
+ function hooksecurefunc(object,method,post)
+  local original=object[method]
+  object[method]=function(...)original(...);post(...)end
+ end
+ for _,which in ipairs({'EQUIP_BIND','AUTOEQUIP_BIND','USE_BIND','LOOT_BIND'})do
+  StaticPopupDialogs[which]={OnAccept=function(_,slot)
+   assert(slot==popup.data and apply)
+   local equip=apply
+   accepted=accepted+1
+   popup:Hide() -- The client can hide the dialog during the native accept callback.
+   if T.deferBind then T.finishBind=equip else equip()end
+  end,OnCancel=function(_,slot)
+   assert(slot==popup.data)
+   apply=nil
+  end}
+ end
+ popup:HookScript('OnHide',function()apply=nil end)
+ local function prompt(which,slot,equip,beforeShow)
+  popup:Hide()
+  popup.which,popup.data,apply=which,slot,equip
+  popup.button1:SetText('Okay');popup.button2:SetText('Cancel')
+  if not beforeShow then popup:Show()end
+  local event=which..'_CONFIRM'
+  if R.driver.events[event]then R.driver:Fire('OnEvent',event,slot)end
+  if beforeShow then popup:Show()end
+  prompts=prompts+1
+ end
+ function GetCursorInfo()
+  if T.held then return 'item',R.BaseID(T.held),T.held end
+  return cursor()
+ end
+ local container=PickupContainerItem
+ function PickupContainerItem(bag,slot)
+  if not T.held then pickupOrigin=slot end
+  container(bag,slot)
+ end
+ function ClearCursor()
+  if T.held then
+   assert(not T.bags[0][pickupOrigin],'return the held item to its original bag slot')
+   T.bags[0][pickupOrigin],T.held=T.held,nil
+  end
+ end
+ function PickupInventoryItem(slot)
+  local id=R.BaseID(T.held)
+  if boe[id]then
+   prompt('EQUIP_BIND',slot,function()boe[id]=nil;pickup(slot)end,true)
+  else pickup(slot)end
+ end
+ local secureAction
+ function EquipItemByName(link,slot)
+  assert(not T.combat or secureAction,'weapon binding uses the secure action during combat')
+  local id=R.BaseID(link)
+  for bagSlot,bagItem in pairs(T.bags[0])do
+   if R.BaseID(bagItem)==id and not select(3,GetContainerItemInfo(0,bagSlot))then
+    local function equip()
+     boe[id]=nil
+     T.inventory[slot],T.bags[0][bagSlot]=bagItem,T.inventory[slot]
+    end
+    if boe[id]then prompt('AUTOEQUIP_BIND',slot,equip)else equip()end
+    return
+   end
+  end
+ end
+ local function accept()StaticPopupDialogs[popup.which].OnAccept(popup,popup.data)end
+ local function decline()
+  StaticPopupDialogs[popup.which].OnCancel(popup,popup.data)
+  popup:Hide()
+ end
+ local function waitForAnswer(which,slot)
+  assert(findPopup(which)and popup.data==slot)
+  assert(popup.button1:GetText()=='Yes'and popup.button2:GetText()=='No')
+  local moves,count,answers=T.moves,prompts,accepted
+  T.clock=T.clock+10;T.tick(3)
+  assert(popup:IsShown()and T.moves==moves and prompts==count and accepted==answers,'waiting preserves the native prompt and issues no new moves')
+ end
+ local function press(key,secureEquip)
+  local button=_G[assert(T.bindings[key])]
+  button:Fire('PreClick')
+  if secureEquip then
+   assert(button.attributes.macrotext:find('/equipslot [combat] 16 ',1,true))
+   secureAction=true;EquipItemByName(T.link(2303),16);secureAction=nil
+  end
+  button:Fire('PostClick')
+ end
+
+ R.Data().options.EnableEvents=false
+ R.Data().options.EnableQueues=false
+ R.Data().options.EquipOnSetPick=false
+ T.items[2301]={'Unbound helm','INVTYPE_HEAD'}
+ T.items[2302]={'Chest','INVTYPE_CHEST'}
+ T.items[2303]={'Unbound sword','INVTYPE_WEAPON'}
+ T.inventory={[1]=T.link(1200),[5]=T.link(1300)}
+ T.bags={[0]={T.link(2301),T.link(2302),T.link(2303)}}
+ assert(R.SaveSet('Binding armor',{[1]=2301,[5]=2302}))
+ assert(R.BindSet('Binding armor','ALT-B'))
+ assert(host.OpenOptions(2))
+ find(sets,nil,'Dropdown'):Fire('OnClick');T.menu.choose('Binding armor')
+ local equip=find(sets,'Equip')
+ T.locked='0:1';equip:Fire('OnClick');T.tick(4)
+ assert(not popup:IsShown()and not R.transaction and T.bags[0][1]==T.link(2301),'locked source is untouched')
+ T.locked=nil
+ equip:Fire('OnClick');waitForAnswer('EQUIP_BIND',1)
+ assert(T.held==T.link(2301)and T.inventory[1]==T.link(1200)and T.inventory[5]==T.link(1300))
+ decline();T.tick(5)
+ assert(not R.transaction and not T.held and boe[2301]and T.bags[0][1]==T.link(2301)and T.inventory[5]==T.link(1300))
+
+ press('ALT-B');waitForAnswer('EQUIP_BIND',1)
+ T.deferBind=true;accept();T.tick(3)
+ assert(R.transaction and T.inventory[5]==T.link(1300),'Yes waits for the equipment change before moving on')
+ T.finishBind();T.deferBind=nil;T.tick(6)
+ assert(R.IsSetEquipped('Binding armor')and accepted==1 and not R.transaction and not T.held)
+ assert(T.bags[0][1]==T.link(1200),'the displaced item goes back into the source bag')
+
+ T.items[2304]={'Unbound trinket','INVTYPE_TRINKET'}
+ boe[2304]=true
+ T.inventory[13],T.bags[0][4]=T.link(1300),T.link(2304)
+ assert(R.SaveSet('Binding trinket',{[13]=2304}))
+ find(sets,nil,'Dropdown'):Fire('OnClick');T.menu.choose('Binding trinket')
+ equip:Fire('OnClick');waitForAnswer('EQUIP_BIND',13)
+ accept();T.tick(5)
+ assert(R.IsSetEquipped('Binding trinket')and accepted==2 and not R.transaction)
+ T.inventory[13],T.bags[0][4]=T.link(1300),T.link(2304)
+ boe[2304]=true
+ T.cooling=1300
+ R.Data().options.EnableQueues=true
+ R.Data().queues[13]={enabled=true,items={R.ItemID(2304)}}
+ R.driver:Fire('OnEvent','BAG_UPDATE');T.tick(3);waitForAnswer('EQUIP_BIND',13)
+ decline();T.tick(4)
+ local count=prompts
+ R.driver:Fire('OnEvent','BAG_UPDATE_COOLDOWN');T.tick(4)
+ assert(prompts==count and boe[2304]and not R.transaction,'a cooling item queue does not reopen a declined prompt')
+ R.Data().options.EnableQueues=false
+ T.cooling=nil
+
+ assert(R.SaveSet('Binding weapon',{[1]=1200,[16]=2303}))
+ assert(R.BindSet('Binding weapon','ALT-Q'))
+ press('ALT-Q');T.tick(3);waitForAnswer('AUTOEQUIP_BIND',16)
+ decline();T.tick(6)
+ assert(not R.transaction and not T.inventory[16]and boe[2303] and T.inventory[1]==T.link(1200))
+
+ T.inventory[1]=T.link(2301);T.bags[0][1]=T.link(1200)
+ T.combat=true
+ assert(R.EquipSet('Binding weapon'));T.tick(4)
+ assert(R.queuedSet and not R.driver:GetScript('OnUpdate'))
+ press('ALT-Q',true);waitForAnswer('AUTOEQUIP_BIND',16)
+ T.combat=false;R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(4)
+ assert(R.queuedSet and T.inventory[1]==T.link(2301),'leaving combat does not advance a set while the prompt is open')
+ popup:Hide();T.tick(6)
+ assert(not R.queuedSet and not R.transaction and boe[2303]and T.inventory[1]==T.link(2301))
+
+ T.combat=true;press('ALT-Q',true);waitForAnswer('AUTOEQUIP_BIND',16)
+ accept();T.tick(4)
+ assert(T.inventory[16]==T.link(2303)and R.queuedSet and T.inventory[1]==T.link(2301))
+ T.combat=false;R.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');T.tick(6)
+ assert(R.IsSetEquipped('Binding weapon')and accepted==3 and not R.queuedSet and not R.transaction)
+
+ for _,which in ipairs({'EQUIP_BIND','AUTOEQUIP_BIND','USE_BIND','LOOT_BIND'})do
+  prompt(which,1,function()end)
+  T.tick(3)
+  assert(popup.button1:GetText()=='Okay'and popup.button2:GetText()=='Cancel'and not R.transaction,
+   'unrelated bind prompts retain the native labels and leave Gear Rack idle')
+  popup:Hide()
+ end
+end
+
+print('Storm UI Gear Rack editor covers sets, queues, rules, floating slots, trinket opacity, and native binding prompts')

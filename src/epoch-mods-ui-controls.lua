@@ -4,7 +4,8 @@ E.UIControls = U
 
 local white = [[Interface\Buttons\WHITE8X8]]
 local fieldBackdrop = {bgFile=white, edgeFile=white, edgeSize=1.5}
-local fieldBorder = {.40, .52, .60, 1}
+local fieldBorder = {.56, .50, .39, .95}
+local roundedField = {bgFile=white, insets={left=1,right=1,top=1,bottom=1}}
 local focusBorder = {.62, .86, 1, 1}
 local errorColor = {1, .57, .46, 1}
 local contrastFill = {.015, .02, .028, 1}
@@ -27,13 +28,18 @@ local function higherContrast()
     return E.HigherContrast and E.HigherContrast()
 end
 
+local function applyColor(region, method, rgba)
+    if method == 'SetBackdropBorderColor' and region.stormTrim then
+        E.CPA.SetPanelBorderColor(region, unpack(rgba))
+    else region[method](region, unpack(rgba)) end
+end
 function U.ThemeColor(region, method, normal, contrast)
     local styles = colors[region]
     if not styles then styles = {}; colors[region] = styles end
     local style = styles[method]
     if not style then style = {}; styles[method] = style end
     style[1], style[2] = normal, contrast
-    region[method](region, unpack(higherContrast() and contrast or normal))
+    applyColor(region, method, higherContrast() and contrast or normal)
 end
 
 function U.TextTone(region, tone, normal)
@@ -44,13 +50,13 @@ end
 function U.RefreshContrast()
     local index = higherContrast() and 2 or 1
     for region, styles in pairs(colors) do
-        for method, style in pairs(styles) do region[method](region, unpack(style[index])) end
+        for method, style in pairs(styles) do applyColor(region, method, style[index]) end
     end
 end
 
-function U.ThemeBackdrop(widget, fill, border)
+function U.ThemeBackdrop(widget, fill, border, contrastRim)
     U.ThemeColor(widget, 'SetBackdropColor', fill, contrastFill)
-    U.ThemeColor(widget, 'SetBackdropBorderColor', border, contrastBorder)
+    U.ThemeColor(widget, 'SetBackdropBorderColor', border, contrastRim or contrastBorder)
 end
 
 function U.ClearTheme(widget)
@@ -58,7 +64,10 @@ function U.ClearTheme(widget)
 end
 
 function U.StyleField(widget)
-    widget:SetBackdrop(fieldBackdrop)
+    if E.CPA and E.CPA.GradientBorder then
+        widget:SetBackdrop(roundedField)
+        E.CPA.GradientBorder(widget, 6)
+    else widget:SetBackdrop(fieldBackdrop) end
     U.ThemeBackdrop(widget, {.055, .075, .095, 1}, fieldBorder)
 end
 
@@ -144,7 +153,9 @@ function U.Scrollbar(slider, width, height)
     slider:SetOrientation('VERTICAL')
     slider:SetSize(width, height)
     U.SliderThumb(slider, math.max(1, width - 4), math.max(1, math.min(24, height - 4)))
-    U.StyleField(slider)
+    -- A narrow scroll track needs straight edges throughout its travel.
+    slider:SetBackdrop(fieldBackdrop)
+    U.ThemeBackdrop(slider, {.055, .075, .095, 1}, fieldBorder)
 end
 
 function U.ClearNumericError(edit)

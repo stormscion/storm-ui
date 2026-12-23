@@ -846,9 +846,7 @@ local function toggleStack(pin)
   stack=CreateFrame('Frame',nil,world)
   stack:SetFrameStrata('DIALOG');stack:SetClampedToScreen(true);stack:EnableMouse(true)
   stack:SetWidth(310)
-  stack:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
-   insets={left=3,right=3,top=3,bottom=3}})
-  stack:SetBackdropColor(.07,.06,.06,1)
+  E.CPA.SetPanelAppearance(stack,'popup')
   stack.heading=stack:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   stack.heading:SetPoint('TOPLEFT',stack,'TOPLEFT',10,-10)
   local close=CreateFrame('Button',nil,stack,'UIPanelCloseButton')
@@ -1195,9 +1193,7 @@ end
 local function createDungeonDetails(view)
  local pane=CreateFrame('Frame',nil,view)
  pane:SetFrameStrata('DIALOG');pane:EnableMouse(true)
- pane:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
- pane:SetBackdropColor(.065,.06,.055,.96)
+ E.CPA.SetPanelAppearance(pane,'window',.96)
  local close=CreateFrame('Button',nil,pane,'UIPanelCloseButton')
  close:SetPoint('TOPRIGHT',pane,'TOPRIGHT',1,1);close:SetScript('OnClick',function()pane:Hide()end)
  pane:HookScript('OnHide',function()syncLootLayout(view)end)
@@ -1538,8 +1534,6 @@ local function dungeonPanel(view)
  panel:SetPoint('TOPLEFT',view.filter,'BOTTOMLEFT',0,-5)
  panel:SetWidth(224);panel:EnableMouse(true);panel:EnableMouseWheel(true)
  panel:SetFrameStrata('DIALOG')
- panel:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
  preparationControls(panel)
  panel.status=panel.list:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
  panel.status:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-31);panel.status:SetTextColor(.82,.82,.84)
@@ -1726,9 +1720,7 @@ function V.DungeonStarterNotice(title,added,instance,turnIn)
  if not notice then
   notice=CreateFrame('Frame',nil,view)
   notice:SetPoint('TOP',view.canvas,'TOP',0,-39);notice:SetFrameStrata('DIALOG');notice:SetHeight(27)
-  notice:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],
-   edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
-  notice:SetBackdropColor(.065,.06,.055,.92)
+  E.CPA.SetPanelAppearance(notice,'popup',.92)
   notice.label=notice:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   notice.label:SetPoint('CENTER')
   if notice.label.SetWordWrap then notice.label:SetWordWrap(false)end
@@ -1764,7 +1756,7 @@ function V.RefreshDungeonOpacity()
  local panel=world and world.dungeonPanel
  if not panel then return end
  local opacity=math.max(0,math.min(100,tonumber(E.Settings('questing').dungeonPanelOpacity)or 80))/100
- if panel.opacity~=opacity then panel.opacity=opacity;panel:SetBackdropColor(.065,.06,.055,opacity)end
+ if panel.opacity~=opacity then panel.opacity=opacity;E.CPA.SetPanelAppearance(panel,'window',opacity)end
 end
 function V.DungeonPartyVisible(name)
  local panel=world and world.dungeonPanel

@@ -114,7 +114,8 @@ function L.CurrentWidth(source,c)
  c=c or L.config or settings()
  if source==11 then
   local size=math.max(6,math.min(32,tonumber(c.comboSize)or 14))
-  return c.comboCompact and size*1.1 or size
+  -- Compact spacing changes the five dots, never the single readout.
+  return c.comboCompact and c.comboStyle~=3 and size*1.1 or size
  end
  return source==2 and(tonumber(c.castWidth)or 6)or((source==9 or source==10)and(tonumber(c.swingWidth)or 10)or(tonumber(c.width)or 4))
 end

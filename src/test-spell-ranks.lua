@@ -85,7 +85,8 @@ local enabled=true
 EpochModsStormscionDB={}
 EpochModsStormscion={
  ModuleEnabled=function()return true end,Interface={ApplySettings=noop},
- CPA={Get=function(_,key)return key=='spellBookFutureRanks'and enabled end,schemas={interface={sections={}}}},
+ CPA={SetPanelAppearance=function(frame,role)frame.uiRole=role end,
+  Get=function(_,key)return key=='spellBookFutureRanks'and enabled end,schemas={interface={sections={}}}},
 }
 function LoadAddOn(name)
  assert(name=='StormUISpellRanks')
@@ -96,6 +97,7 @@ SpellBookFrame:Show()
 SpellBookFrame:OnShow()
 local function row(text)
  local panel=StormUIUnlearnedSpellbook
+ assert(panel.uiRole=='window')
  if not panel:IsShown()then return end
  for _,entry in ipairs(panel.rows)do
   if entry:IsShown()and entry.name.text==text then return entry end

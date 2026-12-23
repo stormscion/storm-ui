@@ -84,7 +84,7 @@ local function make()
  local f=CreateFrame('Frame','StormUIUnitFramePreview',UIParent);V.root=f
  f:SetSize(534,292);f:SetFrameStrata('DIALOG');f:SetFrameLevel(100);f:SetClampedToScreen(true)
  f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton')
- f:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1});f:SetBackdropColor(.035,.045,.055,.96);f:SetBackdropBorderColor(.35,.5,.6,1)
+ C.SetPanelAppearance(f,'window',.96)
  local title=text(f,12);title:SetPoint('TOPLEFT',f,'TOPLEFT',12,-10);title:SetText('Unit Frames - preview')
  local hint=text(f,9);hint:SetPoint('TOPLEFT',f,'TOPLEFT',12,-30);hint:SetText('Drag this window. Samples use the current settings; live frames stay unchanged.')
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-2,-2)

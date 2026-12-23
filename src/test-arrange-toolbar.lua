@@ -50,8 +50,14 @@ do
  Minimap:Fire('OnMouseUp','LeftButton')
  T.shift=true;Minimap:Fire('OnMouseUp','RightButton');T.shift=false
  Minimap:Fire('OnMouseUp','RightButton');Minimap:Fire('OnMouseUp','RightButton')
- assert(starts==2 and locks==2 and native==2)
- restore();Minimap:Fire('OnMouseUp','RightButton');assert(native==3)
+ assert(starts==1 and locks==1 and native==4,'the bare map keeps its native right-click')
+ clicks(true)
+ local calendar=0
+ GameTimeFrame_OnClick=function()calendar=calendar+1 end
+ Minimap:Fire('OnMouseUp','RightButton')
+ T.shift=true;Minimap:Fire('OnMouseUp','MiddleButton');T.shift=false
+ assert(starts==1 and locks==1 and native==6 and calendar==1,'calendar shortcut preserves native clicks')
+ restore();Minimap:Fire('OnMouseUp','RightButton');assert(native==7)
  Minimap=oldMap
 end
 S.ShowPreviewBack()

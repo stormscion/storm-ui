@@ -866,9 +866,9 @@ local sections={hearth={'0','Travel'},keys={'0k','Keys'},quest={'1','Quests'},se
 local manualCategories={'quest','equipment','consumables','profession','misc'}
 local canAssign={}
 for _,key in ipairs(manualCategories)do canAssign[key]=true end
-local function setName(link)
+local function setName(link,bag,slot)
  local gear=E.GearRack
- return gear and gear.BagSetName and gear.BagSetName(link)
+ return gear and gear.BagSetName and gear.BagSetName(link,bag,slot)
 end
 local function assignment(settings,id)
  local assignments=settings and settings.itemCategories
@@ -890,7 +890,7 @@ local function slotAssignmentConflict(bag,slot,id,link,name,class,classID,quest,
  local marks=B.JunkMarks and B.JunkMarks()
  local destroy=B.DestroyItems
  local action=destroy and destroy.AutomaticCategory(destroy.AutomaticRules(),bag,slot,id,quality,link,count or 1)
- return assignmentConflict(bag,slot,id,name,class,classID,quest,setName(link),marks and marks[id],locked,action)
+ return assignmentConflict(bag,slot,id,name,class,classID,quest,setName(link,bag,slot),marks and marks[id],locked,action)
 end
 function U.AssignedCategory(settings,bag,slot,id,link,name,class,quest,quality,classID)
  if not settings or not settings.enabled or not settings.categories then return end
@@ -1067,7 +1067,7 @@ local function categoryLayout(settings,columns,order,sizes)
     item.subclass,item.equipLoc,item.sellPrice=sub,loc,value
     item.family=GetItemFamily and GetItemFamily(link)
     item.category=B.Classify(item.id,class,isQuest,profile,loc,q)
-    local set=setName(link)
+    local set=setName(link,bag,slot)
     local action
     if automatic and item.category~='quest' and not set then
      action=destroy.AutomaticCategory(automatic,bag,slot,item.id,q,link,item.count)
@@ -1279,52 +1279,6 @@ local function projectCategories(view)
  if #groups>0 then result.scale=math.min(1,view.width/width,view.height/height)end
  view.projection=result
  return result
-end
-local function accentSection(outline)
- -- The native 128x16 tooltip atlas has a top-left corner at (64,0).
- -- Keep the entire bend and mirror it. Extend its last straight texels to
- -- the side midpoints so the curve, shadow and fade share one contour.
- local tile=[[Interface\Tooltips\UI-Tooltip-Border]]
- local radius=9
- local u0,u1,v0,v1=64/128,72/128,0,8/16
- outline.edges={}
- local function piece(u,v,s,t)
-  local tex=outline:CreateTexture(nil,'ARTWORK')
-  table.insert(outline.edges,tex)
-  tex:SetTexture(tile)
-  tex:SetTexCoord(u,s,v,t)
-  return tex
- end
- local function fade(strip,axis,reverse)
-  if reverse then
-   strip:SetGradientAlpha(axis,.82,.65,.4,.42,1,.78,.32,1)
-  else
-   strip:SetGradientAlpha(axis,1,.78,.32,1,.82,.65,.4,.42)
-  end
- end
- for _,vertical in ipairs({'TOP','BOTTOM'})do
-  local top=vertical=='TOP'
-  local v,t=top and v0 or v1,top and v1 or v0
-  for _,horizontal in ipairs({'LEFT','RIGHT'})do
-   local left=horizontal=='LEFT'
-   local u,s=left and u0 or u1,left and u1 or u0
-   local corner=vertical..horizontal
-   local cap=piece(u,v,s,t)
-   cap:SetPoint(corner,outline,corner,0,0)
-   cap:SetSize(radius,radius)
-   cap:SetVertexColor(1,.78,.32,1)
-   local across=piece(u1,v,u1+1/128,t)
-   across:SetPoint(corner,outline,corner,left and radius or -radius,0)
-   across:SetPoint(vertical..(left and 'RIGHT'or 'LEFT'),outline,vertical,0,0)
-   across:SetHeight(radius)
-   fade(across,'HORIZONTAL',not left)
-   local down=piece(u,v1,s,v1+1/16)
-   down:SetPoint(corner,outline,corner,0,top and -radius or radius)
-   down:SetPoint((top and 'BOTTOM'or 'TOP')..horizontal,outline,horizontal,0,0)
-   down:SetWidth(radius)
-   fade(down,'VERTICAL',top)
-  end
- end
 end
 local function sectionEnter(button)
  local section=button.stormSection
@@ -1574,7 +1528,7 @@ local function drawSections(f,groups,x,top,projection)
   if not outline then
    outline=CreateFrame('Frame',nil,f.tray)
    outline:EnableMouse(false)
-   accentSection(outline)
+   outline.edges=C.GradientBorder(outline,9,1,.78,.32,1)
    local header=CreateFrame('Button',nil,outline)
    header.surface,header.index,header.stormSection=f,i,outline
    header:SetPoint('BOTTOMLEFT',outline,'TOPLEFT',0,0)

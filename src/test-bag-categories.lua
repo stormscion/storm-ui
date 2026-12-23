@@ -41,6 +41,33 @@ function GetItemInfo(link)
  return row[1],link,row[2],1,1,row[3],row[4],1,row[5]or '',nil,50
 end
 U.sizes[0]=12
+do
+ local original=UnitClass
+ UnitClass=function()return 'Druid','DRUID'end
+ dofile('epoch-mods-reagent-catalogue.lua')
+ UnitClass=original
+ local classify=E.Bags.Classify
+ assert(classify(17021,'Reagent',false,cfg,'',1)=='consumables')
+ assert(classify(17037,'Trade Goods',false,cfg,'',1)=='consumables')
+ assert(classify(17026,nil,false,cfg)=='consumables','uncached class reagents use the item ID')
+ assert(classify(17031,'Reagent',false,cfg,'',1)=='profession','another class’s reagent keeps its usual category')
+ assert(classify(17021,'Reagent',true,cfg,'',1)=='quest')
+ assert(classify(17021,'Reagent',false,{overrides={['17021']='misc'}},'',1)=='misc')
+ local readLink,readInfo,readSlot=GetContainerItemLink,GetItemInfo,GetContainerItemInfo
+ function GetContainerItemLink(_,slot)return slot==1 and 'item:17037'or 'item:2770'end
+ function GetContainerItemInfo()return 'icon',1 end
+ function GetItemInfo(link)
+  if type(link)=='string'then return 'Supply',link,1,1,1,'Trade Goods','Other',20,'',nil,10 end
+ end
+ for _,bag in ipairs({0,-1})do
+  U.sizes[bag]=2
+  local _,groups=U.CategoryLayout(cfg.unified,10,{bag})
+  assert(#groups==2 and groups[1].label=='Consumables'and groups[1][1].id==17037)
+  assert(groups[2].label=='Professions'and groups[2][1].id==2770)
+ end
+ U.sizes[0],U.sizes[-1]=12,nil
+ GetContainerItemLink,GetItemInfo,GetContainerItemInfo=readLink,readInfo,readSlot
+end
 for columns=4,18 do
  for _,split in ipairs({false,true})do
   cfg.unified.splitSets=split;cfg.unified.splitMaterials=split

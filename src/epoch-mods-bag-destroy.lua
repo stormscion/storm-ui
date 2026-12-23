@@ -337,7 +337,71 @@ local function makeRow(parent,index)
  end)
  return row
 end
+-- The saved list is keyed by item ID, not by a current bag slot. Keep its
+-- controls and mouse handlers separate from the destructive stack preview.
+local perPage=8
+local markKinds={vendor='Sell / destroy',saleOnly='Sell only',destroyOnly='Destroy only',[true]='Sell / destroy'}
+local function savedCount()
+ local n=0
+ for id,mark in pairs(B.JunkMarks())do
+  if type(id)=='number'and markKinds[mark]then n=n+1 end
+ end
+ return n
+end
+local function loadMarks(f)
+ local entries={}
+ for id,mark in pairs(B.JunkMarks())do
+  if type(id)=='number'and markKinds[mark]then
+   local name,link,_,_,_,_,_,_,_,icon=GetItemInfo(id)
+   entries[#entries+1]={id=id,kind=mark,name=name,link=link,icon=icon}
+  end
+ end
+ table.sort(entries,function(a,b)
+  if a.name==b.name then return a.id<b.id end
+  return a.name and (not b.name or a.name<b.name)or false
+ end)
+ f.entries=entries
+end
+local function markTip(row)
+ local item=row.entry
+ if not item or not GameTooltip then return end
+ GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
+ if item.link then GameTooltip:SetHyperlink(item.link)else GameTooltip:SetText(item.name or 'Item #'..item.id)end
+ GameTooltip:AddLine('Remove clears the mark for every copy. Automatic junk rules still apply.',1,.82,.28,true)
+ GameTooltip:Show()
+end
+local function drawMarks(f)
+ local entries=f.entries
+ local pages=math.max(1,math.ceil(#entries/perPage))
+ f.page=math.max(1,math.min(f.page or 1,pages))
+ f.waiting=false
+ for i,row in ipairs(f.markRows)do
+  local item=entries[(f.page-1)*perPage+i]
+  if row.entry~=item then hideItemTooltip(row)end
+  row.entry=item
+  if item then
+   row.icon:SetTexture(item.icon or [[Interface\Icons\INV_Misc_QuestionMark]])
+   row.name:SetText(item.name or 'Item #'..item.id)
+   row.kind:SetText(markKinds[item.kind])
+   row:Show()
+   if not item.name then f.waiting=true end
+  else row:Hide()end
+ end
+ f.markSummary:SetText(#entries==0 and 'No saved marks. Alt-right-click an item to add one.'or
+  ('%d saved  ·  Page %d / %d'):format(#entries,f.page,pages))
+ if f.page>1 then f.prev:Enable()else f.prev:Disable()end
+ if f.page<pages then f.next:Enable()else f.next:Disable()end
+ if #entries>0 then f.clear:Enable()else f.clear:Disable()end
+ f.clear:SetText(f.clearing and ('Clear all (%d)?'):format(#entries)or 'Clear all marks')
+end
 local function refresh(resetScroll)
+ if dialog.managing then
+  preview=nil
+  loadMarks(dialog)
+  drawMarks(dialog)
+  return
+ end
+ dialog.manage:SetText(('My marks (%d)'):format(savedCount()))
  local config=settings()
  local limit=silver(dialog.cap:GetText())
  preview=nil
@@ -382,7 +446,7 @@ function D.CanMarkUnsellable(bag,slot)
  return stack and stack.value==0
 end
 function D.RefreshMarks()
- if dialog and dialog:IsShown()then refresh()end
+ if dialog and dialog:IsShown()then dialog.clearing=nil;refresh()end
 end
 updatePreview=function(self)
  if GetTime()<self.refreshAt then return end
@@ -462,6 +526,68 @@ local function text(frame,size,value)
  local label=frame:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
  C.Font(label,size,'');label:SetText(value);return label
 end
+local function markButton(parent,width,caption,action)
+ local b=CreateFrame('Button',nil,parent,'UIPanelButtonTemplate')
+ b:SetSize(width,22);b:SetText(caption);b:SetScript('OnClick',action)
+ return b
+end
+local function makeMarkList(f)
+ local panel=CreateFrame('Frame',nil,f);f.marksPanel=panel
+ panel:SetAllPoints(f)
+ local hint=text(panel,11,'Removing marks keeps the items in your bags.')
+ hint:SetPoint('TOPLEFT',17,-45);hint:SetTextColor(1,.82,.28)
+ f.markRows={}
+ for i=1,perPage do
+  local row=CreateFrame('Frame',nil,panel);f.markRows[i]=row
+  row:SetPoint('TOPLEFT',16,-63-(i-1)*24);row:SetSize(332,24);row:EnableMouse(true)
+  row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetPoint('LEFT',2,0);row.icon:SetSize(18,18)
+  row.icon:SetTexCoord(.07,.93,.07,.93)
+  row.name=text(row,11,'');row.name:SetPoint('LEFT',row.icon,'RIGHT',5,0)
+  row.name:SetWidth(142);row.name:SetJustifyH('LEFT');row.name:SetWordWrap(false)
+  row.kind=text(row,10,'');row.kind:SetPoint('RIGHT',-80,0);row.kind:SetTextColor(.83,.77,.63)
+  row:SetScript('OnEnter',markTip);row:SetScript('OnLeave',hideItemTooltip);row:SetScript('OnHide',hideItemTooltip)
+  local remove=markButton(row,74,'Remove',function(self)
+   local item=self.pressed;self.pressed=nil
+   if not item or item~=row.entry then return end
+   local marks=B.JunkMarks()
+   if marks[item.id]==item.kind then marks[item.id]=nil end
+   B.JunkMarksChanged()
+  end)
+  remove:SetPoint('RIGHT',0,0);row.remove=remove
+  remove:SetScript('OnMouseDown',function(self,button)self.pressed=button=='LeftButton'and row.entry or nil end)
+  remove:SetScript('OnHide',function(self)self.pressed=nil end)
+ end
+ f.markSummary=text(panel,11,'');f.markSummary:SetPoint('BOTTOMLEFT',17,44)
+ local function page(step)
+  f.clearing=nil;f.page=f.page+step;drawMarks(f)
+ end
+ f.prev=markButton(panel,70,'Prev',function()page(-1)end);f.prev:SetPoint('BOTTOMLEFT',15,14)
+ f.next=markButton(panel,70,'Next',function()page(1)end);f.next:SetPoint('LEFT',f.prev,'RIGHT',4,0)
+ panel:EnableMouseWheel(true)
+ panel:SetScript('OnMouseWheel',function(_,delta)page(delta>0 and -1 or 1)end)
+ f.clear=markButton(panel,122,'Clear marks',function()
+  if not f.managing or #f.entries==0 then return end
+  if not f.clearing then f.clearing=true;drawMarks(f);return end
+  local marks=B.JunkMarks()
+  for _,item in ipairs(f.entries)do
+   if marks[item.id]==item.kind then marks[item.id]=nil end
+  end
+  B.JunkMarksChanged()
+ end)
+ f.clear:SetPoint('BOTTOMRIGHT',-15,14)
+end
+local function selectList(f,manage)
+ f.managing=manage;f.clearing=nil;f.page=1
+ if manage then
+  f.cap:ClearFocus();f.review:Hide()
+  if not f.marksPanel then makeMarkList(f)end
+  f.marksPanel:Show();f.manage:SetText('Back to stacks')
+ else
+  if f.marksPanel then f.marksPanel:Hide()end
+  f.review:Show()
+ end
+ refreshFromInput()
+end
 local function build(owner)
  local f=CreateFrame('Frame','StormUIDestroyItems',owner)
  f:SetSize(364,316);f:SetPoint('CENTER',owner,'CENTER');f:SetFrameStrata('FULLSCREEN_DIALOG')
@@ -469,43 +595,49 @@ local function build(owner)
  local title=text(f,14,'Destroy / Sell Junk');title:SetPoint('TOPLEFT',17,-15);title:SetTextColor(1,.82,.28)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton')
  close:SetPoint('TOPRIGHT',-5,-4);close:SetScript('OnClick',function()f:Hide()end)
- local label=text(f,11,'Limit per stack');label:SetPoint('TOPLEFT',17,-47)
- local cap=CreateFrame('EditBox','StormUIDestroyItemsCap',f,'InputBoxTemplate');f.cap=cap
+ f.manage=markButton(f,128,'My marks',function()selectList(f,not f.managing)end)
+ f.manage:SetPoint('TOPRIGHT',-39,-10)
+ local review=CreateFrame('Frame',nil,f);review:SetAllPoints(f);f.review=review
+ local label=text(review,11,'Limit per stack');label:SetPoint('TOPLEFT',17,-47)
+ local cap=CreateFrame('EditBox','StormUIDestroyItemsCap',review,'InputBoxTemplate');f.cap=cap
  cap:SetSize(61,22);cap:SetPoint('LEFT',label,'RIGHT',10,0)
  cap:SetNumeric(true);cap:SetMaxLetters(5);cap:SetAutoFocus(false)
  cap:SetScript('OnEnterPressed',function(self)self:ClearFocus();applyCap()end)
  cap:SetScript('OnEditFocusLost',saveCap)
  cap:SetScript('OnEscapePressed',function()f:Hide()end)
- local unit=text(f,11,'silver');unit:SetPoint('LEFT',cap,'RIGHT',7,0)
+ local unit=text(review,11,'silver');unit:SetPoint('LEFT',cap,'RIGHT',7,0)
  f.filters={}
  for i,category in ipairs(categories)do
   local key=category.key
-  local check=CreateFrame('CheckButton',nil,f,'UICheckButtonTemplate')
+  local check=CreateFrame('CheckButton',nil,review,'UICheckButtonTemplate')
   check:SetSize(22,22);check:SetPoint('TOPLEFT',16+(i-1)*92,-71)
-  local caption=text(f,11,category.label);caption:SetPoint('LEFT',check,'RIGHT',2,0)
+  local caption=text(review,11,category.label);caption:SetPoint('LEFT',check,'RIGHT',2,0)
   if check.SetHitRectInsets then check:SetHitRectInsets(0,-caption:GetStringWidth()-2,0,0)end
   check:SetScript('OnClick',function(self)
    C.Set('bags','destroy.'..key,not not self:GetChecked());refreshFromInput()
   end)
   f.filters[key]=check
  end
- local scroll=CreateFrame('ScrollFrame','StormUIDestroyItemsScroll',f,'UIPanelScrollFrameTemplate');f.scroll=scroll
+ local scroll=CreateFrame('ScrollFrame','StormUIDestroyItemsScroll',review,'UIPanelScrollFrameTemplate');f.scroll=scroll
  scroll:SetPoint('TOPLEFT',16,-98);scroll:SetPoint('BOTTOMRIGHT',-33,62)
  local list=CreateFrame('Frame',nil,scroll);list:SetSize(315,1);scroll:SetScrollChild(list);f.list=list;f.rows={}
- f.summary=text(f,11,'');f.summary:SetPoint('BOTTOMLEFT',17,46)
- local button=CreateFrame('Button',nil,f,'UIPanelButtonTemplate');f.confirm=button
+ f.summary=text(review,11,'');f.summary:SetPoint('BOTTOMLEFT',17,46)
+ local button=CreateFrame('Button',nil,review,'UIPanelButtonTemplate');f.confirm=button
  button:SetSize(125,23);button:SetPoint('BOTTOMRIGHT',-15,14);button:SetText('Destroy stacks')
  button:SetScript('OnClick',confirm)
- local refreshButton=CreateFrame('Button',nil,f,'UIPanelButtonTemplate')
+ local refreshButton=CreateFrame('Button',nil,review,'UIPanelButtonTemplate')
  refreshButton:SetSize(72,23);refreshButton:SetPoint('BOTTOMLEFT',15,14);refreshButton:SetText('Refresh')
  refreshButton:SetScript('OnClick',applyCap)
  f:SetScript('OnEvent',function(self,event,bag)
+  if self.managing and event~='GET_ITEM_INFO_RECEIVED'then return end
   if (event=='GET_ITEM_INFO_RECEIVED'and not self.waiting)
    or ((event=='BAG_UPDATE'or event=='ITEM_LOCK_CHANGED')and type(bag)=='number'and (bag<0 or bag>LAST))then return end
   schedulePreview(.08)
  end)
  f:SetScript('OnHide',function(self)
   saveCap(cap);cap:ClearFocus();preview=nil
+  self.managing=nil;self.clearing=nil;self.entries=nil
+  if self.marksPanel then self.marksPanel:Hide()end
   for _,row in ipairs(self.rows)do row.stack=nil;row.pressed=nil;hideItemTooltip(row)end
   self:UnregisterAllEvents();self:SetScript('OnUpdate',nil)
   self.refreshAt=nil;self.waiting=nil
@@ -518,7 +650,10 @@ function D.ApplyBackgroundOpacity(opacity)
  if dialog and C.SetBagBackgroundOpacity then C.SetBagBackgroundOpacity(dialog,opacity)end
 end
 function D.Open(owner)
- if not available()or GetCursorInfo()then E.Print('Finish the current bag action before destroying items.');return end
+ local merchant=MerchantFrame and MerchantFrame:IsShown()
+ if not E.ModuleEnabled('bags')or InCombatLockdown()or (not merchant and not available())or GetCursorInfo()then
+  E.Print('Finish the current bag action before destroying items.');return
+ end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
  if not dialog then dialog=build(owner)end
  if B.BackgroundOpacity then D.ApplyBackgroundOpacity(B.BackgroundOpacity())end
@@ -532,7 +667,7 @@ function D.Open(owner)
  dialog.cap.dirty=nil
  dialog.cap:SetScript('OnTextChanged',function(self)self.dirty=true;refreshFromInput()end)
  for _,event in ipairs(previewEvents)do dialog:RegisterEvent(event)end
- dialog:Show();refreshFromInput()
+ dialog:Show();selectList(dialog,merchant)
 end
 function D.Close(owner)
  if dialog and (not owner or dialog:GetParent()==owner)then dialog:Hide()end
@@ -565,7 +700,7 @@ function D.SetButtonActions(button,owner)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
   GameTooltip:SetText('Destroy / Sell Junk')
   GameTooltip:AddLine('Alt-right-click an item to mark or unmark junk. Auto-sell prioritizes sellable marks.',1,1,1,true)
-  GameTooltip:AddLine('Left-click to review. Right-click this button to destroy all eligible junk within the limit, including marked items.',1,.82,.28,true)
+  GameTooltip:AddLine('Left-click to review stacks or manage My marks. Right-click to destroy eligible stacks within the limit.',1,.82,.28,true)
   GameTooltip:Show()
  end)
  button:SetScript('OnLeave',function()GameTooltip:Hide()end)

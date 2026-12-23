@@ -283,7 +283,8 @@ do
  local area,token,floor=762,'ScarletMonastery',2
  local enabled,installed=true,true
  local settings={provider=3}
- local E={QuestingLoader={art={},IsCommission=noop},Questing={IsDungeonStartTracked=noop,IsDungeonTurnInTracked=noop,
+ local E={CPA={SetPanelAppearance=function(f,role,opacity)f.uiRole,f.fillOpacity=role,opacity end},
+  QuestingLoader={art={},IsCommission=noop},Questing={IsDungeonStartTracked=noop,IsDungeonTurnInTracked=noop,
   SetDungeonPartySharing=noop},
   ModuleEnabled=function()return enabled end,Settings=function()return settings end,
   DungeonLootLoader={HasData=function()return installed end,LoadPack=function()
@@ -323,6 +324,9 @@ do
  V.ShowDungeonMap('Scarlet Monastery',offers,{},true)
  local view=V.ShowWorldControls(nil,false,false,true,true,false)
  local panel,toggle=view.dungeonPanel,view.dungeonToggle
+ assert(panel.uiRole=='window'and panel.fillOpacity==.8)
+ settings.dungeonPanelOpacity=0;V.RefreshDungeonOpacity();assert(panel.fillOpacity==0)
+ settings.dungeonPanelOpacity=80;V.RefreshDungeonOpacity()
  local card=panel.card
  local function click(b)b.scripts.OnClick(b,'LeftButton')end
  assert(lockoutReads==1 and packReads==0 and card:IsVisible())
@@ -423,6 +427,7 @@ do
  assert(row.name.point[4]+row.name:GetWidth()<row:GetWidth()+row.party.point[4]-row.party:GetWidth())
  click(row)
  local pane=view.dungeonDetails
+ assert(pane.uiRole=='window')
  assert(pane:IsVisible()and pane.body.text:find('Report pending',1,true))
  party={state='sharing',peers={{name='Navi',rows={[1]={state='a',percent=0},[100]={state='r'}}},
   {name='Alric',rows={[2]={state='a'}}}},reported=2}

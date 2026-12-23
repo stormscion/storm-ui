@@ -919,17 +919,17 @@ end
 for _,group in ipairs(groups)do
  local id=group.id
  local function chosen()return enabled() and selected()==group end
- local function canFade()return chosen() and not C.Get('interface','actionBarCombatOnly.'..id,false)end
- local function fading()return canFade() and C.Get('interface','actionBarFade.'..id,false)end
+ local function outsideOpacity()return presentation and presentation.ActionBarOutsideCombatOpacity(id)or 100 end
  selectedFields[#selectedFields+1]={label='Visibility',type='separator',visible=chosen}
- selectedFields[#selectedFields+1]={key='actionBarCombatOnly.'..id,label='Show only in combat',type='toggle',default=false,visible=chosen,
-  tooltip='Fade this bar out completely outside combat. It stays visible while unlocked so you can edit it.'}
- selectedFields[#selectedFields+1]={key='actionBarFade.'..id,label='Fade outside combat',type='toggle',default=false,visible=canFade,
-  tooltip='Dim this bar outside combat using its own fade opacity.'}
- selectedFields[#selectedFields+1]={key='actionBarFadeOpacity.'..id,label='Fade opacity (%)',type='range',min=10,max=100,step=5,default=35,
-  inherit='actionBarsFadeOpacity',inheritLabel='Shared fade opacity',visible=fading,
-  tooltip='Set the out-of-combat opacity relative to the normal bar opacity.'}
- selectedFields[#selectedFields+1]={key='actionBarFadeHover.'..id,label='Reveal on hover',type='toggle',default=true,visible=fading,
+ selectedFields[#selectedFields+1]={key='actionBarOutsideCombatOpacity.'..id,label='Outside combat opacity (%)',type='range',
+  min=0,max=100,step=1,default=100,getDefault=outsideOpacity,visible=chosen,
+  tooltip='At 0% the bar is hidden outside combat and visible while arranging. At 100% it keeps its normal opacity.'}
+ selectedFields[#selectedFields+1]={key='actionBarFadeHover.'..id,label='Reveal on hover',type='toggle',default=true,
+  visible=function()
+   if not chosen()then return false end
+   local opacity=outsideOpacity()
+   return opacity>0 and opacity<100
+  end,
   tooltip='Restore this bar to its normal opacity while the pointer is over its buttons.'}
 end
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='action_layout',title='Action bar layout',fields=fields}

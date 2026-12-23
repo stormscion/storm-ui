@@ -317,7 +317,7 @@ local function units(view,section,get)
     accent(meter,0,-2,width,2,colors.red)
    end
   end
-  local outside=id=='Visibility outside combat'and clamp(get('unitFadeOpacity'),10,100,35)/100 or 1
+  local outside=id=='Visibility outside combat'and clamp(get('unitFadeOpacity'),0,100,35)/100 or 1
   local pArt=get('playerClassPortrait',false)and'Spell_Holy_InnerFire'or'INV_Misc_Head_Human_02'
   if id=='Five-second rule'and get('priestFiveSecond',true)then pArt='Spell_Frost_Stun'end
   local tArt=get('targetClassPortrait',false)and'Ability_BackStab'or'Ability_Hunter_Pet_Cat'
@@ -720,11 +720,11 @@ local function interface(view,section,get)
  if id=='action_layout'or id=='action_bars'then
   top(view,'Action bar outside combat')
   local barID=E.Interface and E.Interface.SelectedActionBar and E.Interface.SelectedActionBar()or 'main'
-  if get('actionBarCombatOnly.'..barID,false)then
+  local presentation=E.PlayerFrame and E.PlayerFrame.Presentation
+  local alpha=(presentation and presentation.ActionBarOutsideCombatOpacity(barID,get)or 100)/100
+  if alpha==0 then
    text(view,'Visible in combat',17,43,150,11,colors.ink)
   else
-   local fade=get('actionBarFadeOpacity.'..barID,get('actionBarsFadeOpacity'))
-   local alpha=get('actionBarFade.'..barID,false)and clamp(fade,10,100,35)/100 or 1
    local start,size=centeredIcons(view,#auraArt,view.featureZoom and 59 or 45,7)
    for i,key in ipairs(auraArt)do
     local button=view.setupPreview and _G['ActionButton'..i]
@@ -1032,9 +1032,7 @@ function E.HasConfigSample(module,section)
 end
 function E.CreateConfigSample(parent,width,height)
  local frame=CreateFrame('Frame',nil,parent);frame:SetSize(width,height)
- frame:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=10,
-  insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.64,.64,.67,1);frame:SetBackdropBorderColor(.52,.56,.59,.9)
+ E.CPA.SetPanelAppearance(frame,'preview')
  frame.textures={};frame.labels={};frame.bars={}
  frame.labelsHost=CreateFrame('Frame',nil,frame);frame.labelsHost:SetAllPoints(frame)
  if frame.GetFrameLevel and frame.labelsHost.SetFrameLevel then frame.labelsHost:SetFrameLevel(frame:GetFrameLevel()+3)end

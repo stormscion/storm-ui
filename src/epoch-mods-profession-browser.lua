@@ -108,18 +108,23 @@ local function makeList(parent,priceColumns,catalogue)
  list.priceColumns=priceColumns
  list:EnableMouse(true);list:EnableMouseWheel(true);list.rows={};list.entries={};list.offset=0
  local background=list:CreateTexture(nil,'BACKGROUND')
- background:SetAllPoints(list)
- if recipeList then
+ if catalogue then
+  E.CPA.SetPanelAppearance(list,'inset')
+  background:SetPoint('TOPLEFT',3,-3);background:SetPoint('BOTTOMRIGHT',-3,3)
+ else background:SetAllPoints(list)end
+ if priceColumns then
   local lining=list:CreateTexture(nil,'BACKGROUND',nil,-1)
   lining:SetAllPoints(list);lining:SetTexture(.045,.035,.025,1)
-  background:SetTexture([[Interface\DialogFrame\UI-DialogBox-Background-Dark]])
+ end
+ if recipeList then background:SetTexture([[Interface\DialogFrame\UI-DialogBox-Background-Dark]])
  else background:SetTexture(.047,.039,.029,1)end
  local empty=list:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
  empty:SetPoint('TOPLEFT',6,-8);empty:SetPoint('TOPRIGHT',-6,-8)
  empty:SetJustifyH('CENTER');empty:SetText('No matches')
  local scroll=CreateFrame('Slider',nil,list)
  local scrollbarX=priceColumns and 19 or -3
- scroll:SetPoint('TOPRIGHT',scrollbarX,-17);scroll:SetPoint('BOTTOMRIGHT',scrollbarX,17);scroll:SetWidth(16)
+ local arrowInset=catalogue and 3 or 1
+ scroll:SetPoint('TOPRIGHT',scrollbarX,-16-arrowInset);scroll:SetPoint('BOTTOMRIGHT',scrollbarX,16+arrowInset);scroll:SetWidth(16)
  scroll:SetOrientation('VERTICAL');scroll:SetValueStep(1);scroll:EnableMouse(true);scroll:EnableMouseWheel(true)
  scroll:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
@@ -136,8 +141,8 @@ local function makeList(parent,priceColumns,catalogue)
   b:SetScript('OnClick',function()scroll:SetValue(scroll:GetValue()+step)end)
   return b
  end
- local up=arrow('Up','TOPRIGHT',-1,-1)
- local down=arrow('Down','BOTTOMRIGHT',1,1)
+ local up=arrow('Up','TOPRIGHT',-arrowInset,-1)
+ local down=arrow('Down','BOTTOMRIGHT',arrowInset,1)
  local maximum=0
  function list:Render()
   local visible=math.max(1,math.floor((self:GetHeight()-3)/ROW))
@@ -490,8 +495,8 @@ end
 local function quoteText(quote)
  if not quote.unit then return quote.reason end
  local record=quote.record
- local source=quote.source or 'AH'
- if type(record.source)=='string'and record.source~=source then source=source..' · '..record.source end
+ local source=quote.source=='Vendor'and 'Vendor buy'or quote.source or 'AH'
+ if type(record.source)=='string'and record.source~=source and record.source~=quote.source then source=source..' · '..record.source end
  local coverage=record.coverage
  if type(coverage)=='string'and coverage~=''then source=source..' · '..coverage end
  if quote.source=='Vendor'and record.unlimited==false then source=source..' · limited stock when seen'end
@@ -590,12 +595,22 @@ local function shoppingItems(result,crafts,context,plans)
  return targets,known,unknown,vendorCost,blocked
 end
 
+local function itemPriceContext(link,kind,count,maximum)
+ local D=E.Disenchant
+ if link and D and D.PriceContext then
+  -- A variable yield is not a guaranteed stack of the average quantity.
+  if maximum and count~=maximum then count=nil end
+  D.PriceContext(GameTooltip,link,kind,count)
+ end
+end
 local function learnedPriceTip(button,entry)
  local result=entry.result
  hoveredRecipe=button
  GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
  GameTooltip:AddLine(entry.recipe.name,1,.82,.35)
  addPriceTooltip(result)
+ local recipe=entry.recipe
+ if recipe.product then itemPriceContext(recipe.product.link,'Makes',recipe.first,recipe.last)end
  GameTooltip:Show()
 end
 local function selectEntry(state,entry)
@@ -1547,7 +1562,10 @@ local function recipeTip(button,entry)
  if row[4]>0 then
   local _,link=GetItemInfo(row[4])
   waiting=not link
-  GameTooltip:SetHyperlink(link or ('item:%d:0:0:0:0:0:0:0'):format(row[4]))
+  link=link or ('item:%d:0:0:0:0:0:0:0'):format(row[4])
+  GameTooltip:SetHyperlink(link)
+  itemPriceContext(link,'Makes',E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[row[1]],
+   E.ProfessionMaximumCraftYield and E.ProfessionMaximumCraftYield[row[1]]or trainerMaximumYield[row[1]])
  else GameTooltip:SetSpellByID(row[1])end
  if not GameTooltip:NumLines() or GameTooltip:NumLines()==0 then GameTooltip:AddLine(entry.label,1,.82,.35)end
  GameTooltip:AddLine(' ')
@@ -1807,7 +1825,9 @@ end
 local function productTip(self)
  if not self.link then return end
  GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
- GameTooltip:SetHyperlink(self.link);GameTooltip:Show()
+ GameTooltip:SetHyperlink(self.link)
+ itemPriceContext(self.link,'Makes',self.minMade,self.maxMade)
+ GameTooltip:Show()
  watchComparison(self,productTip)
 end
 local function newProduct(parent)
@@ -1855,16 +1875,11 @@ local function drawProduct(frame,link,maxLines)
  if refresh then GameTooltip:Hide();productTip(frame)end
  return height
 end
-local function craftStyle(frame)
- frame:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.09,.065,.04,.72)
-end
 local function newDetails()
  local frame=CreateFrame('Frame',nil,ClassTrainerFrame)
  local label=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
  frame:SetWidth(284);frame:SetPoint('TOPLEFT',ClassTrainerDetailScrollFrame,'TOPLEFT',6,-104)
- craftStyle(frame)
+ E.CPA.SetPanelAppearance(frame,'inset',.9)
  label:SetPoint('TOPLEFT',detailsPadding,-detailsPadding);label:SetText(REAGENTS or'Reagents')
  frame.reagents={};frame.product=newProduct(frame)
  return frame
@@ -1900,7 +1915,10 @@ local function displayDetails()
    row.label:SetPoint('LEFT',icon,'RIGHT',5,0);row.label:SetPoint('RIGHT',-2,0)
    row.label:SetJustifyH('LEFT');row.label:SetWordWrap(false)
    row:SetScript('OnEnter',function(button)
-    GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('item:'..button.item)
+    GameTooltip:SetOwner(button,'ANCHOR_RIGHT')
+    local link=select(2,GetItemInfo(button.item))or 'item:'..button.item
+    GameTooltip:SetHyperlink(link)
+    itemPriceContext(link,'Need',button.needed)
     if button.price then GameTooltip:AddLine(quoteText(button.price),1,.82,.35,true)end
     GameTooltip:Show()
    end)
@@ -1908,7 +1926,7 @@ local function displayDetails()
   end
   local item,needed=recipe[8+i*2],recipe[9+i*2]
   items[item]=true
-  row.item=item
+  row.item,row.needed=item,needed
   local name=GetItemInfo(item)
   row.icon:SetTexture(GetItemIcon(item)or [[Interface\Icons\INV_Misc_QuestionMark]])
   local have=GetItemCount(item)or 0
@@ -1932,6 +1950,8 @@ local function displayDetails()
  offset=offset+drawEstimate(frame,offset,284-2*detailsPadding,result)
  offset=offset+drawDisenchant(frame,offset,284-2*detailsPadding,result and link)
  local product=frame.product
+ product.minMade=E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[recipe[1]]
+ product.maxMade=E.ProfessionMaximumCraftYield and E.ProfessionMaximumCraftYield[recipe[1]]or trainerMaximumYield[recipe[1]]
  product:ClearAllPoints();product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-offset)
  product:SetWidth(284-2*detailsPadding)
  local height=drawProduct(product,link,math.max(0,math.floor((detailsMaxHeight-offset-detailsPadding)/12)))
@@ -2043,7 +2063,10 @@ local function materialsTip(row)
   if plan.withdraw and plan.withdraw>0 then parts[#parts+1]='Withdraw '..plan.withdraw end
   local need=plan.buyAfterWithdrawal or plan.toBuy
   if need and need>0 then parts[#parts+1]=(quote.untradeable and 'Find 'or 'Buy ')..need end
-  local price=quote.unit and ((quote.source or 'AH')..' '..coins(quote.unit)..' each')
+  local price=quote.unit and ((quote.source=='Vendor'and 'Vendor buy'or quote.source or 'AH')..' '..coins(quote.unit)..' each')
+  if price and plan.required and plan.required>1 then
+   price=price..' · '..coins(quote.unit*plan.required)..' for '..plan.required
+  end
   if price then parts[#parts+1]=price end
   if #parts>0 then GameTooltip:AddLine(table.concat(parts,'  ·  '),.72,.79,.88,true)end
  end
@@ -2058,7 +2081,7 @@ local function drawCraftPricing(frame,y,width,result,context,link)
  if not result then if panel then panel:Hide()end;return 0 end
  if not panel then
   panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
-  craftStyle(panel)
+  E.CPA.SetPanelAppearance(panel,'inset',.9)
   panel.summary=CreateFrame('Button',nil,panel)
   panel.summary:SetScript('OnEnter',materialsTip)
   panel.summary:SetScript('OnLeave',clearTip);panel.summary:SetScript('OnHide',clearTip)
@@ -2142,10 +2165,11 @@ local function displayCraftProduct()
  if not frame then
   frame=CreateFrame('Frame',nil,child)
   frame.product=newProduct(frame);frame.product.statPadding=detailsPadding
-  craftStyle(frame.product)
+  E.CPA.SetPanelAppearance(frame.product,'inset',.9)
   craft.productPanel=frame
  end
  local width=math.max(80,child:GetWidth()-12)
+ if GetTradeSkillNumMade then frame.product.minMade,frame.product.maxMade=GetTradeSkillNumMade(index)end
  if frame:GetWidth()~=width then frame:SetWidth(width)end
  if frame.product:GetWidth()~=width then frame.product:SetWidth(width)end
  local result,context

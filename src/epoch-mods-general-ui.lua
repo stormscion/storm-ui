@@ -15,7 +15,8 @@ local function confirmation(kind,name)
  if not confirm then
   local f=CreateFrame('Frame','StormUIProfileConfirm',UIParent);confirm=f;E.profileConfirm=f
   f:SetSize(420,158);f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetFrameStrata('FULLSCREEN_DIALOG');f:EnableMouse(true);f:SetClampedToScreen(true)
-  E.UIControls.StyleField(f)
+  if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'popup')
+  else E.UIControls.StyleField(f)end
   f.title=W.heading(f,'',nil,20,-16,14);f.title:SetWidth(380)
   f.message=W.text(f,'',20,-45,12,380);f.message:SetHeight(62)
   f.yes=W.button(f,'Yes',nil,function()

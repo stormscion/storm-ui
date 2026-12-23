@@ -54,7 +54,7 @@ flags('playerframe','priestPlayerValues priestTargetValues priestAbsorbPlayer pr
 integers('playerframe','animatedPortraits',1,4)
 integers('playerframe','playerEliteDragonStyle',1,2)
 integers('playerframe','unitBarTexture',1,5)
-numbers('playerframe','unitFadeOpacity',10,100)
+numbers('playerframe','unitFadeOpacity',0,100)
 numbers('playerframe','priestAbsorbOpacity priestRangeStrength',0,100)
 numbers('playerframe','priestRangeSize',1,100)
 numbers('playerframe','priestValueFontSize',6,24)
@@ -240,7 +240,7 @@ numbers('resources.lanes','castWidth',3,20)
 numbers('resources.lanes','gap',2,20)
 numbers('resources.lanes','comboSize',6,32)
 numbers('resources.lanes','comboSpacing',0,20)
-integers('resources.lanes','comboStyle',1,2)
+integers('resources.lanes','comboStyle',1,3)
 numbers('resources.lanes','opacity backdropOpacity',0,100)
 colors('resources.lanes','backdropColor hotColor castColor channelColor swingColor powerColor debuffColor fiveSecondColor comboColor comboEmptyColor')
 for _,kind in ipairs({'otherOutside','otherInside','anchorFree','shared','shieldFree'})do
@@ -275,6 +275,8 @@ for _,spec in ipairs({{'main',12},{'bottomLeft',12},{'bottomRight',12},{'right',
  {'possess',2,true},{'vehicle',nil,true},{'menu',10},{'bags',6},{'paging',3},{'xp'},{'reputation'},
  {'page2',12},{'page3',12},{'page4',12},{'page5',12},{'page6',12}})do
  local base='interface.actionLayout.'..spec[1]
+ field('interface.actionBarOutsideCombatOpacity.'..spec[1],'number',0,100).version=3
+ field('interface.actionBarFadeHover.'..spec[1],'bool').version=3
  position(base..'.position',nil,nil,'center',true)
  flags(base,'custom backdrop',true)
  if not spec[3]then flags(base,'hidden',true)end
@@ -334,7 +336,8 @@ numbers('bags.unified','scale',50,150)
 position('bags.unified.position',nil,nil,'edge',true)
 native('StormUIBackpackAnchor')
 section('itemrack','Gear Rack Displays')
-flags('itemrack','trinkets vertical showText fadeNearReady readyGlow')
+flags('itemrack','trinkets vertical showText fadeNearReady fadeOutOfCombat readyGlow')
+field('itemrack.trinketOocOpacity','number',0,100).version=3
 position('itemrack',nil,nil,'center')
 numbers('itemrack','size',16,96)
 numbers('itemrack','spacing swapSpacing',0,32)
@@ -624,6 +627,13 @@ local initialAreas={
 local function builtinPresent(profile,entry)
  return not isBuiltinArea(entry)or type(read(profile,{'combatText','areas',entry.path[3]}))=='table'
 end
+-- Older clients reject unfamiliar keys. Keep older codes whenever their
+-- original ranges can express all settings in this export.
+local function requiredVersion(entry,value)
+ if entry.kind=='stormbars'or entry==comboField then return 2 end
+ if entry.id=='playerframe.unitFadeOpacity'and value and value<10 then return 3 end
+ return entry.version or 1
+end
 function S.Export(scope)
  scope=scope or 'all'
  local entries=selected(scope)
@@ -632,6 +642,7 @@ function S.Export(scope)
  if not env then return nil,message end
  env.defaults={}
  local parts={prefix..scope}
+ local version=1
  for _,entry in ipairs(entries)do
   if not entry.legacyCombo and (entry~=comboField or E.NativeLayout)and builtinPresent(env.profile,entry)then
    local value=valueForExport(env,entry,entry.path)
@@ -639,12 +650,13 @@ function S.Export(scope)
    local second=entry.second and valueForExport(env,entry,entry.second)
    local token=encode(entry,value,second,env.width,env.height)
    if token then
-    if entry.kind=='stormbars'or entry==comboField then parts[1]='SUIL2:'..scope end
+    version=math.max(version,requiredVersion(entry,value))
     parts[#parts+1]=entry.id..'='..token
    end
   end
  end
  if #parts==1 then return nil,'This module has no shareable settings yet.'end
+ parts[1]='SUIL'..version..':'..scope
  local code=table.concat(parts,';')
  if #code>maxCode then return nil,'This layout code is too long.'end
  return code
@@ -669,22 +681,24 @@ local function parse(code,width,height)
   end
   return entries,'timers'
  end
- local scope,body=code:match('^SUIL[12]:([%a]+);(.+)$')
+ local version,scope,body=code:match('^SUIL([123]):([%a]+);(.+)$')
+ version=tonumber(version)
  if not scope or not selected(scope)or body:sub(1,1)==';'or body:sub(-1)==';'or body:find(';;',1,true)then
   return nil,'Malformed layout code.'
  end
  local entries,seen={},{}
+ local required=1
  local legacyCombo,hasLegacyCombo={},false
  for part in body:gmatch('[^;]+')do
   local id,token=part:match('^([%w.]+)=([^=]+)$')
   local entry=fieldByID[id]
-  if entry and entry.kind=='stormbars'and code:sub(1,#prefix)==prefix then return nil,'StormBar requires SUIL2.'end
-  if entry==comboField and (not E.NativeLayout or code:sub(1,#prefix)==prefix)then return nil,'Target combo points require SUIL2.'end
+  if entry==comboField and not E.NativeLayout then return nil,'Target combo points are unavailable.'end
   if not entry or seen[entry]or (scope~='all'and entry.group.id~=scope)then
    return nil,'The code contains an unknown, duplicate or out-of-scope setting.'
   end
   local valid,value,second=decode(entry,token,width,height)
   if not valid then return nil,'Invalid value for '..entry.id..'.'end
+  required=math.max(required,requiredVersion(entry,value))
   seen[entry]=true
   if entry.legacyCombo then
    local key=entry.path[4]
@@ -695,7 +709,7 @@ local function parse(code,width,height)
   else entries[#entries+1]={field=entry,value=value,second=second}end
  end
  if seen[comboField]and hasLegacyCombo then return nil,'The code contains two target combo point layouts.'end
- if code:sub(1,6)=='SUIL2:'and not (seen[fieldByID['stormbar.bars']]or seen[comboField])then return nil,'Missing version 2 layout settings.'end
+ if version~=required then return nil,'The layout version does not match its settings.'end
  if hasLegacyCombo and E.NativeLayout then
   entries[#entries+1]={field=comboField,value=E.NativeLayout.NormalizeComboPoints(nil,legacyCombo)}
  end

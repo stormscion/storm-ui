@@ -45,11 +45,14 @@ function L.CustomIcon(c,key,fallback)
  if id and id>0 and GetSpellInfo then return select(3,GetSpellInfo(id))or fallback end
  return fallback
 end
-function L.PaintReadoutValue(cell,size,value,ticker)
+function L.PaintReadoutValue(cell,size,value,ticker,fontSize)
  local text=cell.readoutText
  if not value then if text and text:IsShown()then text:Hide()end;return end
  if not text then text=cell:CreateFontString(nil,'OVERLAY');text:SetPoint('CENTER',cell,'CENTER');cell.readoutText=text end
- if cell.valueSize~=size then E.CPA.Font(text,math.min(14,math.max(8,math.floor(size*.55))),'OUTLINE');cell.valueSize=size end
+ if cell.valueSize~=size or cell.valueFontSize~=fontSize then
+  E.CPA.Font(text,fontSize or math.min(14,math.max(8,math.floor(size*.55))),'OUTLINE')
+  cell.valueSize,cell.valueFontSize=size,fontSize
+ end
  if value~=cell.lastValue or ticker~=cell.lastTicker then
   text:SetText(ticker and ('+%d'):format(value)or tostring(value));cell.lastValue=value;cell.lastTicker=ticker
  end

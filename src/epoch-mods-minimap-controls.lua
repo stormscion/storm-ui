@@ -212,14 +212,11 @@ local function applyWheel()
  end)
 end
 local function applyClicks(calendar)
+ if not calendar then return end
  local before=Minimap:GetScript('OnMouseUp')
  SetScript(Minimap,'OnMouseUp',function(self,button,...)
-  if button=='RightButton'and E.ToggleMinimapArrangement and not InCombatLockdown()
-   and not yes(IsShiftKeyDown())and not yes(IsAltKeyDown())and not yes(IsControlKeyDown())then
-   E.ToggleMinimapArrangement();return
-  end
   if before then before(self,button,...)end
-  if calendar and button=='MiddleButton'and yes(IsShiftKeyDown())and GameTimeFrame_OnClick then GameTimeFrame_OnClick(GameTimeFrame)end
+  if button=='MiddleButton'and yes(IsShiftKeyDown())and GameTimeFrame_OnClick then GameTimeFrame_OnClick(GameTimeFrame)end
  end)
 end
 local function makePing()

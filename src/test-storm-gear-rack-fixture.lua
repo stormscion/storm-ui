@@ -26,6 +26,7 @@ function F:SetAttribute(key,value)self.attributes[key]=value end
 function F:SetTexture(texture)self.texture=texture end
 function F:SetDrawLayer(layer)self.layer=layer end
 function F:SetVertexColor(...)self.color={...}end
+function F:SetGradientAlpha(...)self.gradient={...}end
 function F:SetBlendMode(mode)self.blend=mode end
 function F:SetBackdrop(config)self.backdrop=config end
 function F:SetBackdropBorderColor(...)self.borderColor={...}end

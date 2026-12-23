@@ -54,7 +54,14 @@ function E.PaintMover(frame,label,module,hidden)
  local entry=movers[frame]
  local highlighted=entry and (entry.hover or active==frame)
  if highlighted then r,g,b=1,.89,.56 end
- frame:SetBackdropBorderColor(r,g,b,highlighted and 1 or hidden and .48 or .92)
+ local alpha=highlighted and 1 or hidden and .48 or .92
+ local C=E.CPA
+ -- Small handles keep their precise hit-box outline. Larger movers share
+ -- the panel corners while retaining the module, selection and hidden tints.
+ if C and C.GradientBorder and (frame.stormTrim or frame:GetWidth()>=18 and frame:GetHeight()>=18)then
+  if not frame.stormTrim then frame:SetBackdropBorderColor(0,0,0,0)end
+  C.GradientBorder(frame,7,r,g,b,alpha)
+ else frame:SetBackdropBorderColor(r,g,b,alpha)end
  if label then label:SetTextColor(r,g,b,1)end
  if entry then entry.hidden=hidden end
 end

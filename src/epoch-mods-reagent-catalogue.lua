@@ -29,3 +29,15 @@ EpochModsStormscion.ReagentCatalogue={
  {'WARLOCK','Warlock',{{16583,'Demonic Figurine',18540},{5565,'Infernal Stone',1122}}},
  {'DEATHKNIGHT','Death Knight',{{37201,'Corpse Dust',46584}}},
 }
+
+-- Keep bag placement stable across spell ranks and restocking preferences.
+-- Index once so inventory scans never need to inspect the spellbook.
+local playerClass=UnitClass and select(2,UnitClass('player'))
+local reagents={}
+for _,entry in ipairs(EpochModsStormscion.ReagentCatalogue)do
+ if entry[1]==playerClass then
+  for _,item in ipairs(entry[3])do reagents[item[1]]=true end
+  break
+ end
+end
+EpochModsStormscion.ClassReagentIDs=reagents

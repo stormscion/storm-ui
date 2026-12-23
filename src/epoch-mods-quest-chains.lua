@@ -249,6 +249,9 @@ local function paintItemTip(row,link)
  if not loaded then
   GameTooltip:ClearLines();GameTooltip:SetText(row.itemName,1,.84,.35)
  end
+ if loaded and E.Disenchant and E.Disenchant.PriceContext then
+  E.Disenchant.PriceContext(GameTooltip,link,row.isReward and 'Reward'or 'Need',row.item[2])
+ end
  GameTooltip:Show()
  return loaded
 end

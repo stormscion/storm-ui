@@ -880,21 +880,30 @@ end
 end
 
 local actionGroups={}
-local legacyBars={'main','bottomLeft','bottomRight','right','right2','stance','pet'}
-local function barSettings(settings)
- local bars=settings.actionBarFade
- if type(bars)=='table'then return bars end
- if not yes(settings.actionBarsFadeOutOfCombat)then return end
- bars={}
- for _,id in ipairs(legacyBars)do bars[id]=true end
- settings.actionBarFade=bars
- return bars
-end
+local legacyBars={main=true,bottomLeft=true,bottomRight=true,right=true,right2=true,stance=true,pet=true}
 local records,gryphons,hoverSources={},{},{}
 local transitions={}
-local active,opacity,combatOnly,noHover={},{},{},{}
+local active,opacity,noHover={},{},{}
 local fades={};P.Presentation=fades
 function fades.SetActionGroups(groups)actionGroups=groups end
+local function getInterface(key,default)return C.Get('interface',key,default)end
+local function alphaPercent(value)
+ return math.max(0,math.min(1,(tonumber(value)or 35)/100))
+end
+function fades.ActionBarOutsideCombatOpacity(id,get)
+ get=get or getInterface
+ local value=tonumber(get('actionBarOutsideCombatOpacity.'..id))
+ if value then return math.max(0,math.min(100,value))end
+ if yes(get('actionBarCombatOnly.'..id))then return 0 end
+ local bars=get('actionBarFade')
+ local legacyFade
+ if type(bars)=='table'then legacyFade=yes(bars[id])
+ else legacyFade=legacyBars[id]and yes(get('actionBarsFadeOutOfCombat'))end
+ if legacyFade then
+  return math.max(10,alphaPercent(get('actionBarFadeOpacity.'..id,get('actionBarsFadeOpacity')))*100)
+ end
+ return 100
+end
 local driver,pending
 local function writeAlpha(record,value)
  local widget=record.widget
@@ -902,7 +911,7 @@ local function writeAlpha(record,value)
  -- Track external alpha edits as the new baseline, including mover changes.
  if current~=record.last then record.base=current end
  local desired=record.base*(record.inheritsFade and 1 or value)*(record.layoutAlpha or 1)
- if math.abs(current-desired)>.001 then
+ if math.abs(current-desired)>.001 or desired==0 and current~=0 then
   widget:SetAlpha(desired);current=widget:GetAlpha()
   Class.RefreshOpacity(widget)
  end
@@ -945,7 +954,7 @@ end
 local function hoverChanged(widget)
  local record=records[widget]
  local mode=record and record.mode or hoverSources[widget]
- if mode and active[mode]and not noHover[mode]and not combatOnly[mode]then pending=true;wake()end
+ if mode and active[mode]and not noHover[mode]then pending=true;wake()end
 end
 function fades.TrackHover(widget,mode)
  if hoverSources[widget]then return end
@@ -958,29 +967,31 @@ local function register(widget,mode)
  widget:HookScript('OnEnter',hoverChanged);widget:HookScript('OnLeave',hoverChanged)
 end
 function fades.TrackActionWidget(widget,mode)
- if active[mode]then register(widget,mode)end
+ register(widget,mode)
 end
 function fades.Refresh(fromSettings)
  pending=false
  if not driver then return end
  local fight,vehicleActive=isCombat(),vehicle()
  local hovered=not fight and not vehicleActive and hoverMode()
+ local binding=StormUIQuickBinding and StormUIQuickBinding:IsShown()
  local snap=reducedMotion()
  for _,record in pairs(records)do
   local mode=record.mode
-  if active[mode]and (not vehicleActive or combatOnly[mode])then
+  local bar=mode~='player'and mode~='target'
+  local hidden=bar and opacity[mode]==0
+  if active[mode]and (not vehicleActive or hidden)then
    local urgent=mode=='player'and P.CombatGlow and P.CombatGlow.lowActive
-   local editing=combatOnly[mode] and I.IsActionBarEditing and I.IsActionBarEditing(mode)
+   local editing=bar and (binding or I.IsActionBarEditing and I.IsActionBarEditing(mode))
    local goal
-   if fight or urgent or (editing and combatOnly[mode]) then goal=1
-   elseif combatOnly[mode]then goal=0
+   if fight or urgent or editing then goal=1
    elseif hovered==mode and not noHover[mode]then goal=1
    else goal=opacity[mode]end
    if record.goal~=goal then
     record.goal,record.origin,record.elapsed=goal,record.progress,0
    end
-   if snap or urgent then record.progress=goal end
-   if fromSettings or snap or urgent then writeAlpha(record,record.progress)end
+   if snap or urgent or editing then record.progress=goal end
+   if fromSettings or snap or urgent or editing then writeAlpha(record,record.progress)end
    transitions[record]=record.progress~=goal and true or nil
   else
    transitions[record]=nil;record.progress,record.goal=1,1
@@ -1026,27 +1037,24 @@ function fades.SetActionArtHidden(hidden)
  editingActionArt=hidden
  updateDecorations(hidden or (E.ModuleEnabled('interface')and E.Settings('interface').hideGryphons==true))
 end
-local function alphaPercent(value)
- return math.max(.1,math.min(1,(tonumber(value)or 35)/100))
-end
-function fades.Apply()
- local unitSettings,interface=E.Settings('playerframe'),E.Settings('interface')
- local unitsOn,interfaceOn=E.ModuleEnabled('playerframe'),E.ModuleEnabled('interface')
- active.player=unitsOn and unitSettings.playerFadeOutOfCombat==true
- active.target=unitsOn and unitSettings.targetFadeOutOfCombat==true
- local bars=barSettings(interface)
+local function applyFades(actionBarsOnly)
+ local interface=E.Settings('interface')
+ local interfaceOn,barsOn=E.ModuleEnabled('interface'),E.ModuleEnabled('actionBars')
+ if not actionBarsOnly then
+  local unitSettings,unitsOn=E.Settings('playerframe'),E.ModuleEnabled('playerframe')
+  active.player=unitsOn and unitSettings.playerFadeOutOfCombat==true
+  active.target=unitsOn and unitSettings.targetFadeOutOfCombat==true
+  opacity.player=alphaPercent(unitSettings.unitFadeOpacity);opacity.target=opacity.player
+ end
  local anyBar=false
- local fadeOpacity=alphaPercent(interface.actionBarsFadeOpacity)
  for _,group in ipairs(actionGroups)do
   local id=group.id
-  combatOnly[id]=interfaceOn and C.Get('interface','actionBarCombatOnly.'..id,false)==true
-  noHover[id]=C.Get('interface','actionBarFadeHover.'..id,true)==false
-  opacity[id]=alphaPercent(C.Get('interface','actionBarFadeOpacity.'..id,fadeOpacity*100))
-  local enabled=interfaceOn and (combatOnly[id] or bars and yes(bars[id]))
+  opacity[id]=fades.ActionBarOutsideCombatOpacity(id)/100
+  noHover[id]=opacity[id]==0 or getInterface('actionBarFadeHover.'..id,true)==false
+  local enabled=barsOn and opacity[id]<1
   active[id]=enabled
   anyBar=anyBar or enabled
  end
- opacity.player=alphaPercent(unitSettings.unitFadeOpacity);opacity.target=opacity.player
  local hide=interfaceOn and (interface.hideGryphons==true or editingActionArt)
  local use=active.player or active.target or anyBar or hide or Class.player
  if use and not driver then
@@ -1086,6 +1094,10 @@ function fades.Apply()
  if hide or next(gryphons)then updateDecorations(hide)end
  fades.Refresh(true)
 end
+function fades.Apply()
+ applyFades()
+end
+if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',function()applyFades(true)end)end
 local applyPlayer=P.ApplySettings
 P.ApplySettings=function(...)
  local first,second=applyPlayer(...)

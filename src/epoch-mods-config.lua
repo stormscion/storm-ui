@@ -18,10 +18,15 @@ local WHITE = [[Interface\Buttons\WHITE8X8]]
 local HELP_BACKDROP={bgFile=WHITE,edgeFile=WHITE,edgeSize=1,
     insets={left=1,right=1,top=1,bottom=1}}
 local function setHelpBackdrop(frame)
+    if E.CPA and E.CPA.SetPanelAppearance then
+        E.CPA.SetPanelAppearance(frame,'popup',1)
+        return
+    end
     frame:SetBackdrop(HELP_BACKDROP)
     controls.ThemeBackdrop(frame,{.045,.055,.075,1},{.46,.57,.65,1})
 end
 local function themePanel(frame)
+    if frame.stormTrim and not frame.stormTrim.hidden then return end
     if frame.GetBackdropColor and frame.GetBackdropBorderColor then
         controls.ThemeBackdrop(frame,{frame:GetBackdropColor()},{frame:GetBackdropBorderColor()})
     end
@@ -413,7 +418,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
         end
         themePanel(choices)
-        if storm then choices:SetBackdropColor(.032,.043,.062,.93);choices:SetBackdropBorderColor(.48,.41,.28,.85) end
+        if storm then controls.ThemeBackdrop(choices,{.032,.043,.062,.93},{.92,.74,.43,.92})end
     end
     local filter=storm and options.filter
     local query=options.query or ''
@@ -1265,7 +1270,8 @@ local function showConfigTooltip(owner)
         if path and size then tooltip.nativeHelpFont={path,size,flags}end
     end
     if spellID and tooltip.helpStyled then
-        controls.ClearTheme(tooltip)
+        if E.CPA and E.CPA.HideGradientBorder then E.CPA.HideGradientBorder(tooltip)
+        else controls.ClearTheme(tooltip)end
         if line and tooltip.nativeHelpFont then line:SetFont(unpack(tooltip.nativeHelpFont))end
         tooltip:SetBackdrop(tooltip.nativeBackdrop)
         if tooltip.nativeBackground then tooltip:SetBackdropColor(unpack(tooltip.nativeBackground))end

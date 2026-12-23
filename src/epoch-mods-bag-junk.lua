@@ -123,6 +123,14 @@ local function updateMerchantButton()
  end
 end
 
+function B.JunkMarksChanged()
+ updateMerchantButton()
+ if B.DestroyItems then B.DestroyItems.RefreshMarks()end
+ -- Explicit changes move a stack between categories. A merchant sale
+ -- alone keeps the remaining stacks under the pointer.
+ if B.Unified and B.Unified.RefreshCategories then B.Unified.RefreshCategories()end
+end
+
 local function markClick(item,mouse)
  if mouse~='RightButton'or not questFlag(IsAltKeyDown())or questFlag(IsShiftKeyDown())or questFlag(IsControlKeyDown())
   or not E.ModuleEnabled('bags')or GetCursorInfo()then return end
@@ -151,11 +159,7 @@ local function markClick(item,mouse)
    E.Print('Choose a sellable gray or white non-equipment item, or a conjured consumable. Quest items are protected.');return
   end
  end
- updateMerchantButton()
- if B.DestroyItems then B.DestroyItems.RefreshMarks()end
- -- An explicit mark changes its section. Ordinary merchant sales keep
- -- the existing layout so the next stack stays under the pointer.
- if B.Unified and B.Unified.RefreshCategories then B.Unified.RefreshCategories()end
+ B.JunkMarksChanged()
  if GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner()==item and ContainerFrameItemButton_OnEnter then
   ContainerFrameItemButton_OnEnter(item)
  end

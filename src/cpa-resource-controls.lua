@@ -43,7 +43,7 @@ R.Get=function(path)
   return (ticker or c[track..'IconRing']or first and L.IconAllowed(first.source or 7,first))and 2 or 1
  end
  if path=='continuousMeters'then local db=data();return db.segmentCount==0 end
- if path=='lanes.comboNative'then local _,c=data();return c.comboStyle~=2 end
+ if path=='lanes.comboNative'then local _,c=data();return c.comboStyle==1 end
  local kind,style=path:match('^(%a+)%.(%a+)$')
  if(kind=='health'or kind=='mana'or kind=='shield')then
   local db=data();local s=db[kind]
@@ -237,14 +237,18 @@ sections[#sections].visible=function()
  end
  return false
 end
-field(list,'lanes.comboNative','Use native combo points')
-field(list,'lanes.comboCompact','Compact combo points').default=false
+local numberStyle=R.ComboPoints.numberStyle
+local function comboDots()return R.Get('lanes.comboStyle')~=numberStyle end
+field(list,'lanes.comboStyle','Combo point style','select',nil,nil,nil,{'Native dots','Custom dots','Number in a circle'}).default=1
+local compactCombo=field(list,'lanes.comboCompact','Compact combo points')
+compactCombo.default=false;compactCombo.visible=comboDots
 field(list,'lanes.comboSize','Point size','range',6,32,1)
 local comboSpacing=field(list,'lanes.comboSpacing','Extra point spacing','range',0,20,1)
-comboSpacing.default=0;comboSpacing.applyMode='live'
+comboSpacing.default=0;comboSpacing.applyMode='live';comboSpacing.visible=comboDots
 comboSpacing.tooltip='Adds space between adjacent points. In full mode, the row can extend past the meter ends.'
-local comboColor=field(list,'lanes.comboColor','Filled circles','color');comboColor.visibleWhen={key='lanes.comboStyle',equals=2}
-local comboEmpty=field(list,'lanes.comboEmptyColor','Empty circles','color');comboEmpty.visibleWhen={key='lanes.comboStyle',equals=2}
+local function comboColors()local style=R.Get('lanes.comboStyle');return style==2 or style==numberStyle end
+field(list,'lanes.comboColor','Filled circles','color').visible=comboColors
+field(list,'lanes.comboEmptyColor','Empty circles','color').visible=comboColors
 list=section('shield','Shields')
 sections[#sections].visible=function()return R.GetSettings().shield.enabled end
 retain(list,'shield',{'shield.displayMode','shield.shellThickness','shield.flashExpiringShield','shield.attach','shield.outside'})

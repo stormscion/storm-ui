@@ -327,7 +327,7 @@ do
  for _,method in ipairs({'SetSize','SetPoint','SetFrameStrata','EnableMouse','SetClampedToScreen','SetNumeric',
   'SetMaxLetters','SetAutoFocus','SetScrollChild','ClearFocus','SetTextColor','SetChecked','SetHeight',
   'SetHighlightTexture','SetVertexColor','SetTexCoord','SetJustifyH','SetTexture','SetVerticalScroll',
-  'Enable','Disable'})do reviewFrame[method]=noop end
+  'Enable','Disable','SetAllPoints','SetWidth','SetWordWrap','EnableMouseWheel'})do reviewFrame[method]=noop end
  function reviewFrame:GetParent()return self.parent end
  function reviewFrame:SetText(text)self.text=text end
  function reviewFrame:GetText()return self.text end
@@ -419,6 +419,43 @@ do
  D.Open(owner)
  local dialog=StormUIDestroyItems
  assert(dialog.confirm:GetText()=='Destroy (2)')
+ -- Marks belong to the profile, including items no longer in a bag,
+ -- sale-only consumables, and entries awaiting the item cache.
+ assert(dialog.manage:GetText()=='My marks (3)')
+ profile.junkMarks[4599]='saleOnly'
+ profile.junkMarks[29999]=true
+ for id=30000,30006 do profile.junkMarks[id]='vendor' end
+ D.RefreshMarks()
+ dialog.manage:OnClick()
+ assert(dialog.managing and dialog.marksPanel:IsShown()and not dialog.review:IsShown())
+ assert(#dialog.entries==12 and dialog.markSummary:GetText():find('Page 1 / 2'))
+ local function rowFor(id)
+  for _,r in ipairs(dialog.markRows)do if r.entry and r.entry.id==id then return r end end
+ end
+ local unmark=rowFor(4599)
+ assert(unmark.kind:GetText()=='Sell only'and unmark.name:GetText()=='Item #4599')
+ unmark.remove:OnMouseDown('LeftButton')
+ itemData[4599]={name='Cured Ham Steak',quality=1,price=2}
+ dialog:OnEvent('GET_ITEM_INFO_RECEIVED',4599);now=now+1;dialog:OnUpdate()
+ unmark.remove:OnClick()
+ assert(profile.junkMarks[4599]and rowFor(4599).name:GetText()=='Cured Ham Steak','stale removal after resort is ignored')
+ unmark=rowFor(4599)
+ unmark.remove:OnMouseDown('LeftButton');unmark.remove:OnClick()
+ assert(not profile.junkMarks[4599]and #dialog.entries==11)
+ dialog.marksPanel:OnMouseWheel(-1)
+ assert(dialog.page==2 and rowFor(30006))
+ dialog.clear:OnClick()
+ assert(dialog.clearing and profile.junkMarks[30006])
+ dialog.manage:OnClick()
+ assert(not dialog.clearing and dialog.review:IsShown()and not dialog.marksPanel:IsShown())
+ dialog.manage:OnClick()
+ dialog.clear:OnClick();dialog.clear:OnClick()
+ assert(not next(profile.junkMarks)and #dialog.entries==0 and not dialog.markRows[1]:IsShown())
+ assert(stocks[1] and stocks[3]and #uses==1 and destroy.cap==0,'removing marks never sells or destroys inventory')
+ mark(1);mark(3)
+ assert(#dialog.entries==2 and rowFor(8077).kind:GetText()=='Destroy only')
+ dialog.manage:OnClick()
+ assert(dialog.confirm:GetText()=='Destroy (2)')
  local row=dialog.rows[1]
  row:OnMouseDown('RightButton');stocks[1].count=19;row:OnClick('RightButton')
  assert(stocks[1],'review rejects a stale stack count')
@@ -439,6 +476,13 @@ do
  destroy.cap=2
  D.Run()
  assert(not stocks[1]and stocks[2],'the stack limit also protects marked meat during quick destruction')
+ MerchantFrame:Show();D.Open(owner)
+ assert(dialog.managing and not dialog.review:IsShown()and rowFor(12206),'merchant opens the saved list even above the cap')
+ local before=#uses
+ local remove=rowFor(12206).remove
+ remove:OnMouseDown('LeftButton');remove:OnClick()
+ assert(not B.IsMarkedVendorJunk(12206)and stocks[2]and #uses==before)
+ D.Close(owner);MerchantFrame:Hide()
  CreateFrame,ITEM_CONJURED=oldCreateFrame,oldConjured
  IsControlKeyDown,GetItemSpell,GetItemFamily=oldControl,oldSpell,oldFamily
  GameTooltip.GetOwner=oldTooltipOwner
@@ -510,14 +554,22 @@ do
  end
  function GetContainerItemLink(_,slot)
   if slot<=3 then return '|cff0070dd|Hitem:'..slot..':0|h[Azure Blade]|h|r'end
+  if slot==6 then return 'item:17037'end
  end
  function GetContainerItemInfo(_,slot)if slot==4 then return 'loading'end end
  function GetContainerItemQuestInfo(_,slot)return nil,slot==3 and 12 end
  function GetItemInfo(link)
+  if link=='item:17037'then return 'Hornbeam Seed',link,1,1,1,'Reagent','Other',20,''end
   if type(link)=='string'then return 'Azure Blade',link,3,40,30,'Weapon','Sword',1,'INVTYPE_WEAPON'end
  end
  B.IsMarkedDestroyJunk=function(id)return id==2 end
  B.IsMarkedVendorJunk=function(id)return id==1 end
+ local originalClass=UnitClass
+ UnitClass=function()return 'Druid','DRUID'end
+ dofile('epoch-mods-reagent-catalogue.lua')
+ UnitClass=originalClass
+ assert(Q.StorageFilter('#consumables')(0,6)and Q.StorageFilter('#bank #consumables')(-1,6))
+ assert(not Q.StorageFilter('#mats')(0,6))
  assert(Q.StorageFilter('blade #bank azUre #set #blue')(-1,1))
  assert(not Q.StorageFilter('#bags')(5,1)and not Q.StorageFilter('#bank')(0,1))
  assert(Q.StorageFilter('#bags #spare #rare 2')(0,2)and not Q.StorageFilter('#spare')(0,1))

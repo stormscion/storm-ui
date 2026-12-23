@@ -700,7 +700,7 @@ function Q.StorageFilter(query)
   end
   if tags.set or tags.spare then
    if not gear then return false end
-   if tags.set and not (gear.BagSetName and gear.BagSetName(link))then return false end
+   if tags.set and not (gear.BagSetName and gear.BagSetName(link,bag,slot))then return false end
    if tags.spare and not (gear.BagItemStatus and gear.BagItemStatus(bag,slot,link)=='outside')then return false end
   end
   if not (category or quality or tags.marked)then return true end

@@ -10,7 +10,8 @@ T.items={[1100]={'Ring A','INVTYPE_FINGER'},[1200]={'Ring B','INVTYPE_FINGER'},
 T.inventory[13]=T.link(1300)
 T.bags[0][1]=T.link(1400)
 local S={enabled=false,showText=true}
-T.E.Settings=function()return S end
+local actionVisibility={}
+T.E.Settings=function(module)return module=='interface'and actionVisibility or S end
 local schemas={interface={sections={}}}
 T.E.CPA.schemas=schemas
 T.E.CPA.RegisterModule=function(id,_,schema)schemas[id]=schema end
@@ -93,6 +94,91 @@ do
  assert(equipped.text:GetText()=='34'and not equipped.glow:IsShown(),'active trinket cooldowns still display the countdown')
  GetInventoryItemCooldown=getCooldown
 
+ local frame=host.live
+ local driver
+ for _,f in ipairs(T.frames)do if f.events.ACTIONBAR_UPDATE_COOLDOWN then driver=f end end
+ assert(driver and S.trinketOocOpacity==100 and frame:GetAlpha()==1 and not driver.events.PLAYER_REGEN_DISABLED)
+ local function near(value,expected)return math.abs(value-expected)<.0001 end
+ S.fadeOutOfCombat=true;host.ApplySettings()
+ assert(S.trinketOocOpacity==35 and S.fadeOutOfCombat==nil,'previously enabled fade keeps the shared value once')
+ assert(driver.events.PLAYER_REGEN_DISABLED and driver.events.PLAYER_REGEN_ENABLED)
+ T.advanceFrames(.045)
+ local alpha=frame:GetAlpha()
+ assert(near(alpha,1+(.35-1)*.15625),'the shared fade follows the action-bar easing')
+ empty:Fire('OnEnter')
+ assert(frame:GetAlpha()==alpha,'interrupting the shared fade keeps the current opacity')
+ T.advanceFrames(.2)
+ assert(frame:GetAlpha()==1 and empty:IsVisible()and equipped:IsVisible(),'hovering the empty slot reveals both slots')
+ empty:Fire('OnLeave');T.advanceFrames(.2)
+ assert(frame:GetAlpha()==.35 and not driver:GetScript('OnUpdate'),'settled trinkets stop updating')
+
+ actionVisibility.actionBarsFadeOpacity=50
+ T.E.ReducedMotion=function()return true end
+ host.Refresh()
+ assert(frame:GetAlpha()==.35,'action-bar changes do not overwrite trinket opacity')
+ S.trinketOocOpacity=10;host.ApplySettings()
+ assert(frame:GetAlpha()==.1,'reduced motion applies a 10% setting immediately')
+ local registered={}
+ function RegisterStateDriver(button,state,condition)
+  assert(not T.combat and state=='visibility'and condition=='[combat] show; hide')
+  registered[button]=true;button:Hide()
+ end
+ function UnregisterStateDriver(button,state)
+  assert(not T.combat and state=='visibility'and registered[button]);registered[button]=nil
+ end
+ S.trinketOocOpacity=0;host.ApplySettings()
+ assert(frame:GetAlpha()==0 and registered[empty]and registered[equipped]and not empty:IsShown()and not equipped:IsShown())
+ T.combat=true
+ for button in pairs(registered)do button:Show()end
+ driver:Fire('OnEvent','PLAYER_REGEN_DISABLED')
+ assert(frame:GetAlpha()==1 and empty:IsVisible()and equipped:IsVisible())
+ T.combat=false
+ for button in pairs(registered)do button:Hide()end
+ driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+ assert(frame:GetAlpha()==0)
+ S.trinketOocOpacity=50;host.ApplySettings()
+ assert(not next(registered)and equipped:IsVisible()and empty:IsVisible()and frame:GetAlpha()==.5)
+ RegisterStateDriver,UnregisterStateDriver=nil,nil
+ equipped:Fire('OnEnter')
+ assert(frame:GetAlpha()==1)
+ equipped:Fire('PostClick','RightButton')
+ local flyout=assert(StormUIGearFlyout)
+ equipped:Fire('OnLeave')
+ assert(flyout:IsShown()and frame:GetAlpha()==1,'an open trinket flyout keeps both slots revealed')
+ local other=CreateFrame('Button',nil,UIParent)
+ assert(R.ShowFlyout(other,13)and frame:GetAlpha()==.5,'reanchoring the flyout releases the trinket reveal')
+ equipped:Fire('PostClick','RightButton')
+ assert(frame:GetAlpha()==1)
+ flyout:Hide()
+ assert(frame:GetAlpha()==.5,'hiding the flyout resumes fading without a hover event')
+ equipped:Fire('PostClick','RightButton')
+ T.combat=true;driver:Fire('OnEvent','PLAYER_REGEN_DISABLED')
+ assert(not flyout:IsShown()and frame:GetAlpha()==1,'combat closes the trinket flyout and reveals the trinkets')
+ empty:Fire('PostClick','RightButton')
+ assert(not flyout:IsShown())
+ T.combat=false;driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+ assert(frame:GetAlpha()==.5)
+
+ assert(host.Preview(true)and not frame:IsShown())
+ assert(host.sample:IsShown()and host.sample:GetAlpha()==1 and host.sample.buttons[2]:GetAlpha()==1)
+ assert(host.Preview(false)and frame:IsShown()and frame:GetAlpha()==.5)
+ equipped:Fire('OnEnter')
+ host.SetTrinketsHidden(true);host.ApplySettings()
+ assert(not frame:IsShown()and frame:GetAlpha()==1 and not driver.events.PLAYER_REGEN_DISABLED)
+ host.SetTrinketsHidden(false);host.ApplySettings()
+ assert(frame:IsShown()and frame:GetAlpha()==.5,'showing the slots again does not inherit stale hover')
+
+ local started=T.clock
+ GetInventoryItemCooldown=function(_,slot)if slot==13 then return started,34,1 end;return 0,0,1 end
+ S.fadeNearReady=true;host.Refresh();T.advanceFrames(.2)
+ assert(frame:GetAlpha()==.5 and near(equipped:GetAlpha(),.22)and empty:GetAlpha()==1,
+  'the shared fade composes with the cooling trinket’s individual readiness fade')
+ S.fadeNearReady=false;GetInventoryItemCooldown=getCooldown
+ host.Refresh();T.advanceFrames(.2)
+ T.E.ReducedMotion=nil;actionVisibility.actionBarsFadeOpacity=nil
+ S.trinketOocOpacity=35
+ host.Refresh();T.advanceFrames(.2)
+
  local focus,savedBindingSet
  local handle=CreateFrame('Frame',nil,equipped)
  function GetMouseFocus()return focus end
@@ -112,6 +198,16 @@ do
  dofile('epoch-mods-ui-search.lua')
  dofile('epoch-mods-action-bindings.lua')
  assert(#handlers==2,'binding and search handlers register independently')
+ local originalHook=hooksecurefunc
+ function hooksecurefunc(object,method,post)
+  local original=object[method]
+  object[method]=function(...)
+   local result=original(...)
+   post(...)
+   return result
+  end
+ end
+ host.Refresh()
  local bind
  for _,field in ipairs(schemas.itemrack.sections[1].fields)do
   if field.label=='Bind Mode'then bind=field end
@@ -119,6 +215,7 @@ do
  end
  assert(bind and bind.visible()and bind.action(),'Trinket Mode opens Bind Mode with action bars disabled')
  local binder=assert(StormUIQuickBinding)
+ assert(frame:GetAlpha()==1,'starting Bind Mode immediately reveals both trinkets')
  focus=handle;T.shift=true
  binder:Fire('OnUpdate',.05);binder:Fire('OnKeyDown','Q')
  assert(binder.keyboard and T.nativeBindings['SHIFT-Q']=='CLICK StormUITrinket13:LeftButton'and savedBindingSet==2)
@@ -147,6 +244,17 @@ do
  binder:Fire('OnKeyDown','SPACE');assert(T.nativeBindings.ENTER==T.nativeBindings.R)
  T.combat=true;binder:Fire('OnEvent','PLAYER_REGEN_DISABLED');T.combat=false
  assert(not binder:IsShown()and not binder.keyboard)
+ assert(I.StartQuickBind()and frame:GetAlpha()==1)
+ I.CancelQuickBind();T.advanceFrames(.2)
+ assert(frame:GetAlpha()==.35,'ending Bind Mode resumes fading even without a trinket hover event')
+ T.combat=true;driver:Fire('OnEvent','PLAYER_REGEN_DISABLED')
+ S.trinketOocOpacity,S.size=100,48
+ host.ApplySettings()
+ assert(frame:GetAlpha()==1 and equipped:GetWidth()==54 and driver.events.PLAYER_REGEN_ENABLED,
+  'turning fading off in combat restores alpha without applying protected layout changes')
+ T.combat=false;driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+ assert(equipped:GetWidth()==48 and not driver.events.PLAYER_REGEN_DISABLED and not driver.events.PLAYER_REGEN_ENABLED)
+ hooksecurefunc=originalHook
  T.E.Interface,T.E.ModuleEnabled,T.spells,T.nativeBindings=nil,nil,nil,nil
  S.trinkets,S.size,S.scale,S.vertical=false,size,scale,vertical
  host.ApplySettings()
@@ -632,7 +740,7 @@ do
  R.SaveSet('Hidden',{[11]=3004})
  R.Data().sets.Hidden.hidden=true
  assert(not marked(3004),'an enchant must not make saved gear a sale candidate')
- assert(not spare());reason('Matches gear saved in Hidden · Copy unverified')
+ assert(not spare());reason('Used by Hidden')
  uncached[6256]=true
  assert(marked(9527),'a known staff subclass and vendor value suffice without cached fishing-pole data')
  assert(spare());reason('Outside saved sets')
@@ -644,13 +752,13 @@ do
  T.bags[0][1]='item:9624:123:0:0:0:0:0:782:46'
  hooks.ContainerFrame_Update(bag)
  assert(not badgeShown())
- assert(not spare());reason('Matches gear saved in Feral · Copy unverified')
+ assert(not spare());reason('Used by Feral')
  local saved,key=host.BagSetIndex()
  assert(saved[key(T.bags[0][1])]=='Feral'and not saved[key('item:9624:0:0:0:0:0:-14:782')])
  T.bags[0][1]=T.link(3004)
  hooks.ContainerFrame_Update(bag)
  assert(not badgeShown(),'hidden sets protect exact items')
- reason('Matches gear saved in Hidden')
+ reason('Used by Hidden')
  R.DeleteSet('Hidden')
  assert(badgeShown()and spare(),'delete refreshes the existing slot without reopening bags')
  local ring='item:3004:0:0:0:0:0:0:811:46'
@@ -664,13 +772,36 @@ do
  T.bags[0][1]=duplicate
  T.bags[0][2]=ring
  hooks.ContainerFrame_Update(bag)
- assert(not badgeShown()and not spare(),'a duplicate ring remains protected without an instance match')
- reason('Matches gear saved in Feral and Tank · Copy unverified')
+ assert(badgeShown()and spare(),'a duplicate ring is spare when the saved instance is in another slot')
+ reason('Outside saved sets')
+ local setFilter=T.E.Bags.QoL.StorageFilter('#set')
+ assert(not setFilter(0,1)and setFilter(0,2),'set search agrees with the exact copy used by the two outfits')
+ assert(host.BagSetName(duplicate,0,1)==nil and host.BagSetName(ring,0,2)=='Feral')
  T.combat=true
  assert(R.EquipSet('Tank')and R.queuedSet.name=='Tank')
- assert(not spare()and not badgeShown(),'queuing the swap keeps both copies protected')
- reason('Matches gear saved in Feral and Tank')
+ assert(spare()and badgeShown(),'queuing a swap does not reserve another copy')
+ reason('Outside saved sets')
  R.CancelQueuedSet();T.combat=false
+ T.bags[0][1],T.bags[0][2],T.bags[0][3]=T.link(3004),T.link(3004),T.link(3004)
+ R.SaveSet('Feral',{[11]=3004});R.SaveSet('Tank',{[11]=3004})
+ assert(setFilter(0,1)and not setFilter(0,2)and not setFilter(0,3),'two sets can share the same physical ring')
+ reason('Set copy for Feral and Tank')
+ R.SaveSet('Tank',{[11]=3004,[12]=3004})
+ assert(setFilter(0,1)and setFilter(0,2)and not setFilter(0,3),'two ring slots reserve two copies')
+ T.inventory[11]=T.link(3004)
+ markerDriver:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED',11)
+ assert(setFilter(0,1)and not setFilter(0,2),'a matching worn ring satisfies one slot in each set')
+ T.inventory[11]=nil
+ T.bags[0][2]=T.link(3004,82)
+ R.SaveSet('Feral',{[11]=T.link(3004,82)})
+ R.SaveSet('Tank',{[11]=3004,[12]=T.link(3004,82)})
+ assert(host.BagSetName(T.bags[0][1],0,1)=='Tank'and host.BagSetName(T.bags[0][2],0,2)=='Feral'and not setFilter(0,3))
+ T.bags[0][3]=nil
+ T.bags[-1]={ring}
+ R.SaveSet('Feral',{[11]=ring});R.DeleteSet('Tank')
+ assert(host.BagSetName(ring,-1,1)=='Feral'and not setFilter(0,1)and not setFilter(0,2),'an exact bank copy beats a carried fallback')
+ T.bags[-1]=nil;markerDriver:Fire('OnEvent','BANKFRAME_CLOSED')
+ assert(setFilter(0,1)and not setFilter(0,2),'unavailable bank contents do not leave stale set assignments')
  T.bags[0][2]=nil
  R.DeleteSet('Tank');R.DeleteSet('Feral')
  assert(marked(3004)and not marked(nil),'clear the marker on slot reuse')
@@ -712,7 +843,7 @@ do
  assert(marked(3302),'bag links can fall back to base-item metadata')
  R.SaveSet('Gloves',{[10]=T.link(3302,2)})
  assert(not badgeShown()and not spare(),'save immediately removes the badge and spare result')
- assert(tooltip.lines[1]:find('Matches gear saved in Gloves',1,true),'saving also refreshes an open tooltip')
+ assert(tooltip.lines[1]:find('Used by Gloves',1,true),'saving also refreshes an open tooltip')
  R.DeleteSet('Gloves')
  assert(badgeShown(),'deleting the set restores it')
  assert(not marked(3205)and not spare());reason('Checking equipment')
@@ -733,6 +864,9 @@ do
  SetPortraitToTexture=oldPortrait
  settings.bagDowngrades=false;host.ApplySettings()
  assert(not marked(3004)and spare(),'the badge setting only hides the badge')
- assert(not markerDriver.events.BAG_UPDATE and not markerDriver.events.GET_ITEM_INFO_RECEIVED)
+ assert(markerDriver.events.BAG_UPDATE and not markerDriver.events.GET_ITEM_INFO_RECEIVED,
+  'slot-aware set searches stay current even with gold badges off')
+ settings.enabled=false;host.ApplySettings()
+ assert(not markerDriver.events.BAG_UPDATE and not markerDriver.events.BANKFRAME_OPENED)
 end
 print('Storm UI Gear Rack migration, swaps, bindings, layout, eligibility, and bag badges passed')

@@ -81,12 +81,21 @@ local player={unitFadeOpacity=35,playerFadeOutOfCombat=true,priestAbsorbPlayer=f
  priestAbsorbTarget=false,priestAbsorbTargetTarget=false}
 local resources={horizontalTimers={cast=true}}
 local P={ApplySettings=noop,BarTexture=noop,CreateActionCorners=noop,PaintActionCorners=noop}
-local E={PlayerFrame=P,Interface={},Resources={HorizontalTimers={Size=function()return 195,13 end,Borderless=noop}},
+local surfaceApplies={}
+local I={ApplySettings=noop,RegisterSurfaceApply=function(module,apply)
+ local handlers=surfaceApplies[module]or{}
+ handlers[#handlers+1]=apply;surfaceApplies[module]=handlers
+end}
+function I.ApplySurface(module)
+ for _,apply in ipairs(surfaceApplies[module]or{})do apply()end
+end
+local E={PlayerFrame=P,Interface=I,Resources={HorizontalTimers={Size=function()return 195,13 end,Borderless=noop}},
  CPA={schemas={interface={sections={}}},IsClientFlag=function(v)return v==true or v==1 end,
   Get=function(_,_,default)return default end,Font=noop,Color=function(_,fallback)return unpack(fallback)end,Number=tostring},
  Settings=function(module)return module=='playerframe'and player or module=='resources'and resources or{}end,
  ModuleEnabled=function(module)return module=='playerframe'end}
 EpochModsStormscion=E
+E.CPA.SetPanelAppearance=function(panel,role)panel.uiRole=role end
 dofile('epoch-mods-fonts.lua')
 dofile('epoch-mods-ui-controls.lua')
 local U=E.UIControls
@@ -139,6 +148,7 @@ end
 dofile('epoch-mods-frame-presentation.lua')
 dofile('epoch-mods-unitframe-preview.lua')
 P.ApplySettings()
+local fadeDriver=driver
 driver:Fire('OnUpdate',.045)
 assert(near(PlayerFrame.alpha,1+(.35-1)*.15625),'fade eases away from the initial opacity')
 local previous=PlayerFrame.alpha
@@ -147,6 +157,8 @@ assert(near(PlayerFrame.alpha,previous),'interrupting a fade retains the current
 driver:Fire('OnUpdate',.09);assert(PlayerFrame.alpha>previous and PlayerFrame.alpha<1)
 E.SetReducedMotion(true);assert(PlayerFrame.alpha==1 and not driver:GetScript('OnUpdate'))
 combat=false;driver:Fire('OnEvent','PLAYER_REGEN_ENABLED');assert(PlayerFrame.alpha==.35 and not driver:GetScript('OnUpdate'))
+player.unitFadeOpacity=0;P.ApplySettings();assert(PlayerFrame.alpha==0)
+player.unitFadeOpacity=35;P.ApplySettings();assert(PlayerFrame.alpha==.35)
 
 assert(P.Preview(true))
 local V=P.PreviewUI
@@ -312,4 +324,110 @@ cfg.contextCastColors=false
 resources.lanes={castColor={.4,.1,.9,1}}
 H.LoadSettings();H.Apply();H.driver:Fire('OnUpdate')
 assert(live.r==.4 and live.g==.1 and live.b==.9)
-print('PASS: visual controls, interrupted fades, reduced motion and unit frame previews (Lua 5.1)')
+
+local actionSettings={actionLayout={enabled=false,selected=1}}
+local barsOn=true
+local settings,moduleEnabled,get=E.Settings,E.ModuleEnabled,E.CPA.Get
+E.Settings=function(module)if module=='interface'then return actionSettings end;return settings(module)end
+E.ModuleEnabled=function(module)if module=='actionBars'then return barsOn end;return moduleEnabled(module)end
+E.CPA.Get=function(module,path,fallback)
+ if module~='interface'then return get(module,path,fallback)end
+ local value=actionSettings
+ for key in path:gmatch('[^.]+')do
+  if type(value)~='table'then return fallback end
+  value=value[key]
+ end
+ if value==nil then return fallback end
+ return value
+end
+I.ActionPages={}
+dofile('epoch-mods-action-layout.lua')
+E.CPA.modules=E.CPA.modules or{}
+dofile('epoch-mods-interface-sections.lua')
+local fades=P.Presentation
+local opacity=fades.ActionBarOutsideCombatOpacity
+local sliderField,hoverField,count=nil,nil,0
+for _,field in ipairs(I.ActionBarEditorFields)do
+ if field.key=='actionBarOutsideCombatOpacity.main'then sliderField=field end
+ if field.key=='actionBarFadeHover.main'then hoverField=field end
+ if field.label=='Outside combat opacity (%)'then count=count+1 end
+ assert(field.label~='Show only in combat' and field.label~='Fade outside combat' and field.label~='Fade opacity (%)')
+end
+assert(count==19 and I.SettingsOwner(sliderField.key)=='actionBars')
+assert(sliderField.type=='range' and sliderField.min==0 and sliderField.max==100 and sliderField.visible)
+actionSettings.actionLayout.enabled=true
+assert(sliderField.visible() and sliderField.getDefault()==100 and not hoverField.visible())
+actionSettings.actionBarsFadeOutOfCombat=1
+actionSettings.actionBarsFadeOpacity=42
+assert(sliderField.getDefault()==42 and hoverField.visible())
+assert(opacity('pet')==42 and opacity('page2')==100 and actionSettings.actionBarFade==nil)
+actionSettings.actionBarFade={main=true,pet=false,right=true,page2=true}
+actionSettings.actionBarFadeOpacity={right=4,page2=63}
+assert(opacity('main')==42 and opacity('right')==10 and opacity('pet')==100 and opacity('page2')==63)
+actionSettings.actionBarCombatOnly={main=true}
+actionSettings.actionBarFadeHover={main=true,page2=false}
+assert(sliderField.visible() and sliderField.getDefault()==0 and not hoverField.visible())
+
+actionSettings.actionLayout.enabled=false
+local focused,editing,hasVehicle
+function GetMouseFocus()return focused end
+function UnitHasVehicleUI()return hasVehicle end
+I.IsActionBarEditing=function(id)return editing and id=='main'end
+ActionButton1,BonusActionButton1,MultiBarRightButton1=widget(UIParent),widget(UIParent),widget(UIParent)
+StormUIActionPage2Button1,StormUIProwlButton1=widget(UIParent),widget(UIParent)
+fades.TrackActionWidget(StormUIProwlButton1,'main')
+fades.SetLayoutAlpha(ActionButton1,'main',.8)
+E.SetReducedMotion(true)
+I.ApplySurface('actionBars')
+assert(ActionButton1.alpha==0 and BonusActionButton1.alpha==0 and StormUIProwlButton1.alpha==0)
+assert(near(MultiBarRightButton1.alpha,.1) and near(StormUIActionPage2Button1.alpha,.63))
+focused=ActionButton1;ActionButton1:Fire('OnEnter');fadeDriver:Fire('OnUpdate',.18)
+assert(ActionButton1.alpha==0 and not fadeDriver:GetScript('OnUpdate'))
+editing=true;fades.Refresh(false);assert(ActionButton1.alpha==.8)
+editing=false;fades.Refresh(false);assert(ActionButton1.alpha==0)
+StormUIQuickBinding=widget(UIParent);StormUIQuickBinding:Show();fades.Refresh(true)
+assert(ActionButton1.alpha==.8 and MultiBarRightButton1.alpha==1)
+StormUIQuickBinding=nil;fades.Refresh(true);assert(ActionButton1.alpha==0)
+combat=true;fadeDriver:Fire('OnEvent','PLAYER_REGEN_DISABLED')
+assert(ActionButton1.alpha==.8 and StormUIProwlButton1.alpha==1 and MultiBarRightButton1.alpha==1)
+combat=false;fadeDriver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+assert(ActionButton1.alpha==0 and near(MultiBarRightButton1.alpha,.1))
+player.unitFadeOpacity=0;P.ApplySettings();assert(PlayerFrame.alpha==0)
+hasVehicle=true;fadeDriver:Fire('OnEvent','UNIT_ENTERED_VEHICLE','player')
+assert(PlayerFrame.alpha==1,'vehicle mode always restores the player frame')
+assert(ActionButton1.alpha==0 and MultiBarRightButton1.alpha==1)
+hasVehicle=false;fadeDriver:Fire('OnEvent','UNIT_EXITED_VEHICLE','player')
+assert(PlayerFrame.alpha==0);player.unitFadeOpacity=35;P.ApplySettings()
+assert(near(MultiBarRightButton1.alpha,.1))
+
+actionSettings.actionBarOutsideCombatOpacity={main=1,right=100,page2=0}
+focused=nil;I.ApplySurface('actionBars')
+assert(near(ActionButton1.alpha,.008) and MultiBarRightButton1.alpha==1 and StormUIActionPage2Button1.alpha==0)
+focused=ActionButton1;ActionButton1:Fire('OnEnter');fadeDriver:Fire('OnUpdate',.18)
+assert(ActionButton1.alpha==.8 and BonusActionButton1.alpha==1)
+focused=nil;ActionButton1:Fire('OnLeave');fadeDriver:Fire('OnUpdate',.18)
+assert(near(ActionButton1.alpha,.008))
+E.SetReducedMotion(false)
+actionSettings.actionBarOutsideCombatOpacity.main=0;I.ApplySurface('actionBars')
+fadeDriver:Fire('OnUpdate',.15);fadeDriver:Fire('OnUpdate',.04)
+assert(ActionButton1.alpha==0 and BonusActionButton1.alpha==0 and StormUIProwlButton1.alpha==0)
+barsOn=false;I.ApplySurface('actionBars')
+assert(ActionButton1.alpha==.8 and StormUIActionPage2Button1.alpha==1)
+barsOn=true
+
+E.ResourceConfigUI={Get=E.CPA.Get,Text=function(parent)return widget(parent)end,Font=noop}
+dofile('epoch-mods-config-focus-samples.lua')
+local actionSample=E.CreateConfigSample(UIParent,380,120)
+actionSample.setupPreview=true
+function GetActionTexture()return 'SampleAction' end
+function GetBindingKey()return '1' end
+E.RenderConfigSample(actionSample,'actionBars')
+assert(actionSample.textureCount==0 and actionSample.labels[2].text=='Visible in combat')
+actionSettings.actionBarOutsideCombatOpacity.main=28
+E.RenderConfigSample(actionSample,'actionBars')
+assert(near(actionSample.textures[3].vertex[4],.28) and actionSample.textures[3].path:find('SampleAction',1,true))
+assert(actionSample.labels[2].text=='1')
+actionSample.savedSampleProfile={interface={actionBarFade={main=true},actionBarsFadeOpacity=65}}
+E.RenderConfigSample(actionSample,'actionBars',{id='action_bars'})
+assert(near(actionSample.textures[3].vertex[4],.65) and opacity('main')==28)
+print('PASS: visual controls, unit frame previews and action bar opacity (Lua 5.1)')

@@ -36,31 +36,39 @@ end
 function A.Inset(parent,name)
  local frame=CreateFrame('Frame',name,parent)
  frame:SetFrameLevel(parent:GetFrameLevel())
- frame:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=9,insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.09,.075,.055,.80);frame:SetBackdropBorderColor(.59,.47,.31,.76)
+ C.SetPanelAppearance(frame,'inset',.84)
  return frame
+end
+-- A scroll or a purchase can replace a row without a new mouse-enter.
+function A.RefreshRowTooltip(row,entry)
+ if not (GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(row))then return end
+ if entry and entry.link then row:GetScript('OnEnter')(row)else GameTooltip:Hide()end
 end
 -- Keep Storm's confirmations inside Market. Never move a shared Blizzard
 -- popup. The accept button sits just above the action that opened it.
 function A.DismissOrder()
  if A.orderPrompt then A.orderPrompt:Hide()end
 end
-function A.ConfirmOrder(anchor,text,data,submit)
+function A.ConfirmOrder(anchor,text,data,submit,prices,warning)
  local prompt=A.orderPrompt
  if not prompt then
-  prompt=A.Inset(A.market,'StormUIMarketOrder')
+  prompt=CreateFrame('Frame','StormUIMarketOrder',A.market)
   A.orderPrompt=prompt
   prompt:SetWidth(278)
-  prompt:SetBackdropColor(.06,.05,.04,.98)
+  C.SetPanelAppearance(prompt,'confirmation')
   prompt:SetFrameStrata('DIALOG')
   prompt:SetClampedToScreen(true)
   prompt:EnableMouse(true)
-  prompt.message=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlight')
-  prompt.message:SetPoint('TOPLEFT',12,-11)
-  prompt.message:SetWidth(254)
+  prompt.message=prompt:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  prompt.message:SetPoint('TOPLEFT',14,-13)
+  prompt.message:SetWidth(250)
   prompt.message:SetJustifyH('LEFT')
   prompt.message:SetWordWrap(true)
+  prompt.prices={}
+  prompt.warning=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  prompt.warning:SetTextColor(1,.55,.3)
+  prompt.warning:SetWidth(250);prompt.warning:SetJustifyH('LEFT');prompt.warning:SetWordWrap(true)
+  E.ResourceConfigUI.Divider(prompt,'BOTTOM',36,10,.85)
   local button=E.ResourceConfigUI.Button
   prompt.yes=button(prompt,YES or 'Yes',79,function()
    local accept,order=prompt.accept,prompt.order
@@ -76,7 +84,32 @@ function A.ConfirmOrder(anchor,text,data,submit)
  end
  prompt.order,prompt.accept,prompt.anchor=data,submit,anchor
  prompt.message:SetText(text)
- prompt:SetHeight(math.max(14,prompt.message:GetStringHeight()or 0)+53)
+ local y=13+math.max(14,prompt.message:GetStringHeight()or 0)+8
+ for i,price in ipairs(prices)do
+  local row=prompt.prices[i]
+  if not row then
+   row={label=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'),
+        value=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlight')}
+   row.label:SetTextColor(.79,.84,.91);row.label:SetJustifyH('LEFT')
+   row.value:SetJustifyH('RIGHT')
+   row.label:SetPoint('RIGHT',row.value,'LEFT',-6,0)
+   prompt.prices[i]=row
+  end
+  row.value:ClearAllPoints();row.value:SetPoint('RIGHT',prompt,'TOPRIGHT',-14,-y-9)
+  row.label:SetPoint('LEFT',prompt,'TOPLEFT',14,-y-9)
+  row.label:SetText(price[1]);row.value:SetText(price[2])
+  row.label:Show();row.value:Show()
+  y=y+18
+ end
+ for i=#prices+1,#prompt.prices do
+  prompt.prices[i].label:Hide();prompt.prices[i].value:Hide()
+ end
+ if warning then
+  prompt.warning:ClearAllPoints();prompt.warning:SetPoint('TOPLEFT',14,-y-4)
+  prompt.warning:SetText(warning);prompt.warning:Show()
+  y=y+4+math.max(14,prompt.warning:GetStringHeight()or 0)
+ else prompt.warning:Hide()end
+ prompt:SetHeight(y+44)
  prompt:ClearAllPoints()
  prompt:SetPoint('BOTTOMRIGHT',anchor,'TOP',50,5)
  prompt:Show()
@@ -235,7 +268,9 @@ local function redraw()
  for i,row in ipairs(A.rows)do
   local index=(A.offset or 0)+i
   local lot=i<=visible and index<=math.min(((A.page or 0)+1)*PAGE_SIZE,A.total or 0)and A.results[index]
+  local old=row.lot
   row.lot=lot
+  if lot~=old then A.RefreshRowTooltip(row,lot)end
   if lot then
    row.icon:SetTexture(lot.texture)
    local color=green[lot.quality or -1] or white
@@ -1807,7 +1842,7 @@ local function build()
    if needed==0 then label('Your shopping target is met.');return end
    if lot.count>needed then description=description..(' (%d above target)'):format(lot.count-needed)end
   end
-  A.ConfirmOrder(anchor,'Buy '..description..' for '..amount(lot.price)..'?',lot,submitBuy)
+  A.ConfirmOrder(anchor,'Buy '..description..'?',lot,submitBuy,{{'Total price',amount(lot.price)}})
  end
  A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()if not A.BuyMarked()then confirmBuy(A.selected,A.buy)end end)
  U.Tip(A.buy,'Ctrl-click stacks or Shift-click a range. Click once per stack. The next stack is checked and selected for you. Stop buying keeps the remaining selection.')

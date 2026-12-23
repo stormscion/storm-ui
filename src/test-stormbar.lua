@@ -2,6 +2,7 @@ assert(_VERSION=='Lua 5.1')
 local d,drivers,time,locked,x,y={}, {},0,false,0,0
 local E={Settings=function()return d end,CPA={Font=function(f,n)f.font=n end,RegisterModule=function(id,b,s)assert(id=='stormbar'and s.sections)end}}
 EpochModsStormscion=E
+E.CPA.SetPanelAppearance=function(panel,role)panel.uiRole=role end
 function GetTime()return time end
 function InCombatLockdown()return locked end
 function UnitAffectingCombat()return locked end

@@ -11,7 +11,7 @@ local examples={[[Interface\Icons\INV_Jewelry_Talisman_08]],[[Interface\Icons\IN
 local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
 local actionRim=[[Interface\Buttons\UI-Quickslot2]]
-local defaults={enabled=false,bagDowngrades=true,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
+local defaults={enabled=false,bagDowngrades=true,trinkets=false,trinketOocOpacity=100,fadeNearReady=false,readySeconds=10,showText=true,
  readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105,
  comparisonEnabled=false,comparisonSet='',comparisonRole='general'}
 local tooltipDriver
@@ -49,6 +49,12 @@ function M.WatchItemTooltip(owner,paint,a,b,c)
 end
 local function settings()
  local s=E.Settings(id)
+ if s.fadeOutOfCombat~=nil then
+  -- Older profiles followed the shared action-bar value. Keep the visible
+  -- level once, then allow the trinkets to be configured independently.
+  s.trinketOocOpacity=s.fadeOutOfCombat and math.max(10,math.min(100,tonumber(E.Settings('interface').actionBarsFadeOpacity)or 35))or 100
+  s.fadeOutOfCombat=nil
+ end
  if not s.actionSlotSizeV1 then
   if s.size==34 then s.size=defaults.size end
   s.actionSlotSizeV1=true
@@ -300,47 +306,134 @@ local function bagKey(item)
  if base then return base..':'..(tonumber(variant)or 0)end
  return item
 end
+local function copyInfo(identity)
+ local mods,instance=identity:match('^(.+):([%-0-9]+)$')
+ return {identity=identity,mods=mods,modified=not mods:match('^%d+:0:0:0:0:0:'),instance=instance~='0'and instance or nil}
+end
 local function indexGear(r)
- local saved,matching,exact={},{},{}
+ local saved,matching,bases={},{},{}
  for name,set in pairs(r.Data().sets)do
   if equipmentSet(name,set)then
-   local seen,seenExact={},{}
-   for _,item in pairs(set.equip)do
-    local identity=r.ItemID(item)
+   local seen={}
+   for slot=0,19 do
+    local identity=r.ItemID(set.equip[slot])
     local key=bagKey(identity)
-    if key and not seen[key]then
-     seen[key]=true
-     if not saved[key]or name<saved[key]then saved[key]=name end
-     local names=matching[key]or {};matching[key]=names;names[#names+1]=name
-    end
-    -- An exact payload with a client instance ID can identify a copy. A base
-    -- ID, or identical payloads without that ID, only establish a possible match.
-    local instance=key and tonumber(identity:match(':([%-0-9]+)$'))
-    if instance and instance~=0 and not seenExact[identity]then
-     seenExact[identity]=true
-     local names=exact[identity]or {};exact[identity]=names;names[#names+1]=name
+    if key then
+     local outfit=seen[key]
+     if not outfit then
+      outfit={name=name};seen[key]=outfit
+      local sets=matching[key]or {};matching[key]=sets;sets[#sets+1]=outfit
+      bases[identity:match('^%d+')]=true
+     end
+     outfit[#outfit+1]=copyInfo(identity)
     end
    end
   end
  end
- for _,names in pairs(matching)do table.sort(names)end
- for _,names in pairs(exact)do table.sort(names)end
- return {provider=r,saved=saved,matching=matching,exact=exact,waiting={}}
+ for key,sets in pairs(matching)do
+  table.sort(sets,function(a,b)return a.name<b.name end)
+  saved[key]=sets[1].name
+ end
+ return {provider=r,saved=saved,matching=matching,bases=bases,waiting={}}
 end
 local function index(r)
  if not bagIndex or bagIndex.provider~=r then bagIndex=indexGear(r)end
  return bagIndex
 end
-local function membership(r,link)
+-- A single set cannot use one ring twice. Different sets can share that ring.
+-- Resolve specific copies before generic slots so a generic slot cannot steal
+-- the only item with the right instance ID or enchant.
+local function assignCopies(copies,outfit)
+ local assigned={}
+ for pass=1,3 do
+  for i,wanted in ipairs(outfit)do
+   if not assigned[i]then
+    for _,copy in ipairs(copies)do
+     if copy.claim~=outfit and (pass==3 or pass==1 and wanted.instance and wanted.instance==copy.instance
+      or pass==2 and wanted.modified and wanted.mods==copy.mods)then
+      assigned[i],copy.claim=true,outfit
+      local names=copy.names or {};copy.names=names;names[#names+1]=outfit.name
+      if pass==1 or #copies<=#outfit then
+       local certain=copy.certain or {};copy.certain=certain;certain[#certain+1]=outfit.name
+      end
+      break
+     end
+    end
+   end
+  end
+ end
+end
+-- One lazy inventory pass per change, shared by categories, searches, badges
+-- and tooltips. Equal candidates prefer worn gear, then bags, then the bank.
+local function storageSize(bag)
+ if bag==(BANK_CONTAINER or -1)then return NUM_BANKGENERIC_SLOTS or 28 end
+ return GetContainerNumSlots(bag)or 0
+end
+local function matchingItem(gear,link)
+ if not link or not gear.bases[link:match('item:(%d+)')]then return end
+ local identity=gear.provider.ItemID(link)
+ local key=bagKey(identity)
+ if gear.matching[key]then return identity,key end
+end
+local function copiesChanged(gear,bag)
+ if not (gear and gear.locations)then return false end
+ if type(bag)~='number'then return true end
+ if bag<0 and bag~=(BANK_CONTAINER or -1)then return false end
+ -- Selling, splitting or looting unrelated stacks must not reflow the bag.
+ local slots=gear.locations[bag]
+ local size=storageSize(bag)
+ for slot=1,size do
+  local previous=slots and slots[slot]
+  if matchingItem(gear,GetContainerItemLink(bag,slot))~=(previous and previous.identity)then return true end
+ end
+ if slots then for slot in pairs(slots)do if slot>size then return true end end end
+ return false
+end
+local function scanCopies(gear,bank)
+ local groups,locations={},{}
+ local function add(link,bag,slot)
+  local identity,key=matchingItem(gear,link)
+  if not identity then return end
+  local copy=copyInfo(identity)
+  local group=groups[key]or {};groups[key]=group;group[#group+1]=copy
+  if bag then
+   local slots=locations[bag]or {};locations[bag]=slots;slots[slot]=copy
+  end
+ end
+ local function scan(bag)
+  for slot=1,storageSize(bag)do add(GetContainerItemLink(bag,slot),bag,slot)end
+ end
+ for slot=0,19 do add(GetInventoryItemLink('player',slot))end
+ local last=NUM_BAG_SLOTS or 4
+ for bag=0,last do scan(bag)end
+ if bank then
+  scan(BANK_CONTAINER or -1)
+  for bag=last+1,last+(NUM_BANKBAGSLOTS or 7)do scan(bag)end
+ end
+ for key,copies in pairs(groups)do
+  for _,outfit in ipairs(gear.matching[key])do assignCopies(copies,outfit)end
+ end
+ gear.locations,gear.bank=locations,bank
+end
+local function membership(r,link,bag,slot)
  local gear=index(r)
  local identity=r.ItemID(link)
- local names=gear.matching[bagKey(identity)]
- if names then return names,gear.exact[identity]end
+ local key=bagKey(identity)
+ if not gear.matching[key]then return end
+ if not bag or not slot then return {gear.saved[key]}end
+ local bank=bag==(BANK_CONTAINER or -1)or bag>(NUM_BAG_SLOTS or 4)or BankFrame and BankFrame:IsShown()
+ local locations=gear.locations
+ local copy=locations and locations[bag]and locations[bag][slot]
+ if not copy or copy.identity~=identity or bank and not gear.bank then
+  scanCopies(gear,bank)
+  copy=gear.locations[bag]and gear.locations[bag][slot]
+ end
+ if copy and copy.identity==identity then return copy.names,copy.certain end
 end
-function M.BagSetName(link)
+function M.BagSetName(link,bag,slot)
  local r=activeProvider()
  if not r then return end
- local names,exact=membership(r,link)
+ local names,exact=membership(r,link,bag,slot)
  local preferred=exact or names
  return preferred and preferred[1]
 end
@@ -350,7 +443,7 @@ local function bagGearStatus(r,bag,slot,link)
  if not link then return end
  local gear=index(r)
  if not next(gear.saved)then return end
- local names,exact=membership(r,link)
+ local names,exact=membership(r,link,bag,slot)
  if names then return exact and 'used'or 'possible',names,exact end
  local base=r.BaseID(link)
  if base==0 then return 'checking' end
@@ -459,13 +552,16 @@ local function refreshBagHints()
  if refreshBagTooltip then refreshBagTooltip()end
  if E.RefreshGearAdvice then E.RefreshGearAdvice()end
 end
-local function refreshBagSets()
- invalidateComparison()
- refreshBagHints()
+local function refreshSetViews()
  local unified=E.Bags and E.Bags.Unified
  if unified and unified.RefreshCategories then unified.RefreshCategories()end
  local search=E.Bags and E.Bags.QoL
  if search and search.RefreshStorageSearch then search.RefreshStorageSearch()end
+end
+local function refreshBagSets()
+ invalidateComparison()
+ refreshBagHints()
+ refreshSetViews()
 end
 local readyItems,itemInfoFrame
 local function itemInfoAffects(waiting,ready)
@@ -528,8 +624,8 @@ local function setupBagHints(r)
   hooksecurefunc(r,'SaveSet',refreshBagSets)
   hooksecurefunc(r,'DeleteSet',refreshBagSets)
  end
- for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE'})do
-  if r and (M.config.bagDowngrades~=false or comparisonEnabled())then pcall(driver.RegisterEvent,driver,event)
+ for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED','BANKFRAME_OPENED','BANKFRAME_CLOSED'})do
+  if r and (event~='GET_ITEM_INFO_RECEIVED'or M.config.bagDowngrades~=false or comparisonEnabled())then pcall(driver.RegisterEvent,driver,event)
   else pcall(driver.UnregisterEvent,driver,event)end
  end
  refreshBagSets()
@@ -556,7 +652,7 @@ local function bagSetDetail(tooltip,bag,slot)
    text=text..' · Also matches '..table.concat(possible,' and ')
   end
  elseif status=='possible'then
-  text='Matches gear saved in '..table.concat(names,' and ')..' · Copy unverified'
+  text='Set copy for '..table.concat(names,' and ')
  end
  if not text then return end
  bagSetLine=true
@@ -697,6 +793,16 @@ local function closeMenu()
  local r=provider()
  if r and r.CloseFlyout then r.CloseFlyout()end
 end
+local function trinketMenuOpen()
+ local r=provider()
+ if r and r.FlyoutState and M.live then
+  local first,second=unpack(M.live.buttons)
+  return r.FlyoutState(first)or r.FlyoutState(second)
+ end
+end
+local function refreshTrinketFade()
+ if M.listeningForFade then M.Refresh()end
+end
 function M.SwapMenuLayout(owner)
  if not ownsMenu(owner)then return end
  local s=settings()
@@ -736,6 +842,7 @@ local function button(parent,index,sample)
  b.glow:SetBlendMode('ADD');b.glow:SetVertexColor(.45,1,.55,.65)
  b.glow:SetPoint('TOPLEFT',b,'TOPLEFT',-8,8);b.glow:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',8,-8);b.glow:Hide()
  if not sample then
+  b.OnGearFlyoutChanged=refreshTrinketFade
   b:SetAttribute('type1','item');b:SetAttribute('slot',slot)
   b:RegisterForClicks('LeftButtonUp','RightButtonUp')
   b:SetScript('PostClick',function(self,mouse)
@@ -834,9 +941,64 @@ function M.RefreshTimerPresentation()
   if b.texture then render(b,M.config,b.texture,true,b.start,b.duration,b.cooldownEnabled,now,true)end
  end
 end
-local interval,deadline
+local bindingHooked,bindBanner
+local function trackBindMode()
+ if bindingHooked then return end
+ local I=E.Interface
+ if not (I and I.StartQuickBind and hooksecurefunc)then return end
+ bindingHooked=true
+ local function watchBanner()
+  local banner=StormUIQuickBinding
+  if banner and banner~=bindBanner then
+   bindBanner=banner
+   banner:HookScript('OnHide',refreshTrinketFade)
+  end
+ end
+ watchBanner()
+ hooksecurefunc(I,'StartQuickBind',function()watchBanner();refreshTrinketFade()end)
+end
+local function advanceFade(frame,now)
+ local t=math.min(1,(now-frame.fadeAt)/.18)
+ if t==1 or E.ReducedMotion and E.ReducedMotion()then
+  frame:SetAlpha(frame.fadeGoal);frame.fadeAt=nil
+ else frame:SetAlpha(frame.fadeFrom+(frame.fadeGoal-frame.fadeFrom)*t*t*(3-2*t))end
+end
+-- Hide the secure buttons themselves at zero so transparent slots cannot
+-- intercept clicks. The client restores them even during combat lockdown.
+local function combatVisibility(frame,hide)
+ if not frame or not RegisterStateDriver or not UnregisterStateDriver or InCombatLockdown()then return end
+ if (frame.combatOnly==true)==hide then return end
+ frame.combatOnly=hide
+ for _,b in ipairs(frame.buttons)do
+  b.hover=nil
+  if hide then RegisterStateDriver(b,'visibility','[combat] show; hide')
+  else UnregisterStateDriver(b,'visibility');b:Show()end
+ end
+end
+local function refreshFade(frame,now,percent)
+ -- The shared frame fades independently of each button's cooldown alpha.
+ local first,second=unpack(frame.buttons)
+ local binding=bindBanner and bindBanner:IsShown()
+ local editing=binding or M.IsUnlocked()
+ local combat=InCombatLockdown()or UnitAffectingCombat and C.IsClientFlag(UnitAffectingCombat('player'))
+ local goal=1
+ combatVisibility(frame,percent==0 and not editing)
+ if not (combat or editing or percent>0 and (first.hover or second.hover or trinketMenuOpen()))then
+  goal=percent/100
+ end
+ if frame.fadeGoal~=goal then
+  local alpha=frame:GetAlpha()
+  frame.fadeGoal,frame.fadeFrom,frame.fadeAt=goal,alpha,alpha~=goal and now or nil
+ end
+ if editing and frame.fadeAt then frame:SetAlpha(1);frame.fadeAt=nil
+ elseif frame.fadeAt then advanceFade(frame,now)end
+end
+local deadline
 local function tick(self)
- if GetTime()>=deadline then M.Refresh()end
+ local now=GetTime()
+ if deadline and now>=deadline then M.Refresh();return end
+ if M.live.fadeAt then advanceFade(M.live,now)end
+ if not deadline and not M.live.fadeAt then self:SetScript('OnUpdate',nil)end
 end
 local events={'BAG_UPDATE_COOLDOWN','ACTIONBAR_UPDATE_COOLDOWN'}
 local setEvents={'PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD'}
@@ -856,11 +1018,30 @@ function M.Refresh(gearChanged)
   for _,event in ipairs(events)do if visible then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
   M.listening=visible
  end
+ local percent=visible and math.max(0,math.min(100,tonumber(s.trinketOocOpacity)or 100))or 100
+ local fade=percent<100
+ if M.listeningForFade~=fade then
+  M.listeningForFade=fade
+  if fade then
+   driver:RegisterEvent('PLAYER_REGEN_DISABLED');driver:RegisterEvent('PLAYER_REGEN_ENABLED')
+  else
+   driver:UnregisterEvent('PLAYER_REGEN_DISABLED')
+   if not M.pending then driver:UnregisterEvent('PLAYER_REGEN_ENABLED')end
+  end
+ end
+ if not fade then combatVisibility(frame,false)end
+ if not fade and frame and frame.fadeGoal then
+  frame.fadeGoal,frame.fadeAt=nil,nil
+  frame:SetAlpha(1)
+ end
  if not visible then
-  if interval then driver:SetScript('OnUpdate',nil);interval=nil end
+  if frame then for _,b in ipairs(frame.buttons)do b.hover=nil end end
+  if driver:GetScript('OnUpdate')then driver:SetScript('OnUpdate',nil)end
+  deadline=nil
   return
  end
  local now=GetTime()
+ if fade then trackBindMode();refreshFade(frame,now,percent)end
  local nextUpdate
  for _,b in ipairs(frame.buttons)do
   if gearChanged then
@@ -874,9 +1055,9 @@ function M.Refresh(gearChanged)
   local wait=render(b,s,b.itemTexture,b.usable or (duration or 0)>0,start,duration,enabled,now)
   if wait and (not nextUpdate or wait<nextUpdate)then nextUpdate=wait end
  end
- if nextUpdate then deadline=now+nextUpdate end
- if not not interval~=not not nextUpdate then driver:SetScript('OnUpdate',nextUpdate and tick or nil)end
- interval=nextUpdate
+ deadline=nextUpdate and now+nextUpdate
+ local update=(deadline or frame.fadeAt)and tick or nil
+ if driver:GetScript('OnUpdate')~=update then driver:SetScript('OnUpdate',update)end
 end
 function M.ApplySettings()
  local s=settings();M.config=s
@@ -886,10 +1067,10 @@ function M.ApplySettings()
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
   refreshBagHints()
-  if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
-  M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');return true
+  M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');M.Refresh();return true
  end
- M.pending=nil;driver:UnregisterEvent('PLAYER_REGEN_ENABLED')
+ M.pending=nil
+ if not M.listeningForFade then driver:UnregisterEvent('PLAYER_REGEN_ENABLED')end
  local r,message
  if s.enabled then
   r,message=ensureRuntime()
@@ -906,7 +1087,10 @@ function M.ApplySettings()
   if not M.live then M.live=create(false)end
   arrange(M.live,s)
   if not M.previewing and not s.trinketsHidden then M.live:Show()
-  else M.live:Hide()end
+  else
+   if trinketMenuOpen()then closeMenu()end
+   M.live:Hide()
+  end
  elseif M.live then closeMenu();M.live:Hide()end
  if M.listeningForSets~=not not r then
   for _,event in ipairs(setEvents)do if r then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
@@ -999,19 +1183,32 @@ driver:SetScript('OnEvent',function(self,event,unit,success)
   if item and success~=false and success~=0 and (comparisonEnabled()or bagIndex and bagIndex.waiting[item])then
    queueItemInfo(item)
   end
- elseif event=='BAG_UPDATE'then
-  if type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
+ elseif event=='BAG_UPDATE'or event=='PLAYERBANKSLOTS_CHANGED'or event=='PLAYERBANKBAGSLOTS_CHANGED'
+  or event=='BANKFRAME_OPENED'or event=='BANKFRAME_CLOSED'then
+  if copiesChanged(bagIndex,event=='BAG_UPDATE'and unit or nil)then
+   -- A newly arrived exact match can move the badge to a different bag.
+   bagIndex.locations=nil
+   paintOpenBags()
+   if refreshBagTooltip then refreshBagTooltip()end
+   refreshSetViews()
+  elseif event=='BAG_UPDATE'and type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
    -- Retry missing item data on clients that skip the item-info event.
    paintOpenBags(unit)
   end
  elseif event=='PLAYER_LOGIN'then self:UnregisterEvent(event);M.ApplySettings()
- elseif event=='PLAYER_REGEN_ENABLED'then M.ApplySettings()
+ elseif event=='PLAYER_REGEN_ENABLED'then
+  if M.pending then M.ApplySettings()else M.Refresh()end
+ elseif event=='PLAYER_REGEN_DISABLED'then
+  if trinketMenuOpen()then closeMenu()end
+  M.Refresh()
  elseif event=='PLAYER_EQUIPMENT_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
   local r=activeProvider()
   invalidateComparison()
   if r and r.InvalidateComparisonItems and event=='PLAYER_ENTERING_WORLD'then r.InvalidateComparisonItems()end
   if not(r and r.transaction)then M.RefreshMinimapSet()end
+  local hadCopies=bagIndex and bagIndex.locations
   refreshBagHints()
+  if hadCopies then refreshSetViews()end
   M.Refresh(true)
  elseif event=='PLAYER_LEVEL_UP'or event=='PLAYER_TALENT_UPDATE'or event=='ACTIVE_TALENT_GROUP_CHANGED'or
   event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'or event=='UPDATE_FACTION'then
@@ -1110,6 +1307,8 @@ local function startTrinketBind()
  if I and I.StartQuickBind and M.CanQuickBindTrinkets()and I.StartQuickBind()then return true end
  return false,'Show your trinkets and start Bind Mode outside combat.'
 end
+local fadeField=view('trinketOocOpacity','Outside combat opacity (%)','range',0,100,1,
+ '0% hides both slots until combat. At 1–99%, hover either slot to reveal both. 100% keeps them visible.')
 M.TrinketEditorFields={
  view('vertical','Vertical layout'),
  view('trinketScale','Bar scale (%)','range',25,200,5,'100% matches the stock action-button size with the default icon size.'),
@@ -1117,8 +1316,9 @@ M.TrinketEditorFields={
  view('spacing','Icon spacing','range',0,20,1),
  view('swapScale','Swap menu scale (%)','range',50,200,5),
  view('swapSpacing','Swap menu spacing','range',0,20,1),
+ fadeField,
 }
-for _,field in ipairs(M.TrinketEditorFields)do field.stableDrag=true end
+for _,field in ipairs(M.TrinketEditorFields)do if field.type=='range'then field.stableDrag=true end end
 local schema={title='Gear Rack',description='Manage equipment sets, swaps, and queues. Trinket Mode shows the two equipped trinkets.',
  focusSections=true,actions={{method='Unlock',label='Arrange trinkets',ownArrange=true,visible=function()return M.CanPreview()end}},sections={
  {id='trinket_mode',title='Trinket Mode',fields={
@@ -1128,6 +1328,7 @@ local schema={title='Gear Rack',description='Manage equipment sets, swaps, and q
   view('readyGlow','Glow when ready'),
   view('fadeNearReady','Fade in near readiness',nil,nil,nil,nil,'Dim a trinket while its cooldown is above the configured threshold.'),
   view('readySeconds','Fade in below (seconds)','range',1,60,1),
+  fadeField,
  }},
  {id='rack_options',title='Character sheet',fields={
   editor('Equipment sets',2),editor('Equipment slots',5),editor('Item queues',4),editor('Automatic swaps',3),editor('Gear Rack options',1),

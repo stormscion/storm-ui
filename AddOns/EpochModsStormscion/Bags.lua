@@ -518,6 +518,7 @@ function B.Classify(id, class, isQuest, s, equipLoc, quality)
     if isQuest then return 'quest' end
     if quality==0 then return 'misc' end -- gray equipment is vendor junk
     if equipmentOrder[equipLoc] then return 'equipment' end
+    if E.ClassReagentIDs and E.ClassReagentIDs[id] and classGroups[class]~='quest' then return 'consumables' end
     return classGroups[class] or 'misc'
 end
 function B.Rank(s, item, bag)
@@ -2061,6 +2062,14 @@ local function updateMerchantButton()
  end
 end
 
+function B.JunkMarksChanged()
+ updateMerchantButton()
+ if B.DestroyItems then B.DestroyItems.RefreshMarks()end
+ -- Explicit changes move a stack between categories. A merchant sale
+ -- alone keeps the remaining stacks under the pointer.
+ if B.Unified and B.Unified.RefreshCategories then B.Unified.RefreshCategories()end
+end
+
 local function markClick(item,mouse)
  if mouse~='RightButton'or not questFlag(IsAltKeyDown())or questFlag(IsShiftKeyDown())or questFlag(IsControlKeyDown())
   or not E.ModuleEnabled('bags')or GetCursorInfo()then return end
@@ -2089,11 +2098,7 @@ local function markClick(item,mouse)
    E.Print('Choose a sellable gray or white non-equipment item, or a conjured consumable. Quest items are protected.');return
   end
  end
- updateMerchantButton()
- if B.DestroyItems then B.DestroyItems.RefreshMarks()end
- -- An explicit mark changes its section. Ordinary merchant sales keep
- -- the existing layout so the next stack stays under the pointer.
- if B.Unified and B.Unified.RefreshCategories then B.Unified.RefreshCategories()end
+ B.JunkMarksChanged()
  if GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner()==item and ContainerFrameItemButton_OnEnter then
   ContainerFrameItemButton_OnEnter(item)
  end
@@ -3144,7 +3149,7 @@ function Q.StorageFilter(query)
   end
   if tags.set or tags.spare then
    if not gear then return false end
-   if tags.set and not (gear.BagSetName and gear.BagSetName(link))then return false end
+   if tags.set and not (gear.BagSetName and gear.BagSetName(link,bag,slot))then return false end
    if tags.spare and not (gear.BagItemStatus and gear.BagItemStatus(bag,slot,link)=='outside')then return false end
   end
   if not (category or quality or tags.marked)then return true end
@@ -3775,10 +3780,7 @@ local function updateGMChat()
   -- The inherited scroll buttons sit 32 pixels to the left of the message frame.
   gmPanel:SetPoint('TOPLEFT',tab,'TOPLEFT',-38,3)
   gmPanel:SetPoint('BOTTOMRIGHT',frame,'BOTTOMRIGHT',8,-9)
-  gmPanel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-    edgeSize=14,insets={left=4,right=4,top=4,bottom=4}})
-  gmPanel:SetBackdropColor(.045,.05,.065,.94)
-  gmPanel:SetBackdropBorderColor(.8,.79,.75,1)
+  C.SetPanelAppearance(gmPanel,'window',.94)
   local divider=gmPanel:CreateTexture(nil,'ARTWORK')
   divider:SetTexture([[Interface\Buttons\WHITE8X8]])
   divider:SetVertexColor(.62,.58,.46,.36)
@@ -3956,9 +3958,7 @@ local function createCopyPanel()
  panel:Hide()
  panel:SetFrameStrata('MEDIUM')
  panel:EnableMouse(true)
- panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12})
- panel:SetBackdropColor(.035,.04,.055,1)
- panel:SetBackdropBorderColor(.5,.55,.62,1)
+ C.SetPanelAppearance(panel,'popup')
 
  local scroll=CreateFrame('ScrollFrame','StormUIChatCopyScroll',panel,'UIPanelScrollFrameTemplate')
  scroll:SetPoint('TOPLEFT',panel,'TOPLEFT',7,-6)
@@ -4697,14 +4697,11 @@ local function applyWheel()
  end)
 end
 local function applyClicks(calendar)
+ if not calendar then return end
  local before=Minimap:GetScript('OnMouseUp')
  SetScript(Minimap,'OnMouseUp',function(self,button,...)
-  if button=='RightButton'and E.ToggleMinimapArrangement and not InCombatLockdown()
-   and not yes(IsShiftKeyDown())and not yes(IsAltKeyDown())and not yes(IsControlKeyDown())then
-   E.ToggleMinimapArrangement();return
-  end
   if before then before(self,button,...)end
-  if calendar and button=='MiddleButton'and yes(IsShiftKeyDown())and GameTimeFrame_OnClick then GameTimeFrame_OnClick(GameTimeFrame)end
+  if button=='MiddleButton'and yes(IsShiftKeyDown())and GameTimeFrame_OnClick then GameTimeFrame_OnClick(GameTimeFrame)end
  end)
 end
 local function makePing()
@@ -6590,7 +6587,14 @@ function E.PaintMover(frame,label,module,hidden)
  local entry=movers[frame]
  local highlighted=entry and (entry.hover or active==frame)
  if highlighted then r,g,b=1,.89,.56 end
- frame:SetBackdropBorderColor(r,g,b,highlighted and 1 or hidden and .48 or .92)
+ local alpha=highlighted and 1 or hidden and .48 or .92
+ local C=E.CPA
+ -- Small handles keep their precise hit-box outline. Larger movers share
+ -- the panel corners while retaining the module, selection and hidden tints.
+ if C and C.GradientBorder and (frame.stormTrim or frame:GetWidth()>=18 and frame:GetHeight()>=18)then
+  if not frame.stormTrim then frame:SetBackdropBorderColor(0,0,0,0)end
+  C.GradientBorder(frame,7,r,g,b,alpha)
+ else frame:SetBackdropBorderColor(r,g,b,alpha)end
  if label then label:SetTextColor(r,g,b,1)end
  if entry then entry.hidden=hidden end
 end
@@ -8013,7 +8017,71 @@ local function makeRow(parent,index)
  end)
  return row
 end
+-- The saved list is keyed by item ID, not by a current bag slot. Keep its
+-- controls and mouse handlers separate from the destructive stack preview.
+local perPage=8
+local markKinds={vendor='Sell / destroy',saleOnly='Sell only',destroyOnly='Destroy only',[true]='Sell / destroy'}
+local function savedCount()
+ local n=0
+ for id,mark in pairs(B.JunkMarks())do
+  if type(id)=='number'and markKinds[mark]then n=n+1 end
+ end
+ return n
+end
+local function loadMarks(f)
+ local entries={}
+ for id,mark in pairs(B.JunkMarks())do
+  if type(id)=='number'and markKinds[mark]then
+   local name,link,_,_,_,_,_,_,_,icon=GetItemInfo(id)
+   entries[#entries+1]={id=id,kind=mark,name=name,link=link,icon=icon}
+  end
+ end
+ table.sort(entries,function(a,b)
+  if a.name==b.name then return a.id<b.id end
+  return a.name and (not b.name or a.name<b.name)or false
+ end)
+ f.entries=entries
+end
+local function markTip(row)
+ local item=row.entry
+ if not item or not GameTooltip then return end
+ GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
+ if item.link then GameTooltip:SetHyperlink(item.link)else GameTooltip:SetText(item.name or 'Item #'..item.id)end
+ GameTooltip:AddLine('Remove clears the mark for every copy. Automatic junk rules still apply.',1,.82,.28,true)
+ GameTooltip:Show()
+end
+local function drawMarks(f)
+ local entries=f.entries
+ local pages=math.max(1,math.ceil(#entries/perPage))
+ f.page=math.max(1,math.min(f.page or 1,pages))
+ f.waiting=false
+ for i,row in ipairs(f.markRows)do
+  local item=entries[(f.page-1)*perPage+i]
+  if row.entry~=item then hideItemTooltip(row)end
+  row.entry=item
+  if item then
+   row.icon:SetTexture(item.icon or [[Interface\Icons\INV_Misc_QuestionMark]])
+   row.name:SetText(item.name or 'Item #'..item.id)
+   row.kind:SetText(markKinds[item.kind])
+   row:Show()
+   if not item.name then f.waiting=true end
+  else row:Hide()end
+ end
+ f.markSummary:SetText(#entries==0 and 'No saved marks. Alt-right-click an item to add one.'or
+  ('%d saved  ·  Page %d / %d'):format(#entries,f.page,pages))
+ if f.page>1 then f.prev:Enable()else f.prev:Disable()end
+ if f.page<pages then f.next:Enable()else f.next:Disable()end
+ if #entries>0 then f.clear:Enable()else f.clear:Disable()end
+ f.clear:SetText(f.clearing and ('Clear all (%d)?'):format(#entries)or 'Clear all marks')
+end
 local function refresh(resetScroll)
+ if dialog.managing then
+  preview=nil
+  loadMarks(dialog)
+  drawMarks(dialog)
+  return
+ end
+ dialog.manage:SetText(('My marks (%d)'):format(savedCount()))
  local config=settings()
  local limit=silver(dialog.cap:GetText())
  preview=nil
@@ -8058,7 +8126,7 @@ function D.CanMarkUnsellable(bag,slot)
  return stack and stack.value==0
 end
 function D.RefreshMarks()
- if dialog and dialog:IsShown()then refresh()end
+ if dialog and dialog:IsShown()then dialog.clearing=nil;refresh()end
 end
 updatePreview=function(self)
  if GetTime()<self.refreshAt then return end
@@ -8138,6 +8206,68 @@ local function text(frame,size,value)
  local label=frame:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
  C.Font(label,size,'');label:SetText(value);return label
 end
+local function markButton(parent,width,caption,action)
+ local b=CreateFrame('Button',nil,parent,'UIPanelButtonTemplate')
+ b:SetSize(width,22);b:SetText(caption);b:SetScript('OnClick',action)
+ return b
+end
+local function makeMarkList(f)
+ local panel=CreateFrame('Frame',nil,f);f.marksPanel=panel
+ panel:SetAllPoints(f)
+ local hint=text(panel,11,'Removing marks keeps the items in your bags.')
+ hint:SetPoint('TOPLEFT',17,-45);hint:SetTextColor(1,.82,.28)
+ f.markRows={}
+ for i=1,perPage do
+  local row=CreateFrame('Frame',nil,panel);f.markRows[i]=row
+  row:SetPoint('TOPLEFT',16,-63-(i-1)*24);row:SetSize(332,24);row:EnableMouse(true)
+  row.icon=row:CreateTexture(nil,'ARTWORK');row.icon:SetPoint('LEFT',2,0);row.icon:SetSize(18,18)
+  row.icon:SetTexCoord(.07,.93,.07,.93)
+  row.name=text(row,11,'');row.name:SetPoint('LEFT',row.icon,'RIGHT',5,0)
+  row.name:SetWidth(142);row.name:SetJustifyH('LEFT');row.name:SetWordWrap(false)
+  row.kind=text(row,10,'');row.kind:SetPoint('RIGHT',-80,0);row.kind:SetTextColor(.83,.77,.63)
+  row:SetScript('OnEnter',markTip);row:SetScript('OnLeave',hideItemTooltip);row:SetScript('OnHide',hideItemTooltip)
+  local remove=markButton(row,74,'Remove',function(self)
+   local item=self.pressed;self.pressed=nil
+   if not item or item~=row.entry then return end
+   local marks=B.JunkMarks()
+   if marks[item.id]==item.kind then marks[item.id]=nil end
+   B.JunkMarksChanged()
+  end)
+  remove:SetPoint('RIGHT',0,0);row.remove=remove
+  remove:SetScript('OnMouseDown',function(self,button)self.pressed=button=='LeftButton'and row.entry or nil end)
+  remove:SetScript('OnHide',function(self)self.pressed=nil end)
+ end
+ f.markSummary=text(panel,11,'');f.markSummary:SetPoint('BOTTOMLEFT',17,44)
+ local function page(step)
+  f.clearing=nil;f.page=f.page+step;drawMarks(f)
+ end
+ f.prev=markButton(panel,70,'Prev',function()page(-1)end);f.prev:SetPoint('BOTTOMLEFT',15,14)
+ f.next=markButton(panel,70,'Next',function()page(1)end);f.next:SetPoint('LEFT',f.prev,'RIGHT',4,0)
+ panel:EnableMouseWheel(true)
+ panel:SetScript('OnMouseWheel',function(_,delta)page(delta>0 and -1 or 1)end)
+ f.clear=markButton(panel,122,'Clear marks',function()
+  if not f.managing or #f.entries==0 then return end
+  if not f.clearing then f.clearing=true;drawMarks(f);return end
+  local marks=B.JunkMarks()
+  for _,item in ipairs(f.entries)do
+   if marks[item.id]==item.kind then marks[item.id]=nil end
+  end
+  B.JunkMarksChanged()
+ end)
+ f.clear:SetPoint('BOTTOMRIGHT',-15,14)
+end
+local function selectList(f,manage)
+ f.managing=manage;f.clearing=nil;f.page=1
+ if manage then
+  f.cap:ClearFocus();f.review:Hide()
+  if not f.marksPanel then makeMarkList(f)end
+  f.marksPanel:Show();f.manage:SetText('Back to stacks')
+ else
+  if f.marksPanel then f.marksPanel:Hide()end
+  f.review:Show()
+ end
+ refreshFromInput()
+end
 local function build(owner)
  local f=CreateFrame('Frame','StormUIDestroyItems',owner)
  f:SetSize(364,316);f:SetPoint('CENTER',owner,'CENTER');f:SetFrameStrata('FULLSCREEN_DIALOG')
@@ -8145,43 +8275,49 @@ local function build(owner)
  local title=text(f,14,'Destroy / Sell Junk');title:SetPoint('TOPLEFT',17,-15);title:SetTextColor(1,.82,.28)
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton')
  close:SetPoint('TOPRIGHT',-5,-4);close:SetScript('OnClick',function()f:Hide()end)
- local label=text(f,11,'Limit per stack');label:SetPoint('TOPLEFT',17,-47)
- local cap=CreateFrame('EditBox','StormUIDestroyItemsCap',f,'InputBoxTemplate');f.cap=cap
+ f.manage=markButton(f,128,'My marks',function()selectList(f,not f.managing)end)
+ f.manage:SetPoint('TOPRIGHT',-39,-10)
+ local review=CreateFrame('Frame',nil,f);review:SetAllPoints(f);f.review=review
+ local label=text(review,11,'Limit per stack');label:SetPoint('TOPLEFT',17,-47)
+ local cap=CreateFrame('EditBox','StormUIDestroyItemsCap',review,'InputBoxTemplate');f.cap=cap
  cap:SetSize(61,22);cap:SetPoint('LEFT',label,'RIGHT',10,0)
  cap:SetNumeric(true);cap:SetMaxLetters(5);cap:SetAutoFocus(false)
  cap:SetScript('OnEnterPressed',function(self)self:ClearFocus();applyCap()end)
  cap:SetScript('OnEditFocusLost',saveCap)
  cap:SetScript('OnEscapePressed',function()f:Hide()end)
- local unit=text(f,11,'silver');unit:SetPoint('LEFT',cap,'RIGHT',7,0)
+ local unit=text(review,11,'silver');unit:SetPoint('LEFT',cap,'RIGHT',7,0)
  f.filters={}
  for i,category in ipairs(categories)do
   local key=category.key
-  local check=CreateFrame('CheckButton',nil,f,'UICheckButtonTemplate')
+  local check=CreateFrame('CheckButton',nil,review,'UICheckButtonTemplate')
   check:SetSize(22,22);check:SetPoint('TOPLEFT',16+(i-1)*92,-71)
-  local caption=text(f,11,category.label);caption:SetPoint('LEFT',check,'RIGHT',2,0)
+  local caption=text(review,11,category.label);caption:SetPoint('LEFT',check,'RIGHT',2,0)
   if check.SetHitRectInsets then check:SetHitRectInsets(0,-caption:GetStringWidth()-2,0,0)end
   check:SetScript('OnClick',function(self)
    C.Set('bags','destroy.'..key,not not self:GetChecked());refreshFromInput()
   end)
   f.filters[key]=check
  end
- local scroll=CreateFrame('ScrollFrame','StormUIDestroyItemsScroll',f,'UIPanelScrollFrameTemplate');f.scroll=scroll
+ local scroll=CreateFrame('ScrollFrame','StormUIDestroyItemsScroll',review,'UIPanelScrollFrameTemplate');f.scroll=scroll
  scroll:SetPoint('TOPLEFT',16,-98);scroll:SetPoint('BOTTOMRIGHT',-33,62)
  local list=CreateFrame('Frame',nil,scroll);list:SetSize(315,1);scroll:SetScrollChild(list);f.list=list;f.rows={}
- f.summary=text(f,11,'');f.summary:SetPoint('BOTTOMLEFT',17,46)
- local button=CreateFrame('Button',nil,f,'UIPanelButtonTemplate');f.confirm=button
+ f.summary=text(review,11,'');f.summary:SetPoint('BOTTOMLEFT',17,46)
+ local button=CreateFrame('Button',nil,review,'UIPanelButtonTemplate');f.confirm=button
  button:SetSize(125,23);button:SetPoint('BOTTOMRIGHT',-15,14);button:SetText('Destroy stacks')
  button:SetScript('OnClick',confirm)
- local refreshButton=CreateFrame('Button',nil,f,'UIPanelButtonTemplate')
+ local refreshButton=CreateFrame('Button',nil,review,'UIPanelButtonTemplate')
  refreshButton:SetSize(72,23);refreshButton:SetPoint('BOTTOMLEFT',15,14);refreshButton:SetText('Refresh')
  refreshButton:SetScript('OnClick',applyCap)
  f:SetScript('OnEvent',function(self,event,bag)
+  if self.managing and event~='GET_ITEM_INFO_RECEIVED'then return end
   if (event=='GET_ITEM_INFO_RECEIVED'and not self.waiting)
    or ((event=='BAG_UPDATE'or event=='ITEM_LOCK_CHANGED')and type(bag)=='number'and (bag<0 or bag>LAST))then return end
   schedulePreview(.08)
  end)
  f:SetScript('OnHide',function(self)
   saveCap(cap);cap:ClearFocus();preview=nil
+  self.managing=nil;self.clearing=nil;self.entries=nil
+  if self.marksPanel then self.marksPanel:Hide()end
   for _,row in ipairs(self.rows)do row.stack=nil;row.pressed=nil;hideItemTooltip(row)end
   self:UnregisterAllEvents();self:SetScript('OnUpdate',nil)
   self.refreshAt=nil;self.waiting=nil
@@ -8194,7 +8330,10 @@ function D.ApplyBackgroundOpacity(opacity)
  if dialog and C.SetBagBackgroundOpacity then C.SetBagBackgroundOpacity(dialog,opacity)end
 end
 function D.Open(owner)
- if not available()or GetCursorInfo()then E.Print('Finish the current bag action before destroying items.');return end
+ local merchant=MerchantFrame and MerchantFrame:IsShown()
+ if not E.ModuleEnabled('bags')or InCombatLockdown()or (not merchant and not available())or GetCursorInfo()then
+  E.Print('Finish the current bag action before destroying items.');return
+ end
  if B.AutoSort then B.AutoSort.ManualInput(false)end
  if not dialog then dialog=build(owner)end
  if B.BackgroundOpacity then D.ApplyBackgroundOpacity(B.BackgroundOpacity())end
@@ -8208,7 +8347,7 @@ function D.Open(owner)
  dialog.cap.dirty=nil
  dialog.cap:SetScript('OnTextChanged',function(self)self.dirty=true;refreshFromInput()end)
  for _,event in ipairs(previewEvents)do dialog:RegisterEvent(event)end
- dialog:Show();refreshFromInput()
+ dialog:Show();selectList(dialog,merchant)
 end
 function D.Close(owner)
  if dialog and (not owner or dialog:GetParent()==owner)then dialog:Hide()end
@@ -8241,7 +8380,7 @@ function D.SetButtonActions(button,owner)
   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
   GameTooltip:SetText('Destroy / Sell Junk')
   GameTooltip:AddLine('Alt-right-click an item to mark or unmark junk. Auto-sell prioritizes sellable marks.',1,1,1,true)
-  GameTooltip:AddLine('Left-click to review. Right-click this button to destroy all eligible junk within the limit, including marked items.',1,.82,.28,true)
+  GameTooltip:AddLine('Left-click to review stacks or manage My marks. Right-click to destroy eligible stacks within the limit.',1,.82,.28,true)
   GameTooltip:Show()
  end)
  button:SetScript('OnLeave',function()GameTooltip:Hide()end)
@@ -9177,9 +9316,9 @@ local sections={hearth={'0','Travel'},keys={'0k','Keys'},quest={'1','Quests'},se
 local manualCategories={'quest','equipment','consumables','profession','misc'}
 local canAssign={}
 for _,key in ipairs(manualCategories)do canAssign[key]=true end
-local function setName(link)
+local function setName(link,bag,slot)
  local gear=E.GearRack
- return gear and gear.BagSetName and gear.BagSetName(link)
+ return gear and gear.BagSetName and gear.BagSetName(link,bag,slot)
 end
 local function assignment(settings,id)
  local assignments=settings and settings.itemCategories
@@ -9201,7 +9340,7 @@ local function slotAssignmentConflict(bag,slot,id,link,name,class,classID,quest,
  local marks=B.JunkMarks and B.JunkMarks()
  local destroy=B.DestroyItems
  local action=destroy and destroy.AutomaticCategory(destroy.AutomaticRules(),bag,slot,id,quality,link,count or 1)
- return assignmentConflict(bag,slot,id,name,class,classID,quest,setName(link),marks and marks[id],locked,action)
+ return assignmentConflict(bag,slot,id,name,class,classID,quest,setName(link,bag,slot),marks and marks[id],locked,action)
 end
 function U.AssignedCategory(settings,bag,slot,id,link,name,class,quest,quality,classID)
  if not settings or not settings.enabled or not settings.categories then return end
@@ -9378,7 +9517,7 @@ local function categoryLayout(settings,columns,order,sizes)
     item.subclass,item.equipLoc,item.sellPrice=sub,loc,value
     item.family=GetItemFamily and GetItemFamily(link)
     item.category=B.Classify(item.id,class,isQuest,profile,loc,q)
-    local set=setName(link)
+    local set=setName(link,bag,slot)
     local action
     if automatic and item.category~='quest' and not set then
      action=destroy.AutomaticCategory(automatic,bag,slot,item.id,q,link,item.count)
@@ -9590,52 +9729,6 @@ local function projectCategories(view)
  if #groups>0 then result.scale=math.min(1,view.width/width,view.height/height)end
  view.projection=result
  return result
-end
-local function accentSection(outline)
- -- The native 128x16 tooltip atlas has a top-left corner at (64,0).
- -- Keep the entire bend and mirror it. Extend its last straight texels to
- -- the side midpoints so the curve, shadow and fade share one contour.
- local tile=[[Interface\Tooltips\UI-Tooltip-Border]]
- local radius=9
- local u0,u1,v0,v1=64/128,72/128,0,8/16
- outline.edges={}
- local function piece(u,v,s,t)
-  local tex=outline:CreateTexture(nil,'ARTWORK')
-  table.insert(outline.edges,tex)
-  tex:SetTexture(tile)
-  tex:SetTexCoord(u,s,v,t)
-  return tex
- end
- local function fade(strip,axis,reverse)
-  if reverse then
-   strip:SetGradientAlpha(axis,.82,.65,.4,.42,1,.78,.32,1)
-  else
-   strip:SetGradientAlpha(axis,1,.78,.32,1,.82,.65,.4,.42)
-  end
- end
- for _,vertical in ipairs({'TOP','BOTTOM'})do
-  local top=vertical=='TOP'
-  local v,t=top and v0 or v1,top and v1 or v0
-  for _,horizontal in ipairs({'LEFT','RIGHT'})do
-   local left=horizontal=='LEFT'
-   local u,s=left and u0 or u1,left and u1 or u0
-   local corner=vertical..horizontal
-   local cap=piece(u,v,s,t)
-   cap:SetPoint(corner,outline,corner,0,0)
-   cap:SetSize(radius,radius)
-   cap:SetVertexColor(1,.78,.32,1)
-   local across=piece(u1,v,u1+1/128,t)
-   across:SetPoint(corner,outline,corner,left and radius or -radius,0)
-   across:SetPoint(vertical..(left and 'RIGHT'or 'LEFT'),outline,vertical,0,0)
-   across:SetHeight(radius)
-   fade(across,'HORIZONTAL',not left)
-   local down=piece(u,v1,s,v1+1/16)
-   down:SetPoint(corner,outline,corner,0,top and -radius or radius)
-   down:SetPoint((top and 'BOTTOM'or 'TOP')..horizontal,outline,horizontal,0,0)
-   down:SetWidth(radius)
-   fade(down,'VERTICAL',top)
-  end
- end
 end
 local function sectionEnter(button)
  local section=button.stormSection
@@ -9885,7 +9978,7 @@ local function drawSections(f,groups,x,top,projection)
   if not outline then
    outline=CreateFrame('Frame',nil,f.tray)
    outline:EnableMouse(false)
-   accentSection(outline)
+   outline.edges=C.GradientBorder(outline,9,1,.78,.32,1)
    local header=CreateFrame('Button',nil,outline)
    header.surface,header.index,header.stormSection=f,i,outline
    header:SetPoint('BOTTOMLEFT',outline,'TOPLEFT',0,0)
@@ -11252,19 +11345,10 @@ local function position(p)
 end
 local function panelArt(frame)
  local shade=frame:CreateTexture(nil,'BACKGROUND')
- shade:SetTexture(whiteTexture);shade:SetAllPoints(frame)
+ shade:SetTexture(whiteTexture)
+ shade:SetPoint('TOPLEFT',frame,'TOPLEFT',2,-2);shade:SetPoint('BOTTOMRIGHT',frame,'BOTTOMRIGHT',-2,2)
  shade:SetGradientAlpha('HORIZONTAL',.055,.067,.089,.94,.022,.029,.044,.68)
- for _,edge in ipairs({'TOP','BOTTOM','LEFT','RIGHT'})do
-  local line=frame:CreateTexture(nil,'BORDER')
-  line:SetTexture(whiteTexture);line:SetVertexColor(.43,.48,.56,.30)
-  if edge=='TOP'or edge=='BOTTOM'then
-   line:SetHeight(1)
-   line:SetPoint(edge..'LEFT',frame,edge..'LEFT');line:SetPoint(edge..'RIGHT',frame,edge..'RIGHT')
-  else
-   line:SetWidth(1)
-   line:SetPoint('TOP'..edge,frame,'TOP'..edge,0,-1);line:SetPoint('BOTTOM'..edge,frame,'BOTTOM'..edge,0,1)
-  end
- end
+ C.GradientBorder(frame,9,.92,.74,.43,.9)
 end
 local function dice(frame,size,x,y)
  local icon=frame:CreateTexture(nil,'ARTWORK')
@@ -15319,7 +15403,7 @@ function D.Preview(value)
  if not D.Enabled()or InCombatLockdown()then return false end
  if not D.preview then
   local f=CreateFrame('Frame',nil,UIParent);D.preview=f;f:SetSize(280,100);f:SetPoint('CENTER',UIParent,'CENTER',0,220);f:SetFrameStrata('DIALOG');f:EnableMouse(false)
-  f:SetBackdrop({bgFile='Interface\\Buttons\\WHITE8X8',edgeFile='Interface\\Tooltips\\UI-Tooltip-Border',edgeSize=12});f:SetBackdropColor(.04,.05,.07,.9)
+  E.CPA.SetPanelAppearance(f,'inset',.9)
   D.samples={}
   local textures={'Spell_Holy_PowerWordShield','INV_Misc_PocketWatch_01','Spell_Shadow_ShadowWordPain'}
   for i,scope in ipairs({'actions','equipment','nameplates'})do
@@ -16457,18 +16541,23 @@ local function makeList(parent,priceColumns,catalogue)
  list.priceColumns=priceColumns
  list:EnableMouse(true);list:EnableMouseWheel(true);list.rows={};list.entries={};list.offset=0
  local background=list:CreateTexture(nil,'BACKGROUND')
- background:SetAllPoints(list)
- if recipeList then
+ if catalogue then
+  E.CPA.SetPanelAppearance(list,'inset')
+  background:SetPoint('TOPLEFT',3,-3);background:SetPoint('BOTTOMRIGHT',-3,3)
+ else background:SetAllPoints(list)end
+ if priceColumns then
   local lining=list:CreateTexture(nil,'BACKGROUND',nil,-1)
   lining:SetAllPoints(list);lining:SetTexture(.045,.035,.025,1)
-  background:SetTexture([[Interface\DialogFrame\UI-DialogBox-Background-Dark]])
+ end
+ if recipeList then background:SetTexture([[Interface\DialogFrame\UI-DialogBox-Background-Dark]])
  else background:SetTexture(.047,.039,.029,1)end
  local empty=list:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
  empty:SetPoint('TOPLEFT',6,-8);empty:SetPoint('TOPRIGHT',-6,-8)
  empty:SetJustifyH('CENTER');empty:SetText('No matches')
  local scroll=CreateFrame('Slider',nil,list)
  local scrollbarX=priceColumns and 19 or -3
- scroll:SetPoint('TOPRIGHT',scrollbarX,-17);scroll:SetPoint('BOTTOMRIGHT',scrollbarX,17);scroll:SetWidth(16)
+ local arrowInset=catalogue and 3 or 1
+ scroll:SetPoint('TOPRIGHT',scrollbarX,-16-arrowInset);scroll:SetPoint('BOTTOMRIGHT',scrollbarX,16+arrowInset);scroll:SetWidth(16)
  scroll:SetOrientation('VERTICAL');scroll:SetValueStep(1);scroll:EnableMouse(true);scroll:EnableMouseWheel(true)
  scroll:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=8,insets={left=2,right=2,top=2,bottom=2}})
@@ -16485,8 +16574,8 @@ local function makeList(parent,priceColumns,catalogue)
   b:SetScript('OnClick',function()scroll:SetValue(scroll:GetValue()+step)end)
   return b
  end
- local up=arrow('Up','TOPRIGHT',-1,-1)
- local down=arrow('Down','BOTTOMRIGHT',1,1)
+ local up=arrow('Up','TOPRIGHT',-arrowInset,-1)
+ local down=arrow('Down','BOTTOMRIGHT',arrowInset,1)
  local maximum=0
  function list:Render()
   local visible=math.max(1,math.floor((self:GetHeight()-3)/ROW))
@@ -16839,8 +16928,8 @@ end
 local function quoteText(quote)
  if not quote.unit then return quote.reason end
  local record=quote.record
- local source=quote.source or 'AH'
- if type(record.source)=='string'and record.source~=source then source=source..' · '..record.source end
+ local source=quote.source=='Vendor'and 'Vendor buy'or quote.source or 'AH'
+ if type(record.source)=='string'and record.source~=source and record.source~=quote.source then source=source..' · '..record.source end
  local coverage=record.coverage
  if type(coverage)=='string'and coverage~=''then source=source..' · '..coverage end
  if quote.source=='Vendor'and record.unlimited==false then source=source..' · limited stock when seen'end
@@ -16939,12 +17028,22 @@ local function shoppingItems(result,crafts,context,plans)
  return targets,known,unknown,vendorCost,blocked
 end
 
+local function itemPriceContext(link,kind,count,maximum)
+ local D=E.Disenchant
+ if link and D and D.PriceContext then
+  -- A variable yield is not a guaranteed stack of the average quantity.
+  if maximum and count~=maximum then count=nil end
+  D.PriceContext(GameTooltip,link,kind,count)
+ end
+end
 local function learnedPriceTip(button,entry)
  local result=entry.result
  hoveredRecipe=button
  GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
  GameTooltip:AddLine(entry.recipe.name,1,.82,.35)
  addPriceTooltip(result)
+ local recipe=entry.recipe
+ if recipe.product then itemPriceContext(recipe.product.link,'Makes',recipe.first,recipe.last)end
  GameTooltip:Show()
 end
 local function selectEntry(state,entry)
@@ -17896,7 +17995,10 @@ local function recipeTip(button,entry)
  if row[4]>0 then
   local _,link=GetItemInfo(row[4])
   waiting=not link
-  GameTooltip:SetHyperlink(link or ('item:%d:0:0:0:0:0:0:0'):format(row[4]))
+  link=link or ('item:%d:0:0:0:0:0:0:0'):format(row[4])
+  GameTooltip:SetHyperlink(link)
+  itemPriceContext(link,'Makes',E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[row[1]],
+   E.ProfessionMaximumCraftYield and E.ProfessionMaximumCraftYield[row[1]]or trainerMaximumYield[row[1]])
  else GameTooltip:SetSpellByID(row[1])end
  if not GameTooltip:NumLines() or GameTooltip:NumLines()==0 then GameTooltip:AddLine(entry.label,1,.82,.35)end
  GameTooltip:AddLine(' ')
@@ -18156,7 +18258,9 @@ end
 local function productTip(self)
  if not self.link then return end
  GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
- GameTooltip:SetHyperlink(self.link);GameTooltip:Show()
+ GameTooltip:SetHyperlink(self.link)
+ itemPriceContext(self.link,'Makes',self.minMade,self.maxMade)
+ GameTooltip:Show()
  watchComparison(self,productTip)
 end
 local function newProduct(parent)
@@ -18204,16 +18308,11 @@ local function drawProduct(frame,link,maxLines)
  if refresh then GameTooltip:Hide();productTip(frame)end
  return height
 end
-local function craftStyle(frame)
- frame:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.09,.065,.04,.72)
-end
 local function newDetails()
  local frame=CreateFrame('Frame',nil,ClassTrainerFrame)
  local label=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
  frame:SetWidth(284);frame:SetPoint('TOPLEFT',ClassTrainerDetailScrollFrame,'TOPLEFT',6,-104)
- craftStyle(frame)
+ E.CPA.SetPanelAppearance(frame,'inset',.9)
  label:SetPoint('TOPLEFT',detailsPadding,-detailsPadding);label:SetText(REAGENTS or'Reagents')
  frame.reagents={};frame.product=newProduct(frame)
  return frame
@@ -18249,7 +18348,10 @@ local function displayDetails()
    row.label:SetPoint('LEFT',icon,'RIGHT',5,0);row.label:SetPoint('RIGHT',-2,0)
    row.label:SetJustifyH('LEFT');row.label:SetWordWrap(false)
    row:SetScript('OnEnter',function(button)
-    GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:SetHyperlink('item:'..button.item)
+    GameTooltip:SetOwner(button,'ANCHOR_RIGHT')
+    local link=select(2,GetItemInfo(button.item))or 'item:'..button.item
+    GameTooltip:SetHyperlink(link)
+    itemPriceContext(link,'Need',button.needed)
     if button.price then GameTooltip:AddLine(quoteText(button.price),1,.82,.35,true)end
     GameTooltip:Show()
    end)
@@ -18257,7 +18359,7 @@ local function displayDetails()
   end
   local item,needed=recipe[8+i*2],recipe[9+i*2]
   items[item]=true
-  row.item=item
+  row.item,row.needed=item,needed
   local name=GetItemInfo(item)
   row.icon:SetTexture(GetItemIcon(item)or [[Interface\Icons\INV_Misc_QuestionMark]])
   local have=GetItemCount(item)or 0
@@ -18281,6 +18383,8 @@ local function displayDetails()
  offset=offset+drawEstimate(frame,offset,284-2*detailsPadding,result)
  offset=offset+drawDisenchant(frame,offset,284-2*detailsPadding,result and link)
  local product=frame.product
+ product.minMade=E.ProfessionMinimumCraftYield and E.ProfessionMinimumCraftYield[recipe[1]]
+ product.maxMade=E.ProfessionMaximumCraftYield and E.ProfessionMaximumCraftYield[recipe[1]]or trainerMaximumYield[recipe[1]]
  product:ClearAllPoints();product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-offset)
  product:SetWidth(284-2*detailsPadding)
  local height=drawProduct(product,link,math.max(0,math.floor((detailsMaxHeight-offset-detailsPadding)/12)))
@@ -18392,7 +18496,10 @@ local function materialsTip(row)
   if plan.withdraw and plan.withdraw>0 then parts[#parts+1]='Withdraw '..plan.withdraw end
   local need=plan.buyAfterWithdrawal or plan.toBuy
   if need and need>0 then parts[#parts+1]=(quote.untradeable and 'Find 'or 'Buy ')..need end
-  local price=quote.unit and ((quote.source or 'AH')..' '..coins(quote.unit)..' each')
+  local price=quote.unit and ((quote.source=='Vendor'and 'Vendor buy'or quote.source or 'AH')..' '..coins(quote.unit)..' each')
+  if price and plan.required and plan.required>1 then
+   price=price..' · '..coins(quote.unit*plan.required)..' for '..plan.required
+  end
   if price then parts[#parts+1]=price end
   if #parts>0 then GameTooltip:AddLine(table.concat(parts,'  ·  '),.72,.79,.88,true)end
  end
@@ -18407,7 +18514,7 @@ local function drawCraftPricing(frame,y,width,result,context,link)
  if not result then if panel then panel:Hide()end;return 0 end
  if not panel then
   panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
-  craftStyle(panel)
+  E.CPA.SetPanelAppearance(panel,'inset',.9)
   panel.summary=CreateFrame('Button',nil,panel)
   panel.summary:SetScript('OnEnter',materialsTip)
   panel.summary:SetScript('OnLeave',clearTip);panel.summary:SetScript('OnHide',clearTip)
@@ -18491,10 +18598,11 @@ local function displayCraftProduct()
  if not frame then
   frame=CreateFrame('Frame',nil,child)
   frame.product=newProduct(frame);frame.product.statPadding=detailsPadding
-  craftStyle(frame.product)
+  E.CPA.SetPanelAppearance(frame.product,'inset',.9)
   craft.productPanel=frame
  end
  local width=math.max(80,child:GetWidth()-12)
+ if GetTradeSkillNumMade then frame.product.minMade,frame.product.maxMade=GetTradeSkillNumMade(index)end
  if frame:GetWidth()~=width then frame:SetWidth(width)end
  if frame.product:GetWidth()~=width then frame.product:SetWidth(width)end
  local result,context
@@ -20362,21 +20470,30 @@ end
 end
 
 local actionGroups={}
-local legacyBars={'main','bottomLeft','bottomRight','right','right2','stance','pet'}
-local function barSettings(settings)
- local bars=settings.actionBarFade
- if type(bars)=='table'then return bars end
- if not yes(settings.actionBarsFadeOutOfCombat)then return end
- bars={}
- for _,id in ipairs(legacyBars)do bars[id]=true end
- settings.actionBarFade=bars
- return bars
-end
+local legacyBars={main=true,bottomLeft=true,bottomRight=true,right=true,right2=true,stance=true,pet=true}
 local records,gryphons,hoverSources={},{},{}
 local transitions={}
-local active,opacity,combatOnly,noHover={},{},{},{}
+local active,opacity,noHover={},{},{}
 local fades={};P.Presentation=fades
 function fades.SetActionGroups(groups)actionGroups=groups end
+local function getInterface(key,default)return C.Get('interface',key,default)end
+local function alphaPercent(value)
+ return math.max(0,math.min(1,(tonumber(value)or 35)/100))
+end
+function fades.ActionBarOutsideCombatOpacity(id,get)
+ get=get or getInterface
+ local value=tonumber(get('actionBarOutsideCombatOpacity.'..id))
+ if value then return math.max(0,math.min(100,value))end
+ if yes(get('actionBarCombatOnly.'..id))then return 0 end
+ local bars=get('actionBarFade')
+ local legacyFade
+ if type(bars)=='table'then legacyFade=yes(bars[id])
+ else legacyFade=legacyBars[id]and yes(get('actionBarsFadeOutOfCombat'))end
+ if legacyFade then
+  return math.max(10,alphaPercent(get('actionBarFadeOpacity.'..id,get('actionBarsFadeOpacity')))*100)
+ end
+ return 100
+end
 local driver,pending
 local function writeAlpha(record,value)
  local widget=record.widget
@@ -20384,7 +20501,7 @@ local function writeAlpha(record,value)
  -- Track external alpha edits as the new baseline, including mover changes.
  if current~=record.last then record.base=current end
  local desired=record.base*(record.inheritsFade and 1 or value)*(record.layoutAlpha or 1)
- if math.abs(current-desired)>.001 then
+ if math.abs(current-desired)>.001 or desired==0 and current~=0 then
   widget:SetAlpha(desired);current=widget:GetAlpha()
   Class.RefreshOpacity(widget)
  end
@@ -20427,7 +20544,7 @@ end
 local function hoverChanged(widget)
  local record=records[widget]
  local mode=record and record.mode or hoverSources[widget]
- if mode and active[mode]and not noHover[mode]and not combatOnly[mode]then pending=true;wake()end
+ if mode and active[mode]and not noHover[mode]then pending=true;wake()end
 end
 function fades.TrackHover(widget,mode)
  if hoverSources[widget]then return end
@@ -20440,29 +20557,31 @@ local function register(widget,mode)
  widget:HookScript('OnEnter',hoverChanged);widget:HookScript('OnLeave',hoverChanged)
 end
 function fades.TrackActionWidget(widget,mode)
- if active[mode]then register(widget,mode)end
+ register(widget,mode)
 end
 function fades.Refresh(fromSettings)
  pending=false
  if not driver then return end
  local fight,vehicleActive=isCombat(),vehicle()
  local hovered=not fight and not vehicleActive and hoverMode()
+ local binding=StormUIQuickBinding and StormUIQuickBinding:IsShown()
  local snap=reducedMotion()
  for _,record in pairs(records)do
   local mode=record.mode
-  if active[mode]and (not vehicleActive or combatOnly[mode])then
+  local bar=mode~='player'and mode~='target'
+  local hidden=bar and opacity[mode]==0
+  if active[mode]and (not vehicleActive or hidden)then
    local urgent=mode=='player'and P.CombatGlow and P.CombatGlow.lowActive
-   local editing=combatOnly[mode] and I.IsActionBarEditing and I.IsActionBarEditing(mode)
+   local editing=bar and (binding or I.IsActionBarEditing and I.IsActionBarEditing(mode))
    local goal
-   if fight or urgent or (editing and combatOnly[mode]) then goal=1
-   elseif combatOnly[mode]then goal=0
+   if fight or urgent or editing then goal=1
    elseif hovered==mode and not noHover[mode]then goal=1
    else goal=opacity[mode]end
    if record.goal~=goal then
     record.goal,record.origin,record.elapsed=goal,record.progress,0
    end
-   if snap or urgent then record.progress=goal end
-   if fromSettings or snap or urgent then writeAlpha(record,record.progress)end
+   if snap or urgent or editing then record.progress=goal end
+   if fromSettings or snap or urgent or editing then writeAlpha(record,record.progress)end
    transitions[record]=record.progress~=goal and true or nil
   else
    transitions[record]=nil;record.progress,record.goal=1,1
@@ -20508,27 +20627,24 @@ function fades.SetActionArtHidden(hidden)
  editingActionArt=hidden
  updateDecorations(hidden or (E.ModuleEnabled('interface')and E.Settings('interface').hideGryphons==true))
 end
-local function alphaPercent(value)
- return math.max(.1,math.min(1,(tonumber(value)or 35)/100))
-end
-function fades.Apply()
- local unitSettings,interface=E.Settings('playerframe'),E.Settings('interface')
- local unitsOn,interfaceOn=E.ModuleEnabled('playerframe'),E.ModuleEnabled('interface')
- active.player=unitsOn and unitSettings.playerFadeOutOfCombat==true
- active.target=unitsOn and unitSettings.targetFadeOutOfCombat==true
- local bars=barSettings(interface)
+local function applyFades(actionBarsOnly)
+ local interface=E.Settings('interface')
+ local interfaceOn,barsOn=E.ModuleEnabled('interface'),E.ModuleEnabled('actionBars')
+ if not actionBarsOnly then
+  local unitSettings,unitsOn=E.Settings('playerframe'),E.ModuleEnabled('playerframe')
+  active.player=unitsOn and unitSettings.playerFadeOutOfCombat==true
+  active.target=unitsOn and unitSettings.targetFadeOutOfCombat==true
+  opacity.player=alphaPercent(unitSettings.unitFadeOpacity);opacity.target=opacity.player
+ end
  local anyBar=false
- local fadeOpacity=alphaPercent(interface.actionBarsFadeOpacity)
  for _,group in ipairs(actionGroups)do
   local id=group.id
-  combatOnly[id]=interfaceOn and C.Get('interface','actionBarCombatOnly.'..id,false)==true
-  noHover[id]=C.Get('interface','actionBarFadeHover.'..id,true)==false
-  opacity[id]=alphaPercent(C.Get('interface','actionBarFadeOpacity.'..id,fadeOpacity*100))
-  local enabled=interfaceOn and (combatOnly[id] or bars and yes(bars[id]))
+  opacity[id]=fades.ActionBarOutsideCombatOpacity(id)/100
+  noHover[id]=opacity[id]==0 or getInterface('actionBarFadeHover.'..id,true)==false
+  local enabled=barsOn and opacity[id]<1
   active[id]=enabled
   anyBar=anyBar or enabled
  end
- opacity.player=alphaPercent(unitSettings.unitFadeOpacity);opacity.target=opacity.player
  local hide=interfaceOn and (interface.hideGryphons==true or editingActionArt)
  local use=active.player or active.target or anyBar or hide or Class.player
  if use and not driver then
@@ -20568,6 +20684,10 @@ function fades.Apply()
  if hide or next(gryphons)then updateDecorations(hide)end
  fades.Refresh(true)
 end
+function fades.Apply()
+ applyFades()
+end
+if I.RegisterSurfaceApply then I.RegisterSurfaceApply('actionBars',function()applyFades(true)end)end
 local applyPlayer=P.ApplySettings
 P.ApplySettings=function(...)
  local first,second=applyPlayer(...)
@@ -20679,7 +20799,7 @@ local function make()
  local f=CreateFrame('Frame','StormUIUnitFramePreview',UIParent);V.root=f
  f:SetSize(534,292);f:SetFrameStrata('DIALOG');f:SetFrameLevel(100);f:SetClampedToScreen(true)
  f:SetMovable(true);f:EnableMouse(true);f:RegisterForDrag('LeftButton')
- f:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1});f:SetBackdropColor(.035,.045,.055,.96);f:SetBackdropBorderColor(.35,.5,.6,1)
+ C.SetPanelAppearance(f,'window',.96)
  local title=text(f,12);title:SetPoint('TOPLEFT',f,'TOPLEFT',12,-10);title:SetText('Unit Frames - preview')
  local hint=text(f,9);hint:SetPoint('TOPLEFT',f,'TOPLEFT',12,-30);hint:SetText('Drag this window. Samples use the current settings; live frames stay unchanged.')
  local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-2,-2)
@@ -21476,6 +21596,18 @@ EpochModsStormscion.ReagentCatalogue={
  {'WARLOCK','Warlock',{{16583,'Demonic Figurine',18540},{5565,'Infernal Stone',1122}}},
  {'DEATHKNIGHT','Death Knight',{{37201,'Corpse Dust',46584}}},
 }
+
+-- Keep bag placement stable across spell ranks and restocking preferences.
+-- Index once so inventory scans never need to inspect the spellbook.
+local playerClass=UnitClass and select(2,UnitClass('player'))
+local reagents={}
+for _,entry in ipairs(EpochModsStormscion.ReagentCatalogue)do
+ if entry[1]==playerClass then
+  for _,item in ipairs(entry[3])do reagents[item[1]]=true end
+  break
+ end
+end
+EpochModsStormscion.ClassReagentIDs=reagents
 
 end)()
 
@@ -23875,9 +24007,7 @@ local function createPanel()
  f:SetSize(256,364);f:SetPoint('TOPLEFT',book,'TOPRIGHT',8,-36)
  f:SetFrameStrata('DIALOG');f:SetFrameLevel(book:GetFrameLevel()+1)
  f:SetClampedToScreen(true);f:EnableMouse(true)
- f:SetBackdrop({bgFile=[[Interface\DialogFrame\UI-DialogBox-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=14,insets={left=4,right=4,top=4,bottom=4}})
- f:SetBackdropColor(.94,.94,.94,1)
+ C.SetPanelAppearance(f,'window')
  f.title=f:CreateFontString(nil,'OVERLAY','GameFontNormal');f.title:SetPoint('TOP',f,'TOP',0,-13)
  f.empty=f:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall');f.empty:SetPoint('TOP',f,'TOP',0,-50)
  f.empty:SetText('No unlearned spells on this tab')
@@ -24206,7 +24336,7 @@ schema.sections[#schema.sections+1]={id='tooltipVendor',title='Item tooltip pric
 end)()
 
 ;(function()
--- Disenchant outcomes, cached valuation, and a Alt companion to item tooltips.
+-- Disenchant outcomes, cached valuation, and the Alt item price readout.
 do
 local E=EpochModsStormscion
 local D={MaxQuoteAge=86400,RefreshLimit=24}
@@ -24251,15 +24381,16 @@ end
 local function details(item,id,readInfo)
  local input=type(item)=='table' and item or {}
  local link=itemLink(item)
- local name,quality,level,class,vendor,bindType,classKnown
+ local name,quality,level,class,vendor,bindType,classKnown,stackSize
  if GetItemInfo and readInfo and not (input.classID and input.quality and input.itemLevel) then
-  local cachedName,_,q,ilvl,_,kind,_,_,_,_,price,numericClass,_,binding=GetItemInfo(link or id)
+  local cachedName,_,q,ilvl,_,kind,_,stack,_,_,price,numericClass,_,binding=GetItemInfo(link or id)
+  stackSize=stack
   name,quality,level,class,vendor,bindType=cachedName,q,ilvl,numericClass or classID(kind),price,binding
   classKnown=numericClass~=nil or kind~=nil
  end
  return {id=id,link=link or ('item:'..id),name=name or input.name or ('Item '..id),
   classID=input.classID or class,quality=input.quality or quality,itemLevel=input.itemLevel or level,
-  vendor=input.vendor or vendor,bindType=input.bindType or bindType},input.classID~=nil or classKnown
+  stackSize=stackSize,vendor=input.vendor or vendor,bindType=input.bindType or bindType},input.classID~=nil or classKnown
 end
 
 local function rebornRealm()
@@ -24564,9 +24695,6 @@ local function render(tip,result)
   tip:AddDoubleLine(result.complete and 'Expected materials (AH gross)' or 'Priced materials only (AH gross)',
    coins(result.knownGross),.7,.9,1,1,1,1)
  end
- if result.vendor and result.vendor>0 then
-  tip:AddDoubleLine('Vendor sell price',coins(result.vendor),.8,.8,.8,1,1,1)
- end
  if result.directGross then
   local label=result.directNet and 'Direct AH quote (net, if tradable)' or 'Direct AH quote (gross, if tradable)'
   tip:AddDoubleLine(label,coins(result.directNet or result.directGross),.8,.8,.8,1,1,1)
@@ -24576,11 +24704,27 @@ local function render(tip,result)
  end
 end
 
--- Use the source recorded by the native item hooks. An item ID alone cannot
--- tell which of several differently sized stacks is under the pointer.
-local function stackCount(tip,owner,link)
+-- The same item can have a different count in every slot. Only trust the
+-- hovered source, and keep the actual offer separate from the AH estimate.
+local function matches(a,b)
+ a,b=itemLink(a),itemLink(b)
+ if not a or not b then return false end
+ if a==b then return true end
+ local key=E.MarketPrices and E.MarketPrices.Key
+ if key then local k=key(a);return k and k==key(b)end
+ return a:match('item:[^|]+')==b:match('item:[^|]+')
+end
+local function stackContext(tip,owner,link)
+ if tip.stormPriceOwner==owner and tip.stormPriceLink==link then
+  return tip.stormPriceCount,tip.stormPriceKind,tip.stormPriceTotal
+ end
  local lot=owner and owner.lot
- if lot and lot.link==link then return lot.count end
+ if type(lot)=='table'and matches(lot.link,link)then
+  if lot.price then return lot.count,'Listed',lot.price end
+  return lot.count,'In bags'
+ end
+ local stack=owner and owner.stack
+ if type(stack)=='table'and matches(stack.link,link)then return stack.count,'Stack' end
  if tip.stormDetailOwner~=owner then return end
  local method,a,b=tip.stormDetailMethod,tip.stormDetailA,tip.stormDetailB
  if method=='SetInventoryItem' then
@@ -24589,22 +24733,63 @@ local function stackCount(tip,owner,link)
   if not b then return end
   a=BANK_CONTAINER or -1
  elseif method=='SetAuctionItem' and GetAuctionItemInfo then
-  return (select(3,GetAuctionItemInfo(a,b)))
+  if GetAuctionItemLink and not matches(GetAuctionItemLink(a,b),link)then return end
+  local _,_,n,_,_,_,_,_,buyout=GetAuctionItemInfo(a,b)
+  return n,'Listed',buyout
  elseif method=='SetAuctionSellItem' and GetAuctionSellItemInfo then
   return (select(3,GetAuctionSellItemInfo()))
  elseif method=='SetMerchantItem' and GetMerchantItemInfo then
-  return (select(4,GetMerchantItemInfo(a)))
+  if GetMerchantItemLink and not matches(GetMerchantItemLink(a),link)then return end
+  local _,_,price,n,_,_,extended=GetMerchantItemInfo(a)
+  return n,'Bundle',(not extended or extended==0)and price or nil
  elseif method~='SetBagItem' then return end
  local read=E.Client and E.Client.GetContainerItem
  if read then
   local _,current,count=read(a,b)
-  if current==link then return count end
+  if matches(current,link)then return count end
+ elseif GetContainerItemLink and GetContainerItemInfo and matches(GetContainerItemLink(a,b),link)then
+  return (select(2,GetContainerItemInfo(a,b)))
  end
+end
+
+local function unitCoins(unit)
+ if unit%1==0 then return coins(unit)end
+ local auction=E.AuctionHouse
+ if auction and auction.UnitPriceText then return auction.UnitPriceText(unit,1)end
+ return ('%.2fc'):format(unit)
+end
+local function priceRows(tip,unit,vendor,full,count,kind,total)
+ local function row(label,n)
+  local parts={}
+  if total then
+   local source=kind=='Bundle'and 'Buy' or 'Buyout'
+   if n~=count and n>1 then source='At rate' end
+   parts[#parts+1]='|cff9ce5ff'..source..'|r '..(n==count and coins(total)or unitCoins(total/count*n))
+  end
+  if unit then parts[#parts+1]='|cffffd36bAH|r '..(n==1 and unitCoins(unit)or coins(unit*n))end
+  if vendor then parts[#parts+1]='|cffb4c6d8Sell|r '..coins(vendor*n)end
+  tip:AddDoubleLine(label,table.concat(parts,'   '),.91,.91,.91,1,1,1)
+ end
+ row('Each',1)
+ if count>1 then
+  local label=kind or 'Stack'
+  if count==full and label=='Stack'then label='Full' end
+  row(label..' ×'..count,count)
+ end
+ if full and full>1 and full~=count then row('Full ×'..full,full)end
 end
 
 local driver=CreateFrame('Frame')
 local panel,shownTip,shownOwner,shownLink,shownCount,shownDE,subscribed
+local shownKind,shownTotal,pendingItem
+local function waitForItem(id)
+ if pendingItem==id then return end
+ pendingItem=id
+ if id then driver:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+ else driver:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+end
 local function hide()
+ waitForItem(nil)
  if panel then panel:Hide() end
  if subscribed then subscribed.Unsubscribe(driver);subscribed=nil end
  shownTip,shownOwner,shownLink,shownCount,shownDE=nil,nil,nil,nil,nil
@@ -24612,6 +24797,7 @@ end
 
 local function currentItem(tip)
  if not (tip and tip:IsShown()) then return end
+ if tip.stormPriceOwner==tip:GetOwner()and tip.stormPriceLink then return tip.stormPriceLink end
  local name,link=tip:GetItem()
  if name and link then return link end
 end
@@ -24619,6 +24805,15 @@ end
 local update
 local function schedule()
  driver:SetScript('OnUpdate',update)
+end
+
+-- For custom rows and native sources that do not expose their context via
+-- GetItem(). Store only the current hover, even if Alt is pressed later.
+function D.PriceContext(tip,link,kind,count,total)
+ if not itemLink(link)then return end
+ tip.stormPriceOwner,tip.stormPriceLink=tip:GetOwner(),link
+ tip.stormPriceKind,tip.stormPriceCount,tip.stormPriceTotal=kind,count,total
+ if active()then schedule()end
 end
 
 update=function()
@@ -24629,15 +24824,30 @@ update=function()
  if not link then tip=ItemRefTooltip;link=currentItem(tip) end
  if not link then hide();return end
  local owner=tip:GetOwner()
- local count=tonumber(stackCount(tip,owner,link) or 1) or 1
+ local count,kind,total=stackContext(tip,owner,link)
+ count=type(count)=='number'and count>=1 and count%1==0 and count or 1
+ total=type(total)=='number'and total>0 and total or nil
  local showDE=C.Get('interface',setting,false)
  if tip==shownTip and owner==shownOwner and link==shownLink and count==shownCount and showDE==shownDE
-  and panel:IsShown() then return end
+  and kind==shownKind and total==shownTotal and panel:IsShown() then return end
  local auction=E.AuctionHouse
  local unit=auction and auction.LastPrice and auction.LastPrice(link)
+ unit=type(unit)=='number'and unit>0 and unit<math.huge and unit or nil
  local result=showDE and lookup(link,true)
+ local full,vendor
+ if result then full,vendor=result.item.stackSize,result.item.vendor
+ elseif GetItemInfo then
+  local _,_,_,_,_,_,_,size,_,_,sell=GetItemInfo(link)
+  full,vendor=size,sell
+ end
+ vendor=type(vendor)=='number'and vendor>0 and vendor or nil
+ full=type(full)=='number'and full>=1 and full or nil
  if result and result.isGear then result=value(result) or result else result=nil end
- if not unit and not result then hide();return end
+ -- A single vendor amount on its own already has a native Sell Price row.
+ if not unit and not total and not result and (not vendor or count==1 and (full or 1)==1)then
+  hide();if not full then waitForItem(itemID(link))end;return
+ end
+ waitForItem(not full and itemID(link)or nil)
  if not panel then
   panel=CreateFrame('GameTooltip','StormUIDisenchantTooltip',UIParent,'GameTooltipTemplate')
   panel:SetClampedToScreen(true)
@@ -24647,12 +24857,7 @@ update=function()
  -- Anchor to the native tip, but do not inherit its temporary hide.
  panel:SetOwner(UIParent,'ANCHOR_NONE')
  panel:ClearLines()
- if unit then
-  panel:AddDoubleLine(count>1 and 'AH each' or 'AH price',coins(unit),1,.82,.35,1,1,1)
-  if count>1 then
-   panel:AddDoubleLine('Stack ×'..count,coins(unit*count),.78,.88,1,1,1,1)
-  end
- end
+ if unit or vendor or total then priceRows(panel,unit,vendor,full,count,kind,total)end
  if result then render(panel,result) end
  panel:ClearAllPoints()
  local below=(tip:GetBottom() or 0)*tip:GetEffectiveScale()
@@ -24663,6 +24868,7 @@ update=function()
   panel:SetPoint('BOTTOMLEFT',tip,'TOPLEFT',0,4)
  end
  shownTip,shownOwner,shownLink,shownCount,shownDE=tip,owner,link,count,showDE
+ shownKind,shownTotal=kind,total
  local prices=E.MarketPrices
  if not subscribed and prices and prices.Subscribe and prices.Unsubscribe then
   subscribed=prices
@@ -24674,6 +24880,7 @@ local function install(tip)
  if not tip or not tip.HookScript then return end
  tip:HookScript('OnTooltipSetItem',function() if active() then schedule() end end)
  local function onReset()
+  tip.stormPriceOwner,tip.stormPriceLink,tip.stormPriceKind,tip.stormPriceCount,tip.stormPriceTotal=nil,nil,nil,nil,nil
   -- Resolve the final owner and item once after native callbacks finish.
   if shownTip==tip or active() then schedule() end
  end
@@ -24682,9 +24889,40 @@ local function install(tip)
 end
 install(GameTooltip)
 install(ItemRefTooltip)
+-- These native tooltips carry a quantity but have no bag or auction slot.
+-- Remember the source even when Alt is pressed after entering the item.
+if hooksecurefunc then
+ local function source(method,info,kind)
+  if not GameTooltip[method]or not info then return end
+  hooksecurefunc(GameTooltip,method,function(tip,a,b)
+   local _,link=tip:GetItem()
+   if not link then return end
+   local count,scope=info(a,b)
+   D.PriceContext(tip,link,scope or kind,count)
+  end)
+ end
+ source('SetTradeSkillItem',function(index,reagent)
+  if reagent and reagent>0 and GetTradeSkillReagentInfo then
+   return (select(3,GetTradeSkillReagentInfo(index,reagent))),'Need'
+  elseif GetTradeSkillNumMade then
+   local lo,hi=GetTradeSkillNumMade(index)
+   if not hi or lo==hi then return lo,'Makes' end
+  end
+ end)
+ source('SetLootItem',GetLootSlotInfo and function(i)return (select(3,GetLootSlotInfo(i)))end,'Loot')
+ source('SetInboxItem',GetInboxItem and function(i,slot)return (select(3,GetInboxItem(i,slot or 1)))end,'Mail')
+ source('SetBuybackItem',GetBuybackItemInfo and function(i)return (select(4,GetBuybackItemInfo(i)))end,'Stack')
+ source('SetQuestItem',GetQuestItemInfo and function(kind,i)return (select(3,GetQuestItemInfo(kind,i)))end,'Quest')
+ source('SetQuestLogItem',function(kind,i)
+  local info=kind=='reward'and GetQuestLogRewardInfo or kind=='choice'and GetQuestLogChoiceInfo
+  if info then return (select(3,info(i)))end
+ end,'Reward')
+end
 driver:RegisterEvent('MODIFIER_STATE_CHANGED')
-driver:SetScript('OnEvent',function(_,_,key)
- if key=='LALT' or key=='RALT' then
+driver:SetScript('OnEvent',function(_,event,key)
+ if event=='GET_ITEM_INFO_RECEIVED'then
+  if key==pendingItem then waitForItem(nil);shownLink=nil;schedule()end
+ elseif key=='LALT' or key=='RALT' then
   if active() then schedule() else hide() end
  end
 end)
@@ -25947,7 +26185,6 @@ local E = EpochModsStormscion
 local I = E.Interface
 if not I then return end
 local WHITE = [[Interface\Buttons\WHITE8X8]]
-local BORDER = [[Interface\Tooltips\UI-Tooltip-Border]]
 local FADE, CLOSE_DELAY = .12, .22
 
 function I.CreateUtilityTray(host)
@@ -25960,10 +26197,7 @@ function I.CreateUtilityTray(host)
     body:SetFrameStrata('DIALOG')
     body:SetClampedToScreen(true)
     body:EnableMouse(true)
-    body:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=BORDER,edgeSize=12,
-        insets={left=3,right=3,top=3,bottom=3}})
-    body:SetBackdropColor(.36,.34,.34,.98)
-    body:SetBackdropBorderColor(.77,.64,.41,.95)
+    E.CPA.SetPanelAppearance(body,'popup',.98)
     body:SetAlpha(0)
     body:Hide()
     UISpecialFrames = UISpecialFrames or {}
@@ -25972,9 +26206,7 @@ function I.CreateUtilityTray(host)
     trigger:SetFrameStrata('MEDIUM')
     trigger:RegisterForClicks('LeftButtonUp','RightButtonUp')
     trigger:SetAllPoints(host)
-    trigger:SetBackdrop({bgFile=WHITE,edgeFile=BORDER,edgeSize=11,insets={left=2,right=2,top=2,bottom=2}})
-    trigger:SetBackdropColor(.09,.09,.095,1)
-    trigger:SetBackdropBorderColor(.73,.62,.44,1)
+    E.CPA.SetPanelAppearance(trigger,'control')
     local icon = trigger:CreateTexture(nil,'ARTWORK')
     icon:SetPoint('TOPLEFT',trigger,'TOPLEFT',5,-5)
     icon:SetPoint('BOTTOMRIGHT',trigger,'BOTTOMRIGHT',-5,5)
@@ -26229,9 +26461,7 @@ local function buildPager()
     f.arrows={}
     f:SetSize(23,45)
     f:SetClampedToScreen(true)
-    f:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    f:SetBackdropColor(.09,.076,.059,.92)
-    f:SetBackdropBorderColor(.52,.43,.28,1)
+    C.SetPanelAppearance(f,'control',.92)
     f.number=f:CreateFontString(nil,'OVERLAY')
     f.number:SetPoint('CENTER',f,'CENTER')
     f.number:SetTextColor(1,.83,.44)
@@ -26631,8 +26861,7 @@ end
 local function buildHiddenPanel()
     local panel=CreateFrame('Frame',nil,banner)
     panel:SetPoint('TOP',banner,'BOTTOM',0,-4)
-    panel:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    panel:SetBackdropColor(.045,.055,.07,.94);panel:SetBackdropBorderColor(.45,.54,.59,1)
+    C.SetPanelAppearance(panel,'popup',.94)
     panel.rows={}
     local title=panel:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',panel,'TOPLEFT',10,-8);C.Font(title,11,'OUTLINE')
@@ -26830,8 +27059,7 @@ local function build()
     banner=CreateFrame('Frame','StormUIQuickBinding',UIParent)
     banner:SetFrameStrata('DIALOG');banner:SetFrameLevel(46)
     banner:SetSize(400,66);banner:SetPoint('TOP',UIParent,'TOP',0,-66)
-    banner:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1})
-    banner:SetBackdropColor(.045,.055,.07,.94);banner:SetBackdropBorderColor(.45,.54,.59,1)
+    C.SetPanelAppearance(banner,'toolbar',.94)
     local title=banner:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',banner,'TOPLEFT',12,-7);C.Font(title,13,'OUTLINE')
     title:SetText('Bind Mode');title:SetTextColor(1,.84,.5)
@@ -26856,7 +27084,13 @@ local function build()
         if event=='PLAYER_REGEN_DISABLED'then stop(false)
         else self.refreshSlots=true end
     end)
+    local function refreshOpacity()
+        local presentation=E.PlayerFrame and E.PlayerFrame.Presentation
+        if presentation and presentation.Refresh then presentation.Refresh(true)end
+    end
+    banner:SetScript('OnShow',refreshOpacity)
     banner:SetScript('OnHide',function(self)
+        refreshOpacity()
         pending=nil
         halo:Hide();self:EnableKeyboard(false);self:SetScript('OnUpdate',nil)
         if hiddenPanel then hiddenPanel:Hide()end
@@ -27976,17 +28210,17 @@ end
 for _,group in ipairs(groups)do
  local id=group.id
  local function chosen()return enabled() and selected()==group end
- local function canFade()return chosen() and not C.Get('interface','actionBarCombatOnly.'..id,false)end
- local function fading()return canFade() and C.Get('interface','actionBarFade.'..id,false)end
+ local function outsideOpacity()return presentation and presentation.ActionBarOutsideCombatOpacity(id)or 100 end
  selectedFields[#selectedFields+1]={label='Visibility',type='separator',visible=chosen}
- selectedFields[#selectedFields+1]={key='actionBarCombatOnly.'..id,label='Show only in combat',type='toggle',default=false,visible=chosen,
-  tooltip='Fade this bar out completely outside combat. It stays visible while unlocked so you can edit it.'}
- selectedFields[#selectedFields+1]={key='actionBarFade.'..id,label='Fade outside combat',type='toggle',default=false,visible=canFade,
-  tooltip='Dim this bar outside combat using its own fade opacity.'}
- selectedFields[#selectedFields+1]={key='actionBarFadeOpacity.'..id,label='Fade opacity (%)',type='range',min=10,max=100,step=5,default=35,
-  inherit='actionBarsFadeOpacity',inheritLabel='Shared fade opacity',visible=fading,
-  tooltip='Set the out-of-combat opacity relative to the normal bar opacity.'}
- selectedFields[#selectedFields+1]={key='actionBarFadeHover.'..id,label='Reveal on hover',type='toggle',default=true,visible=fading,
+ selectedFields[#selectedFields+1]={key='actionBarOutsideCombatOpacity.'..id,label='Outside combat opacity (%)',type='range',
+  min=0,max=100,step=1,default=100,getDefault=outsideOpacity,visible=chosen,
+  tooltip='At 0% the bar is hidden outside combat and visible while arranging. At 100% it keeps its normal opacity.'}
+ selectedFields[#selectedFields+1]={key='actionBarFadeHover.'..id,label='Reveal on hover',type='toggle',default=true,
+  visible=function()
+   if not chosen()then return false end
+   local opacity=outsideOpacity()
+   return opacity>0 and opacity<100
+  end,
   tooltip='Restore this bar to its normal opacity while the pointer is over its buttons.'}
 end
 C.schemas.interface.sections[#C.schemas.interface.sections+1]={id='action_layout',title='Action bar layout',fields=fields}
@@ -28217,7 +28451,7 @@ local examples={[[Interface\Icons\INV_Jewelry_Talisman_08]],[[Interface\Icons\IN
 local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
 local actionRim=[[Interface\Buttons\UI-Quickslot2]]
-local defaults={enabled=false,bagDowngrades=true,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
+local defaults={enabled=false,bagDowngrades=true,trinkets=false,trinketOocOpacity=100,fadeNearReady=false,readySeconds=10,showText=true,
  readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105,
  comparisonEnabled=false,comparisonSet='',comparisonRole='general'}
 local tooltipDriver
@@ -28255,6 +28489,12 @@ function M.WatchItemTooltip(owner,paint,a,b,c)
 end
 local function settings()
  local s=E.Settings(id)
+ if s.fadeOutOfCombat~=nil then
+  -- Older profiles followed the shared action-bar value. Keep the visible
+  -- level once, then allow the trinkets to be configured independently.
+  s.trinketOocOpacity=s.fadeOutOfCombat and math.max(10,math.min(100,tonumber(E.Settings('interface').actionBarsFadeOpacity)or 35))or 100
+  s.fadeOutOfCombat=nil
+ end
  if not s.actionSlotSizeV1 then
   if s.size==34 then s.size=defaults.size end
   s.actionSlotSizeV1=true
@@ -28506,47 +28746,134 @@ local function bagKey(item)
  if base then return base..':'..(tonumber(variant)or 0)end
  return item
 end
+local function copyInfo(identity)
+ local mods,instance=identity:match('^(.+):([%-0-9]+)$')
+ return {identity=identity,mods=mods,modified=not mods:match('^%d+:0:0:0:0:0:'),instance=instance~='0'and instance or nil}
+end
 local function indexGear(r)
- local saved,matching,exact={},{},{}
+ local saved,matching,bases={},{},{}
  for name,set in pairs(r.Data().sets)do
   if equipmentSet(name,set)then
-   local seen,seenExact={},{}
-   for _,item in pairs(set.equip)do
-    local identity=r.ItemID(item)
+   local seen={}
+   for slot=0,19 do
+    local identity=r.ItemID(set.equip[slot])
     local key=bagKey(identity)
-    if key and not seen[key]then
-     seen[key]=true
-     if not saved[key]or name<saved[key]then saved[key]=name end
-     local names=matching[key]or {};matching[key]=names;names[#names+1]=name
-    end
-    -- An exact payload with a client instance ID can identify a copy. A base
-    -- ID, or identical payloads without that ID, only establish a possible match.
-    local instance=key and tonumber(identity:match(':([%-0-9]+)$'))
-    if instance and instance~=0 and not seenExact[identity]then
-     seenExact[identity]=true
-     local names=exact[identity]or {};exact[identity]=names;names[#names+1]=name
+    if key then
+     local outfit=seen[key]
+     if not outfit then
+      outfit={name=name};seen[key]=outfit
+      local sets=matching[key]or {};matching[key]=sets;sets[#sets+1]=outfit
+      bases[identity:match('^%d+')]=true
+     end
+     outfit[#outfit+1]=copyInfo(identity)
     end
    end
   end
  end
- for _,names in pairs(matching)do table.sort(names)end
- for _,names in pairs(exact)do table.sort(names)end
- return {provider=r,saved=saved,matching=matching,exact=exact,waiting={}}
+ for key,sets in pairs(matching)do
+  table.sort(sets,function(a,b)return a.name<b.name end)
+  saved[key]=sets[1].name
+ end
+ return {provider=r,saved=saved,matching=matching,bases=bases,waiting={}}
 end
 local function index(r)
  if not bagIndex or bagIndex.provider~=r then bagIndex=indexGear(r)end
  return bagIndex
 end
-local function membership(r,link)
+-- A single set cannot use one ring twice. Different sets can share that ring.
+-- Resolve specific copies before generic slots so a generic slot cannot steal
+-- the only item with the right instance ID or enchant.
+local function assignCopies(copies,outfit)
+ local assigned={}
+ for pass=1,3 do
+  for i,wanted in ipairs(outfit)do
+   if not assigned[i]then
+    for _,copy in ipairs(copies)do
+     if copy.claim~=outfit and (pass==3 or pass==1 and wanted.instance and wanted.instance==copy.instance
+      or pass==2 and wanted.modified and wanted.mods==copy.mods)then
+      assigned[i],copy.claim=true,outfit
+      local names=copy.names or {};copy.names=names;names[#names+1]=outfit.name
+      if pass==1 or #copies<=#outfit then
+       local certain=copy.certain or {};copy.certain=certain;certain[#certain+1]=outfit.name
+      end
+      break
+     end
+    end
+   end
+  end
+ end
+end
+-- One lazy inventory pass per change, shared by categories, searches, badges
+-- and tooltips. Equal candidates prefer worn gear, then bags, then the bank.
+local function storageSize(bag)
+ if bag==(BANK_CONTAINER or -1)then return NUM_BANKGENERIC_SLOTS or 28 end
+ return GetContainerNumSlots(bag)or 0
+end
+local function matchingItem(gear,link)
+ if not link or not gear.bases[link:match('item:(%d+)')]then return end
+ local identity=gear.provider.ItemID(link)
+ local key=bagKey(identity)
+ if gear.matching[key]then return identity,key end
+end
+local function copiesChanged(gear,bag)
+ if not (gear and gear.locations)then return false end
+ if type(bag)~='number'then return true end
+ if bag<0 and bag~=(BANK_CONTAINER or -1)then return false end
+ -- Selling, splitting or looting unrelated stacks must not reflow the bag.
+ local slots=gear.locations[bag]
+ local size=storageSize(bag)
+ for slot=1,size do
+  local previous=slots and slots[slot]
+  if matchingItem(gear,GetContainerItemLink(bag,slot))~=(previous and previous.identity)then return true end
+ end
+ if slots then for slot in pairs(slots)do if slot>size then return true end end end
+ return false
+end
+local function scanCopies(gear,bank)
+ local groups,locations={},{}
+ local function add(link,bag,slot)
+  local identity,key=matchingItem(gear,link)
+  if not identity then return end
+  local copy=copyInfo(identity)
+  local group=groups[key]or {};groups[key]=group;group[#group+1]=copy
+  if bag then
+   local slots=locations[bag]or {};locations[bag]=slots;slots[slot]=copy
+  end
+ end
+ local function scan(bag)
+  for slot=1,storageSize(bag)do add(GetContainerItemLink(bag,slot),bag,slot)end
+ end
+ for slot=0,19 do add(GetInventoryItemLink('player',slot))end
+ local last=NUM_BAG_SLOTS or 4
+ for bag=0,last do scan(bag)end
+ if bank then
+  scan(BANK_CONTAINER or -1)
+  for bag=last+1,last+(NUM_BANKBAGSLOTS or 7)do scan(bag)end
+ end
+ for key,copies in pairs(groups)do
+  for _,outfit in ipairs(gear.matching[key])do assignCopies(copies,outfit)end
+ end
+ gear.locations,gear.bank=locations,bank
+end
+local function membership(r,link,bag,slot)
  local gear=index(r)
  local identity=r.ItemID(link)
- local names=gear.matching[bagKey(identity)]
- if names then return names,gear.exact[identity]end
+ local key=bagKey(identity)
+ if not gear.matching[key]then return end
+ if not bag or not slot then return {gear.saved[key]}end
+ local bank=bag==(BANK_CONTAINER or -1)or bag>(NUM_BAG_SLOTS or 4)or BankFrame and BankFrame:IsShown()
+ local locations=gear.locations
+ local copy=locations and locations[bag]and locations[bag][slot]
+ if not copy or copy.identity~=identity or bank and not gear.bank then
+  scanCopies(gear,bank)
+  copy=gear.locations[bag]and gear.locations[bag][slot]
+ end
+ if copy and copy.identity==identity then return copy.names,copy.certain end
 end
-function M.BagSetName(link)
+function M.BagSetName(link,bag,slot)
  local r=activeProvider()
  if not r then return end
- local names,exact=membership(r,link)
+ local names,exact=membership(r,link,bag,slot)
  local preferred=exact or names
  return preferred and preferred[1]
 end
@@ -28556,7 +28883,7 @@ local function bagGearStatus(r,bag,slot,link)
  if not link then return end
  local gear=index(r)
  if not next(gear.saved)then return end
- local names,exact=membership(r,link)
+ local names,exact=membership(r,link,bag,slot)
  if names then return exact and 'used'or 'possible',names,exact end
  local base=r.BaseID(link)
  if base==0 then return 'checking' end
@@ -28665,13 +28992,16 @@ local function refreshBagHints()
  if refreshBagTooltip then refreshBagTooltip()end
  if E.RefreshGearAdvice then E.RefreshGearAdvice()end
 end
-local function refreshBagSets()
- invalidateComparison()
- refreshBagHints()
+local function refreshSetViews()
  local unified=E.Bags and E.Bags.Unified
  if unified and unified.RefreshCategories then unified.RefreshCategories()end
  local search=E.Bags and E.Bags.QoL
  if search and search.RefreshStorageSearch then search.RefreshStorageSearch()end
+end
+local function refreshBagSets()
+ invalidateComparison()
+ refreshBagHints()
+ refreshSetViews()
 end
 local readyItems,itemInfoFrame
 local function itemInfoAffects(waiting,ready)
@@ -28734,8 +29064,8 @@ local function setupBagHints(r)
   hooksecurefunc(r,'SaveSet',refreshBagSets)
   hooksecurefunc(r,'DeleteSet',refreshBagSets)
  end
- for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE'})do
-  if r and (M.config.bagDowngrades~=false or comparisonEnabled())then pcall(driver.RegisterEvent,driver,event)
+ for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED','BANKFRAME_OPENED','BANKFRAME_CLOSED'})do
+  if r and (event~='GET_ITEM_INFO_RECEIVED'or M.config.bagDowngrades~=false or comparisonEnabled())then pcall(driver.RegisterEvent,driver,event)
   else pcall(driver.UnregisterEvent,driver,event)end
  end
  refreshBagSets()
@@ -28762,7 +29092,7 @@ local function bagSetDetail(tooltip,bag,slot)
    text=text..' · Also matches '..table.concat(possible,' and ')
   end
  elseif status=='possible'then
-  text='Matches gear saved in '..table.concat(names,' and ')..' · Copy unverified'
+  text='Set copy for '..table.concat(names,' and ')
  end
  if not text then return end
  bagSetLine=true
@@ -28903,6 +29233,16 @@ local function closeMenu()
  local r=provider()
  if r and r.CloseFlyout then r.CloseFlyout()end
 end
+local function trinketMenuOpen()
+ local r=provider()
+ if r and r.FlyoutState and M.live then
+  local first,second=unpack(M.live.buttons)
+  return r.FlyoutState(first)or r.FlyoutState(second)
+ end
+end
+local function refreshTrinketFade()
+ if M.listeningForFade then M.Refresh()end
+end
 function M.SwapMenuLayout(owner)
  if not ownsMenu(owner)then return end
  local s=settings()
@@ -28942,6 +29282,7 @@ local function button(parent,index,sample)
  b.glow:SetBlendMode('ADD');b.glow:SetVertexColor(.45,1,.55,.65)
  b.glow:SetPoint('TOPLEFT',b,'TOPLEFT',-8,8);b.glow:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',8,-8);b.glow:Hide()
  if not sample then
+  b.OnGearFlyoutChanged=refreshTrinketFade
   b:SetAttribute('type1','item');b:SetAttribute('slot',slot)
   b:RegisterForClicks('LeftButtonUp','RightButtonUp')
   b:SetScript('PostClick',function(self,mouse)
@@ -29040,9 +29381,64 @@ function M.RefreshTimerPresentation()
   if b.texture then render(b,M.config,b.texture,true,b.start,b.duration,b.cooldownEnabled,now,true)end
  end
 end
-local interval,deadline
+local bindingHooked,bindBanner
+local function trackBindMode()
+ if bindingHooked then return end
+ local I=E.Interface
+ if not (I and I.StartQuickBind and hooksecurefunc)then return end
+ bindingHooked=true
+ local function watchBanner()
+  local banner=StormUIQuickBinding
+  if banner and banner~=bindBanner then
+   bindBanner=banner
+   banner:HookScript('OnHide',refreshTrinketFade)
+  end
+ end
+ watchBanner()
+ hooksecurefunc(I,'StartQuickBind',function()watchBanner();refreshTrinketFade()end)
+end
+local function advanceFade(frame,now)
+ local t=math.min(1,(now-frame.fadeAt)/.18)
+ if t==1 or E.ReducedMotion and E.ReducedMotion()then
+  frame:SetAlpha(frame.fadeGoal);frame.fadeAt=nil
+ else frame:SetAlpha(frame.fadeFrom+(frame.fadeGoal-frame.fadeFrom)*t*t*(3-2*t))end
+end
+-- Hide the secure buttons themselves at zero so transparent slots cannot
+-- intercept clicks. The client restores them even during combat lockdown.
+local function combatVisibility(frame,hide)
+ if not frame or not RegisterStateDriver or not UnregisterStateDriver or InCombatLockdown()then return end
+ if (frame.combatOnly==true)==hide then return end
+ frame.combatOnly=hide
+ for _,b in ipairs(frame.buttons)do
+  b.hover=nil
+  if hide then RegisterStateDriver(b,'visibility','[combat] show; hide')
+  else UnregisterStateDriver(b,'visibility');b:Show()end
+ end
+end
+local function refreshFade(frame,now,percent)
+ -- The shared frame fades independently of each button's cooldown alpha.
+ local first,second=unpack(frame.buttons)
+ local binding=bindBanner and bindBanner:IsShown()
+ local editing=binding or M.IsUnlocked()
+ local combat=InCombatLockdown()or UnitAffectingCombat and C.IsClientFlag(UnitAffectingCombat('player'))
+ local goal=1
+ combatVisibility(frame,percent==0 and not editing)
+ if not (combat or editing or percent>0 and (first.hover or second.hover or trinketMenuOpen()))then
+  goal=percent/100
+ end
+ if frame.fadeGoal~=goal then
+  local alpha=frame:GetAlpha()
+  frame.fadeGoal,frame.fadeFrom,frame.fadeAt=goal,alpha,alpha~=goal and now or nil
+ end
+ if editing and frame.fadeAt then frame:SetAlpha(1);frame.fadeAt=nil
+ elseif frame.fadeAt then advanceFade(frame,now)end
+end
+local deadline
 local function tick(self)
- if GetTime()>=deadline then M.Refresh()end
+ local now=GetTime()
+ if deadline and now>=deadline then M.Refresh();return end
+ if M.live.fadeAt then advanceFade(M.live,now)end
+ if not deadline and not M.live.fadeAt then self:SetScript('OnUpdate',nil)end
 end
 local events={'BAG_UPDATE_COOLDOWN','ACTIONBAR_UPDATE_COOLDOWN'}
 local setEvents={'PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD'}
@@ -29062,11 +29458,30 @@ function M.Refresh(gearChanged)
   for _,event in ipairs(events)do if visible then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
   M.listening=visible
  end
+ local percent=visible and math.max(0,math.min(100,tonumber(s.trinketOocOpacity)or 100))or 100
+ local fade=percent<100
+ if M.listeningForFade~=fade then
+  M.listeningForFade=fade
+  if fade then
+   driver:RegisterEvent('PLAYER_REGEN_DISABLED');driver:RegisterEvent('PLAYER_REGEN_ENABLED')
+  else
+   driver:UnregisterEvent('PLAYER_REGEN_DISABLED')
+   if not M.pending then driver:UnregisterEvent('PLAYER_REGEN_ENABLED')end
+  end
+ end
+ if not fade then combatVisibility(frame,false)end
+ if not fade and frame and frame.fadeGoal then
+  frame.fadeGoal,frame.fadeAt=nil,nil
+  frame:SetAlpha(1)
+ end
  if not visible then
-  if interval then driver:SetScript('OnUpdate',nil);interval=nil end
+  if frame then for _,b in ipairs(frame.buttons)do b.hover=nil end end
+  if driver:GetScript('OnUpdate')then driver:SetScript('OnUpdate',nil)end
+  deadline=nil
   return
  end
  local now=GetTime()
+ if fade then trackBindMode();refreshFade(frame,now,percent)end
  local nextUpdate
  for _,b in ipairs(frame.buttons)do
   if gearChanged then
@@ -29080,9 +29495,9 @@ function M.Refresh(gearChanged)
   local wait=render(b,s,b.itemTexture,b.usable or (duration or 0)>0,start,duration,enabled,now)
   if wait and (not nextUpdate or wait<nextUpdate)then nextUpdate=wait end
  end
- if nextUpdate then deadline=now+nextUpdate end
- if not not interval~=not not nextUpdate then driver:SetScript('OnUpdate',nextUpdate and tick or nil)end
- interval=nextUpdate
+ deadline=nextUpdate and now+nextUpdate
+ local update=(deadline or frame.fadeAt)and tick or nil
+ if driver:GetScript('OnUpdate')~=update then driver:SetScript('OnUpdate',update)end
 end
 function M.ApplySettings()
  local s=settings();M.config=s
@@ -29092,10 +29507,10 @@ function M.ApplySettings()
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
   refreshBagHints()
-  if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
-  M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');return true
+  M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');M.Refresh();return true
  end
- M.pending=nil;driver:UnregisterEvent('PLAYER_REGEN_ENABLED')
+ M.pending=nil
+ if not M.listeningForFade then driver:UnregisterEvent('PLAYER_REGEN_ENABLED')end
  local r,message
  if s.enabled then
   r,message=ensureRuntime()
@@ -29112,7 +29527,10 @@ function M.ApplySettings()
   if not M.live then M.live=create(false)end
   arrange(M.live,s)
   if not M.previewing and not s.trinketsHidden then M.live:Show()
-  else M.live:Hide()end
+  else
+   if trinketMenuOpen()then closeMenu()end
+   M.live:Hide()
+  end
  elseif M.live then closeMenu();M.live:Hide()end
  if M.listeningForSets~=not not r then
   for _,event in ipairs(setEvents)do if r then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
@@ -29205,19 +29623,32 @@ driver:SetScript('OnEvent',function(self,event,unit,success)
   if item and success~=false and success~=0 and (comparisonEnabled()or bagIndex and bagIndex.waiting[item])then
    queueItemInfo(item)
   end
- elseif event=='BAG_UPDATE'then
-  if type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
+ elseif event=='BAG_UPDATE'or event=='PLAYERBANKSLOTS_CHANGED'or event=='PLAYERBANKBAGSLOTS_CHANGED'
+  or event=='BANKFRAME_OPENED'or event=='BANKFRAME_CLOSED'then
+  if copiesChanged(bagIndex,event=='BAG_UPDATE'and unit or nil)then
+   -- A newly arrived exact match can move the badge to a different bag.
+   bagIndex.locations=nil
+   paintOpenBags()
+   if refreshBagTooltip then refreshBagTooltip()end
+   refreshSetViews()
+  elseif event=='BAG_UPDATE'and type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
    -- Retry missing item data on clients that skip the item-info event.
    paintOpenBags(unit)
   end
  elseif event=='PLAYER_LOGIN'then self:UnregisterEvent(event);M.ApplySettings()
- elseif event=='PLAYER_REGEN_ENABLED'then M.ApplySettings()
+ elseif event=='PLAYER_REGEN_ENABLED'then
+  if M.pending then M.ApplySettings()else M.Refresh()end
+ elseif event=='PLAYER_REGEN_DISABLED'then
+  if trinketMenuOpen()then closeMenu()end
+  M.Refresh()
  elseif event=='PLAYER_EQUIPMENT_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
   local r=activeProvider()
   invalidateComparison()
   if r and r.InvalidateComparisonItems and event=='PLAYER_ENTERING_WORLD'then r.InvalidateComparisonItems()end
   if not(r and r.transaction)then M.RefreshMinimapSet()end
+  local hadCopies=bagIndex and bagIndex.locations
   refreshBagHints()
+  if hadCopies then refreshSetViews()end
   M.Refresh(true)
  elseif event=='PLAYER_LEVEL_UP'or event=='PLAYER_TALENT_UPDATE'or event=='ACTIVE_TALENT_GROUP_CHANGED'or
   event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'or event=='UPDATE_FACTION'then
@@ -29316,6 +29747,8 @@ local function startTrinketBind()
  if I and I.StartQuickBind and M.CanQuickBindTrinkets()and I.StartQuickBind()then return true end
  return false,'Show your trinkets and start Bind Mode outside combat.'
 end
+local fadeField=view('trinketOocOpacity','Outside combat opacity (%)','range',0,100,1,
+ '0% hides both slots until combat. At 1–99%, hover either slot to reveal both. 100% keeps them visible.')
 M.TrinketEditorFields={
  view('vertical','Vertical layout'),
  view('trinketScale','Bar scale (%)','range',25,200,5,'100% matches the stock action-button size with the default icon size.'),
@@ -29323,8 +29756,9 @@ M.TrinketEditorFields={
  view('spacing','Icon spacing','range',0,20,1),
  view('swapScale','Swap menu scale (%)','range',50,200,5),
  view('swapSpacing','Swap menu spacing','range',0,20,1),
+ fadeField,
 }
-for _,field in ipairs(M.TrinketEditorFields)do field.stableDrag=true end
+for _,field in ipairs(M.TrinketEditorFields)do if field.type=='range'then field.stableDrag=true end end
 local schema={title='Gear Rack',description='Manage equipment sets, swaps, and queues. Trinket Mode shows the two equipped trinkets.',
  focusSections=true,actions={{method='Unlock',label='Arrange trinkets',ownArrange=true,visible=function()return M.CanPreview()end}},sections={
  {id='trinket_mode',title='Trinket Mode',fields={
@@ -29334,6 +29768,7 @@ local schema={title='Gear Rack',description='Manage equipment sets, swaps, and q
   view('readyGlow','Glow when ready'),
   view('fadeNearReady','Fade in near readiness',nil,nil,nil,nil,'Dim a trinket while its cooldown is above the configured threshold.'),
   view('readySeconds','Fade in below (seconds)','range',1,60,1),
+  fadeField,
  }},
  {id='rack_options',title='Character sheet',fields={
   editor('Equipment sets',2),editor('Equipment slots',5),editor('Item queues',4),editor('Automatic swaps',3),editor('Gear Rack options',1),
@@ -30440,31 +30875,39 @@ end
 function A.Inset(parent,name)
  local frame=CreateFrame('Frame',name,parent)
  frame:SetFrameLevel(parent:GetFrameLevel())
- frame:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
-  edgeSize=9,insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.09,.075,.055,.80);frame:SetBackdropBorderColor(.59,.47,.31,.76)
+ C.SetPanelAppearance(frame,'inset',.84)
  return frame
+end
+-- A scroll or a purchase can replace a row without a new mouse-enter.
+function A.RefreshRowTooltip(row,entry)
+ if not (GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(row))then return end
+ if entry and entry.link then row:GetScript('OnEnter')(row)else GameTooltip:Hide()end
 end
 -- Keep Storm's confirmations inside Market. Never move a shared Blizzard
 -- popup. The accept button sits just above the action that opened it.
 function A.DismissOrder()
  if A.orderPrompt then A.orderPrompt:Hide()end
 end
-function A.ConfirmOrder(anchor,text,data,submit)
+function A.ConfirmOrder(anchor,text,data,submit,prices,warning)
  local prompt=A.orderPrompt
  if not prompt then
-  prompt=A.Inset(A.market,'StormUIMarketOrder')
+  prompt=CreateFrame('Frame','StormUIMarketOrder',A.market)
   A.orderPrompt=prompt
   prompt:SetWidth(278)
-  prompt:SetBackdropColor(.06,.05,.04,.98)
+  C.SetPanelAppearance(prompt,'confirmation')
   prompt:SetFrameStrata('DIALOG')
   prompt:SetClampedToScreen(true)
   prompt:EnableMouse(true)
-  prompt.message=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlight')
-  prompt.message:SetPoint('TOPLEFT',12,-11)
-  prompt.message:SetWidth(254)
+  prompt.message=prompt:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  prompt.message:SetPoint('TOPLEFT',14,-13)
+  prompt.message:SetWidth(250)
   prompt.message:SetJustifyH('LEFT')
   prompt.message:SetWordWrap(true)
+  prompt.prices={}
+  prompt.warning=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  prompt.warning:SetTextColor(1,.55,.3)
+  prompt.warning:SetWidth(250);prompt.warning:SetJustifyH('LEFT');prompt.warning:SetWordWrap(true)
+  E.ResourceConfigUI.Divider(prompt,'BOTTOM',36,10,.85)
   local button=E.ResourceConfigUI.Button
   prompt.yes=button(prompt,YES or 'Yes',79,function()
    local accept,order=prompt.accept,prompt.order
@@ -30480,7 +30923,32 @@ function A.ConfirmOrder(anchor,text,data,submit)
  end
  prompt.order,prompt.accept,prompt.anchor=data,submit,anchor
  prompt.message:SetText(text)
- prompt:SetHeight(math.max(14,prompt.message:GetStringHeight()or 0)+53)
+ local y=13+math.max(14,prompt.message:GetStringHeight()or 0)+8
+ for i,price in ipairs(prices)do
+  local row=prompt.prices[i]
+  if not row then
+   row={label=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'),
+        value=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlight')}
+   row.label:SetTextColor(.79,.84,.91);row.label:SetJustifyH('LEFT')
+   row.value:SetJustifyH('RIGHT')
+   row.label:SetPoint('RIGHT',row.value,'LEFT',-6,0)
+   prompt.prices[i]=row
+  end
+  row.value:ClearAllPoints();row.value:SetPoint('RIGHT',prompt,'TOPRIGHT',-14,-y-9)
+  row.label:SetPoint('LEFT',prompt,'TOPLEFT',14,-y-9)
+  row.label:SetText(price[1]);row.value:SetText(price[2])
+  row.label:Show();row.value:Show()
+  y=y+18
+ end
+ for i=#prices+1,#prompt.prices do
+  prompt.prices[i].label:Hide();prompt.prices[i].value:Hide()
+ end
+ if warning then
+  prompt.warning:ClearAllPoints();prompt.warning:SetPoint('TOPLEFT',14,-y-4)
+  prompt.warning:SetText(warning);prompt.warning:Show()
+  y=y+4+math.max(14,prompt.warning:GetStringHeight()or 0)
+ else prompt.warning:Hide()end
+ prompt:SetHeight(y+44)
  prompt:ClearAllPoints()
  prompt:SetPoint('BOTTOMRIGHT',anchor,'TOP',50,5)
  prompt:Show()
@@ -30639,7 +31107,9 @@ local function redraw()
  for i,row in ipairs(A.rows)do
   local index=(A.offset or 0)+i
   local lot=i<=visible and index<=math.min(((A.page or 0)+1)*PAGE_SIZE,A.total or 0)and A.results[index]
+  local old=row.lot
   row.lot=lot
+  if lot~=old then A.RefreshRowTooltip(row,lot)end
   if lot then
    row.icon:SetTexture(lot.texture)
    local color=green[lot.quality or -1] or white
@@ -32211,7 +32681,7 @@ local function build()
    if needed==0 then label('Your shopping target is met.');return end
    if lot.count>needed then description=description..(' (%d above target)'):format(lot.count-needed)end
   end
-  A.ConfirmOrder(anchor,'Buy '..description..' for '..amount(lot.price)..'?',lot,submitBuy)
+  A.ConfirmOrder(anchor,'Buy '..description..'?',lot,submitBuy,{{'Total price',amount(lot.price)}})
  end
  A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()if not A.BuyMarked()then confirmBuy(A.selected,A.buy)end end)
  U.Tip(A.buy,'Ctrl-click stacks or Shift-click a range. Click once per stack. The next stack is checked and selected for you. Stop buying keeps the remaining selection.')
@@ -32419,6 +32889,7 @@ if not A then return end
 
 local floor,min,max=math.floor,math.min,math.max
 local ROW_HEIGHT=23
+local RESTAGE_WINDOW=5
 local LIST_TOP,LIST_BOTTOM,LIST_PADDING=62,4,3
 local function itemKey(link)return link and (link:match('|H(item:[^|]+)|h')or link)end
 local function coin(value)
@@ -32517,7 +32988,25 @@ function A.BuildSell(parent,buyPanel)
  local durations={}
  local duration=2
  local rows,catalog,filtered={},{},{}
- local stage,lastPrice,cachedQuote,market,looking,posting,scanning,busy
+ local stage,lastPrice,cachedQuote,market,looking,posting,restage,scanning,busy
+ local itemHover=CreateFrame('Frame',nil,form)
+ itemHover:SetPoint('TOPLEFT',portrait,'TOPLEFT',-2,2)
+ itemHover:SetPoint('BOTTOMRIGHT',form,'TOPRIGHT',-12,-53)
+ itemHover:EnableMouse(true)
+ local function showSelectedItem(self)
+  if not stage or not stage.link then return end
+  GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(stage.link)
+  local D,n=E.Disenchant,editNumber(size)
+  if D and D.PriceContext and n>0 and n<=stage.maxStack then
+   D.PriceContext(GameTooltip,stage.link,'Posting',n,MoneyInputFrame_GetCopper(buyout))
+  end
+  GameTooltip:Show()
+  local rack=E.GearRack
+  if rack and rack.WatchItemTooltip then rack.WatchItemTooltip(self,showSelectedItem)end
+ end
+ itemHover:SetScript('OnEnter',showSelectedItem)
+ itemHover:SetScript('OnLeave',GameTooltip_Hide)
+ itemHover:SetScript('OnHide',function(self)if GameTooltip and GameTooltip:IsOwned(self)then GameTooltip:Hide()end end)
  local function preferences()
   local settings=E.Settings('auctions')
   settings.postingPreferences=settings.postingPreferences or {}
@@ -32544,14 +33033,30 @@ function A.BuildSell(parent,buyPanel)
   tooltip:Hide()
   return false
  end
- local function rebuild()
+ -- Posting needs an exact quantity, including the locked stack in the sell
+ -- slot. Don't rescan tooltips or replace the visible catalogue to count it.
+ local function countStock(wanted)
+  local stock=0
+  for bag=0,NUM_BAG_SLOTS or 4 do
+   for slot=1,GetContainerNumSlots(bag)do
+    if itemKey(GetContainerItemLink(bag,slot))==wanted then
+     local _,count=GetContainerItemInfo(bag,slot)
+     stock=stock+(count or 0)
+    end
+   end
+  end
+  return stock
+ end
+ local function rebuild(wanted)
   local grouped={}
+  local stock=0
   catalog={}
   for bag=0,NUM_BAG_SLOTS or 4 do
    for slot=1,GetContainerNumSlots(bag)do
     local link=GetContainerItemLink(bag,slot)
     local texture,count,locked=GetContainerItemInfo(bag,slot)
     local key=itemKey(link)
+    if wanted and key==wanted then stock=stock+(count or 0)end
     if key and count and count>0 and not locked then
      local name,_,quality,_,_,category,_,stackSize,_,_,vendor=GetItemInfo(link)
      if name and not bound(bag,slot)then
@@ -32571,21 +33076,25 @@ function A.BuildSell(parent,buyPanel)
    if a.name~=b.name then return a.name<b.name end
    return a.key<b.key
   end)
+  return stock
  end
  local function showRows()
+  local selection=stage or restage and restage.order.stage
   local maxRows=min(#rows,max(0,floor((panel:GetHeight()-LIST_TOP-LIST_BOTTOM-LIST_PADDING)/ROW_HEIGHT)))
   offset=max(0,min(offset,#filtered-maxRows))
   for i,row in ipairs(rows)do
    local entry=i<=maxRows and filtered[offset+i]
    local lot=entry and entry.lot
+   local old=row.lot
    row.lot=lot
+   if lot~=old then A.RefreshRowTooltip(row,lot)end
    if entry then
     row.label:SetText(lot and lot.name or entry.category)
     local palette=lot and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[lot.quality]
     if palette then row.label:SetTextColor(palette.r,palette.g,palette.b)else row.label:SetTextColor(1,.82,.35)end
     row.count:SetText(lot and tostring(lot.count)or '')
     row.icon:SetTexture(lot and lot.texture or nil)
-    if lot and stage and lot.key==stage.key then row.selected:Show()else row.selected:Hide()end
+    if lot and selection and lot.key==selection.key then row.selected:Show()else row.selected:Hide()end
     row:Show()
    else row:Hide()end
   end
@@ -32634,13 +33143,21 @@ function A.BuildSell(parent,buyPanel)
    vendor=vendor,belowVendor=start<vendor}
  end
  local function details()
+  if restage then
+   -- Keep the selected item on screen while waiting for the server to
+   -- remove the posted units. The previous quote is no longer actionable.
+   amount:SetText('Updating remaining stock…');deposit:SetText('')
+   marketRefresh:Disable();post:Disable()
+   return
+  end
   local _,_,_,_,total=sellSlot()
-  if not stage then form:Hide();prompt:Show();return end
+  if not stage then post:Disable();form:Hide();prompt:Show();return end
   prompt:Hide();form:Show()
   item:SetText(stage.name);portrait:SetTexture(stage.texture)
   local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[stage.quality]
   if color then item:SetTextColor(color.r,color.g,color.b)else item:SetTextColor(.98,.90,.74)end
   amount:SetText(('%d available · Max stack %d'):format(total,stage.maxStack))
+  if GameTooltip and GameTooltip:IsOwned(itemHover)then showSelectedItem(itemHover)end
   local n=editNumber(size)
   local listing,matched=competition(n)
   marketLabel:SetText(listing and (matched and 'Matching stack estimate' or 'Unit price estimate')or 'Competing buyout')
@@ -32713,17 +33230,24 @@ function A.BuildSell(parent,buyPanel)
   stage,lastPrice,cachedQuote,market,looking,manualPrice=nil,nil,nil,nil,nil,nil
   A.CancelSellQuote()
  end
- local function stageItem(lot,name,texture,quality,total)
+ local function stageItem(lot,name,texture,quality,total,previous)
   stage={name=name,texture=texture,quality=quality,key=lot.key,link=lot.link,maxStack=lot.maxStack,vendor=lot.vendor}
   cachedQuote=A.GetSellPriceRecord(lot.link)
   lastPrice=cachedQuote and cachedQuote.unitPrice
   local key=P and P.Key(lot.link) or lot.key
-  local saved=preferences()[key]
+  local saved=previous and previous.order or preferences()[key]
   duration=saved and saved.duration or 2
   if duration<1 or duration>#durations then duration=2 end
   for index,control in ipairs(durations)do if index==duration then control:Disable()else control:Enable()end end
   local n=max(1,min(saved and saved.size or lot.maxStack,lot.maxStack,total))
-  size:SetText(tostring(n));stacks:SetText(tostring(max(1,floor(total/n))))
+  local q=max(1,floor(total/n))
+  if previous then q=min(q,saved.stacks)end
+  size:SetText(tostring(n));stacks:SetText(tostring(q))
+  if previous and previous.manual then
+   manualPrice=true
+   MoneyInputFrame_SetCopper(bid,max(1,floor(saved.bid*n/saved.size+.5)))
+   MoneyInputFrame_SetCopper(buyout,saved.buyout>0 and max(1,floor(saved.buyout*n/saved.size+.5))or 0)
+  end
   applyPrice();refreshQuote()
  end
  function panel.StageItem(link,quantity)
@@ -32758,26 +33282,29 @@ function A.BuildSell(parent,buyPanel)
   end
   details()
  end
+ local function stageBagLot(lot,previous)
+  if GetAuctionSellItemInfo()or GetCursorInfo()or itemKey(GetContainerItemLink(lot.bag,lot.slot))~=lot.key then return end
+  PickupContainerItem(lot.bag,lot.slot)
+  if GetCursorInfo()=='item'then ClickAuctionSellItemButton(AuctionsItemButton,'LeftButton')end
+  if GetCursorInfo()then ClearCursor()end
+  local name,texture,count,quality,total,key=sellSlot()
+  if count and count>0 and name==lot.name and texture==lot.texture and (not key or key==lot.key)then
+   stageItem(lot,name,texture,quality,previous and min(lot.count,total)or total,previous)
+  end
+ end
  selectLot=function(lot)
   if not lot or posting or GetCursorInfo()then return end
   if itemKey(GetContainerItemLink(lot.bag,lot.slot))~=lot.key then
    status:SetText('Your bags changed. Select the item again.');rebuild();filter();return
   end
+  restage=nil
   busy=true
   clearStage()
   if GetAuctionSellItemInfo()then
    ClickAuctionSellItemButton(AuctionsItemButton,'LeftButton')
    if GetCursorInfo()then ClearCursor()end
   end
-  if not GetAuctionSellItemInfo()and not GetCursorInfo()and itemKey(GetContainerItemLink(lot.bag,lot.slot))==lot.key then
-   PickupContainerItem(lot.bag,lot.slot)
-   if GetCursorInfo()=='item'then ClickAuctionSellItemButton(AuctionsItemButton,'LeftButton')end
-   if GetCursorInfo()then ClearCursor()end
-   local name,texture,count,quality,total,key=sellSlot()
-   if count and name==lot.name and texture==lot.texture and (not key or key==lot.key)then
-    stageItem(lot,name,texture,quality,total)
-   end
-  end
+  stageBagLot(lot)
   busy=nil
   status:SetText(stage and '' or 'The auction house could not accept that item.')
   details();showRows()
@@ -32834,15 +33361,63 @@ function A.BuildSell(parent,buyPanel)
    for i=257,#keys do book[keys[i]]=nil end
   end
  end
- local function finish(message)
+ local function finish(message,succeeded)
   if posting and posting.completed>0 then remember(posting.order) end
+  restage=succeeded and not posting.hidden and panel:IsVisible() and posting or nil
   posting,panel.posting=nil,nil
   clearStage()
-  watcher:SetScript('OnUpdate',nil)
+  scanning=nil
   if panel:IsVisible()then
    status:SetText(message)
-   rebuild();filter();details()
+   if restage then
+    restage.deadline=GetTime()+RESTAGE_WINDOW
+    scanning=true
+    details()
+   else rebuild();filter();details()end
   else watcher:UnregisterAllEvents()end
+  if not restage then watcher:SetScript('OnUpdate',nil)end
+ end
+ local function tryRestage(stock)
+  local previous=restage
+  local sold=previous.order.stage
+  local name,texture,_,quality,total,key=sellSlot()
+  if name then
+   if name~=sold.name or texture~=sold.texture or quality~=sold.quality or key and key~=sold.key then
+    restage=nil;syncSellSlot()
+   elseif key==sold.key and total>0 and total<=previous.slotRemaining and not GetCursorInfo()then
+    restage=nil
+    busy=true
+    stageItem(sold,name,texture,quality,total,previous)
+    busy=nil
+   end
+   return
+  end
+  -- The sell slot may clear before the bags lose the posted units.
+  if stock>previous.bagRemaining or GetCursorInfo()then return end
+  for _,lot in ipairs(catalog)do
+   if lot.key==sold.key then
+    busy=true
+    stageBagLot(lot,previous)
+    busy=nil
+    if stage then restage=nil end
+    return
+   end
+  end
+  if stock==0 and previous.bagRemaining==0 then restage=nil end
+ end
+ local function update()
+  if posting then
+   if GetTime()>posting.deadline then finish('Posting status unknown. Check the Auctions tab before trying again.')end
+   return
+  end
+  if restage and GetTime()>restage.deadline then restage=nil;scanning=true end
+  if scanning then
+   scanning=nil
+   local stock=rebuild(restage and restage.order.stage.key)
+   if restage then tryRestage(stock)end
+   filter();details()
+  end
+  if not restage then watcher:SetScript('OnUpdate',nil)end
  end
  local function submit(self,order)
   local current=validate()
@@ -32852,22 +33427,25 @@ function A.BuildSell(parent,buyPanel)
    status:SetText('The auction details changed. Review them and try again.')
    return
   end
+  local units=order.size*order.stacks
+  local _,_,_,_,total=sellSlot()
+  local stock=countStock(order.stage.key)
+  if stock<units then stock=total end
   panel.posting=true
   A.CancelSellQuote();looking=nil
-  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0,order=order}
-  watcher:SetScript('OnUpdate',function()
-   if posting and GetTime()>posting.deadline then finish('Posting status unknown. Check the Auctions tab before trying again.')end
-  end)
+  posting={deadline=GetTime()+30,stacks=order.stacks,completed=0,order=order,manual=manualPrice,
+   bagRemaining=stock-units,slotRemaining=total-units}
+  watcher:SetScript('OnUpdate',update)
   status:SetText(('Posting %d stacks…'):format(order.stacks));details()
   StartAuction(order.bid,order.buyout,order.duration,order.size,order.stacks)
  end
  post=button('Post auctions',135,0,0,function()
   local order=validate()
   if order and order.fee<=GetMoney()then
-   local summary=('Bid per stack  %s\nBuyout per stack  %s\nDeposit  %s'):format(
-    coin(order.bid),order.buyout>0 and coin(order.buyout)or 'None',coin(order.fee))
-   if order.belowVendor then summary=summary..'\n|cffff804dBelow vendor value per stack  '..coin(order.vendor)..'|r'end
-   A.ConfirmOrder(post,('Post %d × %d %s?\n%s'):format(order.stacks,order.size,stage.name,summary),order,submit)
+   local prices={{'Bid per stack',coin(order.bid)},{'Buyout per stack',order.buyout>0 and coin(order.buyout)or 'None'},
+    {'Deposit',coin(order.fee)}}
+   local warning=order.belowVendor and 'Below vendor value per stack  '..coin(order.vendor)
+   A.ConfirmOrder(post,('Post %d × %d %s?'):format(order.stacks,order.size,stage.name),order,submit,prices,warning)
   end
  end)
  post:ClearAllPoints();post:SetPoint('BOTTOMRIGHT',form,'BOTTOMRIGHT',-14,12)
@@ -32885,7 +33463,7 @@ function A.BuildSell(parent,buyPanel)
    end)end
   end
  end
- local events={'BAG_UPDATE','NEW_AUCTION_UPDATE','AUCTION_OWNED_LIST_UPDATE','AUCTION_MULTISELL_START',
+ local events={'BAG_UPDATE','ITEM_LOCK_CHANGED','CURSOR_UPDATE','NEW_AUCTION_UPDATE','AUCTION_OWNED_LIST_UPDATE','AUCTION_MULTISELL_START',
   'AUCTION_MULTISELL_UPDATE','AUCTION_MULTISELL_FAILURE','AUCTION_HOUSE_CLOSED'}
  watcher:SetScript('OnEvent',function(_,event,created,total)
   if event=='AUCTION_HOUSE_CLOSED'then
@@ -32893,23 +33471,28 @@ function A.BuildSell(parent,buyPanel)
   elseif posting then
    if event=='AUCTION_MULTISELL_UPDATE'and type(created)=='number'then
     posting.deadline=GetTime()+30;posting.completed=created
-    if created>=posting.stacks then finish(('Posted %d stacks.'):format(created))
+    if created>=posting.stacks then finish(('Posted %d stacks.'):format(created),true)
     else status:SetText(('Posting %d of %d stacks…'):format(created,total or posting.stacks))end
    elseif event=='AUCTION_MULTISELL_FAILURE'then
     finish(('Posting stopped after %d of %d stacks. Check the Auctions tab.'):format(posting.completed,posting.stacks))
    elseif event=='AUCTION_MULTISELL_START'then posting.deadline=GetTime()+30
-   elseif event=='AUCTION_OWNED_LIST_UPDATE'and posting.stacks==1 and not GetAuctionSellItemInfo()then
-    posting.completed=1;finish('Posted 1 stack.')
+   elseif posting.stacks==1 then
+    if event=='AUCTION_OWNED_LIST_UPDATE'then posting.ownedUpdated=true end
+    if posting.ownedUpdated and (event=='AUCTION_OWNED_LIST_UPDATE'or event=='NEW_AUCTION_UPDATE'or event=='BAG_UPDATE')then
+     local name,_,_,_,available,key=sellSlot()
+     if not name or key==posting.order.stage.key and available<=posting.slotRemaining then
+      posting.completed=1;finish('Posted 1 stack.',true)
+     end
+    end
    end
   elseif panel:IsVisible()and not busy then
-   if event=='NEW_AUCTION_UPDATE'then
+   if restage and (event=='NEW_AUCTION_UPDATE'or event=='BAG_UPDATE'or event=='ITEM_LOCK_CHANGED'or event=='CURSOR_UPDATE')then
+    scanning=true
+   elseif event=='NEW_AUCTION_UPDATE'then
     syncSellSlot();showRows()
    elseif event=='BAG_UPDATE'and not scanning then
     scanning=true
-    watcher:SetScript('OnUpdate',function()
-     scanning=nil;watcher:SetScript('OnUpdate',nil)
-     if panel:IsVisible()and not posting then rebuild();filter();details()end
-    end)
+    watcher:SetScript('OnUpdate',update)
    end
   end
  end)
@@ -32919,8 +33502,9 @@ function A.BuildSell(parent,buyPanel)
  end)
  panel:SetScript('OnHide',function()
   A.DismissOrder()
-  if not posting then
-   scanning=nil;watcher:SetScript('OnUpdate',nil);watcher:UnregisterAllEvents()
+  if posting then posting.hidden=true
+  else
+   restage,scanning=nil,nil;watcher:SetScript('OnUpdate',nil);watcher:UnregisterAllEvents()
    clearStage()
   end
  end)
@@ -32947,6 +33531,12 @@ local function tooltip(row)
  if row.entry and row.entry.link then
   GameTooltip:SetOwner(row,'ANCHOR_RIGHT')
   GameTooltip:SetHyperlink(row.entry.link)
+  local entry,D=row.entry,E.Disenchant
+  if D and D.PriceContext then
+   if entry.need then D.PriceContext(GameTooltip,entry.link,'Need',entry.need)
+   elseif entry.index and entry.price then D.PriceContext(GameTooltip,entry.link,'Listed',entry.count,entry.price)
+   elseif entry.count then D.PriceContext(GameTooltip,entry.link,'Stack',entry.count)end
+  end
   GameTooltip:Show()
  end
 end
@@ -33003,7 +33593,9 @@ local function tablePanel(parent,anchor,columns,selectRow,top,base)
   if reset then offset=0 end
   for i,row in ipairs(rows) do
    local entry=i<=slots and data[offset+i]
+   local old=row.entry
    row.entry=entry or nil
+   if row.entry~=old and A.RefreshRowTooltip then A.RefreshRowTooltip(row,row.entry)end
    if entry then
     local values={render(entry)}
     for j,cell in ipairs(row.cells) do cell:SetText(values[j] or '') end
@@ -35445,8 +36037,7 @@ function R.BuildEditor(parent)
  consumableSetup:Hide()
  U.Text(details,'Quick cast',183,-83,9,59)
  local preview=CreateFrame('Button',nil,details);preview:SetSize(330,328);preview:SetPoint('TOPRIGHT',-5,-60)
- preview:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12})
- preview:SetBackdropColor(.07,.09,.11,1)
+ C.SetPanelAppearance(preview,'inset')
  preview:EnableMouseWheel(true)
  preview:SetScript('OnMouseWheel',function(_,delta)
   local data=selected()

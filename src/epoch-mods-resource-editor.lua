@@ -162,10 +162,11 @@ local function detailFields(kind,key)
  end
  if kind=='lane'and schema.compactControls then
   for _,section in ipairs(schema.sections)do if section.id=='combo'then for _,original in ipairs(section.fields)do
-   local field=clone(original);local rule=field.visibleWhen
+   local field=clone(original);local rule=field.visibleWhen;local applicable=field.visible
    field.visible=function()
     local l=R().TimerLanes
-    return l.HasListCombo and l.HasListCombo(l.GetItems(key))and(not rule or U.Get('resources',rule.key)==rule.equals)
+    return l.HasListCombo and l.HasListCombo(l.GetItems(key))and(not applicable or applicable())
+     and(not rule or U.Get('resources',rule.key)==rule.equals)
    end
    fields[#fields+1]=field
   end end end
@@ -329,6 +330,7 @@ local function eachPreviewRegion(panel,visit)
  end
  for _,label in ipairs(panel.readouts or {})do if label:IsShown()then visit(label)end end
  for _,icon in ipairs(panel.icons or {})do if icon:IsShown()then visit(icon)end end
+ for _,number in pairs(panel.comboNumbers or {})do if number:IsShown()then visit(number)end end
 end
 local function focusPreview(editor,key)
  if editor.previewHoverKey==key then return end
@@ -573,14 +575,19 @@ local function draw(panel,items,model)
  local previewTop=panel.previewTop or PREVIEW_TOP
  local rowTop=panel.previewBottom or (panel.interactive and EDITOR_PREVIEW_BOTTOM or ROW_TOP)
  for _,layer in pairs(panel.previewLayers or{})do layer.used=0 end
+ for _,number in pairs(panel.comboNumbers or{})do number:Hide()end
+ local combo=E.Resources.ComboPoints
  local low,high=math.huge,-math.huge;local maxHeight=0
  local readoutSpace=PREVIEW_READOUT_SPACE
  for _,item in ipairs(items)do
   if item.previewVisible~=false then
    low=math.min(low,item.position-item.width/2+math.min(0,item.curve*16))
    high=math.max(high,item.position+item.width/2+math.max(0,item.curve*16))
-   maxHeight=math.max(maxHeight,item.combo and item.width*5/3+
-    4*(item.comboSpacing or 0)*math.max(1,math.abs(item.curve)*16*math.pi/math.max(1,model.span)) or (item.height or item.width))
+   local height=item.height or item.width
+   if item.combo and item.comboStyle~=combo.numberStyle then
+    height=item.width*5/3+4*(item.comboSpacing or 0)*math.max(1,math.abs(item.curve)*16*math.pi/math.max(1,model.span))
+   end
+   maxHeight=math.max(maxHeight,height)
    local badgeSize=item.key=='health'and model.previewBadgeSize or PREVIEW_ICON+3
    local badge=previewIconPath(model,item)and badgeSize or 0
    readoutSpace=math.max(readoutSpace,previewReadoutHeight(model,item)+badge+6)
@@ -677,15 +684,30 @@ local function draw(panel,items,model)
      end
     else count=previewPill(panel,count,item,xx,yy,width,height,0,item.previewFraction and hp or 1,col,opacity,nil,tintKind)end
    end
+  elseif item.combo and item.comboStyle==combo.numberStyle then
+   local length=(span+2*padding)*scale
+   local size=math.min((item.comboSize or item.width)*scale,length,(item.comboSpan or span)*scale)
+   local xx,yy=x+curve,previewY
+   if model.horizontal then xx,yy=previewX,previewY-(xx-previewX)end
+   panel.comboNumbers=panel.comboNumbers or{}
+   local cell=panel.comboNumbers[item.key]
+   if not cell then cell=combo.CreateCell(panel);panel.comboNumbers[item.key]=cell end
+   cell:SetFrameLevel(panel:GetFrameLevel()+4)
+   cell:ClearAllPoints();cell:SetPoint('CENTER',panel,'TOPLEFT',xx,-yy)
+   cell:SetAlpha(1)
+   local color=item.previewEntry and item.previewEntry.color or item.comboColor
+   combo.PaintNumber(cell,size,combo.Get(nil,true).points,color,item.comboEmptyColor,1,0,scale,opacity*(item.fillOpacity or model.fillOpacity))
+   cell:Show()
+   previewTarget(panel,xx,yy,math.max(4,size),math.max(4,size),item.kind,item.key,item.label)
   elseif item.combo then
    local native=item.comboStyle==1
    local length=(span+2*padding)*scale
    local meterLength=(item.comboSpan or span)*scale
-   local combo=E.Resources.ComboPoints
    local size,pitch=combo.PointLayout((item.comboSize or item.width)*scale,math.min(length,meterLength),
     item.comboStyle,model.horizontal,item.comboCompact,(item.comboSpacing or 0)*scale)
    local curveSpan=model.segmentSteps==0 and length or span*scale
    local fillSize=not native and combo.CustomCircleFillSize(size,scale)
+   local points=combo.Get(nil,true).points
    for i=1,5 do
     local along=(i-3)*pitch
     local cross=combo.PointBend(along,curveSpan,curve)
@@ -712,7 +734,7 @@ local function draw(panel,items,model)
      else local c=ready and item.comboColor or item.comboEmptyColor;t:SetTexCoord(0,1,0,1);t:SetVertexColor(c[1],c[2],c[3],opacity)end
      t:Show()
     end
-    point(false);if i<=3 then point(true)end
+    point(false);if i<=points then point(true)end
    end
   elseif item.showBar==true or item.showBar~=false and not item.iconRingWidth then
    count=stroke(panel,panel.art,count,x,previewY,curve,(span+2*padding)*scale,math.max(.5,item.width*scale),item.background or model.background,item.backgroundOpacity or model.backgroundOpacity,1,model.horizontal,-3,previewX)
@@ -1025,7 +1047,7 @@ function E.CreateResourceLayoutEditor(page)
  for index,side in ipairs({'left','right'})do
   local panel=CreateFrame('Frame',nil,box);box.panels[side]=panel;panel:SetSize(344,280)
   panel:SetPoint('TOPLEFT',box,'TOPLEFT',(index-1)*360,-43);panel.art={};panel.rows={};panel.interactive=true
-  panel:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1});panel:SetBackdropColor(.03,.04,.06,.7);panel:SetBackdropBorderColor(.22,.3,.36,1)
+  E.CPA.SetPanelAppearance(panel,'inset',.7)
   panel.title=U.Text(panel,side=='left'and'Left side'or'Right side',8,-5,10,74);panel.title:SetHeight(16)
   panel.selection=U.Text(panel,'',86,-5,10,246);panel.selection:SetHeight(16)
   panel.selection:SetTextColor(.95,.83,.59);panel.selection:Hide()

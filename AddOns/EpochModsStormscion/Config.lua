@@ -4,7 +4,8 @@ E.UIControls = U
 
 local white = [[Interface\Buttons\WHITE8X8]]
 local fieldBackdrop = {bgFile=white, edgeFile=white, edgeSize=1.5}
-local fieldBorder = {.40, .52, .60, 1}
+local fieldBorder = {.56, .50, .39, .95}
+local roundedField = {bgFile=white, insets={left=1,right=1,top=1,bottom=1}}
 local focusBorder = {.62, .86, 1, 1}
 local errorColor = {1, .57, .46, 1}
 local contrastFill = {.015, .02, .028, 1}
@@ -27,13 +28,18 @@ local function higherContrast()
     return E.HigherContrast and E.HigherContrast()
 end
 
+local function applyColor(region, method, rgba)
+    if method == 'SetBackdropBorderColor' and region.stormTrim then
+        E.CPA.SetPanelBorderColor(region, unpack(rgba))
+    else region[method](region, unpack(rgba)) end
+end
 function U.ThemeColor(region, method, normal, contrast)
     local styles = colors[region]
     if not styles then styles = {}; colors[region] = styles end
     local style = styles[method]
     if not style then style = {}; styles[method] = style end
     style[1], style[2] = normal, contrast
-    region[method](region, unpack(higherContrast() and contrast or normal))
+    applyColor(region, method, higherContrast() and contrast or normal)
 end
 
 function U.TextTone(region, tone, normal)
@@ -44,13 +50,13 @@ end
 function U.RefreshContrast()
     local index = higherContrast() and 2 or 1
     for region, styles in pairs(colors) do
-        for method, style in pairs(styles) do region[method](region, unpack(style[index])) end
+        for method, style in pairs(styles) do applyColor(region, method, style[index]) end
     end
 end
 
-function U.ThemeBackdrop(widget, fill, border)
+function U.ThemeBackdrop(widget, fill, border, contrastRim)
     U.ThemeColor(widget, 'SetBackdropColor', fill, contrastFill)
-    U.ThemeColor(widget, 'SetBackdropBorderColor', border, contrastBorder)
+    U.ThemeColor(widget, 'SetBackdropBorderColor', border, contrastRim or contrastBorder)
 end
 
 function U.ClearTheme(widget)
@@ -58,7 +64,10 @@ function U.ClearTheme(widget)
 end
 
 function U.StyleField(widget)
-    widget:SetBackdrop(fieldBackdrop)
+    if E.CPA and E.CPA.GradientBorder then
+        widget:SetBackdrop(roundedField)
+        E.CPA.GradientBorder(widget, 6)
+    else widget:SetBackdrop(fieldBackdrop) end
     U.ThemeBackdrop(widget, {.055, .075, .095, 1}, fieldBorder)
 end
 
@@ -144,7 +153,9 @@ function U.Scrollbar(slider, width, height)
     slider:SetOrientation('VERTICAL')
     slider:SetSize(width, height)
     U.SliderThumb(slider, math.max(1, width - 4), math.max(1, math.min(24, height - 4)))
-    U.StyleField(slider)
+    -- A narrow scroll track needs straight edges throughout its travel.
+    slider:SetBackdrop(fieldBackdrop)
+    U.ThemeBackdrop(slider, {.055, .075, .095, 1}, fieldBorder)
 end
 
 function U.ClearNumericError(edit)
@@ -237,10 +248,15 @@ local WHITE = [[Interface\Buttons\WHITE8X8]]
 local HELP_BACKDROP={bgFile=WHITE,edgeFile=WHITE,edgeSize=1,
     insets={left=1,right=1,top=1,bottom=1}}
 local function setHelpBackdrop(frame)
+    if E.CPA and E.CPA.SetPanelAppearance then
+        E.CPA.SetPanelAppearance(frame,'popup',1)
+        return
+    end
     frame:SetBackdrop(HELP_BACKDROP)
     controls.ThemeBackdrop(frame,{.045,.055,.075,1},{.46,.57,.65,1})
 end
 local function themePanel(frame)
+    if frame.stormTrim and not frame.stormTrim.hidden then return end
     if frame.GetBackdropColor and frame.GetBackdropBorderColor then
         controls.ThemeBackdrop(frame,{frame:GetBackdropColor()},{frame:GetBackdropBorderColor()})
     end
@@ -632,7 +648,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
             choices:SetBackdropColor(.035,.045,.055,1);choices:SetBackdropBorderColor(.65,.65,.65,1)
         end
         themePanel(choices)
-        if storm then choices:SetBackdropColor(.032,.043,.062,.93);choices:SetBackdropBorderColor(.48,.41,.28,.85) end
+        if storm then controls.ThemeBackdrop(choices,{.032,.043,.062,.93},{.92,.74,.43,.92})end
     end
     local filter=storm and options.filter
     local query=options.query or ''
@@ -1484,7 +1500,8 @@ local function showConfigTooltip(owner)
         if path and size then tooltip.nativeHelpFont={path,size,flags}end
     end
     if spellID and tooltip.helpStyled then
-        controls.ClearTheme(tooltip)
+        if E.CPA and E.CPA.HideGradientBorder then E.CPA.HideGradientBorder(tooltip)
+        else controls.ClearTheme(tooltip)end
         if line and tooltip.nativeHelpFont then line:SetFont(unpack(tooltip.nativeHelpFont))end
         tooltip:SetBackdrop(tooltip.nativeBackdrop)
         if tooltip.nativeBackground then tooltip:SetBackdropColor(unpack(tooltip.nativeBackground))end
@@ -3182,7 +3199,7 @@ local function units(view,section,get)
     accent(meter,0,-2,width,2,colors.red)
    end
   end
-  local outside=id=='Visibility outside combat'and clamp(get('unitFadeOpacity'),10,100,35)/100 or 1
+  local outside=id=='Visibility outside combat'and clamp(get('unitFadeOpacity'),0,100,35)/100 or 1
   local pArt=get('playerClassPortrait',false)and'Spell_Holy_InnerFire'or'INV_Misc_Head_Human_02'
   if id=='Five-second rule'and get('priestFiveSecond',true)then pArt='Spell_Frost_Stun'end
   local tArt=get('targetClassPortrait',false)and'Ability_BackStab'or'Ability_Hunter_Pet_Cat'
@@ -3585,11 +3602,11 @@ local function interface(view,section,get)
  if id=='action_layout'or id=='action_bars'then
   top(view,'Action bar outside combat')
   local barID=E.Interface and E.Interface.SelectedActionBar and E.Interface.SelectedActionBar()or 'main'
-  if get('actionBarCombatOnly.'..barID,false)then
+  local presentation=E.PlayerFrame and E.PlayerFrame.Presentation
+  local alpha=(presentation and presentation.ActionBarOutsideCombatOpacity(barID,get)or 100)/100
+  if alpha==0 then
    text(view,'Visible in combat',17,43,150,11,colors.ink)
   else
-   local fade=get('actionBarFadeOpacity.'..barID,get('actionBarsFadeOpacity'))
-   local alpha=get('actionBarFade.'..barID,false)and clamp(fade,10,100,35)/100 or 1
    local start,size=centeredIcons(view,#auraArt,view.featureZoom and 59 or 45,7)
    for i,key in ipairs(auraArt)do
     local button=view.setupPreview and _G['ActionButton'..i]
@@ -3897,9 +3914,7 @@ function E.HasConfigSample(module,section)
 end
 function E.CreateConfigSample(parent,width,height)
  local frame=CreateFrame('Frame',nil,parent);frame:SetSize(width,height)
- frame:SetBackdrop({bgFile=[[Interface\RaidFrame\UI-RaidFrame-GroupBg]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=10,
-  insets={left=3,right=3,top=3,bottom=3}})
- frame:SetBackdropColor(.64,.64,.67,1);frame:SetBackdropBorderColor(.52,.56,.59,.9)
+ E.CPA.SetPanelAppearance(frame,'preview')
  frame.textures={};frame.labels={};frame.bars={}
  frame.labelsHost=CreateFrame('Frame',nil,frame);frame.labelsHost:SetAllPoints(frame)
  if frame.GetFrameLevel and frame.labelsHost.SetFrameLevel then frame.labelsHost:SetFrameLevel(frame:GetFrameLevel()+3)end
@@ -4265,7 +4280,7 @@ function E.CreateFocusToggle(rail,row)
  badge:SetFrameLevel(row:GetFrameLevel()+1)
  badge:EnableMouse(true)
  if badge.RegisterForClicks then badge:RegisterForClicks('LeftButtonUp')end
- badge:SetBackdrop({bgFile=white,edgeFile=white,edgeSize=1})
+ controls.StyleField(badge)
  badge.label=U.Text(badge,'',0,0,10,BADGE_WIDTH);badge.label:SetAllPoints(badge);badge.label:SetJustifyH('CENTER')
  badge.label:SetJustifyV('MIDDLE');U.Font(badge.label,10,'OUTLINE')
  if badge.SetHighlightTexture and badge.GetHighlightTexture then
@@ -4274,7 +4289,8 @@ function E.CreateFocusToggle(rail,row)
  return badge
 end
 function E.SetFocusToggle(badge,on)
-  badge:SetBackdropColor(on and .13 or .15,on and .25 or .13,on and .16 or .13,1)
+  controls.ThemeColor(badge,'SetBackdropColor',on and {.13,.25,.16,1}or{.15,.13,.13,1},
+   on and {.04,.17,.08,1}or{.09,.06,.06,1})
   controls.ThemeColor(badge,'SetBackdropBorderColor',on and {.39,.67,.45,1}or{.51,.49,.48,1},
    on and {.68,.94,.71,1}or{.81,.76,.74,1})
   badge.label:SetText(on and'On'or'Off')
@@ -4674,10 +4690,11 @@ local function detailFields(kind,key)
  end
  if kind=='lane'and schema.compactControls then
   for _,section in ipairs(schema.sections)do if section.id=='combo'then for _,original in ipairs(section.fields)do
-   local field=clone(original);local rule=field.visibleWhen
+   local field=clone(original);local rule=field.visibleWhen;local applicable=field.visible
    field.visible=function()
     local l=R().TimerLanes
-    return l.HasListCombo and l.HasListCombo(l.GetItems(key))and(not rule or U.Get('resources',rule.key)==rule.equals)
+    return l.HasListCombo and l.HasListCombo(l.GetItems(key))and(not applicable or applicable())
+     and(not rule or U.Get('resources',rule.key)==rule.equals)
    end
    fields[#fields+1]=field
   end end end
@@ -4841,6 +4858,7 @@ local function eachPreviewRegion(panel,visit)
  end
  for _,label in ipairs(panel.readouts or {})do if label:IsShown()then visit(label)end end
  for _,icon in ipairs(panel.icons or {})do if icon:IsShown()then visit(icon)end end
+ for _,number in pairs(panel.comboNumbers or {})do if number:IsShown()then visit(number)end end
 end
 local function focusPreview(editor,key)
  if editor.previewHoverKey==key then return end
@@ -5085,14 +5103,19 @@ local function draw(panel,items,model)
  local previewTop=panel.previewTop or PREVIEW_TOP
  local rowTop=panel.previewBottom or (panel.interactive and EDITOR_PREVIEW_BOTTOM or ROW_TOP)
  for _,layer in pairs(panel.previewLayers or{})do layer.used=0 end
+ for _,number in pairs(panel.comboNumbers or{})do number:Hide()end
+ local combo=E.Resources.ComboPoints
  local low,high=math.huge,-math.huge;local maxHeight=0
  local readoutSpace=PREVIEW_READOUT_SPACE
  for _,item in ipairs(items)do
   if item.previewVisible~=false then
    low=math.min(low,item.position-item.width/2+math.min(0,item.curve*16))
    high=math.max(high,item.position+item.width/2+math.max(0,item.curve*16))
-   maxHeight=math.max(maxHeight,item.combo and item.width*5/3+
-    4*(item.comboSpacing or 0)*math.max(1,math.abs(item.curve)*16*math.pi/math.max(1,model.span)) or (item.height or item.width))
+   local height=item.height or item.width
+   if item.combo and item.comboStyle~=combo.numberStyle then
+    height=item.width*5/3+4*(item.comboSpacing or 0)*math.max(1,math.abs(item.curve)*16*math.pi/math.max(1,model.span))
+   end
+   maxHeight=math.max(maxHeight,height)
    local badgeSize=item.key=='health'and model.previewBadgeSize or PREVIEW_ICON+3
    local badge=previewIconPath(model,item)and badgeSize or 0
    readoutSpace=math.max(readoutSpace,previewReadoutHeight(model,item)+badge+6)
@@ -5189,15 +5212,30 @@ local function draw(panel,items,model)
      end
     else count=previewPill(panel,count,item,xx,yy,width,height,0,item.previewFraction and hp or 1,col,opacity,nil,tintKind)end
    end
+  elseif item.combo and item.comboStyle==combo.numberStyle then
+   local length=(span+2*padding)*scale
+   local size=math.min((item.comboSize or item.width)*scale,length,(item.comboSpan or span)*scale)
+   local xx,yy=x+curve,previewY
+   if model.horizontal then xx,yy=previewX,previewY-(xx-previewX)end
+   panel.comboNumbers=panel.comboNumbers or{}
+   local cell=panel.comboNumbers[item.key]
+   if not cell then cell=combo.CreateCell(panel);panel.comboNumbers[item.key]=cell end
+   cell:SetFrameLevel(panel:GetFrameLevel()+4)
+   cell:ClearAllPoints();cell:SetPoint('CENTER',panel,'TOPLEFT',xx,-yy)
+   cell:SetAlpha(1)
+   local color=item.previewEntry and item.previewEntry.color or item.comboColor
+   combo.PaintNumber(cell,size,combo.Get(nil,true).points,color,item.comboEmptyColor,1,0,scale,opacity*(item.fillOpacity or model.fillOpacity))
+   cell:Show()
+   previewTarget(panel,xx,yy,math.max(4,size),math.max(4,size),item.kind,item.key,item.label)
   elseif item.combo then
    local native=item.comboStyle==1
    local length=(span+2*padding)*scale
    local meterLength=(item.comboSpan or span)*scale
-   local combo=E.Resources.ComboPoints
    local size,pitch=combo.PointLayout((item.comboSize or item.width)*scale,math.min(length,meterLength),
     item.comboStyle,model.horizontal,item.comboCompact,(item.comboSpacing or 0)*scale)
    local curveSpan=model.segmentSteps==0 and length or span*scale
    local fillSize=not native and combo.CustomCircleFillSize(size,scale)
+   local points=combo.Get(nil,true).points
    for i=1,5 do
     local along=(i-3)*pitch
     local cross=combo.PointBend(along,curveSpan,curve)
@@ -5224,7 +5262,7 @@ local function draw(panel,items,model)
      else local c=ready and item.comboColor or item.comboEmptyColor;t:SetTexCoord(0,1,0,1);t:SetVertexColor(c[1],c[2],c[3],opacity)end
      t:Show()
     end
-    point(false);if i<=3 then point(true)end
+    point(false);if i<=points then point(true)end
    end
   elseif item.showBar==true or item.showBar~=false and not item.iconRingWidth then
    count=stroke(panel,panel.art,count,x,previewY,curve,(span+2*padding)*scale,math.max(.5,item.width*scale),item.background or model.background,item.backgroundOpacity or model.backgroundOpacity,1,model.horizontal,-3,previewX)
@@ -5537,7 +5575,7 @@ function E.CreateResourceLayoutEditor(page)
  for index,side in ipairs({'left','right'})do
   local panel=CreateFrame('Frame',nil,box);box.panels[side]=panel;panel:SetSize(344,280)
   panel:SetPoint('TOPLEFT',box,'TOPLEFT',(index-1)*360,-43);panel.art={};panel.rows={};panel.interactive=true
-  panel:SetBackdrop({bgFile=WHITE,edgeFile=WHITE,edgeSize=1});panel:SetBackdropColor(.03,.04,.06,.7);panel:SetBackdropBorderColor(.22,.3,.36,1)
+  E.CPA.SetPanelAppearance(panel,'inset',.7)
   panel.title=U.Text(panel,side=='left'and'Left side'or'Right side',8,-5,10,74);panel.title:SetHeight(16)
   panel.selection=U.Text(panel,'',86,-5,10,246);panel.selection:SetHeight(16)
   panel.selection:SetTextColor(.95,.83,.59);panel.selection:Hide()
@@ -14024,7 +14062,8 @@ local function confirmation(kind,name)
  if not confirm then
   local f=CreateFrame('Frame','StormUIProfileConfirm',UIParent);confirm=f;E.profileConfirm=f
   f:SetSize(420,158);f:SetPoint('CENTER',UIParent,'CENTER',0,0);f:SetFrameStrata('FULLSCREEN_DIALOG');f:EnableMouse(true);f:SetClampedToScreen(true)
-  E.UIControls.StyleField(f)
+  if E.CPA and E.CPA.SetPanelAppearance then E.CPA.SetPanelAppearance(f,'popup')
+  else E.UIControls.StyleField(f)end
   f.title=W.heading(f,'',nil,20,-16,14);f.title:SetWidth(380)
   f.message=W.text(f,'',20,-45,12,380);f.message:SetHeight(62)
   f.yes=W.button(f,'Yes',nil,function()
@@ -16124,10 +16163,6 @@ local function guideVisibility(h,label,hidden,save,open)
  if save or h.setOption or open then
   h:SetScript('OnMouseUp',function(self,button)
    if self.drag or InCombatLockdown()then return end
-   if button=='RightButton'and (self.nativeName=='MinimapCluster'or self.settingsSection=='minimapLayout')
-    and E.ToggleMinimapArrangement and not E.CPA.IsClientFlag(IsShiftKeyDown())then
-    E.ToggleMinimapArrangement();return
-   end
    if (button=='LeftButton'or button=='RightButton')and E.SelectLayoutMover then E.SelectLayoutMover(self)end
    if button=='LeftButton'then
     if open then open(self)else showVisibilityMenu(self)end
@@ -17449,9 +17484,7 @@ local function showPresetReview(owner,mode)
   panel=CreateFrame('Frame',nil,owner);owner.presetReview=panel
   panel:SetSize(438,364);panel:SetPoint('CENTER',owner,'CENTER',0,-5)
   panel:SetFrameLevel(owner:GetFrameLevel()+12);panel:EnableMouse(true)
-  panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
-   insets={left=3,right=3,top=3,bottom=3}})
-  panel:SetBackdropColor(.05,.055,.065,.99);panel:SetBackdropBorderColor(.59,.47,.31,.95)
+  E.CPA.SetPanelAppearance(panel,'popup',.99)
   panel.title=W.text(panel,'',18,-14,16,400)
   panel.edge=panel:CreateTexture(nil,'BACKGROUND')
   panel.edge:SetPoint('TOPLEFT',panel,'TOPLEFT',18,-41);panel.edge:SetSize(402,23)
@@ -18660,7 +18693,7 @@ flags('playerframe','priestPlayerValues priestTargetValues priestAbsorbPlayer pr
 integers('playerframe','animatedPortraits',1,4)
 integers('playerframe','playerEliteDragonStyle',1,2)
 integers('playerframe','unitBarTexture',1,5)
-numbers('playerframe','unitFadeOpacity',10,100)
+numbers('playerframe','unitFadeOpacity',0,100)
 numbers('playerframe','priestAbsorbOpacity priestRangeStrength',0,100)
 numbers('playerframe','priestRangeSize',1,100)
 numbers('playerframe','priestValueFontSize',6,24)
@@ -18846,7 +18879,7 @@ numbers('resources.lanes','castWidth',3,20)
 numbers('resources.lanes','gap',2,20)
 numbers('resources.lanes','comboSize',6,32)
 numbers('resources.lanes','comboSpacing',0,20)
-integers('resources.lanes','comboStyle',1,2)
+integers('resources.lanes','comboStyle',1,3)
 numbers('resources.lanes','opacity backdropOpacity',0,100)
 colors('resources.lanes','backdropColor hotColor castColor channelColor swingColor powerColor debuffColor fiveSecondColor comboColor comboEmptyColor')
 for _,kind in ipairs({'otherOutside','otherInside','anchorFree','shared','shieldFree'})do
@@ -18881,6 +18914,8 @@ for _,spec in ipairs({{'main',12},{'bottomLeft',12},{'bottomRight',12},{'right',
  {'possess',2,true},{'vehicle',nil,true},{'menu',10},{'bags',6},{'paging',3},{'xp'},{'reputation'},
  {'page2',12},{'page3',12},{'page4',12},{'page5',12},{'page6',12}})do
  local base='interface.actionLayout.'..spec[1]
+ field('interface.actionBarOutsideCombatOpacity.'..spec[1],'number',0,100).version=3
+ field('interface.actionBarFadeHover.'..spec[1],'bool').version=3
  position(base..'.position',nil,nil,'center',true)
  flags(base,'custom backdrop',true)
  if not spec[3]then flags(base,'hidden',true)end
@@ -18940,7 +18975,8 @@ numbers('bags.unified','scale',50,150)
 position('bags.unified.position',nil,nil,'edge',true)
 native('StormUIBackpackAnchor')
 section('itemrack','Gear Rack Displays')
-flags('itemrack','trinkets vertical showText fadeNearReady readyGlow')
+flags('itemrack','trinkets vertical showText fadeNearReady fadeOutOfCombat readyGlow')
+field('itemrack.trinketOocOpacity','number',0,100).version=3
 position('itemrack',nil,nil,'center')
 numbers('itemrack','size',16,96)
 numbers('itemrack','spacing swapSpacing',0,32)
@@ -19230,6 +19266,13 @@ local initialAreas={
 local function builtinPresent(profile,entry)
  return not isBuiltinArea(entry)or type(read(profile,{'combatText','areas',entry.path[3]}))=='table'
 end
+-- Older clients reject unfamiliar keys. Keep older codes whenever their
+-- original ranges can express all settings in this export.
+local function requiredVersion(entry,value)
+ if entry.kind=='stormbars'or entry==comboField then return 2 end
+ if entry.id=='playerframe.unitFadeOpacity'and value and value<10 then return 3 end
+ return entry.version or 1
+end
 function S.Export(scope)
  scope=scope or 'all'
  local entries=selected(scope)
@@ -19238,6 +19281,7 @@ function S.Export(scope)
  if not env then return nil,message end
  env.defaults={}
  local parts={prefix..scope}
+ local version=1
  for _,entry in ipairs(entries)do
   if not entry.legacyCombo and (entry~=comboField or E.NativeLayout)and builtinPresent(env.profile,entry)then
    local value=valueForExport(env,entry,entry.path)
@@ -19245,12 +19289,13 @@ function S.Export(scope)
    local second=entry.second and valueForExport(env,entry,entry.second)
    local token=encode(entry,value,second,env.width,env.height)
    if token then
-    if entry.kind=='stormbars'or entry==comboField then parts[1]='SUIL2:'..scope end
+    version=math.max(version,requiredVersion(entry,value))
     parts[#parts+1]=entry.id..'='..token
    end
   end
  end
  if #parts==1 then return nil,'This module has no shareable settings yet.'end
+ parts[1]='SUIL'..version..':'..scope
  local code=table.concat(parts,';')
  if #code>maxCode then return nil,'This layout code is too long.'end
  return code
@@ -19275,22 +19320,24 @@ local function parse(code,width,height)
   end
   return entries,'timers'
  end
- local scope,body=code:match('^SUIL[12]:([%a]+);(.+)$')
+ local version,scope,body=code:match('^SUIL([123]):([%a]+);(.+)$')
+ version=tonumber(version)
  if not scope or not selected(scope)or body:sub(1,1)==';'or body:sub(-1)==';'or body:find(';;',1,true)then
   return nil,'Malformed layout code.'
  end
  local entries,seen={},{}
+ local required=1
  local legacyCombo,hasLegacyCombo={},false
  for part in body:gmatch('[^;]+')do
   local id,token=part:match('^([%w.]+)=([^=]+)$')
   local entry=fieldByID[id]
-  if entry and entry.kind=='stormbars'and code:sub(1,#prefix)==prefix then return nil,'StormBar requires SUIL2.'end
-  if entry==comboField and (not E.NativeLayout or code:sub(1,#prefix)==prefix)then return nil,'Target combo points require SUIL2.'end
+  if entry==comboField and not E.NativeLayout then return nil,'Target combo points are unavailable.'end
   if not entry or seen[entry]or (scope~='all'and entry.group.id~=scope)then
    return nil,'The code contains an unknown, duplicate or out-of-scope setting.'
   end
   local valid,value,second=decode(entry,token,width,height)
   if not valid then return nil,'Invalid value for '..entry.id..'.'end
+  required=math.max(required,requiredVersion(entry,value))
   seen[entry]=true
   if entry.legacyCombo then
    local key=entry.path[4]
@@ -19301,7 +19348,7 @@ local function parse(code,width,height)
   else entries[#entries+1]={field=entry,value=value,second=second}end
  end
  if seen[comboField]and hasLegacyCombo then return nil,'The code contains two target combo point layouts.'end
- if code:sub(1,6)=='SUIL2:'and not (seen[fieldByID['stormbar.bars']]or seen[comboField])then return nil,'Missing version 2 layout settings.'end
+ if version~=required then return nil,'The layout version does not match its settings.'end
  if hasLegacyCombo and E.NativeLayout then
   entries[#entries+1]={field=comboField,value=E.NativeLayout.NormalizeComboPoints(nil,legacyCombo)}
  end
