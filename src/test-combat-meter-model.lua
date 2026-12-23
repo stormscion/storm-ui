@@ -13,6 +13,7 @@ bit={band=function(flags,mask)
 end}
 EpochModsStormscion={CombatMeterLoader={historyLimit=8,encounterLimit=12}}
 local E=EpochModsStormscion
+assert(loadfile('epoch-mods-client.lua'))(nil,E)
 
 local function setup(saved)
  dofile('epoch-mods-combat-meter-model.lua')
@@ -34,7 +35,7 @@ end
 local names={p='Player',q='Friend',boss='Boss',pet='Pet',guardian='Guardian',npc='Stranger'}
 local function event(m,t,kind,source,dest,sourceFlags,destFlags,...)
  now=t
- m.CombatLog(12345,kind,source,names[source],sourceFlags or 0,dest,names[dest],destFlags or 0,...)
+ m.CombatLog(t,kind,source,names[source],sourceFlags or 0,dest,names[dest],destFlags or 0,...)
 end
 local function kick(m,t,source,target,spell,cast)
  event(m,t,'SPELL_INTERRUPT',source,target,nil,nil,spell or 1766,'Kick',1,cast or 133,'Fireball',4)
@@ -334,4 +335,64 @@ end
 eq(count(churn.pull.analysis.incoming.players),81)
 eq(churn.pull.analysis.incoming.total,5050)
 eq(churn.pull.analysis.incoming.players[-1].total,1810)
+local pilot=setup()
+pilot.SetInterruptTracking(true)
+pilot.StartEncounter(400,1801,'Interrupt pilot')
+event(pilot,401,'SPELL_CAST_SUCCESS','p','boss',0,0,1767,'Kick',1)
+kick(pilot,401.2,'p','boss',1769)
+now=401.22
+pilot.CombatLog(401.2,'SPELL_INTERRUPT','p','Player',0,'boss','Boss',0,1769,'Kick',1,133,'Fireball',4)
+local use=pilot.roster.p.interruptUses[1]
+eq(#pilot.roster.p.interruptUses,1)
+eq(use.cast,true);eq(use.success,true);eq(use.base,10);eq(use.at,401)
+eq(pilot.pull.interrupts,1)
+event(pilot,402,'SPELL_MISSED','pet','boss',0,0,19647,'Spell Lock',32,'RESIST')
+event(pilot,402.1,'SPELL_CAST_SUCCESS','pet','boss',0,0,19647,'Spell Lock',32)
+eq(#pilot.roster.p.interruptUses,2)
+eq(pilot.roster.p.interruptUses[2].miss,'RESIST')
+eq(pilot.roster.p.interruptUses[2].caster,'pet')
+eq(pilot.roster.p.interruptUses[2].base,nil)
+eq(pilot.pull.interrupts,1)
+event(pilot,403,'SPELL_INTERRUPT','q','boss',0,0,2139,'Counterspell',64,133,'Fireball',4)
+eq(pilot.roster.q.interruptUses[1].cast,nil)
+eq(pilot.roster.q.interruptUses[1].success,true)
+eq(pilot.roster.q.interruptUses[1].base,nil)
+eq(pilot.pull.interrupts,2)
+event(pilot,404,'SPELL_DISPEL','p','q',16,16,32375,'Mass Dispel',2,999,'Burn',4,'DEBUFF')
+event(pilot,404,'SPELL_DISPEL','p','q',16,16,32375,'Mass Dispel',2,998,'Other burn',4,'DEBUFF')
+event(pilot,405,'SPELL_STOLEN','p','boss',16,0,30449,'Spellsteal',64,997,'Ward',64,'BUFF')
+event(pilot,405,'SPELL_DISPEL_FAILED','p','q',16,16,527,'Dispel Magic',2,999,'Burn',4)
+now=405.5
+pilot.CombatLog(now,'SPELL_STOLEN',false,'enemy','Twin',64,0,'q','Twin',16,0,
+ 30449,'Spellsteal',64,996,'Borrowed ward',64,'BUFF')
+local dispels=pilot.pull.analysis.timeline.dispel
+eq(#dispels,4);eq(dispels[1].target,'Friend');eq(dispels[1].removedID,999)
+eq(dispels[2].removedID,998);eq(dispels[3].stolen,true);eq(dispels[3].elapsed,5)
+eq(dispels[4].source,dispels[4].target);eq(dispels[4].sourceGUID,'enemy');eq(dispels[4].targetGUID,'q')
+event(pilot,406,'SPELL_HEAL','q','p',16,16,2061,'Flash Heal',2,100,30)
+event(pilot,407,'SPELL_PERIODIC_HEAL','q','p',16,16,139,'Renew',2,25,25)
+event(pilot,408,'SPELL_HEAL','q','p',16,16,2061,'Flash Heal',2,40,nil)
+local healing=pilot.pull.analysis.healing
+eq(healing.effective,70);eq(healing.overheal,55);eq(healing.unknown,1)
+pilot.EndPull(409)
+eq(pilot.encounters[1].analysis.healing.overheal,55)
+eq(pilot.encounters[1].actors.q.healingReview.effective,70)
+eq(pilot.encounters[1].analysis.timeline.dispel[3].removedID,997)
+event(pilot,410,'SPELL_INTERRUPT','q','boss',0,0,2139,'Counterspell',64,133,'Fireball',4)
+event(pilot,410.2,'SPELL_CAST_SUCCESS','q','boss',0,0,2139,'Counterspell',64)
+eq(pilot.roster.q.interruptUses[2].base,24)
+event(pilot,411,'SPELL_CAST_SUCCESS','q','boss',0,0,2139,'Counterspell',64)
+now=411.1 -- unrelated combat-log timestamps can be delivered in the same burst
+pilot.CombatLog(412,'SPELL_INTERRUPT','q','Friend',0,'boss','Boss',0,2139,'Counterspell',64,133,'Fireball',4)
+eq(pilot.roster.q.interruptUses[3].success,nil)
+eq(pilot.roster.q.interruptUses[4].cast,nil)
+for i=1,30 do
+ event(pilot,413+i,'SPELL_DISPEL','p','q',16,16,527,'Dispel Magic',2,300+i,'Different aura',4,'DEBUFF')
+ event(pilot,413+i,'SPELL_CAST_SUCCESS','q','boss',0,0,2139,'Counterspell',64)
+end
+eq(#pilot.pull.analysis.timeline.dispel,24)
+eq(pilot.pull.analysis.timeline.dispel.count,30)
+eq(#pilot.roster.q.interruptUses,12)
+pilot.SetInterruptTracking(false)
+eq(pilot.roster.p.interruptUses,nil)
 print('PASS: combat log accounting, recaps, bounded encounter analysis and defensive observations')

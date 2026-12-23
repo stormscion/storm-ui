@@ -394,6 +394,7 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         choices=CreateFrame('Frame','EpochModsResourceChoices',UIParent);choices.buttons={};choices.uiRole='menu'
         choices:SetFrameStrata('TOOLTIP');choices:SetClampedToScreen(true);choices:EnableMouse(true);choices:EnableMouseWheel(true)
         choices:SetScript('OnHide',function(self)
+            if self.filter then self.filter:ClearFocus();self.filter:Hide();self.filterChanged=nil end
             self:SetScript('OnUpdate',nil);self.anchor=nil;self.hoverMenu=nil;E.SetConfigPopupCatcher()
         end)
         registerEscape(choices,'EpochModsResourceChoices')
@@ -414,6 +415,10 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         themePanel(choices)
         if storm then choices:SetBackdropColor(.032,.043,.062,.93);choices:SetBackdropBorderColor(.48,.41,.28,.85) end
     end
+    local filter=storm and options.filter
+    local query=options.query or ''
+    if choices.filter then choices.filter:ClearFocus();choices.filter:Hide();choices.filterChanged=nil end
+    if filter then options=filter(query)end
     choices.options=options;choices.current=current;choices.choose=choose;choices.offset=0;choices.anchor=anchor
     choices:SetScale(E.GetConfigScale())
     local fontSize,padding=minimap and 12 or 11,minimap and 6 or 4
@@ -424,9 +429,10 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
     choices.columns=columns
     width=math.min(360,width)
     if storm then
-        width=math.min(UIParent:GetWidth()/E.GetConfigScale()-20,columns*math.max(204,width))
+        width=math.min(UIParent:GetWidth()/E.GetConfigScale()-20,columns*math.max(filter and 324 or 204,width))
     end
-    local limit=storm and math.max(3,math.min(14,math.floor((UIParent:GetHeight()/E.GetConfigScale()-70)/26))) or 10
+    local inset=filter and 30 or 0
+    local limit=storm and math.max(3,math.min(14,math.floor((UIParent:GetHeight()/E.GetConfigScale()-70-inset)/26))) or 10
     local count=math.min(limit*columns,#options);choices.count=count
     if #options==0 then E.HideChoiceMenu();return choices end
     local rowHeight=minimap and 30 or (shortcuts and 26 or 22)
@@ -434,25 +440,35 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
     local extra=#options>count and 16 or 0
     for index,option in ipairs(options)do if option.value==current and index>count then choices.offset=math.min(index-1,#options-count);break end end
     local rows=math.ceil(count/columns)
-    local height=rows*rowHeight+padding*2+extra
+    local height=rows*rowHeight+padding*2+extra+inset
     local cell=(width-padding*2)/columns
     if columns>1 then
         if not choices.split then
             choices.split=choices:CreateTexture(nil,'BORDER')
             choices.split:SetTexture(WHITE);choices.split:SetVertexColor(.72,.59,.36,.32)
         end
-        choices.split:ClearAllPoints();choices.split:SetPoint('TOP',choices,'TOP',0,-padding)
+        choices.split:ClearAllPoints();choices.split:SetPoint('TOP',choices,'TOP',0,-padding-inset)
         choices.split:SetSize(1,rows*rowHeight);choices.split:Show()
     elseif choices.split then choices.split:Hide() end
     choices:SetSize(width,height);E.PlaceConfigPopup(choices,anchor,width,height)
     if choices.SetFrameLevel and E.configWindow and E.configWindow.GetFrameLevel then choices:SetFrameLevel(E.configWindow:GetFrameLevel()+50)end
     choices.refresh=function()
+        if filter then
+            count=math.min(limit*columns,#choices.options);choices.count=count
+            rows=math.ceil(count/columns);extra=#choices.options>count and 16 or 0
+            choices:SetHeight(rows*rowHeight+padding*2+extra+inset)
+            if columns>1 then choices.split:SetHeight(rows*rowHeight)end
+        end
         if extra>0 then choices.continued:SetText(('%d-%d of %d  •  Scroll'):format(choices.offset+1,choices.offset+count,#choices.options));choices.continued:Show()else choices.continued:Hide()end
         for i=1,count do
             local b=choices.buttons[i];if not b then b=choiceRow(choices,320);choices.buttons[i]=b end
-            b:SetSize(cell,rowHeight);b:ClearAllPoints();b:SetPoint('TOPLEFT',choices,'TOPLEFT',padding+((i-1)%columns)*cell,-padding-math.floor((i-1)/columns)*rowHeight)
+            b:SetSize(cell,rowHeight);b:ClearAllPoints();b:SetPoint('TOPLEFT',choices,'TOPLEFT',padding+((i-1)%columns)*cell,-padding-inset-math.floor((i-1)/columns)*rowHeight)
             local caption=b:GetFontString();if fontTargets[caption]~=fontSize then font(caption,fontSize)end
             local option=choices.options[i+choices.offset];b:SetText(option.label);b:SetOptionIcon(option,minimap and option.value~=choices.current)
+            if filter or option.hint or b.configTooltipBound then E.ConfigWidgets.tip(b,function()
+                if option.hint then return option.hint end
+                if filter then return option.label end
+            end)end
             if option.selected and not b.selection then
                 local selection=b:CreateTexture(nil,'BACKGROUND');b.selection=selection
                 selection:SetTexture(WHITE);selection:SetAllPoints(b);selection:SetVertexColor(1,.75,.32,.22)
@@ -479,12 +495,34 @@ function E.ResourceChoiceMenu(anchor,options,current,choose,shortcuts)
         end
         for i=count+1,#choices.buttons do choices.buttons[i]:Hide()end
     end
+    if filter then
+        if not choices.filter then
+            local box=E.ResourceConfigUI.EditBox(choices,200,24);choices.filter=box
+            box:SetPoint('TOPLEFT',choices,'TOPLEFT',7,-6);box:SetMaxLetters(60);box:SetTextInsets(6,22,0,0)
+            E.UISearch.Attach(box,{placeholder='Filter widgets',onChange=function(value)
+                if choices.filterChanged then choices.filterChanged(value)end
+            end,onSubmit=function()
+                for _,option in ipairs(choices.options)do
+                    if not option.disabled and not option.heading and not option.back then
+                        E.HideChoiceMenu();choices.choose(option.value);return
+                    end
+                end
+            end})
+            box:SetScript('OnEscapePressed',E.HideChoiceMenu)
+        end
+        choices.filter:SetWidth(width-14);choices.filter:SetText(query);choices.filter:Show()
+        choices.filterChanged=function(value)
+            choices.options=filter(value);choices.offset=0;choices.refresh()
+        end
+    end
     choices.refresh()
     choices.hoverMenu=hover;choices.outside=0
     choices:SetScript('OnUpdate',hover and trackChoiceHover or nil)
     if hover then E.SetConfigPopupCatcher();choices.catcher=nil
     else E.SetConfigPopupCatcher(choices,E.HideChoiceMenu);choices.catcher=choiceCatcher end
-    choices:Show();return choices
+    choices:Show()
+    if filter then choices.filter:SetFocus();choices.filter:HighlightText()end
+    return choices
 end
 local footerHints={
     [3]='Enemy buffs and debuffs have separate filters, positions, and icon controls.',
@@ -782,7 +820,13 @@ local function build()
             local route=routes[index]
             local tab=CreateFrame('Button',nil,menu)
             tab:SetSize(132,27)
-            tab:SetScript('OnClick',function()if f.selectedTab~=index then selectTab(index)end end)
+            tab:SetScript('OnClick',function()
+                local search=E.ConfigSearch
+                if f.selectedTab~=index or search and search.query~='' then
+                    selectTab(index)
+                    if search then search.VisitModule(route)end
+                end
+            end)
             tab.background=tab:CreateTexture(nil,'BACKGROUND')
             tab.background:SetAllPoints(tab);tab.background:SetTexture(WHITE)
             local label=text(tab,route.title,23,0,11,104)
@@ -909,6 +953,7 @@ local function build()
     local function scrollTo(value)
         value=math.max(0,math.min(f.scrollRange or 0,tonumber(value)or 0))
         f.scrollOffset=value;f.scroll:SetVerticalScroll(value);f.scroll:SetHorizontalScroll(0)
+        if f.searchResults and f.searchResults.items then E.ConfigSearch.PaintVisible(value)end
         if not syncing then syncing=true;f.scrollBar:SetValue(value);syncing=false end
     end
     f.ScrollTo=scrollTo
@@ -1718,6 +1763,30 @@ local function makeControl(page,module,field)
             if field.itemID and GetItemInfo then b.label:SetText(GetItemInfo(field.itemID)or field.label)end
         end
         row.toggleLabelX=labelX
+        if field.replacement then
+            local bar=E.StormBar
+            row.layoutHeight=54
+            local status=text(row,'',30,-25,10,302)
+            local fix=button(row,'Customize',86,function()
+                local state=bar.ReplacementState(field.key)
+                if state.destination then bar.OpenDestination(state.destination)end
+            end)
+            fix:SetPoint('TOPLEFT',row,'TOPLEFT',246,-1)
+            if b.SetHitRectInsets then b:SetHitRectInsets(0,-215,-3,-3)end
+            row.refresh=function()
+                local state=bar.ReplacementState(field.key)
+                b:SetChecked(state.saved)
+                if state.saved or state.eligible then b:Enable()else b:Disable()end
+                status:SetText(state.status)
+                if state.destination and not InCombatLockdown()then fix:Show()else fix:Hide()end
+            end
+            b:SetScript('OnClick',function(self)
+                bar.SetReplacement(field.key,not not self:GetChecked())
+                row.refresh()
+            end)
+            row.toggleLabelX=nil
+            row.refresh()
+        end
     elseif kind=='number'or kind=='range'or kind=='integer'then
         local integer=kind=='integer'
         local caption,unitName=field.label:match('^(.-)%s+%(([^()]+)%)$')
@@ -1755,7 +1824,7 @@ local function makeControl(page,module,field)
         end
         local applyLive=field.applyMode=='live' or field.applyMode==nil and field.stableDrag
         local syncing,displayed,key=false
-        local dragging,pending
+        local dragging,pending,gesture
         local function display(v,keepThumb)
             syncing=true
             if slider then
@@ -1778,13 +1847,24 @@ local function makeControl(page,module,field)
             v=math.max(low,math.min(high,v))
             if dragging and fromThumb and not applyLive then pending=v;display(v,true);return end
             local previous=tonumber(value())
-            if previous~=v then changed(module,field.key,v,dragging and fromThumb)end
+            if previous~=v then
+                local path=field.key
+                changed(module,path,v,dragging and fromThumb)
+                local leaf=path:lower()
+                if E.SessionReview and previous and not field.onChange and
+                    (leaf:match('scale$')or leaf:match('width$')or leaf:match('height$'))then
+                    local schema=C.schemas and C.schemas[module]
+                    local name=schema and schema.title or module
+                    E.SessionReview.Edit(module..'.'..path,name..' · '..caption,previous,v,
+                        function()return get(module,path)end,function(old)changed(module,path,old)end,gesture)
+                end
+            end
             display(v,fromThumb and applyLive)
             if field.onChange and previous~=v then field.onChange(v)end
         end
         if slider then
             slider:SetScript('OnValueChanged',function(_,v)set(sliderMap and sliderMap.fromSlider(v)or v,true)end)
-            controls.BindSliderRelease(slider,function()dragging=true end,function(_,commit)
+            controls.BindSliderRelease(slider,function()dragging=true;gesture={}end,function(_,commit)
                 local draft=pending
                 dragging,pending=nil,nil
                 if commit and draft then set(draft)
@@ -1792,6 +1872,7 @@ local function makeControl(page,module,field)
                     refreshEditedConfig()
                     if module=='resources'and E.RefreshResourceDetails then E.RefreshResourceDetails()end
                 elseif draft then display(tonumber(value())or field.min or 0)end
+                gesture=nil
             end)
         end
         controls.BindNumber(edit,set,function()display(tonumber(value())or field.min or 0)end)
@@ -1983,7 +2064,7 @@ local function addSchemaBlock(page,module,s,schema,hasPreview)
         local prefs=EpochModsStormscionDB.configSectionsV3
         local expanded=prefs and prefs[module]and prefs[module][id]==true
         local block={title=s.title,id=id,icon=s.icon,iconCoords=s.iconCoords,fields=s.fields,rows={},visible=s.visible,searchOnly=s.editorOnly,inlineLayout=s.inlineLayout,collapsed=collapsible and not expanded or false,compact=schema.sectionColumns==2 and small and not s.wide,
-            buildContent=s.buildContent,searchText=s.searchText,detailColumns=s.detailColumns}
+            buildContent=s.buildContent,searchText=s.searchText,detailColumns=s.detailColumns,showWhenDisabled=s.showWhenDisabled}
         local width=block.compact and 340 or schema.sectionHeaderWidth or 704
         block.header=sectionHeader(page,s.title,width,collapsible,s.icon,s.iconCoords)
         block.grid=sectionGrid(width,s.columns)
@@ -2051,7 +2132,7 @@ local function layoutPage(page)
     local compact=compactView()
     local sectionGap=compact and 2 or 6
     for _,block in ipairs(page.blocks)do
-        local visible=active and(not focused or focused==block)and not block.retired
+        local visible=(active or block.showWhenDisabled)and(not focused or focused==block)and not block.retired
             and not block.searchOnly and(not block.visible or block.visible())
         if not visible then
             block.header:Hide();for _,row in ipairs(block.rows)do row:Hide()end
@@ -2328,7 +2409,7 @@ function E.BuildCPAPage(page,index)
         end
         local active=not page.hasMaster or E.ModuleEnabled(module)
         if page.hasMaster then master:SetChecked(active)end
-        if active then
+        if active or module=='stormbar' then
             for _,row in ipairs(page.controls)do row.refresh()end
         elseif module=='resources'and E.RefreshResourceDetails then
             E.RefreshResourceDetails()

@@ -18,6 +18,7 @@ local PREVIEW_X,PREVIEW_ICON=172,15
 local PREVIEW_ICON_GAP,PREVIEW_LABEL_WIDTH=4,40
 local HOVER_GRACE,TOOLS_WIDTH,TOOLS_SPACE=1.1,98,26
 local editor,details
+local samples=setmetatable({},{__mode='k'})
 function E.ApplyResourceConfigScale()
  local scale=E.GetConfigScale()
  if details then details:SetScale(details.dock and 1 or scale)end
@@ -136,10 +137,11 @@ local function positionDetails(w,dock)
  end
 end
 local function detailFields(kind,key)
- local lanes=R().TimerLanes;if kind=='lane'and lanes.EnsureEditorSection then lanes.EnsureEditorSection(key)end
- local schema=E.CPA.schemas.resources;local fields={};local id=kind=='lane'and'lane_'..key or key
+ local lane=kind=='lane'or kind=='readout'
+ local lanes=R().TimerLanes;if lane and lanes.EnsureEditorSection then lanes.EnsureEditorSection(key)end
+ local schema=E.CPA.schemas.resources;local fields={};local id=lane and'lane_'..key or key
  local sharedText={readoutFormat=true,['common.abbreviated']=true,['common.fontSize']=true,['common.outline']=true,
-  statusTextInherit=true,['common.warnings']=true,statusIcons=true,statusIconSquares=true}
+  statusTextInherit=true,statusTextAuraTint=true,['common.warnings']=true,statusIcons=true,statusIconSquares=true}
  local segmentText={textEnabled=true,textMode=true,textColor=true,hideText=true,stackedReadout=true,textFontSize=true,textOutline=true}
  for _,section in ipairs(schema.sections)do
   for _,f in ipairs(section.fields)do
@@ -236,7 +238,7 @@ function E.OpenResourceDetails(kind,key,floating)
  end
  for _,p in pairs(w.pages)do p:Hide()end
  w.current=page;w.lane=kind=='lane'and key or nil;w.context=id;w.offset=0;page:Show()
- w.title:SetText(kind=='status' and 'Status text' or kind=='lane'and'Bar settings'or(key=='lane_appearance'and'Widths, colors and backdrops'or(key=='layout'and'Group layout'or(key:gsub('^%l',string.upper)..' meter'))))
+ w.title:SetText(kind=='readout'and'Bottom readout'or kind=='status' and 'Status text' or kind=='lane'and'Bar settings'or(key=='lane_appearance'and'Widths, colors and backdrops'or(key=='layout'and'Group layout'or(key:gsub('^%l',string.upper)..' meter'))))
  local subtitle= floating and 'Apply to keep these changes.' or 'Changes apply live outside combat.'
  if kind=='lane'then
   local model=R().TimerLanes.GetLayout()
@@ -275,6 +277,7 @@ local function texture(parent,pool,i,level)
  end
  t.previewLevel=level
  t.previewItemKey=parent.paintingKey
+ t.previewTintKind,t.previewTintOpacity=nil,nil
  t:SetAlpha(1)
  return t
 end
@@ -283,16 +286,17 @@ local function finishPreview(panel)
   for i=layer.used+1,#layer.textures do layer.textures[i]:Hide()end
  end
 end
-local function previewPill(panel,count,item,x,y,width,height,from,to,col,opacity,level)
+local function previewPill(panel,count,item,x,y,width,height,from,to,col,opacity,level,tintKind)
  if to<=from then return count end
  if item.previewReverse then from,to=1-to,1-from end
  count=count+1;local t=texture(panel,panel.art,count,level)
+ t.previewTintKind,t.previewTintOpacity=tintKind,opacity
  t:SetTexture(item.texture);t:SetTexCoord(from,to,0,1);t:ClearAllPoints()
  t:SetPoint('TOPLEFT',panel,'TOPLEFT',x-width/2+width*from,-y+height/2)
  t:SetSize(width*(to-from),height);t:SetVertexColor(col[1],col[2],col[3],opacity);t:Show()
  return count
 end
-local function stroke(parent,pool,start,x,y,curve,height,width,color,opacity,fraction,horizontal,level,previewX,from,meter)
+local function stroke(parent,pool,start,x,y,curve,height,width,color,opacity,fraction,horizontal,level,previewX,from,meter,tintKind)
  local steps=40;local count=start
  local function point(t)
   local a=x+math.sin(math.pi*t)*curve;local b=y-(t-.5)*height
@@ -303,6 +307,7 @@ local function stroke(parent,pool,start,x,y,curve,height,width,color,opacity,fra
   local t1=math.max(from or 0,(i-1)/steps);local t2=math.min(i/steps,fraction)
   if t2>t1 then
    count=count+1;local t=texture(parent,pool,count,level)
+   t.previewTintKind,t.previewTintOpacity=tintKind,opacity
    local x1,y1=point(t1);local x2,y2=point(t2);local dx,dy=x2-x1,y2-y1
    local len=math.max(.001,math.sqrt(dx*dx+dy*dy));local nx,ny=dy/len*width/2,-dx/len*width/2
    if meter then
@@ -559,6 +564,9 @@ local function fitPreviewItems(items,scale,available)
  return scale,(left+right)/2,positions
 end
 local function draw(panel,items,model)
+ panel.previewCenters=panel.previewCenters or{}
+ wipe(panel.previewCenters)
+ panel.previewReadoutEdge,panel.previewScale=nil,nil
  panel.hits=panel.hits or{};panel.hitCount=0
  for _,hit in ipairs(panel.hits)do hit:Hide()end
  local previewX=panel.previewX or PREVIEW_X
@@ -571,7 +579,8 @@ local function draw(panel,items,model)
   if item.previewVisible~=false then
    low=math.min(low,item.position-item.width/2+math.min(0,item.curve*16))
    high=math.max(high,item.position+item.width/2+math.max(0,item.curve*16))
-   maxHeight=math.max(maxHeight,item.combo and item.width*5/3 or (item.height or item.width))
+   maxHeight=math.max(maxHeight,item.combo and item.width*5/3+
+    4*(item.comboSpacing or 0)*math.max(1,math.abs(item.curve)*16*math.pi/math.max(1,model.span)) or (item.height or item.width))
    local badgeSize=item.key=='health'and model.previewBadgeSize or PREVIEW_ICON+3
    local badge=previewIconPath(model,item)and badgeSize or 0
    readoutSpace=math.max(readoutSpace,previewReadoutHeight(model,item)+badge+6)
@@ -580,7 +589,7 @@ local function draw(panel,items,model)
  local span=model.span or 171;local padding=model.padding or 4
  if low==math.huge then
   panel.previewMidY=(previewTop+rowTop)/2
-  for _,label in ipairs(panel.readouts or{})do label:Hide()end
+  for _,label in ipairs(panel.readouts or{})do label.previewMeter=nil;label:Hide()end
   for _,icon in ipairs(panel.icons or{})do icon:Hide()end
   finishPreview(panel);return rowTop
  end
@@ -593,21 +602,23 @@ local function draw(panel,items,model)
  local center=(low+high)/2*scale
  local displayPositions
  if panel.interactive then scale,center,displayPositions=fitPreviewItems(items,scale,available)end
+ panel.previewScale=scale
  local count=0
  panel.readouts=panel.readouts or{};panel.icons=panel.icons or{}
- for _,label in ipairs(panel.readouts)do label:Hide()end
+ for _,label in ipairs(panel.readouts)do label.previewMeter=nil;label:Hide()end
  for _,icon in ipairs(panel.icons)do icon:Hide()end
  local readoutCount=0
  local iconRequests,occupied={},{}
  for _,item in ipairs(items)do
   local position=displayPositions and displayPositions[item] or item.position*scale
   local x=previewX+position-center;local curve=item.curve*16*scale
+  panel.previewCenters[item.key]=model.horizontal and previewX or x
   if panel.interactive then
-   panel.previewCenters[item.key]=model.horizontal and previewX or x
    if item.previewVisible~=false then panel.previewPositions[item.key]=x end
   end
   panel.paintingKey=item.key
   local col=item.enabled and item.color or{.28,.32,.37};local opacity=item.enabled and(item.opacity or 1)or .5
+  local tintKind=not item.previewShieldOnly and item.enabled and item.key or nil
   if item.previewRoute then opacity=opacity*.65 end
   if item.previewVisible~=false then
   if item.kind=='meter'and item.continuous then
@@ -616,17 +627,17 @@ local function draw(panel,items,model)
    local fraction=item.previewFraction or .72
    local background=item.previewBackdrop or{.12,.16,.18,.5}
    count=stroke(panel,panel.art,count,x,previewY,curve,height,width,background,background[4]or opacity,1,model.horizontal,-3,previewX,nil,true)
-   local function ribbon(offset,thickness,color,alpha,first,last,level)
+   local function ribbon(offset,thickness,color,alpha,first,last,level,kind)
     if item.previewReverse then first,last=1-last,1-first end
-    count=stroke(panel,panel.art,count,x+offset,previewY,curve,height,thickness,color,alpha,last,model.horizontal,level,previewX,first,true)
+    count=stroke(panel,panel.art,count,x+offset,previewY,curve,height,thickness,color,alpha,last,model.horizontal,level,previewX,first,true,kind)
    end
-   ribbon(0,width,col,opacity,0,fraction,-2)
+   ribbon(0,width,col,opacity,0,fraction,-2,tintKind)
    if model.predictionOpacity and model.predictionOpacity>0 then
-    ribbon(0,width,col,opacity*model.predictionOpacity,fraction,.92,-1)
+    ribbon(0,width,col,opacity*model.predictionOpacity,fraction,.92,-1,tintKind)
    elseif item.mergeMode then
     local rim=width*math.min(.5,(item.shellThickness or 15)/100)
     for _,side in ipairs({-1,1})do
-     if rim>0 then ribbon(side*(width-rim)/2,rim,item.shieldColor,item.shieldOpacity or opacity,0,.25,-1)end
+     if rim>0 then ribbon(side*(width-rim)/2,rim,item.shieldColor,item.shieldOpacity or opacity,0,.25,-1,'shield')end
     end
    end
   elseif item.kind=='meter'then
@@ -646,40 +657,41 @@ local function draw(panel,items,model)
      count=previewPill(panel,count,item,xx,yy,width,height,0,1,background,background[4]or opacity,-3)
     end
     if model.predictionOpacity~=nil then
-     count=previewPill(panel,count,item,xx,yy,width,height,0,hp,col,opacity,-2)
+     count=previewPill(panel,count,item,xx,yy,width,height,0,hp,col,opacity,-2,tintKind)
      local predicted=math.max(0,math.min(1,item.segments*.92-rank))
      if model.predictionOpacity>0 then
-      count=previewPill(panel,count,item,xx,yy,width,height,hp,predicted,col,opacity*model.predictionOpacity,-1)
+      count=previewPill(panel,count,item,xx,yy,width,height,hp,predicted,col,opacity*model.predictionOpacity,-1,tintKind)
      end
     elseif item.mergeMode then
      local shield=math.max(0,math.min(1,item.segments*.25-rank))
-     count=previewPill(panel,count,item,xx,yy,width,height,0,hp,col,opacity,-2)
+     count=previewPill(panel,count,item,xx,yy,width,height,0,hp,col,opacity,-2,tintKind)
      if shield>0 then
-      count=previewPill(panel,count,item,xx,yy,width,height,0,shield,item.shieldColor,item.enabled and(item.shieldOpacity or opacity)or .5,-1)
+      count=previewPill(panel,count,item,xx,yy,width,height,0,shield,item.shieldColor,item.enabled and(item.shieldOpacity or opacity)or .5,-1,'shield')
       local fraction=math.max(.05,math.min(.5,(item.shellThickness or 15)/100))
       if fraction<.5 then
        local inset=math.min(width,height)*fraction
        local iw,ih=math.max(.1,width-2*inset),math.max(.1,height-2*inset)
        local upto=math.max(0,math.min(1,(math.min(hp,shield)*width-inset)/iw))
-       count=previewPill(panel,count,item,xx,yy,iw,ih,0,upto,col,opacity,0)
+       count=previewPill(panel,count,item,xx,yy,iw,ih,0,upto,col,opacity,0,tintKind)
       end
      end
-    else count=previewPill(panel,count,item,xx,yy,width,height,0,item.previewFraction and hp or 1,col,opacity)end
+    else count=previewPill(panel,count,item,xx,yy,width,height,0,item.previewFraction and hp or 1,col,opacity,nil,tintKind)end
    end
   elseif item.combo then
    local native=item.comboStyle==1
    local length=(span+2*padding)*scale
    local meterLength=(item.comboSpan or span)*scale
    local combo=E.Resources.ComboPoints
-   local size=combo.FitSize(math.max(.5,(item.comboSize or item.width)*scale),math.min(length,meterLength),item.comboStyle,model.horizontal)
+   local size,pitch=combo.PointLayout((item.comboSize or item.width)*scale,math.min(length,meterLength),
+    item.comboStyle,model.horizontal,item.comboCompact,(item.comboSpacing or 0)*scale)
+   local curveSpan=model.segmentSteps==0 and length or span*scale
    local fillSize=not native and combo.CustomCircleFillSize(size,scale)
    for i=1,5 do
-    local at=combo.PointFraction(i,length,meterLength,size,item.comboStyle,model.horizontal,item.comboCompact)
-    local along=(at-.5)*length
-    local cross=math.sin(math.pi*at)*curve
-    if item.comboCompact then cross=combo.SegmentBend(along,span*scale,model.segmentSteps or 0,curve)end
+    local along=(i-3)*pitch
+    local cross=combo.PointBend(along,curveSpan,curve)
     local xx=x+cross;local yy=previewY-along
     if model.horizontal then xx,yy=previewX+along,previewY-(xx-previewX)end
+    previewTarget(panel,xx,yy,math.max(4,size),math.max(4,size),item.kind,item.key,item.label)
     if not native then
      count=count+1
      local border=texture(panel,panel.art,count,-3)
@@ -702,7 +714,7 @@ local function draw(panel,items,model)
     end
     point(false);if i<=3 then point(true)end
    end
-  elseif not item.iconRingWidth then
+  elseif item.showBar==true or item.showBar~=false and not item.iconRingWidth then
    count=stroke(panel,panel.art,count,x,previewY,curve,(span+2*padding)*scale,math.max(.5,item.width*scale),item.background or model.background,item.backgroundOpacity or model.backgroundOpacity,1,model.horizontal,-3,previewX)
    count=stroke(panel,panel.art,count,x,previewY,curve,(span+2*padding)*scale,math.max(.5,item.width*scale),col,opacity*(item.fillOpacity or model.fillOpacity),item.placeholder and .36 or item.enabled and .65 or .12,model.horizontal,-2,previewX)
   end
@@ -717,6 +729,8 @@ local function draw(panel,items,model)
   local endDistance=span/2+(item.kind=='meter'and item.height*(item.previewFraction and .5 or .375)or padding)
   local endX,endY=x,previewY+endDistance*scale
   if model.horizontal then endX,endY=previewX-endDistance*scale,previewY-(x-previewX)end
+  local stackBottom=model.horizontal and endY+math.max(0,-curve)+item.width*scale/2 or endY
+  panel.previewReadoutEdge=math.max(panel.previewReadoutEdge or stackBottom,stackBottom)
   local textHeight,fontSize=previewReadoutHeight(model,item)
   if textHeight>0 then
    readoutCount=readoutCount+1;local label=panel.readouts[readoutCount]
@@ -730,10 +744,12 @@ local function draw(panel,items,model)
    label:ClearAllPoints()
    if model.horizontal then label:SetPoint('TOPRIGHT',panel,'TOPLEFT',endX-3,-endY+fontSize/2)else label:SetPoint('TOP',panel,'TOPLEFT',endX,-endY-2)end
    local color=item.previewTextColor or col
+   label.previewMeter=item.kind=='meter'and item or nil
    label:SetTextColor(color[1],color[2],color[3],color[4]or 1);label:SetHeight(textHeight);label.previewItemKey=item.key
    label:SetAlpha(1);label:Show()
    local left=model.horizontal and endX-3-width or endX-width/2
    local top=model.horizontal and endY-fontSize/2 or endY+2
+   panel.previewReadoutEdge=math.max(panel.previewReadoutEdge,top+textHeight)
    occupied[#occupied+1]={left=left,right=left+width,top=top,bottom=top+textHeight}
    local kind=item.placeholder and 'lane' or 'status'
    previewTarget(panel,left+width/2,top+textHeight/2,width+4,textHeight+2,kind,item.key,
@@ -752,6 +768,7 @@ local function draw(panel,items,model)
    end
    iconRequests[#iconRequests+1]={x=iconX,y=y,path=path,color=item.iconColors and item.iconColors[1],key=item.key,size=size,
     label=item.label,ringWidth=width,ringColor=item.color,ringProgress=item.iconRingProgress,tickerGain=item.tickerGain,
+    tickerFill=item.tickerFill,tickerArt=item.tickerArt,
     background=item.background or model.background,backdropOpacity=item.backgroundOpacity or model.backgroundOpacity}
   end
   end
@@ -775,7 +792,11 @@ local function draw(panel,items,model)
    end
    local color=request.color
    local lanes=R().TimerLanes
-   if request.tickerGain and lanes.PaintTickerFace then
+   if request.tickerFill then
+    icon.back:Hide();icon.art:Hide()
+    local c=request.ringColor
+    lanes.PaintTickerFill(icon,size,request.ringProgress,c[1],c[2],c[3],1,request.tickerGain,1,request.tickerArt and request.path)
+   elseif request.tickerGain and not request.tickerArt and lanes.PaintTickerFace then
     icon.back:Hide();icon.art:Hide();R().HideResourceIcon(icon)
     local c=request.ringColor
     lanes.PaintTickerFace(icon,request.size,request.tickerGain,1,c[1],c[2],c[3])
@@ -797,13 +818,14 @@ local function draw(panel,items,model)
      icon.back:Show();icon.art:SetSize(size*.66,size*.66);icon.art:SetVertexColor(1,1,1,1)
     end
    end
-   if width>0 and lanes.PaintDurationRing then
+   if not request.tickerFill and width>0 and lanes.PaintDurationRing then
     local c=request.ringColor
     lanes.PaintDurationRing(icon,request.size,width,request.ringProgress,c[1],c[2],c[3],request.background,request.backdropOpacity)
    elseif lanes.HideDurationRing then lanes.HideDurationRing(icon)end
    icon:SetSize(size,size);icon:ClearAllPoints();icon:SetPoint('TOP',panel,'TOPLEFT',request.x,-y);icon.previewItemKey=request.key
    icon:SetAlpha(1)
    icon:Show()
+   panel.previewReadoutEdge=math.max(panel.previewReadoutEdge or y+size,y+size)
    local status=request.key=='health'
    previewTarget(panel,request.x,y+size/2,size,size,status and 'status'or 'lane',request.key,
     status and 'Resource status icons' or request.label)
@@ -813,9 +835,11 @@ local function draw(panel,items,model)
  finishPreview(panel)
  return rowTop
 end
+local bottomPreview
 function E.RenderResourceConfigSample(view,mode)
  local resources=R();local lanes=resources and resources.TimerLanes
  if not(lanes and lanes.GetLayout)then return false end
+ samples[view]=true
  local sample=view.resourceLayoutSample
  if not sample then
   sample=CreateFrame('Frame',nil,view);sample:SetAllPoints(view);sample.panels={};view.resourceLayoutSample=sample
@@ -824,6 +848,7 @@ function E.RenderResourceConfigSample(view,mode)
   end
  end
  local model=lanes.GetLayout(true)
+ for _,panel in ipairs(sample.panels)do for _,button in ipairs(panel.bottomPool or{})do button:Hide()end end
  local width=(view:GetWidth()-16)/2;local height=view:GetHeight()-4
  if mode=='text'then
   model.previewBadgeSize=24
@@ -848,10 +873,8 @@ function E.RenderResourceConfigSample(view,mode)
    -- Keep a neutral interior so shell thickness is visible at every setting.
    isolated.color={.10,.12,.15}
    isolated.icons=nil;isolated.iconColors=nil
-   isolated.statusText='635';isolated.showStatus=not shield.hideText
-   isolated.previewTextColor=cfg.statusTextInherit~=false and isolated.shieldColor or shield.textColor
-   isolated.previewTextSize=shield.textFontSize
-   isolated.previewTextOutline=({none='',outline='OUTLINE',thick='THICKOUTLINE'})[shield.textOutline]
+   isolated.previewShieldOnly=true;isolated.previewValue='635';isolated.showStatus=not shield.hideText
+   lanes.UpdatePreviewMeterReadout(isolated,cfg)
    model.showStatus=isolated.showStatus
   end
   local panel=sample.panels[1]
@@ -859,11 +882,17 @@ function E.RenderResourceConfigSample(view,mode)
   panel.previewX,panel.previewTop,panel.previewBottom,panel.previewWidth=width,6,height-2,width*2-26
   draw(panel,{isolated},model);panel:Show();sample.panels[2]:Hide();sample:Show();return true
  end
+ local hasBottom=not mode and (#(model.left.readouts or{})>0 or #(model.right.readouts or{})>0)
+ local bottomScale=hasBottom and math.min(1,math.max(1,math.floor(height*.4))/lanes.ReadoutMaxDepth)
  for i,side in ipairs({'left','right'})do
   local panel=sample.panels[i]
   panel:SetSize(width,height);panel:ClearAllPoints();panel:SetPoint('TOPLEFT',sample,'TOPLEFT',8+(i-1)*width,-2)
   panel.previewX,panel.previewTop,panel.previewBottom,panel.previewWidth=width/2,6,height-2,width-26
-  draw(panel,model[side].items,model);panel:Show()
+  local group=model[side]
+  if bottomScale then panel.previewBottom=height-math.ceil(lanes.ReadoutMaxDepth*bottomScale)-4 end
+  local top=draw(panel,group.items,model)
+  if bottomScale and #(group.readouts or{})>0 then bottomPreview(panel,group,top,model,bottomScale)end
+  panel:Show()
  end
  sample:Show();return true
 end
@@ -872,20 +901,10 @@ local function preparePreview(group,lanes)
   if item.kind=='lane'and item.enabled and lanes.GetItems then
    if item.previewRoute then item.previewVisible=true end
    local items=lanes.GetItems(item.key)
-   local first=items and items[1]
+   local first=item.previewEntry or items and items[1]
    if not first then
     item.previewVisible=true;item.placeholder=true;item.statusText='–'
     item.color={.69,.71,.75}
-   else
-    local source=first.source
-    if first.type=='timer' and (source==12 or source==13)then
-     item.previewVisible=true
-     item.tickerGain=source==12 and 20 or 45
-     local timer=lanes.BuiltinTimers[source]
-     item.icon,item.showIcon=first.icon or timer.icon,true
-     item.iconRingWidth,item.iconRingProgress=lanes.CurrentWidth(source,lanes.GetSettings()),.62
-     item.color=lanes.ItemColor(first)
-    end
    end
   end
  end
@@ -902,15 +921,64 @@ local function sendBar(anchor,key,side,page)
  elseif #choices>1 then E.ResourceChoiceMenu(anchor,choices,nil,move)
  else status(false,'Turn off one of the active bars on the other side first.')end
 end
-local function addPreviewButton(panel,kind,action)
- local button=U.Button(panel,'+',43,action)
- button:SetHeight(24)
- local caption=button:GetFontString()
- caption:ClearAllPoints();caption:SetPoint('CENTER',button,'CENTER',8,0)
- local glyph=U.TypeGlyph(button,kind)
- glyph:SetPoint('CENTER',button,'CENTER',-9,0);glyph:EnableMouse(false)
- U.Tip(button,kind=='segment' and 'Add a health, power or shield segment.' or 'Add a timer, swing, combo point or buff bar.')
- return button
+function E.ChooseReadoutAnchor(key)
+ local L=R().TimerLanes;local model=L.GetLayout(true);local options={}
+ for _,side in ipairs({'left','right'})do
+  for _,item in ipairs(model[side].items)do
+   if item.enabled and not item.controlOnly then
+    options[#options+1]={value=item.key,label=sideName(model,side)..' · '..item.label,glyph=item.kind=='meter'and'segment'or'bar'}
+   end
+  end
+ end
+ if #options==0 then return false,'Add a bar first. This position can stay on its own.'end
+ E.ResourceChoiceMenu(details.title or details,options,nil,function(anchor)
+  status(L.SetReadoutAnchor(key,anchor));E.RefreshResourceEditor()
+ end)
+ return true
+end
+bottomPreview=function(panel,group,top,model,scaleLimit)
+ local L=R().TimerLanes;local c=L.GetSettings()
+ local pool=panel.bottomPool or{};panel.bottomPool=pool
+ local rows=group.readouts or{}
+ L.CenterReadoutRow(rows)
+ local mid=panel:GetWidth()/2
+ local scale=scaleLimit or 1
+ local edge=panel.previewReadoutEdge or top
+ for _,row in ipairs(rows)do
+  local anchor=row.anchor and panel.previewCenters and panel.previewCenters[row.anchor]
+  row.fixed=anchor~=nil or row.offset~=nil;row.rightLimits={}
+  local offset=anchor and (model.horizontal and 0 or (anchor-mid)/scale)
+   or row.offset and row.offset*(panel.previewScale or scale)/scale or row.defaultOffset
+  row.wanted=math.floor(offset+.5)
+ end
+ local placed={}
+ L.ArrangeReadoutRow(rows,placed,1)
+ local lo,hi=0,0
+ for _,row in ipairs(placed)do lo=math.min(lo,row.center-row.size/2);hi=math.max(hi,row.center+row.size/2)end
+ scale=math.min(scale,math.max(1,panel:GetWidth()-20)/math.max(1,hi-lo))
+ mid=math.max(10-lo*scale,math.min(mid,panel:GetWidth()-10-hi*scale))
+ local height=0
+ for i,row in ipairs(rows)do
+  local b=pool[i]
+  if not b then
+   b=CreateFrame('Button',nil,panel);pool[i]=b
+   if panel.interactive then
+    b:SetScript('OnClick',function(self)E.OpenResourceDetails('readout',self.key,true)end)
+    U.Tip(b,'Edit this bottom readout. Attach it to a bar or keep it independent.')
+   else b:EnableMouse(false)end
+  end
+  b.key=row.key
+  local size=row.size*scale
+  local pos=mid+row.center*scale
+  local centerY=edge+L.ReadoutDrop(row)*scale
+  b:SetSize(size,size);b:ClearAllPoints();b:SetPoint('CENTER',panel,'TOPLEFT',pos,-centerY)
+  height=math.max(height,centerY+size/2+4-top)
+  local icon=c[row.key..'IconMode']==3 and L.CustomIcon(c,row.key,row.icon)or row.icon
+  L.PaintBottomReadout(b,c,row.key,size,icon,row.color,row.gain~=nil,.65,8,row.gain,1,1)
+  b:SetAlpha(row.enabled and 1 or .3);b:Show()
+ end
+ for i=#rows+1,#pool do pool[i]:Hide()end
+ return height
 end
 local function createPreviewTools(panel,editor)
  local toolbar=CreateFrame('Frame',nil,panel)
@@ -965,12 +1033,30 @@ function E.CreateResourceLayoutEditor(page)
   panel.previewWidth=238;panel.previewCenters={};panel.previewPositions={};panel.previewRows={}
   panel.moveMenuAnchor=CreateFrame('Frame',nil,panel);panel.moveMenuAnchor:SetSize(ACTION_WIDTH,ROW_HEIGHT)
   panel.moveTools=createPreviewTools(panel,box)
-  local function addSegment(anchor)
+  local function addSegment(anchor,all)
    local options={};local cfg=R().GetSettings()
-   for _,kind in ipairs({'health','mana','shield'})do if not(cfg[kind]and cfg[kind].enabled~=false)then options[#options+1]={value=kind,label=({health='Health',mana='Power',shield='Shield'})[kind],glyph='segment',color=({health={.2,1,.2},mana={.2,.5,1},shield={1,.8,.1}})[kind]}end end
-   E.ResourceChoiceMenu(anchor,options,nil,function(kind)status(R().TimerLanes.SetSegmentEnabled(kind,true,side));page.refresh()end)
+   local L=R().TimerLanes
+   for _,kind in ipairs({'health','mana','shield'})do
+    if (all or kind~='shield'or L.TimerSuggested(5))and cfg[kind]and cfg[kind].enabled==false then
+     options[#options+1]={value=kind,label=({health='Health',mana=R().PowerLabel and R().PowerLabel()or'Power',shield='Shield'})[kind],glyph='segment',
+      hint=({health='Your current health and incoming healing.',mana='Uses your active power. Druids can also show stored mana.',shield='Show the remaining absorb amount.'})[kind],
+      color=({health={.2,1,.2},mana={.2,.5,1},shield={1,.8,.1}})[kind]}
+    end
+   end
+   if UnitClass and select(2,UnitClass('player'))=='DRUID'and (not cfg.mana.enabled or cfg.druidManaReadout==false or cfg.mana.textEnabled==false)then
+    options[#options+1]={value='storedMana',label='Stored mana in forms',icon=[[Interface\Icons\Spell_Nature_ManaRegenTotem]],hint='Show mana below active energy or rage in forms.'}
+   end
+   if not all and not L.TimerSuggested(5)and not cfg.shield.enabled then options[#options+1]={value='all',label='Show all',hint='Include shield tracking.'}end
+   E.ResourceChoiceMenu(anchor,options,nil,function(kind)
+    if kind=='all'then addSegment(anchor,true);return end
+    if kind=='storedMana'then
+     cfg.druidActivePower=true;cfg.druidManaReadout=true;cfg.mana.textEnabled=true;kind='mana'
+     if cfg.mana.enabled then status(R().ApplySettings());page.refresh();return end
+    end
+    status(L.SetSegmentEnabled(kind,true,side));page.refresh()
+   end)
   end
-  local function addBar(anchor)
+  local function addBar(anchor,bottom)
    local L=R().TimerLanes
    local choices={}
    for _,target in ipairs(L.AddTargets(side))do
@@ -978,24 +1064,48 @@ function E.CreateResourceLayoutEditor(page)
      choices[#choices+1]={value=target.key,label=target.label,glyph=target.independent and'bar'or'segment'}
     end
    end
-   local function chooseBar(kind)
-    local types={{value=8,label='Custom spell bar',glyph='bar'}}
-    for _,source in ipairs(L.BuiltinTimerOrder or {})do
-     local timer=L.BuiltinTimers[source]
-     local icon=timer.icon or (timer.id and GetSpellInfo and select(3,GetSpellInfo(timer.id)))
-     types[#types+1]={value=source,label=timer.name,icon=icon,glyph=not icon and'bar'or nil}
+   local function chooseBar(kind,all)
+    local options=L.TimerChoices(bottom,all)
+    local H=R().HorizontalTimers
+    if not bottom and H and H.ResourceOwner then
+     for _,choice in ipairs(options)do
+      if H.ResourceOwner(choice.value)then
+       choice.label=choice.label..' · Existing'
+       choice.hint='Use this timer’s existing Resources bar and open its settings.'
+      end
+     end
     end
-    E.ResourceChoiceMenu(anchor,types,nil,function(source)
-     status(L.AddLane(side,kind,source));page.refresh()
+    E.ResourceChoiceMenu(anchor,options,nil,function(source)
+     if source=='more'then chooseBar(kind,not all);return end
+     local ok,key
+     local existing=H and H.ResourceOwner and H.ResourceOwner(source)
+     if bottom then ok,key=L.AddReadout(side,source)
+     elseif H and H.PlaceInResources and(source==2 or source==9 or source==10)then ok,key=H.PlaceInResources(source,side,kind)
+     else ok,key=L.AddLane(side,kind,source)end
+     status(ok,key);page.refresh()
+     if ok and (source==8 or existing)then E.OpenResourceDetails(bottom and'readout'or'lane',key,true)end
     end)
    end
-   if #choices==1 then chooseBar(choices[1].value)
+   if bottom then chooseBar()
+   elseif #choices==1 then chooseBar(choices[1].value)
    elseif #choices>1 then E.ResourceChoiceMenu(anchor,choices,nil,chooseBar)end
+  end
+  local function add(anchor)
+   E.ResourceChoiceMenu(anchor,{
+    {value='segment',label='Resource bar',glyph='segment',disabled=not panel.absent,hint=panel.absent and'Add health, active power or shield.'or'All resource bars are already in the layout.'},
+    {value='bar',label='Timer',glyph='bar',disabled=not panel.room,hint=panel.room and'Track a spell, cast or swing.'or'Five bars are already active on each anchor.'},
+    {value='bottom',label='Bottom readout',icon=[[Interface\Icons\Spell_Nature_ManaRegenTotem]],hint='Add an independent duration icon or power ring.'},
+   },nil,function(choice)
+    if choice=='segment'then addSegment(anchor)else addBar(anchor,choice=='bottom')end
+   end)
   end
   panel.addControls={}
   for _,edge in ipairs({'LEFT','RIGHT'})do
-   panel.addControls[edge]={segment=addPreviewButton(panel,'segment',addSegment),bar=addPreviewButton(panel,'bar',addBar)}
+   local button=U.Button(panel,'+ Add',46,add);button:SetHeight(24);U.Font(button:GetFontString(),10)
+   panel.addControls[edge]=button
+   U.Tip(button,'Add a resource bar, timer or independent bottom readout.')
   end
+  panel.empty=U.Text(panel,'',56,-65,10,232);panel.empty:SetHeight(42);panel.empty:SetJustifyH('CENTER')
 
 
  end
@@ -1008,8 +1118,9 @@ function E.CreateResourceLayoutEditor(page)
   end
   local L=R().TimerLanes;local model=L.GetLayout(true);local cfg=R().GetSettings()
   preparePreview(model.left,L);preparePreview(model.right,L)
-  local maxRows=math.max(#model.left.items,#model.right.items)
   local rowTop=math.max(draw(box.panels.left,model.left.items,model),draw(box.panels.right,model.right.items,model))
+  rowTop=rowTop+math.max(bottomPreview(box.panels.left,model.left,rowTop,model),bottomPreview(box.panels.right,model.right,rowTop,model))
+  local maxRows=math.max(#model.left.items+#(model.left.readouts or{}),#model.right.items+#(model.right.readouts or{}))
   local panelHeight=math.max(280,rowTop+TOOLS_SPACE+maxRows*ROW_HEIGHT+8)
   local stacked=E.ConfigStacked and E.ConfigStacked()
   box.baseHeight=stacked and(53+2*panelHeight)or(45+panelHeight)
@@ -1029,13 +1140,17 @@ function E.CreateResourceLayoutEditor(page)
    local targets=L.AddTargets and L.AddTargets(side,model)or{};local room=not L.AddTargets
    for _,target in ipairs(targets)do if(target.count or 0)<(target.max or 5)then room=true end end
    local absent=false;for _,kind in ipairs({'health','mana','shield'})do if cfg[kind]and cfg[kind].enabled==false then absent=true end end
-   for edge,controls in pairs(panel.addControls)do
+   if UnitClass and select(2,UnitClass('player'))=='DRUID'and (cfg.druidManaReadout==false or cfg.mana.textEnabled==false)then absent=true end
+   panel.absent,panel.room=absent,room
+   for edge,button in pairs(panel.addControls)do
     local x=edge=='LEFT'and 7 or -7
-    controls.segment:ClearAllPoints();controls.segment:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y+14)
-    controls.bar:ClearAllPoints();controls.bar:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y-14)
-    if absent then controls.segment:Enable()else controls.segment:Disable()end
-    if room then controls.bar:Enable()else controls.bar:Disable()end
+    button:ClearAllPoints();button:SetPoint(edge,panel,'TOP'..edge,x,-ADD_CONTROLS_Y)
    end
+   local visibleBar=false
+   for _,item in ipairs(items)do if item.previewVisible and not item.controlOnly then visibleBar=true end end
+   if visibleBar then panel.empty:Hide()
+   else panel.empty:SetText(#items>0 and'Bars are hidden. Enable a row or use + Add.'or'Use + Add to start this side.');panel.empty:Show()end
+   for _,entry in ipairs(model[side].readouts or{})do items[#items+1]=entry end
    for i,item in ipairs(items)do
     local row=panel.rows[i]
     if not row then
@@ -1061,23 +1176,24 @@ function E.CreateResourceLayoutEditor(page)
      U.Tip(row.before,'Move this bar left across another bar or its resource segment.');U.Tip(row.after,'Move this bar right across another bar or its resource segment.')
     end
     row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',6,-rowTop-TOOLS_SPACE-(i-1)*ROW_HEIGHT);row.item=item
-    local inPreview=item.previewVisible~=false and not item.controlOnly
+    local bottom=item.kind=='readout'
+    local inPreview=not bottom and item.previewVisible~=false and not item.controlOnly
     row.previewX=panel.previewCenters[item.key]
     if inPreview then panel.previewRows[item.key]=row end
     row.before.actionAvailable=item.kind~='meter'
     row.after.actionAvailable=row.before.actionAvailable
     row.transfer.actionAvailable=true;row.remove.actionAvailable=true
-    row.label:SetText(item.label..(item.previewRoute and' · '..item.previewRoute or''));row.check:SetChecked(not not item.enabled)
+    row.label:SetText((bottom and'Icon · 'or'')..item.label..(item.previewRoute and' · '..item.previewRoute or''));row.check:SetChecked(not not item.enabled)
     local meter=item.kind=='meter';local col=item.enabled and item.color or{.28,.32,.37}
     row.glyph:SetKind(meter and'segment'or'bar',col)
     row.select:SetWidth(meter and 211 or 165)
     row.label:SetWidth(meter and 204 or 158)
     local id=item.kind..':'..item.key
-    if docked and details.context==id then row.selected:Show()else row.selected:Hide()end
-    U.Tip(row.select,'Edit '..item.label..'.'..(item.previewRoute and
-     ('\nLive placement: %s. Change this under Cast & Swing.'):format(item.previewRoute)or''))
+    if details and details:IsShown()and details.context==id then row.selected:Show()else row.selected:Hide()end
+    U.Tip(row.select,'Edit '..item.label..'.'..(item.previewHint and '\n'..item.previewHint or''))
     row.transfer:SetScript('OnClick',function(self)
-     if meter then rememberPreviewMove(box);status(R().SwapSides());page.refresh()
+     if bottom then status(L.ChangeReadout(item.key,'transfer'));page.refresh()
+     elseif meter then rememberPreviewMove(box);status(R().SwapSides());page.refresh()
      else sendBar(self,item.key,side,page)end
     end)
     U.Tip(row.transfer,meter and'Swap health and power sides. The attached shield follows its resource.'or'Move this bar to an anchor on the other side without swapping or replacing another bar.')
@@ -1086,12 +1202,14 @@ function E.CreateResourceLayoutEditor(page)
     row.check:SetScript('OnClick',function(self)
      local enabled=not not self:GetChecked()
      local function toggle()
-      if meter then status(L.SetSegmentEnabled(item.key,enabled))else status(L.SetLaneEnabled(item.key,enabled))end
+      if bottom then status(L.ChangeReadout(item.key,'toggle'))
+      elseif meter then status(L.SetSegmentEnabled(item.key,enabled))else status(L.SetLaneEnabled(item.key,enabled))end
       page.refresh()
      end
-     if enabled then toggle()else fadePreviewItem(box,panel,item,toggle)end
+     if bottom or enabled then toggle()else fadePreviewItem(box,panel,item,toggle)end
     end)
     row.remove:SetScript('OnClick',function()
+     if bottom then status(L.ChangeReadout(item.key,'remove'));page.refresh();return end
      fadePreviewItem(box,panel,item,function()
       if meter then status(L.RemoveSegment(item.key))else status(L.RemoveLane(item.key))end
       if details and details.context==(meter and'meter:'or'lane:')..item.key then details:Hide()end
@@ -1099,10 +1217,18 @@ function E.CreateResourceLayoutEditor(page)
      end)
     end)
     U.Tip(row.remove,meter and'Remove this segment from the layout. Add segment restores its saved appearance.'or'Delete this bar and its priority list. Add bar creates a fresh bar.')
-    if not meter then
+    if bottom then
+     U.Tip(row.select,'Edit the bottom readout, timer ring and attachment.')
+     U.Tip(row.remove,'Remove this bottom readout and its priority list.')
+     U.Tip(row.transfer,'Move this readout to the other side and detach it.')
+     for step,b in pairs({[-1]=row.before,[1]=row.after})do
+      if items[i+step]and items[i+step].kind=='readout'then b:Enable();b:SetScript('OnClick',function()status(L.ChangeReadout(item.key,step));page.refresh()end)
+      else b:Disable()end
+     end
+    elseif not meter then
      local before,after=false,false
      for n=1,i-1 do if not items[n].controlOnly then before=true end end
-     for n=i+1,#items do if not items[n].controlOnly then after=true end end
+     for n=i+1,#items do if items[n].kind~='readout'and not items[n].controlOnly then after=true end end
      if before then row.before:Enable();row.before:SetScript('OnClick',function()rememberPreviewMove(box);status(L.MoveLane(item.key,-1));page.refresh()end)else row.before:Disable()end
      if after then row.after:Enable();row.after:SetScript('OnClick',function()rememberPreviewMove(box);status(L.MoveLane(item.key,1));page.refresh()end)else row.after:Disable()end
     end
@@ -1121,6 +1247,30 @@ end
 function E.RefreshResourceEditor()
  if visible(editor)then editor.Refresh()end
  E.RefreshResourceDetails()
+end
+function E.RefreshResourceTintPreviews()
+ local db,lanes,colors
+ local function recolor(region)
+  if not (region.previewTintKind or region.previewMeter)then return end
+  if not colors then
+   local resources=R()
+   db,lanes=resources.GetSettings(),resources.TimerLanes
+   colors={health=resources.ResourceColor('health',db.health),mana=resources.ResourceColor('mana',db.mana),shield=resources.Shield.Color()}
+  end
+  local color=colors[region.previewTintKind]
+  if color then region:SetVertexColor(color[1],color[2],color[3],region.previewTintOpacity)end
+  local meter=region.previewMeter
+  if meter then
+   lanes.UpdatePreviewMeterReadout(meter,db)
+   region:SetText(meter.statusText)
+   region:SetTextColor(unpack(meter.previewTextColor))
+  end
+ end
+ if visible(editor)then for _,panel in pairs(editor.panels)do eachPreviewRegion(panel,recolor)end end
+ for view in pairs(samples)do
+  local sample=view.resourceLayoutSample
+  if visible(sample)then for _,panel in ipairs(sample.panels)do if visible(panel)then eachPreviewRegion(panel,recolor)end end end
+ end
 end
 end)()
 end

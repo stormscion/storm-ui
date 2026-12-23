@@ -4,6 +4,9 @@ local PILL_FADE=.20
 local WARNING_PERIOD=.585
 local WARNING_PULSES=3
 local lowWarnings={}
+function HUD.AnimateResources()
+ return db.segmentAnimation~=false and not (E.ReducedMotion and E.ReducedMotion())
+end
 local function syncPillOpacity(bar)
  local fill=bar.resourceTexture
  if not fill then return end
@@ -31,7 +34,7 @@ function HUD.SetLowSegmentWarning(m,low)
  low=not not low
  if low==not not m.lowWarning then return end
  m.lowWarning=low
- if low then
+ if low and not (E.ReducedMotion and E.ReducedMotion())then
   lowWarnings[m]=GetTime()
   if wakeRuntime then wakeRuntime()end
  else
@@ -42,7 +45,7 @@ function HUD.TickLowSegmentWarnings(now)
  local active=false
  for m,start in pairs(lowWarnings)do
   local progress=(now-start)/WARNING_PERIOD
-  if progress>=WARNING_PULSES then lowWarnings[m]=nil;warningOpacity(m,1)
+  if progress>=WARNING_PULSES or E.ReducedMotion and E.ReducedMotion()then lowWarnings[m]=nil;warningOpacity(m,1)
   else warningOpacity(m,1-.92*math.sin(math.pi*math.max(0,progress))^2);active=true end
  end
  return active
@@ -83,21 +86,24 @@ end
 function HUD.UpdateSegments(m,pct,editing)
  if m.continuous then return HUD.UpdateContinuousSegments(m,pct,editing)end
  local now=GetTime()
- local animate=db.segmentAnimation~=false and not editing
+ local animate=not editing and HUD.AnimateResources() and HUD.VisibleResourceMeter(m)
  for i=1,COUNT do
   local bar=m.segments[i].bar;local low,high=bar:GetMinMaxValues()
   local target=fraction((pct-low)/math.max(.00001,high-low))
   local oldTarget=bar.resourceTargetFraction
-  if pillAnimations[bar]then advancePill(bar,pillAnimations[bar],now)end
+  if animate and pillAnimations[bar] and target~=oldTarget then advancePill(bar,pillAnimations[bar],now)end
   local current=bar.resourceVisualFraction
   local alpha=bar.resourceFadeAlpha or 1
-  bar:SetValue(pct) -- authoritative value remains immediate; only art interpolates
+  if bar.resourceValue~=pct or bar.resourceNativeValueDirty then bar:SetValue(pct)end -- authoritative value remains immediate
   if not animate or oldTarget==nil then
-   pillAnimations[bar]=nil;bar.resourceTransition=nil;bar.resourceTargetFraction=target;renderPill(bar,target,1)
+   pillAnimations[bar]=nil;bar.resourceTargetFraction=target
+   if current~=target or alpha~=1 or bar.resourceTransition then
+    bar.resourceTransition=nil;renderPill(bar,target,1)
+   end
   elseif target~=oldTarget then
    bar.resourceTargetFraction=target
    local a=bar.resourceAnimation or {};bar.resourceAnimation=a
-   a.started=now;a.target=target;a.from=current or oldTarget;a.to=target;a.alphaFrom=alpha;a.alphaTo=1
+   a.meter=m;a.started=now;a.target=target;a.from=current or oldTarget;a.to=target;a.alphaFrom=alpha;a.alphaTo=1
    a.tint=nil;a.tintMix=nil;a.baseBoundary=nil;a.tintDirection=nil
    if db.segmentTint~=false and pillTints[m.kind] then
     a.baseBoundary=math.min(current or oldTarget,target)
@@ -114,9 +120,11 @@ function HUD.UpdateSegments(m,pct,editing)
  if next(pillAnimations)then if wakeRuntime then wakeRuntime()end end
 end
 function HUD.TickSegments(now)
- local alive=HUD.TickContinuousSegments(now)
+ local alive=false
+ local animate=HUD.AnimateResources()
  for bar,a in pairs(pillAnimations)do
-  if not db.enabled then pillAnimations[bar]=nil
+  if not animate or not HUD.VisibleResourceMeter(a.meter)then
+   bar.resourceTransition=nil;pillAnimations[bar]=nil;renderPill(bar,a.target,1)
   else alive=advancePill(bar,a,now)or alive end
  end
 

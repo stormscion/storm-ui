@@ -28,8 +28,20 @@ local function subsequence(query,word)
  return false
 end
 local function favoriteID(group,entry)
- return entry.settingID or table.concat({group.module or group.title,entry.detail or '',entry.label},'/')
+ if not entry.searchID then
+  entry.searchID=entry.settingID or table.concat({group.module or group.title,entry.detail or '',entry.label},'/')
+ end
+ return entry.searchID
 end
+-- Store destination IDs only. History lasts for this login, outside saved profiles.
+local recent,back={}
+local function visit(group,entry)
+ local id=favoriteID(group,entry)
+ for i=1,#recent do if recent[i]==id then table.remove(recent,i);break end end
+ table.insert(recent,1,id)
+ recent[13]=nil
+end
+function S.VisitModule(route)visit(route,{label=route.title})end
 local function favorite(group,entry)
  local db=EpochModsStormscionDB
  local saved=db and db.favoriteSettings
@@ -186,11 +198,24 @@ local function clearPendingInspector()
  pendingInspectorPage.searchPrerequisite:Hide()
  pendingInspectorPage=nil
 end
+function S.OpenDestination(module,section,key,owner)
+ local f=E.configWindow
+ if not(section and E.SelectConfigSection and E.SelectConfigSection(module,section))then
+  E.SelectConfigPage(module)
+ end
+ highlight(f,f.pages[f.selectedTab],key,owner)
+end
 local function activate(group,entry)
  local f=E.configWindow
+ if not entry then return end
+ back={query=f.search:GetText(),offset=f.scrollOffset,id=favoriteID(group,entry)}
+ visit(group,entry)
  clearPendingInspector()
  f.search:SetText('');S.SetQuery('');f.search:ClearFocus()
- if group.module=='general'then
+ if group.module=='stormbar'and entry.field and entry.field.destination then
+  E.StormBar.OpenDestination(entry.field.destination)
+  return
+ elseif group.module=='general'then
   E.SelectConfigPage('general')
   local page=f.pages[1]
   for i,section in ipairs(page.searchGroups or{})do
@@ -220,8 +245,8 @@ local function activate(group,entry)
    page.searchPrerequisite:SetText('Enable Resources to open '..(entry.detail or entry.label)..'.');page.searchPrerequisite:Show()
   end
   return
- elseif not(entry.section and E.SelectConfigSection and E.SelectConfigSection(group.module,entry.section))then
-  E.SelectConfigPage(group.module)
+ else
+  return S.OpenDestination(group.module,entry.section,entry.key,entry.owner)
  end
  highlight(f,f.pages[f.selectedTab],entry.key,entry.owner)
 end
@@ -235,7 +260,9 @@ local function score(entry,words,query,cache)
  local position=label:find(query,1,true)
  if position==1 then return 4 end
  if entry.aliases and entry.aliases:find(query,1,true)then return 3 end
- if position or match(words,{search=label},cache)then return 2 end
+ if position then return 2 end
+ entry.labelIndex=entry.labelIndex or {search=label}
+ if match(words,entry.labelIndex,cache)then return 2 end
  if match(words,entry,cache)then return 1 end
 end
 local function resultRow(panel)
@@ -247,6 +274,10 @@ local function resultRow(panel)
  local background=row:CreateTexture(nil,'BACKGROUND')
  background:SetAllPoints(row);background:SetTexture(white)
  controls.ThemeColor(background,'SetVertexColor',{.12,.17,.21,.52},{.06,.10,.14,1})
+ row.cursor=row:CreateTexture(nil,'ARTWORK')
+ row.cursor:SetTexture(white);row.cursor:SetSize(3,height-4);row.cursor:SetPoint('LEFT',row,'LEFT',2,0)
+ controls.ThemeColor(row.cursor,'SetVertexColor',{1,.78,.32,1},{1,.94,.62,1})
+ row.cursor:Hide()
  if row.SetHighlightTexture then
   local hover=row:CreateTexture(nil,'HIGHLIGHT')
   hover:SetAllPoints(row);hover:SetTexture(white)
@@ -272,13 +303,16 @@ local function render(f)
   panel=CreateFrame('Frame',nil,f.content);panel:SetPoint('TOPLEFT',f.content,'TOPLEFT');panel:SetWidth(f.scroll:GetWidth())
   panel.rows={}
   panel.empty=U.Text(panel,'No matching settings.',12,-12,12,690)
-  panel.more=U.Text(panel,'More settings match. Use a more specific search.',12,0,11,690)
-  controls.TextTone(panel.more,'accent',{1,.83,.5})
   f.searchResults=panel
  end
  local words=tokens(S.query)
  local matches,bestBySetting,cache={},{},{}
  local starred=S.query=='favorites'or S.query=='favourites'or S.query=='starred'
+ local recency
+ if S.query=='recent'then
+  recency={}
+  for i,id in ipairs(recent)do recency[id]=13-i end
+ end
  local modulesOnly=S.query=='module'or S.query=='modules'
  local contextOnly=false
  for _,group in ipairs(S.index)do
@@ -290,7 +324,8 @@ local function render(f)
    local include=not modulesOnly and not contextOnly
      or entry.destination and (modulesOnly and entry.master or contextOnly and group.context==S.query)
    local weight
-   if starred then weight=favorite(group,entry)and 1
+   if recency then weight=recency[favoriteID(group,entry)]
+   elseif starred then weight=favorite(group,entry)and 1
    elseif include then weight=score(entry,words,S.query,cache)end
    if weight and (not entry.sectionVisible or entry.sectionVisible())
      and E.ConfigFieldVisible(entry.owner or group.module,entry.field)then
@@ -310,12 +345,47 @@ local function render(f)
   return a.order<b.order
  end)
  local step=E.ConfigCompact and E.ConfigCompact() and 26 or 28
- local y=-6;local count=0;local truncated=false
+ local items={}
  for _,result in ipairs(matches)do
-  local group,entry=result.group,result.entry
-  local id=entry.settingID
-  if not id or bestBySetting[id]==result then
-   if count==120 then truncated=true;break end
+  local id=result.entry.settingID
+  if not id or bestBySetting[id]==result then items[#items+1]=result end
+ end
+ panel.items,panel.step,panel.selected=items,step,1
+ panel.first=nil
+ if #items==0 then
+  panel.empty:SetText(starred and 'No favorites yet. Right-click a search result to save it here.'
+   or recency and 'Open a module or a search result to find it here during this session.'
+   or 'No matching settings. Try a shorter search such as bags, aggro or mana.')
+  panel.empty:Show()
+ else panel.empty:Hide()end
+ local height=math.max(f.scroll:GetHeight(),#items*step+12)
+ f.pages[f.selectedTab]:Hide()
+ panel:SetHeight(height);panel:Show();f.content:SetHeight(height);f.UpdateScrollRange();f.ScrollTo(0)
+ S.PaintVisible(0)
+end
+-- Only allocate and bind the visible part of a long result set.
+function S.PaintVisible(offset,force)
+ local f=E.configWindow
+ local panel=f.searchResults
+ local items,step=panel.items,panel.step
+ if not items then return end
+ -- A 26-unit row can be completely clipped while its trailing gap is
+ -- still on screen. Enter must never activate that hidden row.
+ local first=math.max(1,math.floor((offset-6-26)/step)+2)
+ if #items>0 then
+  local top=6+(panel.selected-1)*step
+  if top+26<=offset or top>=offset+f.scroll:GetHeight() then
+   panel.selected=math.min(#items,first)
+   force=true
+  end
+ end
+ if not force and panel.first==first then return end
+ if E.HideConfigTooltip then E.HideConfigTooltip()end
+ panel.first=first
+ local count=0
+ for i=first,math.min(#items,first+math.ceil(f.scroll:GetHeight()/step)+1)do
+   local result=items[i]
+   local group,entry=result.group,result.entry
    count=count+1
    local row=panel.rows[count]
    if not row then
@@ -329,8 +399,16 @@ local function render(f)
    end
    local status,off=result.status,result.status=='Off'
    local state=(entry.destination or off)and status
+   if entry.field and entry.field.replacement then
+    state=E.StormBar.ReplacementState(entry.key).status
+    row.replacementStatus=state
+   else row.replacementStatus=nil end
    row.group,row.entry=group,entry
-   row.label:SetText((favorite(group,entry)and '|cffffcc44*|r 'or '')..entry.label)
+   local saved=favorite(group,entry)
+   row.label:SetText((saved and '|cffffcc44*|r 'or '')..entry.label)
+   if row.cursor then
+    if i==panel.selected then row.cursor:Show()else row.cursor:Hide()end
+   end
    if entry.destination then controls.TextTone(row.label,'accent',{.95,.86,.66})
    else controls.TextTone(row.label,'ink',{.90,.91,.92})end
    E.PaintConfigModuleIcon(row.moduleMark,entry.destination and status)
@@ -338,28 +416,62 @@ local function render(f)
    controls.TextTone(row.section,off and 'accent'or'muted',off and {.80,.68,.51}or{.66,.72,.79})
    local help=entry.label..'\n'..breadcrumb
    if state then help=help..' · '..state end
-   U.Tip(row,help..'\nRight-click to '..(favorite(group,entry)and 'remove from'or 'add to')..' favorites.')
-   row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y);row:Show()
-   y=y-step
-  end
+   U.Tip(row,help..'\nRight-click to '..(saved and 'remove from'or 'add to')..' favorites.')
+   row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-6-(i-1)*step);row:Show()
  end
  for i=count+1,#panel.rows do local row=panel.rows[i];row.entry=nil;row.group=nil;row:Hide()end
- if count==0 then
-  panel.empty:SetText(starred and 'No favorites yet. Search for a setting and right-click its result to save it.'
-   or 'No matching settings. Try a shorter search such as bags, aggro or mana.')
-  panel.empty:Show();y=-36
- else panel.empty:Hide()end
- if truncated then panel.more:ClearAllPoints();panel.more:SetPoint('TOPLEFT',panel,'TOPLEFT',12,y-3);panel.more:Show();y=y-22
- else panel.more:Hide()end
- local height=math.max(f.scroll:GetHeight(),-y+8)
- f.pages[f.selectedTab]:Hide()
- panel:SetHeight(height);panel:Show();f.content:SetHeight(height);f.UpdateScrollRange();f.ScrollTo(0)
+end
+local function moveSelection(direction)
+ local f=E.configWindow
+ local panel=f.searchResults
+ if not panel or not panel.items or #panel.items==0 then return end
+ panel.selected=(panel.selected-1+direction)%#panel.items+1
+ local top=6+(panel.selected-1)*panel.step
+ local offset=f.scrollOffset or 0
+ local height=f.scroll:GetHeight()
+ if top<offset then offset=math.max(0,top-6)
+ elseif top+26>offset+height then offset=top+32-height end
+ f.ScrollTo(offset)
+ S.PaintVisible(offset,true)
+end
+local function restoreSelection(f,id,offset)
+ local panel=f.searchResults
+ if not panel or not panel.items then return end
+ if id then
+  for i,result in ipairs(panel.items)do
+   if favoriteID(result.group,result.entry)==id then panel.selected=i;break end
+  end
+ end
+ f.ScrollTo(offset or 0)
+ S.PaintVisible(f.scrollOffset or 0,true)
+end
+local function restoreResults()
+ if not back then return end
+ local saved=back
+ back=nil
+ local f=E.configWindow
+ f.search:SetText(saved.query)
+ restoreSelection(f,saved.id,saved.offset)
+ f.search:SetFocus();f.search:HighlightText()
 end
 function S.RefreshResults()
  local f=E.configWindow
  if not f or S.query==''then return end
  local offset=f.scrollOffset
- S.index=S.index or buildIndex(f);render(f);f.ScrollTo(offset)
+ local panel=f.searchResults
+ local selected=panel and panel.items and panel.items[panel.selected]
+ local id=selected and favoriteID(selected.group,selected.entry)
+ S.index=S.index or buildIndex(f);render(f)
+ restoreSelection(f,id,offset)
+end
+function S.RefreshReplacements()
+ local f=E.configWindow
+ if S.query=='' or not f or not f.searchResults then return end
+ for _,row in ipairs(f.searchResults.rows)do
+  if row.entry and row.replacementStatus and row.replacementStatus~=E.StormBar.ReplacementState(row.entry.key).status then
+   S.RefreshResults();return
+  end
+ end
 end
 function S.SetQuery(query)
  local f=E.configWindow
@@ -368,12 +480,19 @@ function S.SetQuery(query)
  local page=f.pages[f.selectedTab]
  if S.query==''then page.scrollPosition=f.scrollOffset end
  S.query=value
+ if f.searchBack then
+  if back and value==''then f.searchBack:Show()else f.searchBack:Hide()end
+ end
  if E.HideChoiceMenu then E.HideChoiceMenu()end
  if value~=''then
   if f.searchGlow then f.searchGlow:Hide();f.searchGlow=nil end
   S.index=S.index or buildIndex(f);render(f)
  else
-  if f.searchResults then f.searchResults:Hide()end
+  local panel=f.searchResults
+  if panel then
+   panel.items=nil;panel:Hide()
+   for _,row in ipairs(panel.rows)do row.entry=nil;row.group=nil end
+  end
   S.index=nil
   page:Show();f.content:SetHeight(page.contentHeight);f.UpdateScrollRange();f.ScrollTo(page.scrollPosition or 0)
   if E.RefreshTooltipConfigSample then E.RefreshTooltipConfigSample(page)end
@@ -382,22 +501,41 @@ end
 local function attach()
  local f=E.configWindow;if not f or f.search then return end
  if E.LayoutGeneralFocus then E.LayoutGeneralFocus(f.pages[1],false)end
- local edit=U.EditBox(f,190,24);f.search=edit;edit.uiRole='search';edit:SetPoint('TOP',f,'TOP',0,-12)
+ local edit=U.EditBox(f,174,24);f.search=edit;edit.uiRole='search';edit:SetPoint('TOPLEFT',f,'TOPLEFT',315,-12)
  edit:SetTextInsets(6,24,0,0);if edit.SetMaxLetters then edit:SetMaxLetters(80)end
- local placeholder=U.Text(edit,'',6,0,10,158)
+ local placeholder=U.Text(edit,'',6,0,10,144)
  placeholder:ClearAllPoints();placeholder:SetPoint('LEFT',edit,'LEFT',6,0);placeholder:SetHeight(20);placeholder:SetJustifyV('MIDDLE')
  controls.TextTone(placeholder,'muted')
  local clear=CreateFrame('Button',nil,edit);clear:SetSize(20,20);clear:SetPoint('RIGHT',edit,'RIGHT',-2,0)
  local label=clear:CreateFontString(nil,'ARTWORK');U.Font(label,11);label:SetPoint('CENTER');label:SetText('x')
  edit.clear=clear
- U.Tip(edit,'Use /sui find followed by a setting. Right-click a result to save it for /sui favorites. Enter opens the first match. Escape clears search.')
+ U.Tip(edit,'Tab or Shift+Tab selects a result. Enter opens it. Escape clears the search.\nRight-click a result to save it in Favorites.')
+ local function shortcut(label,query,width,x,hint)
+  local b=U.Button(f,label,width,function()
+   if S.query==query then edit:SetText('');edit:ClearFocus()
+   else edit:SetText(query);edit:SetFocus();edit:HighlightText()end
+  end)
+  b:SetPoint('LEFT',edit,'RIGHT',x,0)
+  U.Tip(b,hint)
+  return b
+ end
+ f.searchFavorites=shortcut('Favorites','favorites',76,6,'Show saved settings. Right-click a result to add or remove it.')
+ f.searchRecent=shortcut('Recent','recent',62,86,'Show the last 12 modules and search results opened this session.')
+ if U.IconButton then
+  f.searchBack=U.IconButton(f,'Return to the previous search results','left',restoreResults,24,24)
+  f.searchBack:SetPoint('RIGHT',edit,'LEFT',-6,0);f.searchBack:Hide()
+ end
+ edit:SetScript('OnTabPressed',function()moveSelection(IsShiftKeyDown and IsShiftKeyDown()and -1 or 1)end)
  E.UISearch.Attach(edit,{placeholder='Search all settings',hint=placeholder,clear=clear,onChange=S.SetQuery,
   onClear=S.SetQuery,onSubmit=function()
-   local first=f.searchResults and f.searchResults:IsShown() and f.searchResults.rows[1]
-   if first and first.entry then activate(first.group,first.entry)end
+   local panel=f.searchResults
+   local result=panel and panel.items and panel.items[panel.selected]
+   if result then activate(result.group,result.entry)end
   end})
  local hide=f:GetScript('OnHide')
  f:SetScript('OnHide',function(self,...)
+  back=nil
+  if f.searchBack then f.searchBack:Hide()end
   edit:SetText('');S.SetQuery('')
   clearPendingInspector()
   if hide then hide(self,...)end

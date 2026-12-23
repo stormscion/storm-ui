@@ -342,6 +342,11 @@ end
 local E=EpochModsStormscion
 local B={widgets={},order={},sizes={compact=19,normal=25,full=38},edges={'TOP','BOTTOM','LEFT','RIGHT'}}
 E.StormBar=B
+B.Replacements={
+ {key='replaceZone',label='Replace minimap zone title',tooltip='Needs a readable Zone on a horizontal bar.'},
+ {key='hideBags',label='Hide native backpack button',tooltip='Bind a bag key or show Bags on a persistent bar.'},
+ {key='hideMenu',label='Replace game menu shortcut',tooltip='Show Menu on a persistent bar.'},
+}
 local function row(left,middle,right)
  local t={}
  for i,items in ipairs({left,middle,right})do
@@ -405,6 +410,18 @@ function B.DB()
  return d
 end
 function B.Vertical(bar)return bar.edge=='LEFT'or bar.edge=='RIGHT'end
+-- Keep a widget's text and icon choice orthogonal to its progress layer.
+function B.BarTrack(style)return style=='barLine'or style=='barFill'end
+function B.SetTrack(row,widget,style)
+ if B.BarTrack(style)then
+  for _,other in ipairs(row)do
+   if other~=widget and B.BarTrack(other.track)then
+    other.track=other.track=='barLine'and'line'or'fill'
+   end
+  end
+ end
+ widget.track=style
+end
 function B.CanPlace(bar,edge,size,swap,bars)
  if not B.sizes[size]then return false end
  for _,other in ipairs(bars or B.DB().bars)do
@@ -431,6 +448,7 @@ function B.MoveWidget(src,w,dest,anchor,index)
    table.remove(src,i)
    if src==dest and i<index then index=index-1 end
    w.anchor=anchor
+   if src~=dest then B.SetTrack(dest,w,w.track)end
    table.insert(dest,math.max(1,math.min(#dest+1,index)),w)
    return
   end
@@ -1000,9 +1018,15 @@ local function questData(ready,tracked)
     return count or observed,completed,count and observed<count
 end
 
-local xp=widget('xp','Experience',icon('INV_Misc_Book_11'),'combined','remaining',{
+local xp=widget('xp','Experience',icon('Spell_Arcane_StarFire'),'combined','remaining',{
     {'combined','Level and progress'},{'level','Level'},{'progress','Progress'},{'remaining','Remaining XP'},
 })
+xp.defaultIconLabel='Character portrait'
+xp.icons={{'lettering','XP lettering'},{'sparkle','Sparkle'}}
+xp.iconStyle=function(choice)
+    if choice=='lettering' or choice=='sparkle' then return choice end
+    return 'portrait'
+end
 local xpSession={}
 local function experience()
     local level=UnitLevel and UnitLevel('player')
@@ -1018,7 +1042,7 @@ local function experience()
         elseif current>s.current then s.gained=s.gained+current-s.current end
         s.level,s.current,s.maximum=level,current,maximum
     end
-    return level,current,maximum,capped
+    return level,current,maximum,capped,not capped and GetXPExhaustion and GetXPExhaustion() or 0
 end
 xp.data=experience
 xp.read=function(key,level,current,maximum,capped)
@@ -1034,7 +1058,7 @@ xp.read=function(key,level,current,maximum,capped)
 end
 xp.pin=true
 xp.tooltip=function(tooltip)
-    local level,current,maximum,capped=experience()
+    local level,current,maximum,capped,rested=experience()
     if level then tooltip:AddDoubleLine('Level',tostring(level)) end
     if capped then
         tooltip:AddLine('Level cap reached')
@@ -1044,7 +1068,7 @@ xp.tooltip=function(tooltip)
     elseif current and maximum and maximum>0 then
         tooltip:AddDoubleLine('Progress',fraction(current,maximum)..' XP')
         tooltip:AddDoubleLine('Remaining',math.max(0,maximum-current)..' XP')
-        if GetXPExhaustion then tooltip:AddDoubleLine('Rested',(GetXPExhaustion() or 0)..' XP') end
+        if GetXPExhaustion then tooltip:AddDoubleLine('Rested',rested..' XP') end
         local _,completed,partial=questData()
         local ready=readyCount(completed,partial)
         if ready then tooltip:AddDoubleLine('Quests ready to hand in',ready) end
@@ -1132,20 +1156,61 @@ socialWidget('guild','Guild',icon('INV_Misc_TabardPVP_04'),true)
 local mail=widget('mail','Mail',icon('INV_Letter_15'),'unread',nil,{{'unread','Unread indicator'}})
 mail.defaultDisplay='icon'
 local emptyMail=icon('INV_Letter_09')
-local mailCount
-function B.MailChanged(event)
-    mailCount=nil
-    if event~='MAIL_INBOX_UPDATE' or not GetInboxNumItems or not GetInboxHeaderInfo then return end
+-- Headers only, in memory for this character's current session. No body
+-- reads, retrieval requests, or saved mail. Keep both groups represented.
+local mailCount,inbox,mailOpen,mailChanged
+local maxMessages=8
+local function mailText(value,limit,fallback)
+    if type(value)~='string' then return fallback end
+    value=value:gsub('[%c|]',' '):gsub('%s+',' '):match('^%s*(.-)%s*$')
+    if value=='' then return fallback end
+    local at=1
+    for i=1,limit do
+        if at>#value then return value end
+        at=at+1
+        while at<=#value and value:byte(at)>=128 and value:byte(at)<192 do at=at+1 end
+    end
+    return value:sub(1,at-1)
+end
+local function readHeaders(opening)
+    if not GetInboxNumItems or not GetInboxHeaderInfo then return end
     local loaded,total=GetInboxNumItems()
-    if not loaded then return end
+    if type(loaded)~='number' or opening and loaded==0 then return end
+    local snapshot={unread={},read={},loaded=loaded,total=math.max(loaded,tonumber(total)or 0)}
     local count=0
     for i=1,loaded do
-        local _,_,sender,subject,_,_,_,_,wasRead=GetInboxHeaderInfo(i)
+        local _,_,sender,subject,money,cod,days,items,wasRead=GetInboxHeaderInfo(i)
         if not sender and not subject then return end
-        if not flag(wasRead) then count=count+1 end
+        local read=flag(wasRead)
+        if not read then count=count+1 end
+        local rows=read and snapshot.read or snapshot.unread
+        if #rows<maxMessages then
+            local name=mailText(sender,18,'Unknown sender')
+            local title=mailText(subject,25,'No subject')
+            local contents
+            items=tonumber(items)or (items==true and 1 or 0)
+            if items>0 then contents='|T'..equippedBag..':13:13|t '..items end
+            if money and money>0 then contents=join(contents,'|cffffd568'..coins(money,true)..'|r') end
+            if cod and cod>0 then contents=join(contents,'|cffff9977COD '..coins(cod,true)..'|r') end
+            if days and days<1 then contents=join(contents,'|cffffaa77<1d|r') end
+            rows[#rows+1]={name..'  |cffacb5c2'..title..'|r',contents or ''}
+        end
     end
-    if not total or loaded>=total then mailCount=count
-    elseif count>0 then mailCount=count..'+' end
+    snapshot.unreadCount=count
+    inbox,mailChanged=snapshot,nil
+    mailCount=nil
+    if loaded>=snapshot.total then mailCount=count elseif count>0 then mailCount=count..'+' end
+end
+function B.MailChanged(event)
+    if event=='MAIL_CLOSED' then mailOpen=false;return end
+    if event=='MAIL_SHOW' then mailOpen=true;readHeaders(true);return end
+    if event=='MAIL_INBOX_UPDATE' then
+        if mailOpen~=false then readHeaders() end
+        return
+    end
+    mailCount=nil
+    mailChanged=true
+    if not event then mailOpen=nil end
 end
 mail.data=function()
     if mailCount~=nil then return mailCount~=0,mailCount end
@@ -1161,8 +1226,28 @@ mail.read=function(_,unread)
     if unread~=nil then return unread and 'Unread' or 'No new mail',nil,unread and 'Unread mail' or 'No new mail' end
 end
 mail.pin=true
+local function mailGroup(tooltip,rows,limit,label,count,unread)
+    if limit==0 then return end
+    local texture=unread and mail.icon or emptyMail
+    tooltip:AddLine('|T'..texture..':13:13|t '..label..' · '..count,unread and 1 or .65,unread and .82 or .73,unread and .36 or .83)
+    for i=1,limit do
+        local row=rows[i]
+        tooltip:AddDoubleLine(row[1],row[2],unread and 1 or .78,unread and .96 or .84,unread and .82 or .90,.87,.90,.95)
+    end
+end
 mail.tooltip=function(tooltip)
+    if mailOpen or MailFrame and MailFrame:IsVisible() then readHeaders(true) end
     local unread,count=mail.data()
+    if inbox and inbox.loaded>0 then
+        tooltip:AddDoubleLine(mailOpen and not mailChanged and 'Inbox' or 'Last mailbox visit',
+            inbox.loaded<inbox.total and fraction(inbox.loaded,inbox.total)..' loaded' or tostring(inbox.total))
+        local u=math.min(#inbox.unread,maxMessages-math.min(2,#inbox.read))
+        local r=math.min(#inbox.read,maxMessages-u)
+        mailGroup(tooltip,inbox.unread,u,'Unread',inbox.unreadCount,true)
+        mailGroup(tooltip,inbox.read,r,'Read',inbox.loaded-inbox.unreadCount,false)
+        if inbox.total>u+r then tooltip:AddLine((inbox.total-u-r)..' more at the mailbox',.68,.73,.80) end
+        if not mailChanged then return end
+    end
     if unread==nil then tooltip:AddLine('Mail status unavailable')
     elseif unread then
         tooltip:AddLine('Unread mail · '..count)
@@ -1170,11 +1255,11 @@ mail.tooltip=function(tooltip)
             local seen,senders={},{GetLatestThreeSenders()}
             for i=1,3 do
                 local name=senders[i]
-                if nonempty(name) and not seen[name] then tooltip:AddLine(name);seen[name]=true end
+                if nonempty(name) and not seen[name] then tooltip:AddLine(mailText(name,24,'Unknown sender'));seen[name]=true end
             end
         end
     else tooltip:AddLine('No new mail') end
-    tooltip:AddLine('Open a mailbox to read mail.')
+    if not inbox or unread then tooltip:AddLine('Visit a mailbox for message details.',.70,.75,.82) end
 end
 
 local quests=widget('quests','Quests',icon('INV_Misc_Book_09'),'combined','ready',{
@@ -1271,12 +1356,11 @@ do
         local summary=names[1] and (names[1]..(#names>1 and ' +'..(#names-1)or ''))
         if queue.active~=active or queue.role~=role or queue.summary~=summary then
             queue.active,queue.role,queue.summary=active,role,summary
-            if B.Dirty then B.Dirty('dungeonfinder')end
+            return true
         end
     end
     dungeon.sample=sample
     dungeon.read=function(key)
-        sample(now())
         if not queue.active then return nil end
         if key=='role'then return queue.role or 'Queued'end
         if key=='dungeon'then return queue.summary or 'Queued'end
@@ -1285,7 +1369,7 @@ do
         return queue.summary or queue.role or 'Queued'
     end
     dungeon.tooltip=function(tip)
-        sample(now())
+        if sample(now()) and B.Dirty then B.Dirty('dungeonfinder')end
         if not queue.active then
             if epochFinder()then tip:AddLine('Not queued')end
             return
@@ -1411,16 +1495,66 @@ local function hasLine(value,second)
     local lines=' · '..value..' · '
     return lines:find(' · '..second..' · ',1,true) or value:find(', '..second,1,true)
 end
-function B.Read(w,bar)
+function B.ReadData(id,cache)
+    local data=widgets[id].data
+    if not data then return end
+    local values=cache and cache[id]
+    if not values then
+        if E.CountSample then E.CountSample('barRead') end
+        if not cache then return data() end
+        values={data()}
+        cache[id]=values
+    end
+    return unpack(values,1,5)
+end
+-- All meters use the widget snapshot already read for the label. No timers or
+-- repeated inventory scans. The second fraction is the end of the rested band.
+local function ratio(value,maximum)
+    if type(value)=='number' and type(maximum)=='number' and maximum>0 then
+        return math.min(1,math.max(0,value/maximum))
+    end
+end
+reputation.progress=function(name,standing,low,high,current)
+    if not name or not current or not low or not high then return end
+    local amount=ratio(current-low,high-low)
+    if standing==8 then amount=1 end
+    return amount,nil,standing and standing<4 and 'hostile' or 'reputation'
+end
+xp.progress=function(_,current,maximum,capped,rested,cache)
+    if capped then return reputation.progress(B.ReadData('reputation',cache)) end
+    local amount=ratio(current,maximum)
+    if not amount then return end
+    return amount,rested and rested>0 and ratio(current+rested,maximum) or nil,'xp'
+end
+bags.progress=function(free,total)
+    local amount=free and total and ratio(total-free,total)
+    return amount,nil,amount and amount>=.9 and 'warning' or 'bags'
+end
+durability.progress=function(lowest)
+    return ratio(lowest,1),nil,lowest and lowest<.2 and 'warning' or 'durability'
+end
+quests.progress=function(total,completed,partial)
+    if not partial then return ratio(completed,total),nil,'quests' end
+end
+function B.ReadProgress(w,cache)
+    local widget=widgets[w.id]
+    if not widget or not widget.progress then return end
+    local a,b,c,d,e=B.ReadData(w.id,cache)
+    return widget.progress(a,b,c,d,e,cache)
+end
+function B.Read(w,bar,cache)
     local entry=widgets[w.id]
     if not entry then return end
+    if w.id=='dungeonfinder' and not cache and dungeon.sample(now()) and B.Dirty then B.Dirty(w.id)end
     local full=isFull(bar)
     local key=valueKey(entry,w.value,entry.defaultValue)
     local a,b,c,d,e
-    if entry.data then a,b,c,d,e=entry.data() end
+    if entry.data then a,b,c,d,e=B.ReadData(w.id,cache)
+    elseif entry.read and E.CountSample then E.CountSample('barRead') end
     local value,descriptor,description
     if entry.read then value,descriptor,description=entry.read(key,a,b,c,d,e,key) end
-    local texture=nonempty(w.icon)
+    local style=entry.iconStyle and entry.iconStyle(w.icon)
+    local texture=not style and nonempty(w.icon)
     if texture and entry.resolveIcon then texture=entry.resolveIcon(texture) end
     if not texture and entry.dynamicIcon then texture=entry.dynamicIcon(a,b,c,d,e) end
     local label=nonempty(w.label)
@@ -1434,7 +1568,7 @@ function B.Read(w,bar)
         if secondary and secondary~=key then second=entry.read(secondary,a,b,c,d,e,key) end
         if hasLine(value,second) then second=nil end
     end
-    return texture or entry.icon,value,second,description or label or entry.name,entry.badge and entry.badge(a,b)
+    return texture or entry.icon,value,second,description or label or entry.name,entry.badge and entry.badge(a,b),style
 end
 
 function B.Click(w,anchor)
@@ -1468,38 +1602,49 @@ function B.Tooltip(w,tooltip)
     elseif entry.click and combat() and not canClick(entry) then tooltip:AddLine('Available after combat') end
 end
 
-function B.Sample(activeIds, time)
-    time=time or now()
-    if activeIds.dungeonfinder then dungeon.sample(time)end
+local samplers={dungeonfinder=dungeon.sample}
+function samplers.performance(time)
     local changed=false
-    if activeIds.performance then
-        if not perf.active or not perf.fpsAt or time-perf.fpsAt>=1 then
-            local fps=GetFramerate and GetFramerate()
-            fps=fps and math.floor(fps+.5)
-            changed=fps~=perf.fps
-            perf.fps,perf.fpsAt=fps,time
-        end
-        if GetNetStats and (not perf.active or not perf.netAt or time-perf.netAt>=5) then
-            local download,upload,home,world=GetNetStats()
-            changed=changed or home~=perf.home or world~=perf.world
-            perf.download,perf.upload,perf.home,perf.world,perf.netAt=download,upload,home,world,time
-        end
-        if perf.memoryOnBar and perf.memory and not perf.memoryRefresh and time-perf.memory.time>=15 then
-            perf.memoryRefresh,changed=true,true
-        end
-    else perf.memoryOnBar=false end
-    perf.active=activeIds.performance
-    if changed and B.Dirty then B.Dirty('performance') end
-    if activeIds.clock and (not clocks.at or time-clocks.at>=1) then
-        local localTime,realm=readClocks()
-        if (localTime~=clocks.localTime or realm~=clocks.realm) and B.Dirty then B.Dirty('clock') end
-        clocks.localTime,clocks.realm,clocks.at=localTime,realm,time
+    if not perf.fpsAt or time-perf.fpsAt>=1 then
+        local fps=GetFramerate and GetFramerate()
+        fps=fps and math.floor(fps+.5)
+        changed=fps~=perf.fps
+        perf.fps,perf.fpsAt=fps,time
     end
-    if activeIds.coords and (not coordinates.at or time-coordinates.at>=.25) then
-        local x,y,area=position()
-        local short=x and ('%.1f, %.1f'):format(x,y)
-        if (short~=coordinates.short or area~=coordinates.zone) and B.Dirty then B.Dirty('coords') end
-        coordinates.short,coordinates.zone,coordinates.at=short,area,time
+    if GetNetStats and (not perf.netAt or time-perf.netAt>=5) then
+        local download,upload,home,world=GetNetStats()
+        changed=changed or home~=perf.home or world~=perf.world
+        perf.download,perf.upload,perf.home,perf.world,perf.netAt=download,upload,home,world,time
+    end
+    if perf.memoryOnBar and perf.memory and not perf.memoryRefresh and time-perf.memory.time>=15 then
+        perf.memoryRefresh,changed=true,true
+    end
+    return changed
+end
+function samplers.clock(time)
+    if clocks.at and time-clocks.at<1 then return end
+    local localTime,realm=readClocks()
+    local changed=localTime~=clocks.localTime or realm~=clocks.realm
+    clocks.localTime,clocks.realm,clocks.at=localTime,realm,time
+    return changed
+end
+function samplers.coords(time)
+    if coordinates.at and time-coordinates.at<.25 then return end
+    local x,y,area=position()
+    local short=x and ('%.1f, %.1f'):format(x,y)
+    local changed=short~=coordinates.short or area~=coordinates.zone
+    coordinates.short,coordinates.zone,coordinates.at=short,area,time
+    return changed
+end
+function B.PrimeSample(id)
+    local sample=samplers[id]
+    if sample then sample(now())end
+end
+function B.Sample(activeIds,time)
+    time=time or now()
+    if not activeIds.performance then perf.memoryOnBar=false end
+    for id,sample in pairs(samplers)do
+        if activeIds[id] and sample(time) and B.Dirty then B.Dirty(id)end
     end
 end
 
@@ -1509,7 +1654,11 @@ end)()
 -- Bounded, data-only layout records. No functions, paths or arbitrary keys from chat.
 local B=EpochModsStormscion.StormBar
 local barFields={'edge','size','enabled','dual','theme','art','opacity','gap','combat','hover','reserve','display','intensity'}
-local tileFields={'id','anchor','display','value','secondary','label','icon','width','bagTray'}
+local tileFields={
+ ['1']={'id','anchor','display','value','secondary','label','icon','width','bagTray'},
+ ['2']={'id','anchor','display','value','secondary','label','icon','width','bagTray','hidden','lowOnly'},
+ ['3']={'id','anchor','display','value','secondary','label','icon','width','bagTray','hidden','lowOnly','track'},
+}
 local function allowed(s)
  local t={}
  for v in s:gmatch('%S+')do t[v]=true end
@@ -1517,7 +1666,7 @@ local function allowed(s)
 end
 local enums={edge=allowed('TOP BOTTOM LEFT RIGHT'),size=allowed('compact normal full'),theme=allowed('storm native glass clear laurel atlas rock parchment marble tooltip'),
  art=allowed('none gryphon stone steel wood silver dwarf lion'),display=allowed('icon iconValue iconText value text label'),
- anchor=allowed('left center right')}
+ track=allowed('line fill barLine barFill'),anchor=allowed('left center right')}
 local numbers={opacity=1,intensity=1,gap=128,width=128}
 local function encode(t,fields)
  local parts={}
@@ -1530,11 +1679,17 @@ local function encode(t,fields)
  return table.concat(parts,',')
 end
 function B.ExportBars(bars)
- local out={'1'}
+ local version='2'
+ for _,bar in ipairs(bars)do
+  for _,row in ipairs(bar.rows)do
+   for _,w in ipairs(row)do if w.track then version='3';break end end
+  end
+ end
+ local out={version}
  for _,bar in ipairs(bars)do
   out[#out+1]='b'..encode(bar,barFields)
   for ri=1,2 do
-   for _,w in ipairs(bar.rows[ri]or{})do out[#out+1]=ri..encode(w,tileFields)end
+   for _,w in ipairs(bar.rows[ri]or{})do out[#out+1]=ri..encode(w,tileFields[version])end
   end
  end
  return table.concat(out,':')
@@ -1572,20 +1727,27 @@ local function decode(body,fields)
  if i==#fields then return t end
 end
 function B.ImportBars(token)
- if token=='1'then return {}end
- if token:sub(1,2)~='1:'or token:find('::',1,true)or token:sub(-1)==':'then return end
- local bars,bar={},nil
+ if type(token)~='string'or #token>65536 then return end
+ local fields=tileFields[token:sub(1,1)]
+ if not fields then return end
+ if #token==1 then return {}end
+ if token:sub(2,2)~=':'or token:find('::',1,true)or token:sub(-1)==':'then return end
+ local bars,bar,wide={},nil,nil
  for item in token:sub(3):gmatch('[^:]+')do
   local first=item:sub(1,1)
   if first=='b'then
    bar=decode(item:sub(2),barFields)
    if not bar or not bar.edge or not bar.size or #bars>=32 then return end
    if not B.CanPlace(bar,bar.edge,bar.size,nil,bars)then return end
-   bar.rows={{},{}};bars[#bars+1]=bar
+   wide=nil;bar.rows={{},{}};bars[#bars+1]=bar
   elseif bar and (first=='1'or first=='2')then
    local row=bar.rows[tonumber(first)]
-   local w=decode(item:sub(2),tileFields)
+   local w=decode(item:sub(2),fields)
    if not w or not w.id or not w.anchor or #row>=64 then return end
+   if w.track then
+    if not B.widgets[w.id]or not B.widgets[w.id].progress then return end
+    if B.BarTrack(w.track)then if wide then return end;wide=true end
+   end
    row[#row+1]=w
   else return end
  end
@@ -1643,7 +1805,7 @@ local mutating,queued,bagDrag,needsRegen
 local driver=CreateFrame('Frame')
 local function flag(value)return value==true or value==1 end
 local function combat()return InCombatLockdown and flag(InCombatLockdown())end
-local function protected(frame)return frame.IsProtected and flag(frame:IsProtected())end
+local function protected(frame)return frame and frame.IsProtected and flag(frame:IsProtected())end
 local function legacyOwns(name)
  local native=E.NativeLayout
  if not (native and native.LegacyOwns)then return end
@@ -1907,19 +2069,78 @@ local function setShortcut(frame,hidden)
  end
 end
 function B.HasBagBinding()
- return GetBindingKey and (GetBindingKey('OPENALLBAGS') or GetBindingKey('TOGGLEBACKPACK'))
+ if not GetBindingKey then return end
+ local all,allAlt=GetBindingKey('OPENALLBAGS')
+ local pack,packAlt=GetBindingKey('TOGGLEBACKPACK')
+ return all and all~='' or allAlt and allAlt~='' or pack and pack~='' or packAlt and packAlt~=''
+end
+local pending={}
+local function settings()return E.Settings and E.Settings('stormbar')or B.DB()end
+-- Use the last rendered tiles, not the saved rows. Overflow, collapse and
+-- hover visibility can all change without a settings edit.
+function B.ReplacementState(key)
+ local db=settings()
+ local zone=key=='replaceZone'
+ local bags=key=='hideBags'
+ local saved=zone and db[key]~=false or db[key]==true
+ local destination=zone and 'zone'or bags and 'bags'or 'menu'
+ local reason,target
+ if not db.enabled then
+  reason,destination='Enable StormBar first.','customize'
+ elseif zone then
+  local map=E.Interface and E.Interface.Minimap
+  if not zoneReadable then reason='Needs readable Zone text on a top or bottom bar.'
+  elseif not (map and map.SetStormBarZoneReplacement and MinimapZoneText and MinimapBorderTop)
+   or protected(MinimapZoneText)or protected(MinimapBorderTop)
+   or protected(MinimapZoneText:GetParent())or protected(MinimapBorderTop:GetParent())then
+   reason,destination='Minimap title unavailable or protected.',nil
+  end
+ else
+  local launcher=bags and bagLauncher or not bags and menuLauncher
+  local widget=B.widgets and B.widgets[destination]
+  if widget and widget.available and not widget.available()then launcher=false end
+  local name=bags and 'MainMenuBarBackpackButton'or 'MainMenuMicroButton'
+  target=_G[name]
+  if not bags then
+   local host,tray=actionHost(target)
+   if tray then target=host end
+  end
+  if not launcher and not (bags and B.HasBagBinding())then
+   reason=bags and 'Bind a bag key or show Bags on a persistent bar.'or 'Needs a visible, usable Menu on a persistent bar.'
+  elseif legacyOwns(bags and 'MABagButtonsMover'or 'MAMicroButtonsMover')or legacyOwns(name)then
+   reason,destination='Another layout owns this control.',nil
+  elseif not hooksecurefunc or not canHide(target)then
+   reason,destination='Native control unavailable or protected.',nil
+  elseif UnitHasVehicleUI and flag(UnitHasVehicleUI('player'))then
+   reason,destination='Paused in a vehicle.',nil
+  elseif editing()then
+   reason,destination='Paused while arranging frames.',nil
+  end
+ end
+ local eligible=not reason and breathingRoom~=nil
+ if not reason and not eligible then reason='Waiting for StormBar layout.' end
+ local queued=pending[key]~=nil and combat()
+ local applied=saved
+ if queued then applied=pending[key]end
+ local paused=not zone and combat() and 'Applies after combat.'
+ local effective=eligible and applied and not paused
+ local status=queued and 'Applies after combat.'or reason or paused or nil
+ return {saved=saved,eligible=eligible,effective=effective,queued=queued,target=target,
+  reason=status,destination=reason and destination,
+  status=status or (effective and 'On'or 'Off')}
+end
+local function notify()
+ if B.RefreshReplacementControls then B.RefreshReplacementControls()end
 end
 local function applyReplacements(db)
  local bag,menu
- if db and not combat()and not (UnitHasVehicleUI and flag(UnitHasVehicleUI('player')))then
-  if db.hideBags and (bagLauncher or B.HasBagBinding()) and not legacyOwns('MABagButtonsMover')and not legacyOwns('MainMenuBarBackpackButton')then
-   bag=MainMenuBarBackpackButton
-  end
-  if db.hideMenu and menuLauncher and not legacyOwns('MAMicroButtonsMover')and not legacyOwns('MainMenuMicroButton')then
-   observe(MainMenuMicroButton)
-   local host,tray=actionHost(MainMenuMicroButton)
-   menu=tray and host or MainMenuMicroButton
-  end
+ if db and db.hideBags then
+  local state=B.ReplacementState('hideBags')
+  if state.effective then bag=state.target end
+ end
+ if db and db.hideMenu then
+  local state=B.ReplacementState('hideMenu')
+  if state.effective then observe(MainMenuMicroButton);menu=state.target end
  end
  for frame in pairs(shortcuts)do if frame~=bag and frame~=menu then setShortcut(frame,false)end end
  if bag then setShortcut(bag,true)end
@@ -1933,10 +2154,11 @@ local function apply()
  -- Arrange mode releases frame positions, but a visible location still
  -- replaces the native title. Keep the minimap launcher independent.
  local map=E.Interface and E.Interface.Minimap
- if map and map.SetStormBarZoneReplacement then map.SetStormBarZoneReplacement(db and db.replaceZone~=false and zoneReadable)end
+ if map and map.SetStormBarZoneReplacement then map.SetStormBarZoneReplacement(db and B.ReplacementState('replaceZone').effective)end
  if editing()then db=nil end
  applyReplacements(db)
  mutating=nil
+ notify()
  if combat()then needsRegen=true;return end
  needsRegen=nil
  B.ReleaseEdgePositions()
@@ -1954,6 +2176,18 @@ local function flush()
  driver:SetScript('OnUpdate',nil)
  queued=nil
  apply()
+end
+function B.SetReplacement(key,value)
+ local state=B.ReplacementState(key)
+ if value and not state.eligible then notify();return false,state.reason end
+ if value==state.saved then return true end
+ settings()[key]=value
+ if combat()then
+  if pending[key]==nil then pending[key]=state.saved else pending[key]=nil end
+  needsRegen=true
+  notify()
+ else flush()end
+ return true
 end
 function B.QueueEdges()
  if not breathingRoom or queued or mutating then return end
@@ -1983,12 +2217,14 @@ for _,event in ipairs({
 })do driver:RegisterEvent(event)end
 driver:SetScript('OnEvent',function(_,event,unit)
  if event=='PLAYER_REGEN_ENABLED'then
+  for key in pairs(pending)do pending[key]=nil end
   if needsRegen then
    if breathingRoom then B.QueueEdges()else apply()end
   elseif breathingRoom then
    mutating=true
    applyReplacements(not editing() and B.DB())
    mutating=nil
+   notify()
   end
  elseif event=='PLAYER_REGEN_DISABLED'then
   -- Shortcut availability changes in combat, but opacity never changes geometry.
@@ -1997,6 +2233,15 @@ driver:SetScript('OnEvent',function(_,event,unit)
    applyReplacements(nil)
    mutating=nil
   end
+  notify()
+ elseif event=='UPDATE_BINDINGS'or (event=='UNIT_ENTERED_VEHICLE'or event=='UNIT_EXITED_VEHICLE')and unit=='player'then
+  if breathingRoom and not combat()then
+   mutating=true
+   applyReplacements(not editing() and B.DB())
+   mutating=nil
+  end
+  notify()
+  if event~='UPDATE_BINDINGS'then B.QueueEdges()end
  elseif (event~='UNIT_ENTERED_VEHICLE'and event~='UNIT_EXITED_VEHICLE')or unit=='player'then
   B.QueueEdges()
  end
@@ -2096,6 +2341,23 @@ local function available(id)
     return widget.available~=false
 end
 
+local reasons={
+    gear='Needs Gear Rack and a profile',guild='Needs guild membership and the social panel',
+    dungeonfinder='Needs the Dungeon Finder UI',durability='Needs the character window',
+    zone='Needs the world map',coords='Needs the world map',bags='Needs the bag UI',
+    menu='Needs the game menu',quests='Needs the quest log',questlog='Needs the quest log',
+}
+local function unavailable(id)
+    return reasons[id] or 'Needs the native '..widgetName(id)..' shortcut'
+end
+
+local related={
+    bags={'bags'},gear={'itemrack'},zone={'minimapControls','minimapLayout'},coords={'minimapControls'},
+    durability={'automation','repair','vendorRepair.enabled','bags'},character={'interface','characterSheet'},
+    xp={'interface','experience'},quests={'questing'},questlog={'questing'},storm={'general'},
+    menu={'actionBars','action_layout'},settings={'interface'},
+}
+
 local function single(id)
     local widget=B.widgets[id]
     if not widget then return false end
@@ -2111,6 +2373,7 @@ local function widgetLocation(id,preferredBar,preferredRow)
                 if w.id==id then
                     local here=bar==preferredBar and row==preferredRow
                     if here and w.hidden then return bar,row,w end
+                    if not preferredBar and not w.hidden and bar.enabled~=false then return bar,row,w end
                     if not foundWidget or here then foundBar,foundRow,foundWidget=bar,row,w end
                 end
             end
@@ -2289,6 +2552,19 @@ local function setWidget(bar,row,w,key)
     return guardedWidget(bar,row,w,function(value) w[key]=value end)
 end
 
+local function iconOptions(bar,row,w,widget)
+    local apply=setWidget(bar,row,w,'icon')
+    local label=optionLabel(widget.icons,w.icon)
+    local default=widget.defaultIconLabel or 'Default'
+    local options={mutate(default,function() return apply(nil) end,nil,
+        w.icon==nil or widget.defaultIconLabel and not label,not widget.iconStyle and widget.icon)}
+    for _,entry in ipairs(widget.icons) do
+        local key,caption=entry[1],entry[2]
+        options[#options+1]=mutate(caption,function() return apply(key) end,nil,w.icon==key,not widget.iconStyle and key)
+    end
+    return options,label or default
+end
+
 local function openArrangement(bar,row)
     if not canEdit() then return end
     if B.Editing() then B.OpenSettings(bar,row);return end
@@ -2302,30 +2578,43 @@ local function openArrangement(bar,row)
     end
 end
 
-local function insertOptions(bar,row,at,anchor)
-    local options={columns=2}
+local function insertOptions(bar,row,at,anchor,query)
+    local options={columns=2,query=query}
     for _,id in ipairs(B.order) do
-        if available(id) then
-            local owner,ownerRow,w=widgetLocation(id,bar,row)
-            local here=owner==bar and ownerRow==row
-            local widget=B.widgets[id]
-            local label=widget.name
-            if here and w.hidden then
-                label='Show '..label
-            elseif owner and not here then
-                local suffix=' · '..EDGE[owner.edge]
-                label=single(id) and 'Move '..label..suffix or label
-            end
-            options[#options+1]=mutate(label,guardedBar(bar,function()
-                if available(id) then return addWidget(bar,row,id,at,anchor) end
-                return false
-            end),here and single(id) and not w.hidden,here and not w.hidden,widget.icon)
-        end
+        local owner,ownerRow,w=widgetLocation(id,bar,row)
+        local here=owner and owner==bar and ownerRow==row
+        local widget=B.widgets[id]
+        local missing=not available(id)
+        local label='Add '..widget.name
+        if missing then label=widget.name..' · '..unavailable(id)
+        elseif here and w.hidden then label='Show '..widget.name
+        elseif owner and not here and single(id) then label='Move '..widget.name..' from '..EDGE[owner.edge]
+        elseif here and single(id) then label=widget.name..' · Already here' end
+        local option=mutate(label,guardedBar(bar,function()
+            if not available(id) then return false end
+            return addWidget(bar,row,id,at,anchor)
+        end),not bar or missing or here and single(id) and not w.hidden,here and not w.hidden,widget.icon)
+        option.searchOnly=missing
+        option.search=widget.name..' '..id..(id=='durability' and ' repair' or id=='dungeonfinder' and ' lfg queue dungeon finder' or '')
+        options[#options+1]=option
     end
     table.sort(options,function(a,b)
         if (not not a.disabled)~=(not not b.disabled) then return not a.disabled end
         return a.label<b.label
     end)
+    options.filter=function(value)
+        local results={}
+        local query=value:lower():match('^%s*(.-)%s*$')
+        for _,option in ipairs(options)do
+            local text=option.search or option.label
+            if query=='' and not option.searchOnly or query~='' and
+               (text:lower():find(query,1,true) or E.ConfigSearch and E.ConfigSearch.Match(query,text))then
+                results[#results+1]=option
+            end
+        end
+        if #results==0 then results[1]=item('No matching widgets.') end
+        return results
+    end
     return options
 end
 
@@ -2408,9 +2697,30 @@ local function widgetCommands(bar,row,w,open,back)
     end
     options[#options+1]=item('Move to bar',function() open(moveWidgetOptions(bar,row,w),back) end)
     if w.id~='space' and w.id~='divider' then
-        options[#options+1]=item('Display',function() B.OpenSettings(bar,row,w) end)
+        options[#options+1]=item('Display',guardedWidget(bar,row,w,function()
+            B.OpenDestination('widget:'..w.id,bar,row,w)
+        end))
+        local widget=B.widgets[w.id]
+        if widget and widget.iconStyle then
+            options[#options+1]=item('Icon',guardedWidget(bar,row,w,function()
+                local choices=iconOptions(bar,row,w,widget)
+                open(choices,back)
+            end))
+        end
+        local route=related[w.id]
+        if route and E.ConfigSearch and E.GetConfigDestination(route[1]) and
+            (route[1]=='general' or E.CPA.schemas[route[1]]) then
+            options[#options+1]=item('Open related settings',function()
+                if E.Setup and E.Setup.globalLayout then say('Lock or cancel Arrange frames first.');return end
+                B.CloseEditor()
+                if E.OpenConfig()==false then return end
+                E.ConfigSearch.OpenDestination(unpack(route))
+            end)
+        end
     end
-    options[#options+1]=item('Widget options',function() B.OpenSettings(bar,row,w) end)
+    if w.id=='space' or w.id=='divider' then
+        options[#options+1]=item('Widget options',function() B.OpenSettings(bar,row,w) end)
+    end
     options[#options+1]=mutate(w.hidden and 'Show' or 'Hide',guardedWidget(bar,row,w,function() w.hidden=not w.hidden end))
     if w.id=='space' or w.id=='divider' then
         options[#options+1]=mutate('Remove '..widgetName(w.id):lower(),guardedWidget(bar,row,w,function()
@@ -2471,7 +2781,10 @@ function B.Context(frame,bar,row,w,insertionIndex)
     local root,showBar
     local function open(options,back)
         if not indexOf(B.DB().bars,bar) then return end
-        if back then table.insert(options,1,item('Back',back)) end
+        if back then
+            local previous=item('Back',back);previous.back=true
+            table.insert(options,1,previous)
+        end
         return choose(menuAnchor,options,true,position)
     end
     showBar=function()
@@ -2502,6 +2815,11 @@ end
 
 local function actionRow(label,caption,action,disabled)
     return {label=label,caption=caption,action=action,disabled=disabled}
+end
+
+local function destinationRow(id,entry)
+    entry.destination=id
+    return entry
 end
 
 local function numberRow(label,value,low,high,unit,apply,options)
@@ -2545,7 +2863,6 @@ local function addBar(edge)
     local db=B.DB()
     local bar=seedBar(B.NewBar(edge,'compact'))
     db.bars[#db.bars+1]=bar
-    db.enabled=true
     selectBar(bar,1,nil,'Bar')
 end
 
@@ -2611,7 +2928,6 @@ local function presets(edge,anchor)
                     if #bar.rows[1]==0 then return false end
                     for i=#bars,1,-1 do if bars[i].edge==edge then table.remove(bars,i) end end
                     bars[#bars+1]=bar
-                    B.DB().enabled=true
                     selectBar(bar,1,nil,'Bar')
                 end,#names==0),
                 item('Cancel',function() end)}
@@ -2634,13 +2950,13 @@ local function barRows(bar)
     local modes={{true,'Hide'},{'dim','Dim to 20%'},{false,'Stay visible'}}
     local mode=bar.combat
     if mode==nil then mode=true end
-    rows[#rows+1]=menuValue('In combat',optionLabel(modes,mode),enumOptions(modes,mode,setBar(bar,'combat')))
+    rows[#rows+1]=destinationRow('combat',menuValue('In combat',optionLabel(modes,mode),enumOptions(modes,mode,setBar(bar,'combat'))))
     rows[#rows+1]=checkValue('Reveal on hover',bar.hover,function()
         change(guardedBar(bar,function() setHover(bar,not bar.hover) end))
     end)
     rows[#rows+1]=checkValue('Reserve space',bar.reserve,function() change(guardedBar(bar,function() bar.reserve=not bar.reserve end)) end)
     rows[#rows+1]=actionRow('Arrange frames','Arrange',function() openArrangement(bar,view.row) end)
-    rows[#rows+1]=actionRow('Move to edge','Choose',function(anchor) choose(anchor,edgeOptions(bar,anchor)) end)
+    rows[#rows+1]=destinationRow('edge',actionRow('Move to edge','Choose',function(anchor) choose(anchor,edgeOptions(bar,anchor)) end))
     rows[#rows+1]=actionRow('Reset appearance and contents','Reset',function(anchor)
         choose(anchor,{
             item('Restore defaults for '..barName(bar)..'?'),
@@ -2653,42 +2969,71 @@ end
 
 local function appearanceRows(db)
     local style=db.bars[1] or db.lastStyle or B.NewBar()
+    local defaults={opacity=.95,intensity=1,art='none',theme='storm'}
+    local labels={opacity='Opacity',intensity='Art intensity',art='End artwork',theme='Theme'}
+    local function read(key)
+        local current=B.DB()
+        local first=current.bars[1] or current.lastStyle or defaults
+        local value=first[key] or defaults[key]
+        for _,bar in ipairs(current.bars) do
+            if (bar[key] or defaults[key])~=value then return end
+        end
+        return value
+    end
+    local function apply(current,key,value)
+        current.lastStyle=B.CopyStyle({},current.bars[1] or current.lastStyle or defaults)
+        current.lastStyle[key]=value
+        for _,bar in ipairs(current.bars) do bar[key]=value end
+    end
     local function setter(key,scale)
         return function(value)
             if scale then value=value/scale end
-            db.lastStyle=B.CopyStyle({},style)
-            db.lastStyle[key]=value
-            for _,bar in ipairs(db.bars) do bar[key]=value end
+            local before=read(key)
+            apply(db,key,value)
+            if E.SessionReview then
+                E.SessionReview.Edit('stormbar.'..key,'StormBar · '..labels[key],before,value,
+                    function()return read(key)end,function(old)
+                        apply(B.DB(),key,old)
+                        if key=='opacity' then B.RefreshOpacity() else B.Refresh() end
+                        B.UpdateEditor()
+                    end)
+            end
             if key=='opacity' then return 'opacity' end
         end
     end
     return {
         {label='Applies to all bars',heading=true},
         menuValue('Theme',optionLabel(THEMES,style.theme),enumOptions(THEMES,style.theme,setter('theme'))),
-        numberRow('Opacity (%)',math.floor((style.opacity or .95)*100+.5),0,100,'%',setter('opacity',100)),
+        destinationRow('opacity',numberRow('Opacity (%)',math.floor((style.opacity or .95)*100+.5),0,100,'%',setter('opacity',100))),
         menuValue('End artwork',optionLabel(ART,style.art),enumOptions(ART,style.art,setter('art'))),
         numberRow('Art intensity (%)',math.floor((style.intensity or 1)*100+.5),0,100,'%',setter('intensity',100)),
     }
 end
 
+local TRACKS={{'line','Widget line'},{'fill','Widget fill'},{'barLine','Bar line'},{'barFill','Bar fill'}}
+local progressLabels={xp='XP and rested bonus',reputation='Watched faction',bags='Bag space used',
+    durability='Lowest durability',quests='Quests ready'}
 local function displayRow(bar,row,w,rows)
     local widget=B.widgets[w.id]
     local fontSize=bar.size=='compact' and 11 or 12
     local defaultLabel=widget and widget.defaultDisplay and 'Default icon' or 'Use bar default'
     rows[#rows+1]=menuValue('Display',w.display and optionLabel(DISPLAY,w.display) or defaultLabel,
         enumOptions(DISPLAY,w.display,setWidget(bar,row,w,'display'),defaultLabel))
-    if vertical(bar.edge) then rows[#rows+1]={label='Side bars show icons. Text and values stay in the hover card.'} end
+    if widget and widget.progress then
+        local apply=guardedWidget(bar,row,w,function(style) B.SetTrack(bar.rows[row],w,style) end)
+        rows[#rows+1]=menuValue('Progress',optionLabel(TRACKS,w.track) or 'Off',enumOptions(TRACKS,w.track,apply,'Off'))
+        if w.track then
+            rows[#rows+1]={label=progressLabels[w.id]..(B.BarTrack(w.track) and ' · spans this bar' or ' · widget only')}
+        end
+    end
+    if vertical(bar.edge) then rows[#rows+1]={label='Side bars keep icons and progress. Hover for values.'} end
     if widget and widget.values and #widget.values>0 then
         rows[#rows+1]=menuValue('Value',optionLabel(widget.values,w.value) or 'Default',
             enumOptions(widget.values,w.value,setWidget(bar,row,w,'value'),'Default'))
     end
     if widget and widget.icons and #widget.icons>0 then
-        local options={mutate('Default',function() return setWidget(bar,row,w,'icon')(nil) end,nil,w.icon==nil,widget.icon)}
-        for _,entry in ipairs(widget.icons) do
-            local texture,iconLabel=entry[1],entry[2]
-            options[#options+1]=mutate(iconLabel,function() return setWidget(bar,row,w,'icon')(texture) end,nil,w.icon==texture,texture)
-        end
-        rows[#rows+1]=menuValue('Icon',optionLabel(widget.icons,w.icon) or 'Default',options)
+        local options,caption=iconOptions(bar,row,w,widget)
+        rows[#rows+1]=menuValue('Icon',caption,options)
     end
     rows[#rows+1]={label='Custom label',value=w.label or '',maxLength=32,measure=true,caption='Reset',
         fallback=widgetName(w.id),fontSize=fontSize,input=function(input)
@@ -2731,14 +3076,19 @@ local function contentsRows(bar,row,w)
             local function open(options) choose(anchor,options) end
             open(widgetCommands(bar,row,w,open))
         end)
-        if B.widgets[w.id] and not available(w.id) then rows[#rows+1]={label='This widget is unavailable on the current client.'} end
+        if w.hidden then
+            rows[#rows+1]=actionRow('Hidden on this bar','Show '..widgetName(w.id),function()
+                change(guardedWidget(bar,row,w,function() w.hidden=false end))
+            end,not available(w.id))
+        end
+        if B.widgets[w.id] and not available(w.id) then rows[#rows+1]={label=unavailable(w.id)} end
         return rows
     end
     for _,anchor in ipairs(ANCHORS) do
         rows[#rows+1]=actionRow(anchorName(bar,anchor),'Add widget',function(button)
             local options=insertOptions(bar,row,#list+1,anchor)
             for _,id in ipairs({'divider','space'}) do
-                options[#options+1]=mutate(id=='divider' and 'Divider' or 'Space',guardedBar(bar,function()
+                options[#options+1]=mutate(id=='divider' and 'Add divider' or 'Add space',guardedBar(bar,function()
                     addWidget(bar,row,id,#list+1,anchor)
                 end))
             end
@@ -2759,42 +3109,21 @@ local function contentsRows(bar,row,w)
     return rows
 end
 
-local function shortcut(id,needsText)
-    for _,bar in ipairs(B.DB().bars) do
-        if bar.enabled~=false and (not bar.hover or needsText) and (not needsText or not vertical(bar.edge)) then
-            for row,list in ipairs(bar.rows) do
-                if row==1 then
-                    for _,w in ipairs(list) do
-                        local display=w.display or bar.display
-                        if w.id==id and not w.hidden and (not needsText or (display~='icon' and display~='label')) then return true end
-                    end
-                end
-            end
-        end
-    end
-end
-
 local function generalRows(db)
     local rows={
         {label='Native controls',heading=true},
     }
-    for _,entry in ipairs({
-        {'replaceZone','Replace minimap zone title','zone','Needs a horizontal Zone widget with text.'},
-        {'hideBags','Hide native backpack button','bags','Bind a bag hotkey or add a persistent Bags widget.'},
-        {'hideMenu','Replace native utility menu','menu','Needs a persistent Menu widget.'},
-    }) do
-        local key,label,id,requirement=entry[1],entry[2],entry[3],entry[4]
-        local function canReplace()
-            return (id=='bags' and B.HasBagBinding()) or (available(id) and shortcut(id,id=='zone'))
-        end
-        local usable=canReplace()
-        rows[#rows+1]=checkValue(label,db[key],function()
-            change(function()
-                if not db[key] and not canReplace() then return false end
-                db[key]=not db[key]
+    for _,entry in ipairs(B.Replacements) do
+        local key=entry.key
+        local state=B.ReplacementState(key)
+        rows[#rows+1]=actionRow(entry.label,state.reason and state.saved and 'Clear preference' or state.saved and 'On' or 'Off',function()
+            B.SetReplacement(key,not state.saved)
+        end,not state.saved and not state.eligible)
+        if state.reason then
+            rows[#rows+1]=actionRow(state.reason,state.destination and 'Customize',function()
+                B.OpenDestination(state.destination)
             end)
-        end,not db[key] and not usable)
-        if not usable then rows[#rows+1]={label=requirement} end
+        end
     end
     rows[#rows+1]={label='Bars hidden in combat also hide their shortcuts. Bindings, Esc and /sui remain available.'}
     rows[#rows+1]={label='Ignore StormBar',heading=true}
@@ -2864,6 +3193,7 @@ local function renderRows(panel,entries)
     for i,entry in ipairs(entries) do
         local line=panel.lines[i] or buildLine(panel,i)
         line.entry=entry
+        line.offset=y
         line:ClearAllPoints()
         line:SetPoint('TOPLEFT',panel.body,'TOPLEFT',0,-y)
         line.label:SetText(entry.label)
@@ -2923,6 +3253,13 @@ local function buildEditor()
             local db=B.DB()
             db.enabled=not db.enabled
         end)
+        local window=E.configWindow
+        if window then
+            local page=window.pages[window.selectedTab]
+            if page and page.module=='stormbar' and page.refresh then page.refresh() end
+            if window.RefreshSidebar then window.RefreshSidebar(window.selectedTab) end
+            if E.RefreshConfigFooter then E.RefreshConfigFooter() end
+        end
     end)
     panel.master:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-32,-5)
     panel:HookScript('OnHide',function()
@@ -3035,6 +3372,18 @@ function B.UpdateEditor()
     renderRows(panel,entries)
 end
 
+function B.RefreshReplacementControls()
+    if editor and editor:IsShown() and view.page=='General' then B.UpdateEditor() end
+    if E.ConfigSearch and E.ConfigSearch.RefreshReplacements then E.ConfigSearch.RefreshReplacements() end
+    local window=E.configWindow
+    local page=window and window.pages[window.selectedTab]
+    if page and page.module=='stormbar' and window:IsShown() then
+        for _,row in ipairs(page.controls) do
+            if row.field and row.field.replacement then row.refresh() end
+        end
+    end
+end
+
 function B.OpenSettings(bar,row,w)
     if not canEdit() then say('Change StormBar settings outside combat.');return end
     if not E.ResourceConfigUI or not E.CPA then return end
@@ -3055,6 +3404,53 @@ function B.OpenSettings(bar,row,w)
     return editor
 end
 
+-- Resolve by widget type at activation time. No row numbers, frame references
+-- or profile-specific indices are stored in favorites.
+function B.OpenDestination(id,bar,row,w)
+    if not canEdit() then say('Change StormBar settings outside combat.');return end
+    if id=='customize' then return B.OpenSettings() end
+    local db=B.DB()
+    local widget=id:match('^widget:(.+)$') or B.widgets[id] and id
+    if widget and not w then bar,row,w=widgetLocation(widget) end
+    -- A prerequisite link can lead to the bar itself when the display
+    -- preferences cannot make this particular shortcut accessible.
+    if bar and id==widget and not w.hidden then
+        if widget=='zone' and vertical(bar.edge) then return B.OpenDestination('edge',bar) end
+        if widget~='zone' and bar.hover then return B.OpenSettings(bar) end
+    end
+    if not bar then
+        bar=indexOf(db.bars,view.bar) and view.bar or nil
+        for _,candidate in ipairs(db.bars) do
+            if candidate.enabled~=false and (not bar or bar.enabled==false or
+                widget=='zone' and vertical(bar.edge) and not vertical(candidate.edge)) then bar=candidate end
+        end
+        bar=bar or db.bars[1]
+    end
+    local panel=B.OpenSettings(bar,widget and (row or 1),w)
+    if not panel then return end
+    if widget then
+        if not w then
+            setPage('Contents')
+            local options=insertOptions(bar,1,nil,'left',widgetName(widget))
+            local anchor=bar and panel.lines[1].action or panel.add
+            panel.status:SetText(bar and 'Widget missing. Choose Add to place it on '..EDGE[bar.edge]..'.' or 'Add a bar before adding widgets.')
+            choose(anchor,options)
+        end
+        return panel
+    end
+    setPage(id=='opacity' and 'Appearance' or 'Bar')
+    for _,line in ipairs(panel.lines)do
+        if line:IsShown() and line.entry.destination==id then
+            scrollTo(panel,line.offset)
+            if line.entry.input then line.input:SetFocus();line.input:HighlightText()
+            elseif line.entry.options then choose(line.action,line.entry.options)
+            else line.entry.action(line.action) end
+            break
+        end
+    end
+    return panel
+end
+
 function B.CloseEditor()
     hideMenu(contextMenu)
     hideMenu(editorMenu)
@@ -3070,12 +3466,47 @@ local white=[[Interface\Buttons\WHITE8X8]]
 local media=[[Interface\AddOns\EpochModsStormscion\Media\StormBar\]]
 local panels,handles={},{}
 B.panels=panels
+local anchors={'left','center','right'}
 local inner={TOP='BOTTOM',BOTTOM='TOP',LEFT='RIGHT',RIGHT='LEFT'}
 local point={TOP='TOPLEFT',BOTTOM='BOTTOMLEFT',LEFT='TOPLEFT',RIGHT='TOPRIGHT'}
 local function texture(frame,layer)
  local t=frame:CreateTexture(nil,layer or'ARTWORK')
  t:SetTexture(white)
  return t
+end
+function B.PaintWidgetIcon(host,path,style,inset)
+ local icon=host.icon
+ local lettering=host.iconLettering
+ if lettering then lettering:Hide()end
+ icon:SetVertexColor(1,1,1)
+ if style=='portrait'and SetPortraitTexture and (not UnitIsVisible or UnitIsVisible('player'))then
+  icon:SetTexture(nil)
+  icon:SetTexCoord(0,1,0,1)
+  SetPortraitTexture(icon,'player')
+  if icon:GetTexture()then return end
+ end
+ if style~='lettering'and style~='portrait'then
+  icon:SetTexCoord(inset,1-inset,inset,1-inset)
+  icon:SetTexture(path)
+  if style~='sparkle'or icon:GetTexture()then return end
+ end
+ if not lettering then
+  lettering=host:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  host.iconLettering=lettering
+  lettering:SetPoint('CENTER',icon,'CENTER')
+  lettering:SetText('XP')
+  lettering:SetTextColor(.93,.82,1)
+  lettering:SetWordWrap(false)
+ end
+ icon:SetTexture(white)
+ icon:SetTexCoord(0,1,0,1)
+ icon:SetVertexColor(.15,.09,.23)
+ local size=icon:GetWidth()
+ local font=math.max(9,math.floor(size*.6+.5))
+ C.Font(lettering,font,'OUTLINE')
+ local width=lettering:GetStringWidth()
+ if width>size-1 then C.Font(lettering,math.floor(font*(size-1)/width),'OUTLINE')end
+ lettering:Show()
 end
 local function button(parent)
  local f=CreateFrame('Button',nil,parent)
@@ -3095,7 +3526,7 @@ local function panel()
  p.line=texture(p,'BORDER');p.line:SetVertexColor(.81,.64,.35,.65)
  p.art={texture(p),texture(p)}
  p.relief={};p.sheen=texture(p,'BORDER')
- p.pool={};p.entries={}
+ p.pool={};p.used=0
  return p
 end
 local function anchor(frame,parent,x,y,width,height)
@@ -3151,9 +3582,17 @@ local materials={
  parchment={[[Interface\AchievementFrame\UI-Achievement-Parchment-Horizontal]],512,256,.39,.41,.45},
  marble={[[Interface\ItemTextFrame\ItemText-Marble-TopLeft]],256,256,.18,.22,.28},
 }
+local function stripCoords(t,vertical,u,v,a,b)
+ if vertical then t:SetTexCoord(u,a,v,a,u,b,v,b)else t:SetTexCoord(u,v,a,b)end
+end
 local function skin(p,bar,vertical,span,h,depth)
  local bg=p.bg
  local theme=bar.theme
+ local edge=bar.edge
+ local outsideAtStart=edge=='TOP'or edge=='LEFT'
+ -- Gradients start at the bottom or left, while texture anchors start at the top or left.
+ local outsideAtMax=edge=='TOP'or edge=='RIGHT'
+ local axis=vertical and 'HORIZONTAL'or 'VERTICAL'
  local alpha=theme=='clear'and 0 or (bar.opacity or .95)*(theme=='glass'and .68 or 1)
  bg:SetTexture(theme=='native'and [[Interface\DialogFrame\UI-DialogBox-Background]]or
   theme=='tooltip'and [[Interface\Tooltips\UI-Tooltip-Background]]or white)
@@ -3163,19 +3602,17 @@ local function skin(p,bar,vertical,span,h,depth)
  elseif theme=='native'then
   bg:SetVertexColor(1,1,1,alpha)
  else
-  local reverse=bar.edge=='TOP'or bar.edge=='RIGHT'
   bg:SetVertexColor(.03,.04,.055,alpha)
-  bg:SetGradientAlpha(vertical and'HORIZONTAL'or'VERTICAL',
-   .03,.04,.055,alpha*(reverse and .16 or .88),.03,.04,.055,alpha*(reverse and .88 or .16))
+  bg:SetGradientAlpha(axis,
+   .03,.04,.055,alpha*(outsideAtMax and .16 or .88),.03,.04,.055,alpha*(outsideAtMax and .88 or .16))
  end
  local sheen=p.sheen
  if theme=='glass'then
-  local reverse=bar.edge=='TOP'or bar.edge=='RIGHT'
-  local depth=math.floor(h*.48)
-  local offset=(bar.edge=='BOTTOM'or bar.edge=='RIGHT')and h-depth or 0
-  anchor(sheen,p,vertical and offset or 0,vertical and 0 or offset,vertical and depth or span,vertical and span or depth)
-  sheen:SetGradientAlpha(vertical and'HORIZONTAL'or'VERTICAL',
-   .67,.83,.96,alpha*(reverse and .05 or .27),.67,.83,.96,alpha*(reverse and .27 or .05))
+  local band=math.floor(h*.48)
+  local offset=outsideAtStart and h-band or 0
+  anchor(sheen,p,vertical and offset or 0,vertical and 0 or offset,vertical and band or span,vertical and span or band)
+  sheen:SetGradientAlpha(axis,
+   .67,.83,.96,alpha*(outsideAtMax and .27 or .05),.67,.83,.96,alpha*(outsideAtMax and .05 or .27))
   sheen:Show()
  else sheen:Hide()end
  -- Crop the last repeat instead of stretching the relief on short rails.
@@ -3201,7 +3638,7 @@ local function skin(p,bar,vertical,span,h,depth)
     local a,b=.5-h/material[3],.5+h/material[3]
     t:SetTexture(material[1])
     t:SetVertexColor(material[4],material[5],material[6],alpha)
-    if vertical then t:SetTexCoord(u,a,v,a,u,b,v,b)else t:SetTexCoord(u,v,a,b)end
+    stripCoords(t,vertical,u,v,a,b)
    elseif atlas then
     -- Only expose the map's corner at free ends. Mirror adjacent repeats
     -- so the engraved band joins at the same source pixel.
@@ -3210,13 +3647,15 @@ local function skin(p,bar,vertical,span,h,depth)
     local u,v=(first or last)and 3/256 or 26/256,230/256
     local a,b=228/256,255/256
     if i%2==0 then u,v=v,u end
-    if bar.edge=='TOP' or bar.edge=='LEFT' then a,b=b,a end
+    if outsideAtStart then a,b=b,a end
     t:SetTexture([[Interface\WorldMap\UI-WorldMap-Bottom1]])
-    if vertical then t:SetTexCoord(u,a,v,a,u,b,v,b)else t:SetTexCoord(u,v,a,b)end
+    stripCoords(t,vertical,u,v,a,b)
    else
+    -- The laurel bevel is lit from the top of the source strip.
+    local a,b=0,1
+    if outsideAtStart then a,b=b,a end
     t:SetTexture(media..'laurel')
-    if vertical then t:SetTexCoord(0,1,w/(4*h),1,0,0,w/(4*h),0)
-   else t:SetTexCoord(0,w/(4*h),0,1)end
+    stripCoords(t,vertical,0,w/(4*h),a,b)
    end
    t:Show()
   end
@@ -3232,7 +3671,7 @@ local function tile(p,n)
  local t=p.pool[n]
  if t then return t end
  t=button(p);p.pool[n]=t;t.panel=p
- t.icon=texture(t);t.icon:SetTexCoord(.07,.93,.07,.93)
+ t.icon=texture(t)
  t.badge=texture(t,'OVERLAY');t.badge:SetPoint('BOTTOMRIGHT',t.icon,'BOTTOMRIGHT',2,-2)
  t.name=t:CreateFontString(nil,'OVERLAY','GameFontNormal')
  for _,f in ipairs({t.name})do f:SetWordWrap(false);f:SetJustifyH('LEFT');f:SetJustifyV('MIDDLE')end
@@ -3248,10 +3687,11 @@ local function width(s,font)
  C.Font(measure,font);measure:SetText(s)
  return math.ceil(measure:GetStringWidth())
 end
-local function read(e,bar)
+local function read(e,bar,refresh)
  local w=e.w
- local icon,value,_,desc,count=B.Read(w,bar)
- e.count=count
+ local icon,value,_,desc,count,style=B.Read(w,bar,refresh.data)
+ e.count,e.iconStyle=count,style
+ if w.track then e.fraction,e.rested,e.tint=B.ReadProgress(w,refresh.data)end
  local label=w.label and w.label~=''and w.label or B.widgets[w.id].name
  local mode=e.mode
  local s=mode=='label'and label or(mode=='text'or mode=='iconText')and
@@ -3259,10 +3699,10 @@ local function read(e,bar)
  return icon or B.widgets[w.id].icon or [[Interface\Icons\INV_Misc_QuestionMark]],
   mode~='icon'and s or''
 end
-local function entry(w,h,bar,index)
+local function entry(w,bar,index)
  local e={index=index,w=w}
  if w.id=='space'or w.id=='divider'then
-  e.divider=w.id=='divider';e.width=e.divider and 5 or math.max(1,math.min(128,w.width or 8))
+  e.divider=w.id=='divider';e.naturalWidth=e.divider and 5 or math.max(1,math.min(128,w.width or 8))
   return e
  end
  if not B.widgets[w.id]then return end
@@ -3273,11 +3713,18 @@ local function entry(w,h,bar,index)
  e.pad=compact and 1 or 2
  e.gap=compact and 3 or 4
  e.hasIcon=e.mode:sub(1,4)=='icon'
- e.path,e.text=read(e,bar)
- e.tw=width(e.text,e.font)
- e.width=2*e.pad+e.tw+(e.hasIcon and (e.iconSize+(e.tw>0 and e.gap or 0))or 0)
  if e.hasIcon and e.mode~='icon'then e.small=e.iconSize+2*e.pad end
  return e
+end
+local function updateEntry(e,bar,refresh,fresh,new)
+ if new and not refresh.active[e.w.id]then B.PrimeSample(e.w.id)end
+ local previous=e.naturalWidth
+ local path,text=read(e,bar,refresh)
+ if text~=e.text or not previous then e.tw=width(text,e.font)end
+ e.path,e.text=path,text
+ e.naturalWidth=2*e.pad+e.tw+(e.hasIcon and (e.iconSize+(e.tw>0 and e.gap or 0))or 0)
+ fresh[e]=true
+ return previous~=e.naturalWidth
 end
 local function badge(t,e)
  if e.hasIcon and e.count then
@@ -3294,6 +3741,68 @@ local function badge(t,e)
   t.badge:SetSize(size,size);t.badge:SetTexture(B.queuedIcon);t.badge:Show()
  else t.badge:Hide()end
 end
+-- A panel and each tile can lazily own one track. Text and icons stay above
+-- the fill. The line follows the edge facing the play area on all four sides.
+local colors={
+ xp={.71,.46,1},rested={.27,.76,1},reputation={.34,.87,.59},hostile={.95,.51,.32},
+ bags={.32,.76,.89},durability={.49,.87,.63},warning={1,.43,.23},quests={1,.79,.34},
+}
+local function clearTrack(host)
+ local track=host.progress
+ if track then
+  track.owner=nil
+  track.rail:Hide();track.value:Hide();track.rest:Hide();track.tip:Hide()
+ end
+end
+local function paintTrack(host,p,e)
+ local style=e.w.track
+ local amount=e.fraction
+ if not style or not amount then clearTrack(host);return end
+ local track=host.progress
+ if not track then
+  track={rail=texture(host,'BORDER'),value=texture(host,'BORDER'),
+   rest=texture(host,'BORDER'),tip=texture(host,'BORDER')}
+  host.progress=track
+ end
+ local w,h=host:GetWidth(),host:GetHeight()
+ local edge=p.bar.edge
+ if track.owner==e and track.amount==amount and track.rested==e.rested
+  and track.tint==e.tint and track.w==w and track.h==h and track.edge==edge and track.style==style then return end
+ track.owner,track.style,track.w,track.h,track.edge=e,style,w,h,edge
+ track.amount,track.rested,track.tint=amount,e.rested,e.tint
+ local side=p.vertical
+ local fill=style=='fill'or style=='barFill'
+ local length=side and h or w
+ local depth=side and w or h
+ local thick=fill and depth or math.min(2,depth)
+ local flip=edge=='LEFT'or edge=='TOP'
+ local cross=flip and depth-thick or 0
+ local function band(region,a,b)
+  if b<=a then region:Hide();return false end
+  if side then anchor(region,host,cross,length-b,thick,b-a)
+  else anchor(region,host,a,cross,b-a,thick)end
+  region:Show();return true
+ end
+ local function color(region,c,alpha)
+  local r,g,b=unpack(c)
+  local low=alpha*(fill and .28 or .67)
+  local reverse=edge=='TOP'or edge=='RIGHT'
+  region:SetGradientAlpha(side and 'HORIZONTAL'or'VERTICAL',
+   r,g,b,reverse and alpha or low,r,g,b,reverse and low or alpha)
+ end
+ local endAt=math.min(length,math.floor(amount*length+.5))
+ local restAt=math.max(endAt,math.min(length,math.floor((e.rested or 0)*length+.5)))
+ band(track.rail,0,length);track.rail:SetVertexColor(.015,.019,.032,fill and .16 or .77)
+ if band(track.value,0,endAt)then color(track.value,colors[e.tint],fill and .36 or .96)end
+ if band(track.rest,endAt,restAt)then color(track.rest,colors.rested,fill and .20 or .64)end
+ if band(track.tip,math.max(0,endAt-1),endAt)then
+  track.tip:SetVertexColor(1,.95,.79,fill and .44 or 1)
+ end
+end
+local function paintProgress(t,p,e)
+ if B.BarTrack(e.w.track)then paintTrack(p,p,e)
+ elseif e.w.track then paintTrack(t,p,e)end
+end
 local function draw(p,e,ri,h,offset)
  p.used=p.used+1
  local t=tile(p,p.used)
@@ -3301,8 +3810,10 @@ local function draw(p,e,ri,h,offset)
  local v=p.vertical
  local pos=e.pos+p.pad
  anchor(t,p,v and offset or pos,v and pos or offset,v and h or e.width,v and e.width or h)
- t:EnableMouse(true);t:Show();t.icon:Hide();t.badge:Hide();t.name:Hide();t.rule:Hide()
+ t:EnableMouse(p.visible);t:Show();t.icon:Hide();t.badge:Hide();t.name:Hide();t.rule:Hide()
+ if t.iconLettering then t.iconLettering:Hide()end
  if t.count then t.count:Hide()end
+ clearTrack(t)
  if e.more then
   C.Font(t.name,13);t.name:SetText('+');t.name:SetJustifyH('CENTER');anchor(t.name,t,0,0,t:GetWidth(),t:GetHeight());t.name:Show()
  elseif not e.mode then
@@ -3312,10 +3823,11 @@ local function draw(p,e,ri,h,offset)
    t.rule:SetAlpha(e.divider and 1 or .32);t.rule:Show()
   end
  else
+  paintProgress(t,p,e)
   local x=e.pad
   if e.hasIcon then
-   t.icon:SetTexture(e.path)
    anchor(t.icon,t,v and (h-e.iconSize)/2 or x,(t:GetHeight()-e.iconSize)/2,e.iconSize,e.iconSize)
+   B.PaintWidgetIcon(t,e.path,e.iconStyle,.07)
    t.icon:Show();x=x+e.iconSize+e.gap
    badge(t,e)
   end
@@ -3326,52 +3838,102 @@ local function draw(p,e,ri,h,offset)
   end
  end
 end
-local function showDurability()
+local function showDurability(refresh)
  if B.Editing() or B.customizing then return true end
- local lowest=B.widgets.durability.data()
+ local lowest=B.ReadData('durability',refresh.data)
  return lowest~=nil and lowest<.20
 end
-function B.Draw(p)
+function B.Draw(p,refresh,fresh)
+ if E.CountSample then E.CountSample('barDraw') end
  local bar=p.bar
- local count=1
- local h=B.sizes[bar.size]/count
- p.used=0;p.count=count;p.showDurability=nil
- for ri=1,count do
-  local groups={left={},center={},right={}}
-  for i,w in ipairs(bar.rows[ri]or{})do
+ local h=B.sizes[bar.size]
+ fresh=fresh or {}
+ if not p.entries then
+  p.entries={};p.placed={};p.showDurability=nil
+  for i,w in ipairs(bar.rows[1]or{})do
    if not w.hidden then
-    local conditional=w.id=='durability' and w.lowOnly~=false
-    if conditional and p.showDurability==nil then p.showDurability=showDurability()end
-    local e=(not conditional or p.showDurability) and entry(w,h,bar,i)
-    local list=groups[w.anchor]or groups.left
-    if e then list[#list+1]=e end
+    local e=entry(w,bar,i)
+    if e then
+     e.conditional=w.id=='durability'and w.lowOnly~=false
+     if e.conditional and p.showDurability==nil then p.showDurability=showDurability(refresh)end
+     p.entries[#p.entries+1]=e
+    end
+   end
+  end
+ end
+ local groups,placed,reflow
+ repeat
+  groups={left={},center={},right={}};placed={};reflow=false
+  for _,e in ipairs(p.entries)do
+   if not e.conditional or p.showDurability then
+    if not e.naturalWidth then updateEntry(e,bar,refresh,fresh,true)end
+    -- Placement may collapse or move entries into overflow. Keep their measured width.
+    e.width=e.naturalWidth;e.collapsed=nil
+    local list=groups[e.w.anchor]or groups.left
+    list[#list+1]=e
    end
   end
   B.Place(groups,p.span-2*p.pad,bar.gap or 4)
-  for _,key in ipairs({'left','center','right'})do
-   for _,e in ipairs(groups[key])do draw(p,e,ri,h,(ri-1)*h)end
+  for _,key in ipairs(anchors)do
+   for _,e in ipairs(groups[key])do
+    if e.mode then
+     placed[e]=true
+     if not p.placed[e] and not fresh[e] and updateEntry(e,bar,refresh,fresh,true)then reflow=true end
+    end
+   end
+  end
+ until not reflow
+ p.placed=placed
+ local ids={}
+ if p.showDurability~=nil then ids.durability=true end
+ p.used=0;p.count=1
+ clearTrack(p)
+ for _,key in ipairs(anchors)do
+  for _,e in ipairs(groups[key])do
+   if e.mode then ids[e.w.id]=true end
+   if e.hasIcon and e.iconStyle=='portrait'then ids.portrait=true end
+   if e.more then
+    for _,hidden in ipairs(e.more)do
+     if hidden.iconStyle=='portrait'then ids.portrait=true;break end
+    end
+   end
+   draw(p,e,1,h,0)
   end
  end
  for i=p.used+1,#p.pool do p.pool[i]:Hide()end
+ local previous=p.ids or {}
+ p.ids=ids
+ for id in pairs(previous)do if not ids[id]then return true end end
+ for id in pairs(ids)do if not previous[id]then return true end end
+ return false
 end
-function B.UpdateValues(p,changes)
- if p.showDurability~=nil and (not changes or changes.durability) and p.showDurability~=showDurability()then
-  B.Draw(p);return true
+function B.UpdateValues(p,changes,refresh)
+ local redraw=false
+ local fresh=p.fresh
+ if fresh then wipe(fresh)else fresh={};p.fresh=fresh end
+ if p.showDurability~=nil and (not changes or changes.durability)then
+  local show=showDurability(refresh)
+  redraw=p.showDurability~=show
+  p.showDurability=show
  end
  for i=1,p.used do
   local t=p.pool[i];local e=t.e
-  if e.mode and (not changes or changes[e.w.id])then
-   local path,s=read(e,p.bar)
-   if e.w.id=='gear'or e.w.id=='mail'then badge(t,e)end
-   if path~=e.path then e.path=path;t.icon:SetTexture(path)end
-   if not e.collapsed and s~=e.text then
-    if width(s,e.font)~=e.tw then
-     B.Draw(p);return true
-    end
-    t.name:SetText(s);e.text=s
+  local iconChanged
+  if e.mode and (not e.conditional or p.showDurability) and (not changes or changes[e.w.id])then
+   local path,text,style=e.path,e.text,e.iconStyle
+   if updateEntry(e,p.bar,refresh,fresh)then redraw=true end
+   if not redraw then
+    paintProgress(t,p,e)
+    if e.w.id=='gear'or e.w.id=='mail'then badge(t,e)end
+    iconChanged=path~=e.path or style~=e.iconStyle
+    if not e.collapsed and text~=e.text then t.name:SetText(e.text)end
    end
   end
+  if not redraw and e.hasIcon and (iconChanged or refresh.portrait and e.iconStyle=='portrait')then
+   B.PaintWidgetIcon(t,e.path,e.iconStyle,.07)
+  end
  end
+ if redraw then return true,B.Draw(p,refresh,fresh)end
 end
 local function addHandle(edge,dist,start,span)
  local f=handles[edge]
@@ -3415,7 +3977,7 @@ function B.BuildPanels(stacks)
    p.bar=bar;p.vertical=side;p.span=span;p.dist=dist;p.start=start
    p.depth=depth
    p.pad=skin(p,bar,side,span,h,depth)
-   B.Draw(p)
+   p.entries=nil
    dist=dist+h
   end
   depth[edge]=dist
@@ -3518,7 +4080,8 @@ local function showTray(t,list)
    for i,b in ipairs(tray.buttons)do
     local item=tray.list[i+tray.offset]
     if item then
-     b.item=item;b.label:SetText(item.label or'');b.icon:SetTexture(item.icon);b:Show()
+     b.item=item;b.label:SetText(item.label or'')
+     B.PaintWidgetIcon(b,item.icon,item.iconStyle,0);b:Show()
     else b:Hide()end
    end
   end
@@ -3544,6 +4107,12 @@ local function showTray(t,list)
  tray.list=list;tray.offset=0;tray.render()
  tray:SetSize(214,10+math.min(12,#list)*24);attach(tray,t);tray:Show()
 end
+function B.RefreshTrayPortrait()
+ if not tray or not tray:IsShown()then return end
+ for _,b in ipairs(tray.buttons)do
+  if b:IsShown()and b.item.iconStyle=='portrait'then B.PaintWidgetIcon(b,b.item.icon,'portrait',0)end
+ end
+end
 local function show(t,tipOnly)
  local e=t.e
  if not e or not e.mode and not e.more then return end
@@ -3551,8 +4120,8 @@ local function show(t,tipOnly)
   local list={}
   for _,x in ipairs(e.more)do
    local w=x.w
-   local icon,value=B.Read(w,t.bar)
-   list[#list+1]={label=B.widgets[w.id].name..'  '..(value or''),icon=icon,w=w,click=function()invoke(w,t)end}
+   local icon,value,_,_,_,style=B.Read(w,t.bar)
+   list[#list+1]={label=B.widgets[w.id].name..'  '..(value or''),icon=icon,iconStyle=style,w=w,click=function()invoke(w,t)end}
   end
   showTray(t,list);return
  end
@@ -3709,6 +4278,17 @@ local driver=CreateFrame('Frame')
 local active,overlays,changes={},{},{}
 local editing,dirty,layout,ready,running,combat
 local nextSample,nextReveal=0,0
+local interests={BAG_UPDATE={'bags'},PLAYER_MONEY={'gold'},UPDATE_INVENTORY_DURABILITY={'durability'},
+ PLAYER_EQUIPMENT_CHANGED={'gear','durability'},PLAYER_XP_UPDATE={'xp'},PLAYER_LEVEL_UP={'xp'},
+ UPDATE_FACTION={'reputation','xp'},FRIENDLIST_UPDATE={'friends'},GUILD_ROSTER_UPDATE={'guild'},
+ PLAYER_GUILD_UPDATE={'guild'},UPDATE_PENDING_MAIL={'mail'},MAIL_INBOX_UPDATE={'mail'},MAIL_SHOW={'mail'},MAIL_CLOSED={'mail'},
+ QUEST_LOG_UPDATE={'quests'},UPDATE_EXHAUSTION={'xp'},PLAYER_UPDATE_RESTING={'xp'},
+ ZONE_CHANGED={'zone','coords'},ZONE_CHANGED_NEW_AREA={'zone','coords'},ZONE_CHANGED_INDOORS={'zone','coords'},
+ UNIT_PORTRAIT_UPDATE={'portrait'},UNIT_MODEL_CHANGED={'portrait'},UPDATE_SHAPESHIFT_FORM={'portrait'}}
+local portraitUnitEvents={UNIT_PORTRAIT_UPDATE=true,UNIT_MODEL_CHANGED=true}
+local function interested(ids,set)
+ for _,id in ipairs(ids)do if set[id]then return true end end
+end
 function B.PositionToolbar()
  local toolbar=E.Setup and E.Setup.previewBack
  if not toolbar or not toolbar.GetPoint then return end
@@ -3766,30 +4346,35 @@ local function transition(p,target,instant,combatChange)
  return changed
 end
 local function visibleIDs()
- wipe(active)
+ local visible={}
  for _,p in ipairs(B.panels)do
   if p.bar and p.visible then
-   if p.showDurability~=nil then active.durability=true end
-   for i=1,p.used do
-    local e=p.pool[i].e
-    if e.mode then active[e.w.id]=true end
-   end
+   for id in pairs(p.ids)do visible[id]=true end
   end
  end
- B.Sample(active,GetTime());dirty=true
+ for event,ids in pairs(interests)do
+  local was,want=interested(ids,active),interested(ids,visible)
+  if was~=want then
+   if want then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
+  end
+ end
+ if active.mail and not visible.mail then B.MailChanged()end
+ active=visible
 end
 local function syncReplacements()
  local zone,bags,menu=false,false,false
  for _,p in ipairs(B.panels)do
   if p.bar and p.visible then
    for i=1,p.used do
-    local e=p.pool[i].e
-    if e.mode then
+    local tile=p.pool[i]
+    local e=tile.e
+    if e.mode and tile:IsShown()then
      local id=e.w.id
-     if id=='zone'and e.mode~='label'and not e.collapsed and e.text~=''then zone=true end
-     if not p.bar.hover then
-      if id=='bags'and B.widgets.bags.available()then bags=true end
-      if id=='menu'and B.widgets.menu.available()then menu=true end
+     if id=='zone'and not B.Vertical(p.bar)and e.mode~='icon'and e.mode~='label'
+      and not e.collapsed and e.text and e.text~=''and e.text~=(e.w.label or B.widgets.zone.name)then zone=true end
+     if not p.bar.hover and (not tile.IsMouseEnabled or tile:IsMouseEnabled())then
+      if id=='bags'then bags=true end
+      if id=='menu'then menu=true end
      end
     end
    end
@@ -3802,13 +4387,22 @@ local function syncReplacements()
 end
 local function visibility(instant,combatChange)
  local changed=instant
+ local refresh
+ if instant then dirty=nil;wipe(changes)end
  for _,p in ipairs(B.panels)do
   local b=p.bar
   if b then
    local alpha=1
    if combat and b.combat~=false then alpha=b.combat=='dim' and .2 or 0 end
    if not editing and not B.customizing and b.hover and not overlays[b.edge].shown then alpha=0 end
-   if transition(p,alpha,instant,combatChange)then changed=true end
+   if transition(p,alpha,instant,combatChange)then
+    changed=true
+    if p.visible then
+     refresh=refresh or {active=active,data={}}
+     p.entries=nil
+     B.Draw(p,refresh)
+    end
+   end
   end
  end
  if changed then
@@ -3839,27 +4433,34 @@ local function reveal(now)
   elseif not o.due then o.due=now+(want and .10 or .30)end
  end
 end
+local refresh={data={}}
 local function tick(self,elapsed)
  if layout and not InCombatLockdown()then B.Refresh();return end
  local now=GetTime()
  B.InteractTick(now)
  if next(fading)then for p in pairs(fading)do paintFade(p,now)end end
- if not editing and next(overlays)and now>=nextReveal then nextReveal=now+.04;reveal(now)end
  if now>=nextSample and (active.coords or active.performance or active.clock or active.dungeonfinder)then
   nextSample=now+(active.coords and .25 or 1)
   B.Sample(active,now)
  end
  if dirty or next(changes)then
-  local redraw=false
+  local redraw,subscribed=false,false
+  wipe(refresh.data)
+  refresh.active,refresh.portrait=active,changes.portrait
   for _,p in ipairs(B.panels)do
-   if p.bar and p.visible and B.UpdateValues(p,not dirty and changes or nil)then redraw=true end
+   if p.bar and p.visible then
+    local placed,updated=B.UpdateValues(p,not dirty and changes or nil,refresh)
+    redraw=redraw or placed
+    subscribed=subscribed or updated
+   end
   end
+  if changes.portrait then B.RefreshTrayPortrait()end
   local check=dirty or redraw or changes.zone
   dirty=nil;wipe(changes)
-  -- Overflow can change the visible widget set after a value grows.
-  if redraw then visibleIDs()end
+  if subscribed then visibleIDs()end
   if check then syncReplacements()end
  end
+ if not editing and next(overlays)and now>=nextReveal then nextReveal=now+.04;reveal(now)end
 end
 function B.Refresh()
  if not ready then return end
@@ -3910,19 +4511,11 @@ function B.Unlock()
  if not B.DB().enabled then E.Print('Enable StormBar before arranging it.');return end
  E.Setup.StartArrangement('stormbar')
 end
-function B.Customize()B.OpenSettings()end
+function B.Customize()return B.OpenDestination('customize')end
 local events={'PLAYER_LOGIN','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED',
- 'DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED','ZONE_CHANGED','ZONE_CHANGED_NEW_AREA','ZONE_CHANGED_INDOORS',
- 'BAG_UPDATE','PLAYER_MONEY','UPDATE_INVENTORY_DURABILITY','PLAYER_EQUIPMENT_CHANGED','PLAYER_XP_UPDATE',
- 'PLAYER_LEVEL_UP','UPDATE_FACTION','FRIENDLIST_UPDATE','GUILD_ROSTER_UPDATE','UPDATE_PENDING_MAIL','MAIL_INBOX_UPDATE',
- 'QUEST_LOG_UPDATE','UPDATE_EXHAUSTION','PLAYER_GUILD_UPDATE','PLAYER_UPDATE_RESTING'}
-local interests={BAG_UPDATE='bags',PLAYER_MONEY='gold',UPDATE_INVENTORY_DURABILITY='durability',
- PLAYER_EQUIPMENT_CHANGED='gear',PLAYER_XP_UPDATE='xp',PLAYER_LEVEL_UP='xp',UPDATE_FACTION='reputation',
- FRIENDLIST_UPDATE='friends',GUILD_ROSTER_UPDATE='guild',PLAYER_GUILD_UPDATE='guild',UPDATE_PENDING_MAIL='mail',MAIL_INBOX_UPDATE='mail',
- QUEST_LOG_UPDATE='quests',UPDATE_EXHAUSTION='xp',PLAYER_UPDATE_RESTING='xp'}
+ 'DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED'}
 for _,event in ipairs(events)do driver:RegisterEvent(event)end
-driver:SetScript('OnEvent',function(_,event)
- if interests[event]=='mail' then B.MailChanged(active.mail and event or nil)end
+driver:SetScript('OnEvent',function(_,event,unit)
  if event=='PLAYER_LOGIN'or event=='PLAYER_ENTERING_WORLD'then ready=true;B.Refresh()
  elseif event=='PLAYER_REGEN_ENABLED'then
   combat=false
@@ -3932,20 +4525,42 @@ driver:SetScript('OnEvent',function(_,event)
    combat=true;B.EndDrag(true);B.ClosePopups();B.CloseEditor();visibility(false,true)
   elseif event=='UI_SCALE_CHANGED'or event=='DISPLAY_SIZE_CHANGED'then layout=true
   elseif interests[event]then
-   local id=interests[event]
-   if active[id]then changes[id]=true end
-   if event=='PLAYER_EQUIPMENT_CHANGED'then changes.durability=true end
+   if portraitUnitEvents[event]and unit and unit~='player'then return end
+   for _,id in ipairs(interests[event])do
+    if active[id]then
+     if id=='mail'then B.MailChanged(event)end
+     changes[id]=true
+    end
+   end
   else dirty=true end
  end
 end)
+local tools={{type='action',method='Customize',label='Customize StormBar',destination='customize',
+ tooltip='Set edges, size, themes, widgets and visibility. You can also use /sui bar.'}}
+for _,entry in ipairs(B.Replacements)do
+ tools[#tools+1]={key=entry.key,type='toggle',default=entry.key=='replaceZone',label=entry.label,
+  replacement=true,tooltip=entry.tooltip,aliases='native replacement controls'}
+end
+local destinations={}
+local function destination(id,label,aliases)
+ destinations[#destinations+1]={type='action',label=label,settingID='stormbar:'..id,destination=id,aliases=aliases}
+end
+destination('opacity','Opacity (%)','appearance background transparency')
+destination('edge','Move to edge','top bottom left right position')
+destination('combat','In combat','combat visibility dim hide stay visible')
+for _,id in ipairs(B.order)do
+ local widget=B.widgets[id]
+ local aliases=id=='durability'and 'repair damaged equipment below 20%'or id=='dungeonfinder'and 'dungeon finder lfg queue role'or id
+ if widget.progress then
+  aliases=aliases..' progress meter line bar fill'
+  if id=='xp' then aliases=aliases..' rested level' end
+ end
+ destination('widget:'..id,widget.name..' display',aliases)
+end
 E.CPA.RegisterModule('stormbar',B,{title='StormBar',description='Right-click a widget to change its display. Right-click empty space to add shortcuts. Drag in Arrange frames.',
  actions={{method='Unlock',label='Arrange frames'}},sections={
- {id='stormbar_tools',title='Bars and widgets',fields={
-  {type='action',method='Customize',label='Customize StormBar',tooltip='Set edges, size, themes, widgets and visibility. You can also use /sui bar.'},
-  {key='replaceZone',type='toggle',default=true,label='Replace minimap zone title',tooltip='Only when a horizontal Zone widget shows the location.'},
-  {key='hideBags',type='toggle',default=false,label='Hide native backpack button',tooltip='Keep access through a bag hotkey or a visible StormBar Bags widget.'},
-  {key='hideMenu',type='toggle',default=false,label='Replace game menu shortcut',tooltip='Requires a visible Menu widget.'},
- }},
+ {id='stormbar_tools',title='Bars and widgets',showWhenDisabled=true,fields=tools},
+ {id='stormbar_editor',title='Customize StormBar',editorOnly=true,fields=destinations},
 }})
 
 end)()

@@ -1,5 +1,62 @@
 # Storm UI release plan
 
+## 9.9.1 · Release guide
+
+Open `/sui` with your usual profile. This release combines the changes since 9.0. Gear comparison, party quest sharing, progress tracks and spell tints on resource values are opt-in.
+
+### Where to start
+
+1. In **Gear Rack → Item comparison → Comparison options**, enable comparisons, select your worn gear or a saved set and pick a role. **Any role** shows differences without awarding an upgrade mark. Check the small green plus on bag items, dungeon drops and quest rewards. The tooltip explains tradeoffs. Automatic sale and swap decisions are independent.
+2. Open **Preparation** on a dungeon map. Each member of a five-player party can enable **Party sharing** and open the same dungeon. **Party quests** shows shared active and ready quests and objective progress. Missing reports remain unknown. Check that leaving, closing the panel or disabling sharing clears the information. Sharing pauses in combat and raids.
+3. In the combat meter, open **Encounter review → Summary** and select a previous pull. Compare the duration, healing, deaths and observed events with its detailed views.
+4. In settings, try **Favorites**, **Recent** or `/sui recent`. Right-click a search result to save it. Use Tab and Shift+Tab to select, Enter to open and Back to return to the same place. Recent destinations last for the current session.
+5. In **Resources → Readouts**, turn on **Show meter values** and **Apply spell tints to meter values**. With a buff or debuff color rule configured in Spell Tracking, compare the bar and its number as the effect appears and expires. Check that your custom text color returns. Check curved bars and segments at both ends, especially in the reversed layout.
+6. For XP, start with **Experience → Display → Progress → Bar line**. See the [StormBar guide](stormbar.md#progress-displays) for rested XP, watched reputation and other displays.
+7. In **Resources**, edit an energy or mana readout. Change **Icon size** and **Vertical gap**. Try **Ticker style → Outer ring**, then return to the default **Fill from bottom**. Check that attached and standalone icons match the preview. Under **Combo points**, increase **Extra point spacing** on a curved meter and switch orientation.
+8. Move a Glass bar to each edge and check that the darker side stays against the edge. Visit a mailbox, then hover over **Mail** before and after closing it. Check read status, attachments, money and COD.
+9. Loot two adjacent items in **One Bag** or separate bags. Each new stack gets a slow glint inside its own border. Hover one to dismiss its highlight. **Reduced motion** keeps both highlights still.
+10. Open a profession and look for a count such as **[3]** to the left of a recipe. Its color shows recipe difficulty. The count shows how many times you can craft it with the materials in your bags. Recipes you cannot make have no count. Try sorting by cost and using the last of a reagent. Hover the recipe for estimates or hold Shift for the price breakdown.
+11. At the auction house, choose **Scan market** with the full scope to include materials. In **Shopping**, check that your target accounts for bags, known mail and confirmed purchases still in transit. Visit a mailbox to update known attachments.
+12. In the buy list, Ctrl-click individual stacks or Shift-click a range. Review the total and click once per stack. Each confirmed purchase removes its row and advances to the next checked offer. **Stop buying** keeps the remaining selection. A changed offer stops the batch.
+13. Choose **Buy missing mats** on a recipe. Open **Market → Shopping → Saved lists** and select the recipe by name. Change the requested craft count and repeat. The same list updates, including quantities already in bags and known mail. Personal searches stay in the list.
+14. With One Bag enabled, open the bank. Check that the bank has a single grid and its own bag icons. Drag the bank window, close it and reopen it. Switch categories from either window and right-click a bank bag to see available replacements. Click **Buy slot** and cancel the confirmation to test it without spending gold.
+
+| Stage | Scope | Playtest focus |
+|---|---|---|
+| 9.6 | Compare gear against a selected set or equipped items. Explain tradeoffs before suggesting an upgrade. | Check paired slots and a two-handed weapon, inspect a quest reward and a dungeon drop, then switch sets. Gear advice must never trigger selling or equipping. |
+| 9.7 | Extend dungeon preparation with optional party progress and review the selected encounter. | Test peers with sharing off, an incomplete roster, leaving the group, and an older pull with missing observations. |
+| 9.8 | Simplify settings navigation with Favorites, Recent, keyboard selection and a return to the previous search. | Navigate a long list at large text sizes, open a result, then go back. |
+| 9.9 | Bound UI work to visible rows and active displays. Measure changes against the prior build. | Compare the same scenes and check invisible frames, stale highlights, idle work and reloads. |
+| 9.9.1 | StormBar progress displays for XP, watched reputation, bag capacity, durability and quest completion. | Try a widget line, a translucent fill and a bar-wide track on all four edges. Test rested XP, capped levels, faction changes and missing data. |
+
+### 9.9.1 · StormBar display choices
+
+Keep the existing icon and text formats. Progress is a separate optional layer. A thin line leaves artwork and text visible. A soft fill makes the value readable at a glance. Use either on just the widget or across its bar. Each bar has room for one full-length track. Additional progress displays stay local to their widgets. XP gains use a distinct color for rested potential and stop at the level boundary. At level cap the watched faction can take over. No background polling is needed.
+
+Future candidates include a Hearthstone cooldown that disappears when ready, a profession skill meter with a visible rank cap and a short history of latency or frame rate on hover. Keep quantities without a useful limit, such as wallet balance, as numbers.
+
+### Performance checks
+
+The Epoch Reborn build passed 108 Lua 5.1 regression cases. The package validator checked 76 Lua files and 50 addon manifests across 265 files. Visual alignment, live party communication and frame times still need in-game checks.
+
+In local Lua replays, the final optimization pass cut median time for 12,000 healing forecast frames from 420 to 292 ms at a simulated 120 Hz and from 502 to 348 ms at 60 Hz. StormBar's money updates took 115 ms, down from 138 ms. In a 268-slot bag, 500 filtered searches took 687 ms, down from 905 ms. Repacking matches still costs more than the 9.0 behavior of dimming unmatched slots. These timings measure simulated workloads and cannot predict in-game FPS.
+
+In a simulated group of 40 with one active healing timer, 200 ticks used 25 full group passes, down from 200. The active timer still updated on all 200 ticks. In a separate replay with 80 allocated nameplates, 40 visible, matching used two unit-name reads and two health reads, down from 80 and 82. These are call counts for fixed inputs. Compare frame times in a real raid before drawing conclusions about FPS.
+
+In the cold item test, 30 arriving items needed 30 bag-link reads and one shared refresh. Unaffected slots were left alone. In a simulated five-player party, 15 seconds of identical reports caused zero list refreshes. A progress change refreshed the list once.
+
+## 9.5.0 · Local playtest
+
+The [9.5 playtest guide](9.5-plan.md) covers smoother resource bars, shared
+cast styling, standalone readouts, target combo points, quieter quest alerts
+and bag shortcuts. It includes the measured results and in-game checks.
+
+## 9.4.0 · Local playtest
+
+The [9.4 review guide](9.4-review.md) covers the combined 9.1–9.4 build,
+the settings that stay off by default, and the remaining in-game checks.
+The [original plan](9.x-plan.md) records the 9.0 baseline, tradeoffs and research.
+
 ## 8.4.0 · Combined update
 
 The 8.1–8.4 work ships together. The [review guide](8.4-review.md)

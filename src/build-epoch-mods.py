@@ -80,7 +80,7 @@ def config_source(name):
     'epoch-mods-ui-controls.lua','epoch-mods-config.lua','epoch-mods-action-editor.lua','epoch-mods-trinket-editor.lua','epoch-mods-config-focus-samples.lua','epoch-mods-config-focus.lua',
     'epoch-mods-resource-editor.lua','epoch-mods-spell-catalogue.lua','epoch-mods-spell-search.lua',
     'epoch-mods-spell-picker.lua','epoch-mods-spell-effects.lua','epoch-mods-diagnostics.lua','epoch-mods-general-ui.lua',
-    'epoch-mods-diagnostics-ui.lua','epoch-mods-tracker-ui.lua','epoch-mods-native-layout.lua','epoch-mods-setup-preview.lua',
+    'epoch-mods-diagnostics-ui.lua','epoch-mods-session-review.lua','epoch-mods-tracker-ui.lua','epoch-mods-native-layout.lua','epoch-mods-setup-preview.lua',
     'epoch-mods-setup-ui.lua','epoch-mods-config-search.lua','epoch-mods-layout-sharing.lua']
     if name!='epoch-mods-spell-catalogue.lua' or local_input(name)),encoding='utf-8')
 (out/'Bags.lua').write_text('\n'.join((root/name).read_text(encoding='utf-8')for name in [
@@ -107,7 +107,7 @@ with (out/'Bags.lua').open('a',encoding='utf-8')as stream:
                  'epoch-mods-tooltip-ids.lua','epoch-mods-tooltip-vendor.lua','epoch-mods-disenchant.lua',
                  'epoch-mods-experience.lua','epoch-mods-mail.lua','epoch-mods-action-casts.lua','epoch-mods-action-utility.lua','epoch-mods-action-pages.lua','epoch-mods-action-bindings.lua','epoch-mods-action-layout.lua',
                  'epoch-mods-dungeon-loot-loader.lua',
-                 'epoch-mods-interface-sections.lua','epoch-mods-gear-rack.lua',
+                 'epoch-mods-interface-sections.lua','epoch-mods-gear-advice.lua','epoch-mods-gear-rack.lua',
                  'epoch-mods-gear-rack-character.lua','epoch-mods-repeat-enchant.lua',
                  'epoch-mods-market-prices.lua','epoch-mods-market-journal.lua',
                  'epoch-mods-auction-house.lua','epoch-mods-auction-sell.lua','epoch-mods-market-tools.lua',

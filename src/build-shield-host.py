@@ -12,7 +12,7 @@ def write_host(stage_root):
     chunks = (
         "cpa-shield-host.lua", "cpa-timer-lanes.lua", "cpa-resource-lane-editor.lua", "cpa-timer-playlists.lua",
         "cpa-resource-swings.lua", "cpa-resource-lane-layout.lua", "cpa-resource-swing-effects.lua",
-        "cpa-resource-duration-icons.lua", "cpa-resource-combo.lua", "cpa-merged-shield.lua",
+        "cpa-resource-duration-icons.lua", "cpa-resource-readouts.lua", "cpa-resource-combo.lua", "cpa-merged-shield.lua",
         "cpa-shield-warning.lua", "cpa-resource-controls.lua", "cpa-resource-native-cast.lua",
     )
     (out / "CPAShield.lua").write_text(

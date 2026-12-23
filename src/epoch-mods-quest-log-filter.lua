@@ -331,10 +331,10 @@ local function makeBox()
  if Q.box then return end
  local box=CreateFrame('EditBox','StormUIQuestSearchBox',QuestLogFrame,'InputBoxTemplate');Q.box=box
  box:SetHeight(20);box:SetPoint('LEFT',QuestLogCount,'RIGHT',10,0)
- box:SetAutoFocus(false);box:SetMaxLetters(120);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
+ box:SetAutoFocus(false);box:SetMaxLetters(120);box:SetJustifyV('MIDDLE')
  local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
  close:SetWidth(20);close:SetHeight(20);close:SetPoint('RIGHT',box,'RIGHT',2,0)
- E.UISearch.Attach(box,{placeholder='Search quests',clear=close,
+ E.UISearch.Attach(box,{native=true,placeholder='Search quests',clear=close,
   onChange=function(value)if enabled()then Q.SetQuery(value)end end,
   onClear=Q.SetQuery})
  Q.placeholder,Q.clear=box.placeholder,close

@@ -8,7 +8,7 @@ local WHITE=[[Interface\Buttons\WHITE8X8]]
 local iconLeft=3
 M.unknownIcon=[[Interface\Icons\INV_Misc_QuestionMark]]
 local defaults={
- loot={enabled=false,items=true,rolls=true,money=true,professions=true,skills=true,quests=true,
+ loot={enabled=false,items=true,rolls=true,money=true,professions=true,skills=true,quests=true,history=false,
   minValue=0,x=210,y=30,scale=100,backdrop=12,rollX=-330,rollY=140,rollScale=100},
  banners={reputation=true,flightPaths=true},
  combat={enabled=false,incoming=true,outgoing=false,outcomes=true,icons=false,extras=false,

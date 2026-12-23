@@ -11,21 +11,32 @@ local defaults = {[0]={misc=true}, [1]={quest=true}, [2]={consumables=true},
 local inventoryBags={0,1,2,3,4}
 local bankBags={-1,5,6,7,8,9,10,11}
 local bankOpen=false
+local function isBankBag(bag) return bag>=5 and bag<=11 end
 local function unifiedEnabled(s)
     return s.unified and s.unified.enabled==true or false
 end
-function B.UnifiedBagOrder(settings)
-    local last=NUM_BAG_SLOTS or 4
+function B.BagInventoryID(id)
+    if isBankBag(id) and BankButtonIDToInvSlotID then return BankButtonIDToInvSlotID(id,1) end
+    return ContainerIDToInventoryID(id)
+end
+function B.UnifiedBagOrder(settings,bank)
+    local first,last=1,NUM_BAG_SLOTS or 4
     local order,seen={0},{}
     local saved=settings and settings.bagOrder
+    if bank then
+        local purchased=GetNumBankSlots and GetNumBankSlots() or NUM_BANKBAGSLOTS or 7
+        first,last=5,4+math.min(7,math.floor(purchased))
+        order[1]=-1
+        saved=settings and settings.bankBagOrder
+    end
     if type(saved)=='table' then
         for _,id in ipairs(saved) do
-            if type(id)=='number' and id>=1 and id<=last and id==math.floor(id) and not seen[id] then
+            if type(id)=='number' and id>=first and id<=last and id==math.floor(id) and not seen[id] then
                 order[#order+1]=id;seen[id]=true
             end
         end
     end
-    for id=1,last do if not seen[id] then order[#order+1]=id end end
+    for id=first,last do if not seen[id] then order[#order+1]=id end end
     return order
 end
 local function showAffinities()
@@ -136,6 +147,7 @@ do
 local glowDriver=CreateFrame('Frame')
 local buttons=setmetatable({},{__mode='k'})
 local fading={}
+local moving,nextStep,update={},0
 local slots,loot,qualityPending={},{},{}
 local enabled,ready,scanAt,waitingForCursor
 local formats
@@ -228,9 +240,64 @@ local function buttonSlot(button,state)
     local slot=button:GetID()
     if carried(bag) and type(slot)=='number' and slot>0 then return bag,slot end
 end
+local function stopShine(button,state)
+    if not moving[button] then return end
+    moving[button]=nil
+    state.spark:Hide()
+    state.trail:Hide()
+end
 local function clearGlow(button,state)
     fading[button]=nil
+    stopShine(button,state)
     if state.glow then state.glow:Hide() end
+end
+local function anchorGlow(texture,icon)
+    texture:ClearAllPoints()
+    texture:SetAllPoints(icon)
+end
+local function newSpark(button,icon)
+    local t=button:CreateTexture(nil,'OVERLAY')
+    t:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\PortraitSpark.tga]],false)
+    t:SetBlendMode('ADD')
+    t.epochQualityDecoration=true
+    t:SetAllPoints(icon)
+    t:Hide()
+    return t
+end
+-- Keep the drawing rectangle on the icon as One Bag moves or scales the slot.
+-- UVs outside [0,1] clamp to the non-tiled spark's transparent outer texels.
+local function drawSpark(t,phase,span,alpha)
+    local x,y
+    if phase<1 then x,y=phase,0
+    elseif phase<2 then x,y=1,phase-1
+    elseif phase<3 then x,y=3-phase,1
+    else x,y=0,4-phase end
+    local scale=1/span
+    local left,top=.5-(.065+.87*x)*scale,.5-(.065+.87*y)*scale
+    t:SetTexCoord(left,left+scale,top,top+scale)
+    t:SetAlpha(alpha)
+end
+local function moveShine(state,now,alpha)
+    local phase=(now/1.2+state.offset)%4
+    drawSpark(state.trail,(phase-.115)%4,.48,alpha*.58)
+    drawSpark(state.spark,phase,.64,alpha)
+end
+local function startShine(button,state,key,r,g,b)
+    if (button.IsVisible and not button:IsVisible()) or (E.ReducedMotion and E.ReducedMotion()) then
+        stopShine(button,state)
+        return
+    end
+    if not state.spark then
+        state.trail=newSpark(button,state.anchor);state.spark=newSpark(button,state.anchor)
+    end
+    state.trail:SetVertexColor(r,g,b)
+    state.spark:SetVertexColor(.62+.38*r,.62+.38*g,.62+.38*b)
+    -- Stagger adjacent drops, keeping each phase stable through refreshes.
+    state.offset=(key*1.527864)%4
+    if not next(moving) then glowDriver:SetScript('OnUpdate',update) end
+    moving[button]=state
+    moveShine(state,GetTime(),1)
+    state.trail:Show();state.spark:Show()
 end
 local function paint(button,state)
     local bag,slot=buttonSlot(button,state)
@@ -239,39 +306,42 @@ local function paint(button,state)
     local fade=fading[button]
     if enabled and entry and (entry.fresh>0 or fade)
         and entry.link==GetContainerItemLink(bag,slot) then
+        local name=button:GetName()
+        local icon=(name and (_G[name..'IconTexture'] or _G[name..'Icon'])) or button.art or button.icon or button.Icon
+        if not icon or icon.epochQualityDecoration or not icon.SetTexCoord or icon.IsShown and not icon:IsShown() then
+            clearGlow(button,state);return
+        end
+        if not state.glow then
+            local glow=button:CreateTexture(nil,'OVERLAY')
+            glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
+            glow:SetBlendMode('ADD')
+            glow.epochQualityDecoration=true
+            -- Crop the native glow's transparent margins and outer bloom.
+            glow:SetTexCoord(.17,.83,.17,.83)
+            state.glow=glow
+        end
+        if state.anchor~=icon then
+            anchorGlow(state.glow,icon)
+            if state.spark then
+                anchorGlow(state.trail,icon);anchorGlow(state.spark,icon)
+            end
+            state.anchor=icon
+        end
         if entry.fresh>0 then
             fading[button]=nil
-            if not state.glow then
-                local glow=button:CreateTexture(nil,'OVERLAY')
-                glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
-                glow:SetBlendMode('ADD')
-                glow.epochQualityDecoration=true
-                state.glow=glow
-            end
-            -- Crop the native glow's transparent margins and outer bloom.
-            -- Keep additive pixels inside this slot, even beside another drop.
-            local name=button:GetName()
-            local icon=(name and (_G[name..'IconTexture'] or _G[name..'Icon'])) or button.art or button.icon or button.Icon
-            if not icon or icon.epochQualityDecoration or not icon.GetWidth then icon=button end
-            if state.anchor~=icon then
-                local glow=state.glow
-                glow:ClearAllPoints()
-                glow:SetTexCoord(.17,.83,.17,.83)
-                glow:SetPoint('TOPLEFT',icon,'TOPLEFT',0,0)
-                glow:SetPoint('BOTTOMRIGHT',icon,'BOTTOMRIGHT',0,0)
-                state.anchor=icon
-            end
             local color=entry.quality and entry.quality>=2 and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[entry.quality]
-            if color then state.glow:SetVertexColor(color.r,color.g,color.b)
-            else state.glow:SetVertexColor(1,.75,.22) end
+            local r,g,b=1,.75,.22
+            if color then r,g,b=color.r,color.g,color.b end
+            state.glow:SetVertexColor(r,g,b)
             state.glow:SetAlpha(1);state.glow:Show()
+            startShine(button,state,key,r,g,b)
             return
         elseif fade.key==key and fade.link==entry.link then return end
     end
     clearGlow(button,state)
 end
 
-local function update()
+update=function()
     local now=GetTime()
     if scanAt and now>=scanAt then
         scanAt=nil
@@ -287,7 +357,24 @@ local function update()
         if left<=0 then clearGlow(button,buttons[button])
         else buttons[button].glow:SetAlpha(left) end
     end
-    if not scanAt and not next(fading) then glowDriver:SetScript('OnUpdate',nil) end
+    if next(moving) and now>=nextStep then
+        nextStep=now+1/30
+        local reduced=E.ReducedMotion and E.ReducedMotion()
+        for button,state in pairs(moving) do
+            if reduced then stopShine(button,state)
+            else
+                local fade=fading[button]
+                moveShine(state,now,fade and 1-(now-fade.started)/fadeTime or 1)
+            end
+        end
+    end
+    if not scanAt and not next(fading) and not next(moving) then glowDriver:SetScript('OnUpdate',nil) end
+end
+function B.RefreshLootMotion()
+    if not enabled then return end
+    for button,state in pairs(buttons) do
+        if state.glow and state.glow:IsShown() then paint(button,state) end
+    end
 end
 local function queueScan()
     if waitingForCursor or scanAt then return end
@@ -918,7 +1005,7 @@ local function placeGeneral(slots,s,move,checkpoint)
 end
 
 -- Compact stacks, fill specialty slots, then sort and place general slots.
-local function planContainer(slots,s,keys,unified,checkpoint)
+local function planContainer(slots,s,keys,unified,checkpoint,bagOrder)
     local current=copySlots(slots)
     local actions,partials={},{}
     local currentKey=B.InventoryKey(current,keys)
@@ -941,14 +1028,19 @@ local function planContainer(slots,s,keys,unified,checkpoint)
         if destination and destination.item and destination.item.id==6948 then pinned=destination end
     end
     local groupItems=not mergeOnly and (not unified or s.groupSimilar~=false)
-    local displayOrder,bagRanks=current
+    local displayOrder=current
     if unified and not mergeOnly and s.unified and type(s.unified.bagOrder)=='table' then
-        bagRanks={}
-        for i,id in ipairs(B.UnifiedBagOrder(s.unified)) do bagRanks[id]=i end
+        bagOrder=B.UnifiedBagOrder(s.unified)
+    end
+    if bagOrder then
+        local bagRanks={}
+        for i,id in ipairs(bagOrder) do bagRanks[id]=i end
         displayOrder={}
         for i,entry in ipairs(current) do displayOrder[i]=entry end
         table.sort(displayOrder,function(a,b)
-            if a.bag~=b.bag then return bagRanks[a.bag]<bagRanks[b.bag] end
+            if a.bag~=b.bag then
+                return (bagRanks[a.bag] or #bagOrder+a.bag)<(bagRanks[b.bag] or #bagOrder+b.bag)
+            end
             return a.slot<b.slot
         end)
     end
@@ -985,8 +1077,12 @@ local function planContainer(slots,s,keys,unified,checkpoint)
     if groupItems and not placeGeneral(general,s,move,checkpoint)then return nil,'Could not place the compacted stacks safely.' end
     return {actions=actions,baselineMoves=#actions,plannedMoves=#actions,fallback=false,target=currentKey}
 end
-function B.PlanBank(slots,s,keys,checkpoint)
-    return planContainer(slots,s,keys,false,checkpoint)
+function B.PlanBank(slots,s,keys,checkpoint,manual)
+    local order
+    if manual and unifiedEnabled(s) and type(s.unified.bankBagOrder)=='table' then
+        order=B.UnifiedBagOrder(s.unified,true)
+    end
+    return planContainer(slots,s,keys,false,checkpoint,order)
 end
 function B.PlanUnified(slots,s,keys,checkpoint)
     return planContainer(slots,s,keys,true,checkpoint)
@@ -994,10 +1090,13 @@ end
 function B.PlanEmptyBag(slots,bag,keys)
     local current=copySlots(slots)
     local actions,sources,targets={},{},{}
+    local bank=isBankBag(bag)
     for _,slot in ipairs(current) do
         if slot.bag==bag then
             if slot.item then sources[#sources+1]=slot end
-        elseif slot.bag>=0 and slot.bag<=4 then targets[#targets+1]=slot end
+        elseif (bank and (slot.bag==-1 or isBankBag(slot.bag))) or (not bank and slot.bag>=0 and slot.bag<=4) then
+            targets[#targets+1]=slot
+        end
     end
     local key=B.InventoryKey(current,keys)
     local function move(source,target)
@@ -1042,7 +1141,7 @@ local function snapshot(s,bank,keys,verifyOnly,unified)
         local _, family = GetContainerNumFreeSlots(bag)
         family=family or 0
         local enabled=unified or active(s,bag)
-        layout[i]=size..':'..family..':'..(enabled and '1' or '0')..':'..tostring(bag>0 and GetInventoryItemLink('player',ContainerIDToInventoryID(bag)) or '-')
+        layout[i]=size..':'..family..':'..(enabled and '1' or '0')..':'..tostring(bag>0 and GetInventoryItemLink('player',B.BagInventoryID(bag)) or '-')
         if enabled or hearthstone then
             for slot=1,size do
                 local texture,count,locked = GetContainerItemInfo(bag,slot)
@@ -1170,7 +1269,13 @@ local function execute(action)
     end
     return true
 end
-function B.Organize(bank,automatic,emptyBag)
+local function emptyBagOpen(bank)
+    local unified=B.Unified
+    if not unified then return false end
+    if bank then return unified.BankOpen and unified.BankOpen() end
+    return unified.open
+end
+function B.Organize(bank,automatic,emptyBag,remove)
     bank=bank==true
     if automatic and(not B.AutoSort or not B.AutoSort.CanRun(bank))then return false,'busy'end
     if not automatic and B.MerchantActionsPending()then E.Print('Wait for merchant actions to finish before organizing.');return false,'busy'end
@@ -1183,10 +1288,19 @@ function B.Organize(bank,automatic,emptyBag)
     local s=settings()
     local keys=newInventoryKeys()
     local unified=not bank and unifiedEnabled(s)
-    if emptyBag and (not unified or not B.Unified or not B.Unified.open or emptyBag<1 or emptyBag>4 or GetContainerNumSlots(emptyBag)<1)then return end
+    local bagLink
+    if emptyBag then
+        if emptyBag<1 or emptyBag>11 or isBankBag(emptyBag)~=bank then return end
+        if not unifiedEnabled(s) or not emptyBagOpen(bank) or GetContainerNumSlots(emptyBag)<1 then return end
+        if bank or remove then
+            bagLink=GetInventoryItemLink('player',B.BagInventoryID(emptyBag))
+            if not bagLink or (remove and not B.Unified.RemoveEmptyBag) then return end
+        end
+    end
     local slots,signature,layout,missing=snapshot(s,bank,keys,not automatic,unified)
     if automatic and not slots then return false,signature,missing end
     job={elapsed=0,wait=0,steps=0,layout=layout,bank=bank,unified=unified,automatic=automatic==true,keys=keys,emptyBag=emptyBag,
+        bagLink=bagLink,removeBag=remove,
         mergeOnly=unifiedEnabled(s) and s.unified.categories==true}
     if automatic then job.initialSlots=slots;job.initialSignature=signature end
     if B.AutoSort then B.AutoSort.Started(bank,automatic)end
@@ -1196,14 +1310,13 @@ function B.Organize(bank,automatic,emptyBag)
 end
 function B.OrganizeBank() B.Organize(true) end
 function B.EmptyBag(bag,remove)
-    if type(bag)=='number'and bag==math.floor(bag)and B.Organize(false,false,bag)then
-        if remove then job.removeBag=GetInventoryItemLink('player',ContainerIDToInventoryID(bag))end
+    if type(bag)=='number' and bag==math.floor(bag) and B.Organize(isBankBag(bag),false,bag,remove) then
         return true
     end
 end
 
 local function beginPlan(slots,s,signature)
-    local planner=job.bank and B.PlanBank or job.unified and B.PlanUnified or B.Plan
+    local planner=job.unified and B.PlanUnified or B.Plan
     local keys,emptyBag=job.keys,job.emptyBag
     local task={signature=signature}
     -- The virtual solver yields without touching the live inventory.
@@ -1213,6 +1326,7 @@ local function beginPlan(slots,s,signature)
     end
     task.thread=coroutine.create(function()
         if emptyBag then return B.PlanEmptyBag(slots,emptyBag,keys) end
+        if job.bank then return B.PlanBank(slots,s,keys,checkpoint,not job.automatic) end
         return planner(slots,s,keys,checkpoint)
     end)
     job.planning=task
@@ -1229,7 +1343,8 @@ local function advancePlan()
         return false
     end
     if job.removeBag and (plan.remaining>0 or not plan.bagDestination)then
-        stop('Make room in the other bags for the contents and the bag itself.');return false
+        local storage=job.bank and 'the bank' or 'the other bags'
+        stop('Make room in '..storage..' for the contents and the bag itself.');return false
     end
     job.plan,job.index,job.planSignature=plan,1,task.signature
     return true
@@ -1237,14 +1352,19 @@ end
 
 driver:SetScript('OnUpdate',function(_,dt)
     if not job then return end
-    if job.emptyBag and(not B.Unified or not B.Unified.open)then stop('Bag emptying stopped because the bags closed.',true);return end
     if job.bank and not bankOpen then stop('Bank sorting stopped: bank closed.');return end
+    if job.emptyBag and not emptyBagOpen(job.bank) then
+        stop(job.bank and 'Bag emptying stopped because One Bank closed.' or 'Bag emptying stopped because the bags closed.',true);return
+    end
     if job.automatic and B.AutoSort and not B.AutoSort.CanRun(job.bank)then stop();return end
     job.elapsed=job.elapsed+dt;job.wait=job.wait+dt
     if not E.ModuleEnabled('bags') or InCombatLockdown() or UnitIsDeadOrGhost('player') then stop('Bag sorting stopped.');return end
     if GetCursorInfo() then stop('Bag sorting stopped: the cursor is occupied.');return end
     if job.elapsed>120 or job.steps>1000 then stop('Bag sorting stopped at its safety limit.');return end
     if job.wait<.03 then return end
+    if job.bagLink and GetInventoryItemLink('player',B.BagInventoryID(job.emptyBag))~=job.bagLink then
+        stop('Bag emptying stopped because the equipped bag changed.');return
+    end
     if job.planning then
         if not advancePlan() then return end
         -- Verify the inventory again before applying the first planned move.
@@ -1311,13 +1431,14 @@ driver:SetScript('OnUpdate',function(_,dt)
         if finalSignature~=sig then invalidatePlan();return end
         if job.emptyBag then
             if job.removeBag then
-                local bag,link,dest=job.emptyBag,job.removeBag,job.plan.bagDestination
+                local bag,link,dest=job.emptyBag,job.bagLink,job.plan.bagDestination
                 stop(nil,true)
                 B.Unified.RemoveEmptyBag(bag,link,dest.bag,dest.slot)
                 return
             end
             local left=job.plan.remaining
-            stop(left==0 and 'Bag is empty.' or (left..' stack(s) remain. No compatible space in the other carried bags.'),true)
+            local storage=job.bank and 'the rest of the bank' or 'the other carried bags'
+            stop(left==0 and 'Bag is empty.' or (left..' stack(s) remain. No compatible space in '..storage..'.'),true)
             return
         end
         if job.mergeOnly then stop('Stacks combined.',true);return end
@@ -1405,6 +1526,10 @@ local function attach(frame)
     if frame.epochBagAffinity then return end
     local portrait=frame==BankFrame and frame or _G[frame:GetName()..'Portrait']
     if not portrait then return end
+    if B.Unified and B.Unified.BindTitle then
+        local title=frame==BankFrame and (BankFrameTitleText or BankFrameTitle)or _G[frame:GetName()..'Name']
+        B.Unified.BindTitle(frame,title)
+    end
     local icon=CreateFrame('Button',nil,frame)
     icon:SetAllPoints(portrait);icon:SetFrameLevel(frame:GetFrameLevel()+3)
     icon:SetScript('OnClick',function(self)B.OpenAffinityMenu(frameBag(self:GetParent()),self)end)
@@ -1526,7 +1651,7 @@ schema.sections[3]={title='Equipment quality borders',fields={{key='equipmentQua
     {key='excludeBagBarQualityBorders',label='Skip equipped bag buttons',type='toggle',default=true,
     tooltip='Hide Storm UI quality borders on the equipped bag buttons beside the action bars and on bank bag-slot buttons. Items inside bags and bank storage keep their quality borders. Uncheck to decorate equipped bag buttons too.'}}}
 schema.sections[4]={id='newLootGlow',title='New loot',fields={{key='newLootGlow',label='Glow on newly looted items',type='toggle',default=true,
-    tooltip='Highlights newly looted stacks in separate bags and the unified bag. Hover over a highlighted stack to fade its glow.'}}}
+    tooltip='A glint travels around each new stack until you hover over it. Reduced motion keeps the glow still.'}}}
 for _,bag in ipairs(inventoryBags) do
     local fields={}
     for _,c in ipairs(categories) do
@@ -1868,9 +1993,10 @@ function B.JunkMarks()
  end
  return marks
 end
-function B.IsMarkedVendorJunk(id)return B.JunkMarks()[id]=='vendor'end
+function B.IsSaleMark(mark)return mark=='vendor'or mark=='saleOnly'end
+function B.IsMarkedVendorJunk(id)return B.IsSaleMark(B.JunkMarks()[id])end
 local function hasSaleMarks()
- for _,mark in pairs(B.JunkMarks())do if mark=='vendor'then return true end end
+ for _,mark in pairs(B.JunkMarks())do if B.IsSaleMark(mark)then return true end end
 end
 
 local function questFlag(value)
@@ -1889,7 +2015,7 @@ function B.IsVendorQuestClass(class,classID,questClass)
  return classID==12 or class and (class=='Quest'or class==questClass or class==ITEM_CLASS_QUESTITEM or class==ITEM_CLASS_QUEST)
 end
 
-local function markedStack(bag,slot)
+local function markedStack(bag,slot,marking)
  if not GetContainerItemQuestInfo then return end
  local texture,count,locked,_,readable,lootable,link=GetContainerItemInfo(bag,slot)
  if not texture or type(count)~='number'or count<1 or questFlag(readable)or questFlag(lootable)then return end
@@ -1902,8 +2028,12 @@ local function markedStack(bag,slot)
  if (quality~=0 and quality~=1)or equip~=''or price<=0 then return end
  local questClass=not classID and select(6,GetItemInfo(2794))
  if B.IsVendorQuestClass(class,classID,questClass)then return end
- if (GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0)then return end
- return {bag=bag,slot=slot,id=id,name=name,link=link,count=count,value=price*count,material=classID==7 or class=='Trade Goods'}
+ -- Food has a use spell. Herbs, ore and other materials may fit specialty
+ -- bags. Authorize these only by explicit choice and never for destruction.
+ local saleOnly=(GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0)
+ if saleOnly and (quality~=1 or not marking and B.JunkMarks()[id]~='saleOnly')then return end
+ return {bag=bag,slot=slot,id=id,name=name,link=link,count=count,value=price*count,
+  saleOnly=saleOnly,material=classID==7 or class=='Trade Goods'}
 end
 
 function B.MarkedVendorPrice(bag,slot,link,count)
@@ -1946,17 +2076,17 @@ local function markClick(item,mouse)
   marks[id]=nil
   E.Print(link..' removed from marked junk.')
  else
-  local stack,reason=markedStack(bag,slot)
+  local stack,reason=markedStack(bag,slot,true)
   if stack then
-   marks[id]='vendor'
-   E.Print(link..' marked as junk for sale or manual destruction.'..(stack.material and ' Crafting material.'or''))
+   marks[id]=stack.saleOnly and 'saleOnly'or 'vendor'
+   E.Print(link..(stack.saleOnly and ' marked for sale only.'or ' marked as junk for sale or manual destruction.')..(stack.material and ' Crafting material.'or''))
   elseif reason=='pending'then
    E.Print('Item information is unavailable or the slot is locked. Try again shortly.');return
   elseif B.DestroyItems and B.DestroyItems.CanMarkUnsellable(bag,slot)then
    marks[id]='destroyOnly'
    E.Print(link..' marked for destruction review. No vendor value.')
   else
-   E.Print('Choose eligible gray or white junk or a non-sellable conjured consumable.');return
+   E.Print('Choose a sellable gray or white non-equipment item, or a conjured consumable. Quest items are protected.');return
   end
  end
  updateMerchantButton()
@@ -1999,7 +2129,7 @@ local function reviewMarked()
   for slot=1,GetContainerNumSlots(bag)do
    local link=GetContainerItemLink(bag,slot)
    local id=link and tonumber(link:match('item:(%d+)'))
-   local stack=marked[id]=='vendor'and markedStack(bag,slot)
+   local stack=B.IsSaleMark(marked[id])and markedStack(bag,slot)
    if stack then
     total=total+stack.value;stacks[#stacks+1]=stack
     if #lines<6 then
@@ -2025,7 +2155,7 @@ if ContainerFrameItemButton_OnEnter and hooksecurefunc then
   local link=bag and GetContainerItemLink(bag,slot)
   local mark=link and B.JunkMarks()[tonumber(link:match('item:(%d+)'))]
   if mark then
-   local hint=mark=='destroyOnly'and 'Marked for destruction.'or 'Marked as junk for sale or manual destruction.'
+   local hint=mark=='destroyOnly'and 'Marked for destruction.'or mark=='saleOnly'and 'Marked for sale only.'or 'Marked as junk for sale or manual destruction.'
    GameTooltip:AddLine(hint..' Alt-right-click to remove.',1,.82,.28,true)
    GameTooltip:Show()
   end
@@ -2387,6 +2517,7 @@ end
 local function queueSearchRefresh()
  if searchListening and not searchAt then searchAt=GetTime()+.1;wake()end
 end
+Q.RefreshStorageSearch=queueSearchRefresh
 local seller=CreateFrame('Frame');Q.seller=seller
 function Q.StopSelling()
  sale,saleAt,saleUntil=nil,nil,nil
@@ -2405,7 +2536,7 @@ local function isSellable(visit,bag,slot,link,count,locked,slotQuality,priority)
  local id=tonumber(link:match('item:(%d+)'))
  if not id then return end
  local marks=visit.marks
- local vendorMarked=marks and marks[id]=='vendor'
+ local vendorMarked=marks and B.IsSaleMark(marks[id])
  if priority then
   if vendorMarked then
    if visit.general then return B.MarkedVendorPrice(bag,slot,link,count)end
@@ -2927,9 +3058,8 @@ local function storageButtons(visit)
  local unified=B.Unified
  local keys=unified and unified.open and unified.frame and unified.frame.keys
  if keys then
-  for _,button in ipairs(keys)do
-   if button:IsShown()then visit(button,KEYRING_CONTAINER or -2)end
-  end
+  -- The base view keeps its key buttons bound even when Keys is folded.
+  for i=1,unified.frame.keyCount or 0 do visit(keys[i],KEYRING_CONTAINER or -2)end
  end
  local bank=BankFrame and BankFrame:IsShown()
  for i=1,NUM_CONTAINER_FRAMES or 13 do
@@ -2960,9 +3090,10 @@ local function filterSlot(button,hidden)
   searchHidden[button]=nil
  end
 end
-local function updateUnifiedSearch(matches,bankMatches)
+Q.SetSearchFiltered=filterSlot
+local function updateUnifiedSearch(matches,bankMatches,hits)
  local unified=B.Unified
- if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches,bankMatches)end
+ if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches,bankMatches,hits)end
 end
 local function restoreStorage()
  for button in pairs(searchHidden)do filterSlot(button,false)end
@@ -2994,9 +3125,7 @@ function Q.StorageFilter(query)
   elseif tag=='bank'or tag=='bags'or tag=='set'or tag=='spare'or tag=='marked'or tag=='free'then tags[tag]=true
   else words[#words+1]=word end
  end
- local sets,key
- if (tags.set or tags.spare)and E.GearRack and E.GearRack.BagSetIndex then sets,key=E.GearRack.BagSetIndex()end
- if tags.spare then category='equipment'end
+ local gear=(tags.set or tags.spare)and E.GearRack
  local profile
  if category then B.RefreshItemClasses();profile=E.Settings('bags')end
  return function(bag,slot)
@@ -3014,38 +3143,49 @@ function Q.StorageFilter(query)
    end
   end
   if tags.set or tags.spare then
-   if not sets or not next(sets)or not key then return false end
-   local saved=sets[key(link)]
-   if tags.set and not saved or tags.spare and saved then return false end
+   if not gear then return false end
+   if tags.set and not (gear.BagSetName and gear.BagSetName(link))then return false end
+   if tags.spare and not (gear.BagItemStatus and gear.BagItemStatus(bag,slot,link)=='outside')then return false end
   end
   if not (category or quality or tags.marked)then return true end
   local id=tonumber(link:match('item:(%d+)'))
   if tags.marked and not ((B.IsMarkedVendorJunk and B.IsMarkedVendorJunk(id))or
     (B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id)))then return false end
   if not (category or quality)then return true end
-  local _,_,q,_,_,class,_,_,loc=GetItemInfo(link)
+  local name,_,q,_,_,class,_,_,loc,_,_,classID=GetItemInfo(link)
   if quality and q~=quality then return false end
   if not category then return true end
-  local quest,questID
-  if GetContainerItemQuestInfo then quest,questID=GetContainerItemQuestInfo(bag,slot)end
-  return B.Classify(id,class,yes(quest)or (tonumber(questID)or 0)>0,profile,loc,q)==category
+  local quest,questID,active
+  if GetContainerItemQuestInfo then quest,questID,active=GetContainerItemQuestInfo(bag,slot)end
+  local isQuest=yes(quest)or (tonumber(questID)or 0)>0
+  local resolved=B.Classify(id,class,isQuest,profile,loc,q)
+  local unified=B.Unified
+  local assigned=unified and unified.AssignedCategory and unified.AssignedCategory(
+   profile.unified,bag,slot,id,link,name,class,isQuest or yes(active),q,classID)
+  return (assigned or resolved)==category
  end
 end
 searchStorage=function()
  local needle=Q.Active('search')and Q.searchBox and Q.searchBox:GetText()
  if not needle or not needle:find('%S')then listenSearch(false);restoreStorage();return end
+ searchAt=nil
  listenSearch(true)
  local filter=Q.StorageFilter(needle)
+ local hits={}
  local carriedMatches,bankMatches=0,0
  storageButtons(function(button,bag)
-  local matches=filter(bag,button:GetID())
+  local slot=button:GetID()
+  local matches=filter(bag,slot)
   filterSlot(button,not matches)
   if matches then
+   local slots=hits[bag]
+   if not slots then slots={};hits[bag]=slots end
+   slots[slot]=true
    if bag==(KEYRING_CONTAINER or -2)or bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then carriedMatches=carriedMatches+1
    else bankMatches=bankMatches+1 end
   end
  end)
- updateUnifiedSearch(carriedMatches,bankMatches)
+ updateUnifiedSearch(carriedMatches,bankMatches,hits)
 end
 local function createSearch()
  if Q.searchBox then return end
@@ -3053,21 +3193,18 @@ local function createSearch()
  if not parent then return end
  local search=CreateFrame('EditBox','StormUIBagSearch',parent,'InputBoxTemplate')
  search:SetSize(120,15);search:SetPoint('TOPRIGHT',parent,'TOPRIGHT',-9,185)
- search:SetTextInsets(14,20,0,0);search:SetAutoFocus(false)
+ search:SetAutoFocus(false)
  C.Font(search,12,'')
- local icon=search:CreateTexture(nil,'ARTWORK')
- icon:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);icon:SetSize(14,14)
- icon:SetPoint('LEFT',search,-2,0);icon:SetVertexColor(.6,.6,.6)
  local clear=CreateFrame('Button',nil,search,'UIPanelCloseButton')
  clear:SetPoint('RIGHT',search,'RIGHT',2,0);clear:SetSize(20,20)
- E.UISearch.Attach(search,{placeholder='Search bags',placeholderX=14,clear=clear,onChange=searchStorage})
+ E.UISearch.Attach(search,{native=true,placeholder='Search bags',clear=clear,onChange=searchStorage})
  search:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Search bags and bank')
   GameTooltip:AddLine('Combine names, item IDs and filters. Try #bank #mats silk or #gear #blue.',1,1,1,true)
   GameTooltip:AddLine('#bags  #bank  #free  #quest  #mats  #consumables',.85,.85,.85,true)
   GameTooltip:AddLine('#gear  #set  #spare  #marked',.85,.85,.85,true)
   GameTooltip:AddLine('#gray  #white  #green  #blue  #purple',.85,.85,.85,true)
-  GameTooltip:AddLine('Spare means outside saved sets. Searching never changes what gets sold.',1,.82,.4,true)
+  GameTooltip:AddLine('#spare shows the same gear as the gold badge. Review items before selling.',1,.82,.4,true)
   GameTooltip:Show()
  end)
  search:SetScript('OnLeave',function(self)if GameTooltip:IsOwned(self)then GameTooltip:Hide()end end)
@@ -3075,9 +3212,10 @@ local function createSearch()
   if searchListening then self:SetText('');listenSearch(false);restoreStorage()end
  end)
  Q.searchBox=search
+ if E.InventorySnapshots and E.InventorySnapshots.AttachSearch then E.InventorySnapshots.AttachSearch()end
  if not searchHooked and hooksecurefunc then
   searchHooked=true
-  for _,name in ipairs({'ToggleBag','ToggleBackpack','OpenAllBags','ContainerFrame_Update'})do
+  for _,name in ipairs({'ToggleBag','ToggleBackpack','OpenAllBags','ContainerFrame_GenerateFrame','ContainerFrame_Update'})do
    if _G[name]then hooksecurefunc(name,queueSearchRefresh)end
   end
  end
@@ -5179,6 +5317,14 @@ local function resetFit(label)
  if font==previous.font and size==previous.used then label:SetFont(font,previous.size,flags)end
  fitted[label]=nil
 end
+function I.CompactHotkey(text)
+ local compact=text:gsub('SHIFT%-','s-'):gsub('ALT%-','a-'):gsub('CTRL%-','c-')
+  :gsub('([sacSAC])%-','%1')
+  :gsub('Num Pad ','N'):gsub('Mouse Button ','M'):gsub('Mouse Wheel Up','WU'):gsub('Mouse Wheel Down','WD')
+  :gsub('MWheelUp','WU'):gsub('MWheelDown','WD'):gsub('MOUSEWHEELUP','WU'):gsub('MOUSEWHEELDOWN','WD')
+  :gsub('SPACEBAR','Sp'):gsub('Spacebar','Sp'):gsub('Space','Sp'):gsub('BUTTON(%d+)','M%1')
+ return compact
+end
 function A.FitHotkey(button)
  local name=button and button:GetName()
  local label=name and _G[name..'HotKey']
@@ -5191,11 +5337,7 @@ function A.FitHotkey(button)
  local font,size,flags=label:GetFont()
  if not font or not size or width<8 or E.FitUnitName(label,text,width)==text then return end
  -- Preserve the actual key. Compact modifiers first, then shrink only long bindings.
- local compact=text:gsub('SHIFT%-','s-'):gsub('ALT%-','a-'):gsub('CTRL%-','c-')
-  :gsub('([sacSAC])%-','%1')
-  :gsub('Num Pad ','N'):gsub('Mouse Button ','M'):gsub('Mouse Wheel Up','WU'):gsub('Mouse Wheel Down','WD')
-  :gsub('MWheelUp','WU'):gsub('MWheelDown','WD'):gsub('MOUSEWHEELUP','WU'):gsub('MOUSEWHEELDOWN','WD')
-  :gsub('SPACEBAR','Sp'):gsub('Spacebar','Sp'):gsub('Space','Sp'):gsub('BUTTON(%d+)','M%1')
+ local compact=I.CompactHotkey(text)
  local used=size
  while used>8 and E.FitUnitName(label,compact,width)~=compact do
   used=used-1;label:SetFont(font,used,flags)
@@ -7474,6 +7616,10 @@ local schema={title='Combat Text',description='Scrolling combat events, notifica
    action('Colors and message details','EditFormat','Edit school and class colors, and the labels appended to amounts.'),
  }},
  {id='combat_notifications',title='Notifications',fields={
+   {key='events.NOTIFICATION_FOCUS_CAST.enabled',label='Interrupt cue for focus',type='toggle',default=false,
+    tooltip='Watch hostile focus casts while you have an available interrupt. A question mark means the client cannot confirm range or interruptibility. Configure the sound in Events.'},
+   {key='events.NOTIFICATION_ZF_CAST.enabled',label="Zul’Farrak cast warnings",type='toggle',default=false,
+    tooltip="Warn when Gahz’rilla starts Freeze Solid. Uses observed casts only. No countdown or party message."},
    {key='events.NOTIFICATION_EXECUTE.enabled',label='Execute below 20% health',type='toggle',getDefault=function()return true end,
     tooltip='Shows Execute! once when the selected enemy falls below 20% health or you select an enemy already in range.'},
    action('Edit power gains','EditPowerGain','Open the Power gain event to choose which ability gains and natural ticks to show.'),
@@ -7626,6 +7772,7 @@ local function isConjuredConsumable(bag,slot,class,classID)
  return found
 end
 local function itemValue(id,link,count,rule,marking,bag,slot)
+ if rule.marks[id]=='saleOnly'then return end
  local vendor=rule.marks[id]=='vendor'
  if rule.keep[id]or vendor and rule.selling then return end
  local savedMark=rule.marks and rule.marks[id]
@@ -7708,7 +7855,7 @@ end
 function D.AutomaticCategory(rule,bag,slot,id,quality,link,count)
  if not rule then return end
  local mark=rule.marks[id]
- if mark=='vendor'then
+ if B.IsSaleMark(mark)then
   if B.MarkedVendorPrice(bag,slot,link,count)then return 'junk'end
  elseif mark==true and rule.vendor then
   if D.VendorPrice(rule.vendor,bag,slot,link,count)then return 'junk'end
@@ -8172,7 +8319,12 @@ local U={bags={},sizes={},free={},families={},closed={},equipped={}}
 B.Unified=U
 local panel,enabled,refresh,hooked
 local categoryView
-local bank={sizes={},opened={},slots={}}
+local bank={sizes={},opened={},slots={},equipped={},marks={}}
+local assignmentButton
+local function releaseCategorySlot(button)
+ button.stormCategoryBag=nil
+ if assignmentButton and assignmentButton:GetParent()==button then assignmentButton:Hide()end
+end
 -- Raise across strata only while both windows are visible. Either can open first.
 local lootStrata
 local function raiseLoot(frame)
@@ -8202,7 +8354,7 @@ local KEYRING=KEYRING_CONTAINER or -2
 local BAG_STEP=25
 local BANK_ID=BANK_CONTAINER or -1
 local LAST_BANK=LAST+(NUM_BANKBAGSLOTS or 7)
-local BANK_GRID_TOP=42
+local BANK_GRID_TOP=72
 local PITCH=40
 local FOOTER_ROW_HEIGHT=32
 local SLOT,SECTION_GAP,PAD,TITLE=36,4,8,18
@@ -8218,7 +8370,7 @@ local familyColors={
 local specialtyColor={.36,.74,.68}
 local specialtyBackdrop={edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=6}
 local art={'Portrait','BackgroundTop','BackgroundMiddle1','BackgroundMiddle2','BackgroundBottom','Background1Slot','Name','CloseButton','PortraitButton'}
-local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE'}
+local events={'BAG_UPDATE','UNIT_INVENTORY_CHANGED','DISPLAY_SIZE_CHANGED','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED','CURSOR_UPDATE','MODIFIER_STATE_CHANGED'}
 local bankEvents={'BANKFRAME_OPENED','BANKFRAME_CLOSED','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED'}
 if E.Profiles then E.Profiles.RegisterDefaults('bags',{backgroundOpacity=100,unified={enabled=false,columns=3,scale=100,categories=false,showKeys=false,alignedRows=false,hearthstoneFirst=true,splitSets=false,splitMaterials=false}})end
 function U.Categorized()
@@ -8227,6 +8379,12 @@ function U.Categorized()
 end
 local function carried(id)return type(id)=='number'and id>=0 and id<=LAST end
 local function bankBag(id)return type(id)=='number'and id>LAST and id<=LAST_BANK end
+function U.BankOpen()
+ return enabled and bank.frame and bank.frame:IsShown()and BankFrame and BankFrame:IsShown()
+end
+local function purchased(bag)
+ return not bankBag(bag)or U.BankOpen()and bag<=LAST+GetNumBankSlots()
+end
 local function cursorFree()return not GetCursorInfo or not GetCursorInfo()end
 local function hasSplit()
  return StackSplitFrame and StackSplitFrame:IsShown()
@@ -8244,10 +8402,11 @@ local function restorePosition(widget,state)
  for _,point in ipairs(state.points)do widget:SetPoint(unpack(point,1,5))end
  if state.strata then widget:SetFrameStrata(state.strata);widget:SetFrameLevel(state.level)end
 end
-local function placeWidget(widget,left,relative,right,x,y,surface)
+local function placeWidget(widget,left,relative,right,x,y,surface,zoom)
  local parent=widget:GetParent()
- local scale=(surface or panel):GetEffectiveScale()/parent:GetEffectiveScale()
- widget:SetScale(scale);widget:ClearAllPoints();widget:SetPoint(left,relative,right,x,y)
+ zoom=zoom or 1
+ local scale=(surface or panel):GetEffectiveScale()/parent:GetEffectiveScale()*zoom
+ widget:SetScale(scale);widget:ClearAllPoints();widget:SetPoint(left,relative,right,x/zoom,y/zoom)
 end
 local function mask(record,widget)
  if not widget or record.hidden[widget]then return end
@@ -8256,7 +8415,7 @@ local function mask(record,widget)
  if widget.EnableMouse then widget:EnableMouse(false)end
 end
 function U.NativeBackgroundMask(frame,texture)
- local record=held[frame]
+ local record=frame==BankFrame and bank.shell or held[frame]
  return record and record.hidden[texture]
 end
 function U.ApplyBackgroundOpacity(opacity)
@@ -8321,11 +8480,12 @@ local function colorSpecialtyBorder(border,family)
  end
  border:Show()
 end
-local function markSpecialty(button,index,family)
- local mark=specialtyMarks[index]
+local function markSpecialty(button,index,family,surface,marks)
+ surface,marks=surface or panel,marks or specialtyMarks
+ local mark=marks[index]
  if not mark then
-  mark=makeSpecialtyBorder(panel)
-  mark:SetFrameLevel(panel:GetFrameLevel()+6);specialtyMarks[index]=mark
+  mark=makeSpecialtyBorder(surface)
+  mark:SetFrameLevel(surface:GetFrameLevel()+6);marks[index]=mark
  end
  mark.slot=button
  mark:ClearAllPoints()
@@ -8344,21 +8504,25 @@ local function styleBagIcon(button,family)
   button:GetNormalTexture():SetAlpha(1);border:Hide()
  end
 end
-local function releaseFrame(frame)
- local record=held[frame]
- if not record then return end
- held[frame]=nil
- for button,state in pairs(record.slots)do
-  button.stormSection=nil
-  if state.bagGlow then state.bagGlow:Hide()end
-  releaseSlotFace(state);restorePosition(button,state)
- end
+local function releaseMask(frame,record)
  for part,state in pairs(record.hidden)do
   if part:GetAlpha()==0 then part:SetAlpha(state.alpha)end
   if part.EnableMouse and state.mouse~=nil then part:EnableMouse(state.mouse==true or state.mouse==1)end
  end
  if record.mouse~=nil then frame:EnableMouse(record.mouse==true or record.mouse==1)end
  if record.strata then frame:SetFrameStrata(record.strata);frame:SetFrameLevel(record.level)end
+end
+local function releaseFrame(frame)
+ local record=held[frame]
+ if not record then return end
+ held[frame]=nil
+ for button,state in pairs(record.slots)do
+  button.stormSection=nil
+  releaseCategorySlot(button)
+  if state.bagGlow then state.bagGlow:Hide()end
+  releaseSlotFace(state);restorePosition(button,state)
+ end
+ releaseMask(frame,record)
 end
 local search,searchState,coin,coinState,token,tokenState
 local function releaseHeader()
@@ -8398,9 +8562,16 @@ local function nativeFrame(id)
 end
 local function stopBank(closeOpened)
  bank.syncing=true
+ if bankBag(dragBag)then clearBagDrag()end
  for frame,record in pairs(held)do if record.bank then releaseFrame(frame)end end
- for button,state in pairs(bank.slots)do button.stormSection=nil;restorePosition(button,state)end
- wipe(bank.slots);wipe(bank.sizes)
+ for button,state in pairs(bank.slots)do
+  button.stormSection=nil;releaseCategorySlot(button);releaseSlotFace(state);restorePosition(button,state)
+ end
+ if bank.shell then
+  if bank.shell.money then restorePosition(BankFrameMoneyFrame,bank.shell.money)end
+  releaseMask(BankFrame,bank.shell);bank.shell=nil
+ end
+ wipe(bank.slots);wipe(bank.sizes);wipe(bank.equipped)
  if bank.frame then bank.frame:Hide()end
  if closeOpened then
   for id,opened in pairs(bank.opened)do if opened and nativeFrame(id)then CloseBag(id)end end
@@ -8436,6 +8607,93 @@ local function tip(button,title,detail)
  if detail then GameTooltip:AddLine(detail,1,1,1,true)end
  GameTooltip:Show()
 end
+-- The title is also a drag surface. Observe the existing frame while the
+-- pointer is over its background so no new mouse target can swallow a drag.
+do
+ local watcher
+ local function shortcut(keys,action)
+  GameTooltip:AddDoubleLine(keys,action,1,.82,.34,.94,.96,1)
+ end
+ local function shortcuts(isBank,unified,frame)
+  if not isBank then shortcut('Alt + right-click','Toggle junk mark')end
+  if unified then
+   shortcut('Drag title','Move window')
+   if U.Categorized()then
+    if not InCombatLockdown()then shortcut('Ctrl + right-click','Set item category')end
+    shortcut('Click heading','Collapse / expand')
+    shortcut('Right-click heading','Category options')
+   else
+    shortcut('Right-click grid icon','Layout options')
+   end
+   shortcut('Right-click bag icon','Swap / remove bag')
+   if isBank then shortcut('Red bag slot','Purchase bank space')end
+  elseif not isBank then shortcut('Click portrait','Sorting rules')end
+  if isBank then shortcut('Right-click item','Move to bags')end
+  local sort=frame.sort or frame.epochBagOrganize
+  if sort and sort:IsShown()then shortcut('Right-click Sort','Bag settings')end
+  if not isBank and not unified and B.QoL and B.QoL.Active('vendorSell')then
+   shortcut('Shift at merchant','Skip auto-sell')
+  end
+ end
+ local function clearTip(frame)
+  if watcher.showing then
+   watcher.showing=nil
+   if GameTooltip:IsOwned(frame)then GameTooltip:Hide()end
+  end
+ end
+ local function leave(frame)
+  if watcher and watcher.owner==frame then
+   clearTip(frame)
+   watcher.owner=nil;watcher:SetScript('OnUpdate',nil)
+  end
+ end
+ local function check(self,dt)
+  self.delay=self.delay-dt
+  if self.delay>0 then return end
+  self.delay=.05
+  local frame=self.owner
+  local title=frame.stormBagTitle
+  if not title:IsShown()or GetMouseFocus()~=frame or not E.ModuleEnabled('bags')then leave(frame);return end
+  local l,b,w,h
+  if title.GetRect then l,b,w,h=title:GetRect()
+  else l,b,w,h=title:GetLeft(),title:GetBottom(),title:GetWidth(),title:GetHeight()end
+  local x,y=GetCursorPosition()
+  local scale=frame:GetEffectiveScale()
+  x,y=x/scale,y/scale
+  if not l or not b or x<l or x>l+w or y<b-3 or y>b+h+3 or frame.movingBag or not cursorFree()then
+   clearTip(frame);return
+  end
+  if self.showing then return end
+  local unified=frame==panel or frame==bank.frame
+  local isBank=frame==bank.frame or frame==BankFrame or bankBag(frame:GetID())
+  self.showing=true
+  GameTooltip:SetOwner(frame,'ANCHOR_CURSOR')
+  GameTooltip:SetText(isBank and 'Bank shortcuts'or 'Bag shortcuts',1,.82,.15)
+  shortcuts(isBank,unified,frame)
+  GameTooltip:Show()
+ end
+ local function enter(frame)
+  if not frame.stormBagTitle:IsShown()or not E.ModuleEnabled('bags')then return end
+  if frame~=panel and frame~=bank.frame and frame~=BankFrame then
+   local id=frame:GetID()
+   if held[frame]or not (carried(id)or bankBag(id))then return end
+  end
+  if not watcher then watcher=CreateFrame('Frame')end
+  if watcher.owner then leave(watcher.owner)end
+  watcher.owner=frame;watcher.delay=0
+  watcher:SetScript('OnUpdate',check)
+ end
+ function U.BindTitle(frame,title)
+  if not title or frame.stormBagTitle then return end
+  frame.stormBagTitle=title
+  frame:HookScript('OnEnter',enter)
+  frame:HookScript('OnLeave',leave)
+  frame:HookScript('OnHide',leave)
+ end
+ function U.BackpackShortcuts()
+  shortcuts(false,true,panel)
+ end
+end
 local function iconButton(parent,icon,interactive)
  local b=CreateFrame('Button',nil,parent);b:SetSize(24,24)
  b:SetNormalTexture([[Interface\Buttons\UI-Quickslot2]])
@@ -8451,9 +8709,9 @@ local function canMoveBag()
  return not InCombatLockdown() and not hasSplit() and not B.IsOrganizing()
 end
 local function moveDisplayedBag(source,target)
- if source==target then return end
+ if source==target or bankBag(source)~=bankBag(target)or not purchased(source)or not purchased(target)then return end
  local settings=E.Settings('bags').unified
- local order=B.UnifiedBagOrder(settings)
+ local order=B.UnifiedBagOrder(settings,bankBag(source))
  local from,to
  for i=2,#order do
   if order[i]==source then from=i end
@@ -8461,7 +8719,7 @@ local function moveDisplayedBag(source,target)
  end
  if not(from and to)then return end
  table.remove(order,from);table.insert(order,to,source)
- table.remove(order,1);settings.bagOrder=order
+ table.remove(order,1);settings[bankBag(source)and 'bankBagOrder'or 'bagOrder']=order
  request()
 end
 local function updateDragGhost(self)
@@ -8472,6 +8730,7 @@ end
 local function startBagDrag(button)
  if not canMoveBag()or not cursorFree()then return end
  local bag=button.bag
+ if not purchased(bag)then return end
  local size=GetContainerNumSlots(bag)
  if size<=0 then return end
  GameTooltip:Hide();clearBagDrag()
@@ -8487,7 +8746,7 @@ local function startBagDrag(button)
   dragGhost:SetFrameStrata('TOOLTIP');dragGhost:EnableMouse(false);dragGhost:SetAlpha(.8)
  end
  dragGhost.art:SetTexture(button.art:GetTexture())
- dragGhost:SetScale(panel:GetEffectiveScale()/UIParent:GetEffectiveScale())
+ dragGhost:SetScale(button:GetEffectiveScale()/UIParent:GetEffectiveScale())
  updateDragGhost(dragGhost);dragGhost:SetScript('OnUpdate',updateDragGhost);dragGhost:Show()
 end
 local function stopBagDrag(button)
@@ -8495,16 +8754,17 @@ local function stopBagDrag(button)
  local source=dragBag
  clearBagDrag()
  if not canMoveBag()or not cursorFree()then return end
- for id=1,LAST do
-  if MouseIsOver(panel.bagIcons[id])then moveDisplayedBag(source,id);return end
+ local surface=bankBag(source)and bank.frame or panel
+ for id,icon in pairs(surface.bagIcons)do
+  if id>0 and MouseIsOver(icon)then moveDisplayedBag(source,id);return end
  end
 end
 local function equipBag(button)
- if not canMoveBag() then return end
+ if not canMoveBag()or not purchased(button.bag)then return end
  local kind,id,link=GetCursorInfo()
  if kind~='item' then return end
  local source=dragBag
- if nativeBagDrag and source and button.bag~=source then
+ if nativeBagDrag and source and button.bag~=source and bankBag(source)==bankBag(button.bag)then
   ClearCursor();clearBagDrag()
   if cursorFree()then moveDisplayedBag(source,button.bag)end
   return
@@ -8516,32 +8776,34 @@ local function equipBag(button)
  request()
 end
 local function equippedBag(bag)
- return GetInventoryItemLink('player',ContainerIDToInventoryID(bag)) or false
+ return GetInventoryItemLink('player',B.BagInventoryID(bag)) or false
 end
 local function readyForBagChange(bag,expected)
- return U.open and canMoveBag()and cursorFree()and not B.MerchantActionsPending()
+ return (bankBag(bag)and purchased(bag)or carried(bag)and U.open)and canMoveBag()and cursorFree()and not B.MerchantActionsPending()
   and not UnitIsDeadOrGhost('player')and equippedBag(bag)==expected
 end
 function U.RemoveEmptyBag(bag,expected,dest,slot)
- if not readyForBagChange(bag,expected)or dest==bag or GetContainerItemInfo(dest,slot)
+ if not readyForBagChange(bag,expected)or dest==bag or carried(dest)~=carried(bag)
+  or not slot or slot<1 or slot>GetContainerNumSlots(dest)or GetContainerItemInfo(dest,slot)
   or GetContainerNumFreeSlots(bag)~=GetContainerNumSlots(bag)then return end
- local inventory=ContainerIDToInventoryID(bag)
+ local inventory=B.BagInventoryID(bag)
  PickupBagFromSlot(inventory)
  if GetCursorInfo()=='item'then PickupContainerItem(dest,slot)end
  if not cursorFree()then ClearCursor()end
  request()
 end
 local function replaceBag(bag,expected,source,slot,link)
- if not readyForBagChange(bag,expected)or GetContainerItemLink(source,slot)~=link then return end
+ if not readyForBagChange(bag,expected)or not carried(source)and not U.BankOpen()
+  or GetContainerItemLink(source,slot)~=link then return end
  local _,_,locked=GetContainerItemInfo(source,slot)
  if C.IsClientFlag(locked)then return end
  -- A bag cannot be swapped with an item inside itself. Stage it outside
  -- first, leaving the actual equip for a fresh click after the slot unlocks.
  local dest,index
  if source==bag then
-  for id=0,LAST do
+  for id=bankBag(bag)and BANK_ID or 0,bankBag(bag)and LAST_BANK or LAST do
    local free,family=GetContainerNumFreeSlots(id)
-   if id~=bag and free and free>0 and (family or 0)==0 then
+   if id~=bag and (not bankBag(bag)or not carried(id))and free and free>0 and (family or 0)==0 then
     for pos=1,GetContainerNumSlots(id)do
      if not GetContainerItemInfo(id,pos)then dest,index=id,pos;break end
     end
@@ -8557,7 +8819,7 @@ local function replaceBag(bag,expected,source,slot,link)
    PickupContainerItem(dest,index)
    if cursorFree()then E.Print('Select the replacement again after it moves out of this bag.')end
   else
-   PickupInventoryItem(ContainerIDToInventoryID(bag))
+   PickupInventoryItem(B.BagInventoryID(bag))
   end
  end
  if not cursorFree()then ClearCursor()end
@@ -8565,7 +8827,7 @@ local function replaceBag(bag,expected,source,slot,link)
 end
 local bagMenu
 function U.OpenBagMenu(button)
- if not canMoveBag()or not cursorFree()then return end
+ if not canMoveBag()or not cursorFree()or not purchased(button.bag)then return end
  local bag=button.bag
  local expected=equippedBag(bag)
  if not bagMenu then bagMenu=CreateFrame('Frame','StormUIBagSlotMenu',UIParent,'UIDropDownMenuTemplate')end
@@ -8578,19 +8840,21 @@ function U.OpenBagMenu(button)
   end
   add(expected and 'Replace bag with' or 'Equip bag')
   local found=false
-  for source=0,LAST do
+  local atBank=bankBag(bag)
+  for source=atBank and BANK_ID or 0,atBank and LAST_BANK or LAST do
    for slot=1,GetContainerNumSlots(source)do
     local link=GetContainerItemLink(source,slot)
     if link then
      local name,_,_,_,_,_,_,_,loc,icon=GetItemInfo(link)
      if loc=='INVTYPE_BAG'or loc=='INVTYPE_QUIVER'then
       found=true
-      add(name..(source==bag and ' (move out first)'or ''),function()replaceBag(bag,expected,source,slot,link)end,icon)
+      local suffix=source==bag and ' (move out first)'or not carried(source)and ' (bank)'or ''
+      add(name..suffix,function()replaceBag(bag,expected,source,slot,link)end,icon)
      end
     end
    end
   end
-  if not found then add('No spare bags in inventory')end
+  if not found then add(atBank and 'No spare bags in inventory or bank'or 'No spare bags in inventory')end
   if expected then
    add('Empty contents',function()if readyForBagChange(bag,expected)then B.EmptyBag(bag)end end)
    add('Remove bag',function()if readyForBagChange(bag,expected)then B.EmptyBag(bag,true)end end)
@@ -8601,21 +8865,35 @@ end
 local function updateBagIcon(button,bag)
  if bag==0 then SetBagPortraitTexture(button.art,bag);return end
  local item=equippedBag(bag)
- if item==U.equipped[bag]then return end
- U.equipped[bag]=item
- if item then SetBagPortraitTexture(button.art,bag)
+ local equipped=bankBag(bag)and bank.equipped or U.equipped
+ if item==equipped[bag]then return end
+ equipped[bag]=item
+ if item and bankBag(bag)then button.art:SetTexture(GetInventoryItemTexture('player',button:GetID())or button.emptyArt)
+ elseif item then SetBagPortraitTexture(button.art,bag)
  else button.art:SetTexture(button.emptyArt)end
 end
 local function stopMoving(self)
  if not self.movingBag then return end
  self:StopMovingOrSizing();self.movingBag=nil
- local right,bottom=self:GetRight(),self:GetBottom()
- if right and bottom then
+ local left,bottom,width,height=self:GetRect()
+ if left and bottom then
   local ratio=self:GetEffectiveScale()/UIParent:GetEffectiveScale()
   local settings=E.Settings('bags').unified
-  if settings then settings.position={x=right*ratio-UIParent:GetRight(),y=bottom*ratio-UIParent:GetBottom()}end
+  local x,y,w,h=UIParent:GetRect()
+  if self==bank.frame then
+   settings.bankPosition={x=left*ratio-x,y=(bottom+height)*ratio-y-h}
+  else
+   settings.position={x=(left+width)*ratio-x-w,y=bottom*ratio-y}
+  end
  end
  if self:IsShown()then request()end
+end
+local function draggable(f)
+ f:SetClampedToScreen(true);f:SetMovable(true);f:SetDontSavePosition(true);f:RegisterForDrag('LeftButton')
+ f:SetScript('OnDragStart',function(self)
+  if cursorFree()and not hasSplit()then self.movingBag=true;self:StartMoving()end
+ end)
+ f:SetScript('OnDragStop',stopMoving)
 end
 local function toggleCategory(key)
  local settings=E.Settings('bags').unified
@@ -8657,15 +8935,91 @@ local function openCategoryMenu(button)
  categoryMenu.regroup=bank.frame and button==bank.frame.categories and regroupBank or regroupCarried
  ToggleDropDownMenu(1,nil,categoryMenu,button,0,0)
 end
+local function offerBankSlot()
+ if not U.BankOpen()or not cursorFree()or not canMoveBag()then return end
+ local owned,full=GetNumBankSlots()
+ if C.IsClientFlag(full)or owned>=LAST_BANK-LAST or owned~=bank.frame.owned then request();return end
+ -- Keep the client's money check and confirmation dialog in charge of payment.
+ StaticPopup_Show('CONFIRM_BUY_BANK_SLOT')
+end
+local function buildTools(f,isBank)
+ local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-4)
+ f.close=close
+ close:SetScript('OnClick',isBank and function()HideUIPanel(BankFrame)end or U.Close)
+ local categories=E.CreateToolbarButton(f,'categories');categories:SetPoint('RIGHT',close,'LEFT',-2,0)
+ categories:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ categories:SetScript('OnClick',function(self,button)
+  if button=='RightButton'then openCategoryMenu(self)else toggleCategory('categories')end
+ end)
+ categories:SetScript('OnEnter',function(self)
+  tip(self,U.Categorized()and 'Switch to grid' or 'Show categories',U.Categorized()and
+   'Ctrl-right-click an item to assign its category. Right-click a heading for options, or this button to regroup all.'or
+   'Group items without moving them. Right-click for layout options.')
+ end)
+ f.categories=categories;f.headings={}
+ local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',categories,'LEFT',-2,0)
+ sort:RegisterForClicks('LeftButtonUp','RightButtonUp')
+ sort:SetScript('OnClick',function(_,button)if button=='RightButton'then B.OpenSettings()else B.Organize(isBank)end end)
+ sort:SetScript('OnEnter',function(self)tip(self,isBank and 'Organize bank'or 'Organize bags','Left-click to sort. Right-click for Bags settings.')end)
+ f.sort=sort;f.bagIcons={}
+ for id=isBank and LAST+1 or 0,isBank and LAST_BANK or LAST do
+  local bag=id
+  local button=iconButton(f,[[Interface\Icons\INV_Misc_Bag_08]],true)
+  if bag>0 then
+   local inventoryID,emptyArt=GetInventorySlotInfo(isBank and 'Bag'..(bag-LAST)or 'Bag'..(bag-1)..'Slot')
+   button.bag=bag;button.emptyArt=emptyArt or [[Interface\Icons\INV_Misc_Bag_08]]
+   button:SetID(B.BagInventoryID(bag)or inventoryID)
+   button:RegisterForDrag('LeftButton')
+   button:RegisterForClicks('LeftButtonUp','RightButtonUp')
+   button:SetScript('OnDragStart',startBagDrag)
+   button:SetScript('OnDragStop',stopBagDrag)
+   button:SetScript('OnReceiveDrag',equipBag)
+   button:SetScript('OnClick',function(self,click)
+    if self.locked then
+     if click=='LeftButton'then offerBankSlot()end
+    elseif click=='RightButton'then U.OpenBagMenu(self)else equipBag(self)end
+   end)
+  end
+  button:SetScript('OnEnter',function(self)
+   if self.locked then
+    tip(self,'Locked bank slot','Click to buy the next slot for '..f.slotPrice..'.');return
+   end
+   U.HighlightBag(bag)
+   local slots=GetContainerNumSlots(bag)or 0
+   local name=(GetBagName and GetBagName(bag))or (isBank and 'Bank bag '..(bag-LAST)or 'Bag '..bag)
+   if slots>0 then name=name..(' |cffffff00(%d)|r'):format(slots)end
+   local detail
+   if bag>0 then
+    detail=slots>0 and 'Right-click to replace, empty or remove this bag. Drop a new bag here to swap. Drag between bag icons to reorder.'or 'Right-click to choose a bag or drop one here to equip it.'
+   end
+   if bag==0 and not f.title:IsShown()then
+    GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText(name)
+    U.BackpackShortcuts();GameTooltip:Show()
+   else tip(self,name,detail)end
+  end)
+  button:SetScript('OnLeave',function()U.HighlightBag(nil);GameTooltip:Hide()end)
+  f.bagIcons[id]=button
+ end
+ return sort
+end
+local function buildFooter(f)
+ for _,left in ipairs({true,false})do
+  local line=f:CreateTexture(nil,'ARTWORK')
+  line:SetTexture([[Interface\Buttons\WHITE8X8]])
+  line:SetHeight(1)
+  line:SetPoint('LEFT',f,left and 'BOTTOMLEFT'or 'BOTTOM',left and 12 or 0,31)
+  line:SetPoint('RIGHT',f,left and 'BOTTOM'or 'BOTTOMRIGHT',left and 0 or -12,31)
+  line:SetGradientAlpha('HORIZONTAL',1,.8,.45,left and 0 or .35,1,.8,.45,left and .35 or 0)
+ end
+ local count=f:CreateFontString(nil,'OVERLAY');C.Font(count,11,'OUTLINE')
+ count:SetPoint('LEFT',f,'BOTTOMLEFT',14,FOOTER_ROW_HEIGHT/2);count:SetTextColor(.93,.83,.63)
+ f.count=count
+end
 local function build()
  local f=CreateFrame('Frame','StormUIUnifiedBags',UIParent)
  -- Keep the bag surface above the action-bar editing handles and utility tray.
- f:SetFrameStrata('DIALOG');f:SetFrameLevel(24);f:EnableMouse(true);f:SetClampedToScreen(true)
- f:SetMovable(true);f:SetDontSavePosition(true);f:RegisterForDrag('LeftButton')
- f:SetScript('OnDragStart',function(self)
-  if cursorFree()and not hasSplit()then self.movingBag=true;self:StartMoving()end
- end)
- f:SetScript('OnDragStop',stopMoving)
+ f:SetFrameStrata('DIALOG');f:SetFrameLevel(24);f:EnableMouse(true)
+ draggable(f)
  f:SetScript('OnHide',function(self)
   restoreLoot(LootFrame)
   if B.DestroyItems then B.DestroyItems.Close(self)end
@@ -8682,24 +9036,7 @@ local function build()
  local title=f:CreateFontString(nil,'OVERLAY');C.Font(title,13,'OUTLINE')
  title:SetText((GetBagName and GetBagName(0))or'Backpack');title:SetTextColor(1,.82,.15,1)
  title:SetJustifyH('CENTER');title:SetWordWrap(false)
- local close=CreateFrame('Button',nil,f,'UIPanelCloseButton');close:SetPoint('TOPRIGHT',f,'TOPRIGHT',-5,-4)
- f.close=close
- close:SetScript('OnClick',U.Close)
- local categories=E.CreateToolbarButton(f,'categories');categories:SetPoint('RIGHT',close,'LEFT',-2,0)
- categories:RegisterForClicks('LeftButtonUp','RightButtonUp')
- categories:SetScript('OnClick',function(self,button)
-  if button=='RightButton'then openCategoryMenu(self)else toggleCategory('categories')end
- end)
- categories:SetScript('OnEnter',function(self)
-  tip(self,U.Categorized()and 'Switch to grid' or 'Show categories',U.Categorized()and
-   'Click a heading to fold it. Right-click a heading for options, or this button to regroup all.'or
-   'Group items without moving them. Right-click for layout options.')
- end)
- f.categories=categories;f.headings={}
- local sort=E.CreateToolbarButton(f,'sort');sort:SetPoint('RIGHT',categories,'LEFT',-2,0)
- sort:RegisterForClicks('LeftButtonUp','RightButtonUp')
- sort:SetScript('OnClick',function(_,button)if button=='RightButton'then B.OpenSettings()else B.Organize(false)end end)
- sort:SetScript('OnEnter',function(self)tip(self,'Organize bags','Left-click to sort the entire carried inventory. Right-click for Bags settings.')end)
+ local sort=buildTools(f,false)
  if B.DestroyItems then
   local destroy=E.CreateToolbarButton(f,'junk')
   destroy:SetPoint('RIGHT',sort,'LEFT',-2,0)
@@ -8707,35 +9044,7 @@ local function build()
   f.destroy=destroy
  end
  f.title=title
- f.sort=sort;f.bagIcons={}
- for id=0,LAST do
-  local bag=id
-  local button=iconButton(f,[[Interface\Icons\INV_Misc_Bag_08]],true)
-  if bag>0 then
-   local inventoryID,emptyArt=GetInventorySlotInfo('Bag'..(bag-1)..'Slot')
-   button.bag=bag;button.emptyArt=emptyArt
-   button:SetID(ContainerIDToInventoryID(bag) or inventoryID)
-   button:RegisterForDrag('LeftButton')
-   button:RegisterForClicks('LeftButtonUp','RightButtonUp')
-   button:SetScript('OnDragStart',startBagDrag)
-   button:SetScript('OnDragStop',stopBagDrag)
-   button:SetScript('OnReceiveDrag',equipBag)
-   button:SetScript('OnClick',function(self,click)if click=='RightButton'then U.OpenBagMenu(self)else equipBag(self)end end)
-  end
-  button:SetScript('OnEnter',function(self)
-   U.HighlightBag(bag)
-   local slots=GetContainerNumSlots(bag)or 0
-   local name=(GetBagName and GetBagName(bag))or ('Bag '..bag)
-   if slots>0 then name=name..(' |cffffff00(%d)|r'):format(slots)end
-   local detail
-   if bag>0 then
-    detail=slots>0 and 'Right-click to replace, empty or remove this bag. Drop a new bag here to swap. Drag between bag icons to reorder.'or 'Right-click to choose a bag or drop one here to equip it.'
-   end
-   tip(self,name,detail)
-  end)
-  button:SetScript('OnLeave',function()U.HighlightBag(nil);GameTooltip:Hide()end)
-  f.bagIcons[id]=button
- end
+ U.BindTitle(f,title)
  if KEYRING_CONTAINER or GetKeyRingSize then
   local key=iconButton(f,[[Interface\Icons\INV_Misc_Key_03]],true)
   f.keychain=key;f.keys={}
@@ -8749,17 +9058,7 @@ local function build()
     (E.Settings('bags').unified.showKeys and 'Click to hide Keys.'or 'Click to show Keys.'))
   end)
  end
- for _,left in ipairs({true,false})do
-  local line=f:CreateTexture(nil,'ARTWORK')
-  line:SetTexture([[Interface\Buttons\WHITE8X8]])
-  line:SetHeight(1)
-  line:SetPoint('LEFT',f,left and 'BOTTOMLEFT'or 'BOTTOM',left and 12 or 0,31)
-  line:SetPoint('RIGHT',f,left and 'BOTTOM'or 'BOTTOMRIGHT',left and 0 or -12,31)
-  line:SetGradientAlpha('HORIZONTAL',1,.8,.45,left and 0 or .35,1,.8,.45,left and .35 or 0)
- end
- local count=f:CreateFontString(nil,'OVERLAY');C.Font(count,11,'OUTLINE')
- count:SetPoint('LEFT',f,'BOTTOMLEFT',14,FOOTER_ROW_HEIGHT/2);count:SetTextColor(.93,.83,.63)
- f.count=count
+ buildFooter(f)
  f:Hide();return f
 end
 function U.HighlightBag(id)
@@ -8777,40 +9076,60 @@ function U.HighlightBag(id)
   end
  end
 end
-local function searchStatus(f,matches)
+local function searchStatus(f,matches,marks)
  if matches==0 then f.emptySearch:Show()else f.emptySearch:Hide()end
- for i=1,f.headingCount or 0 do
-  if matches==0 then f.headings[i]:Hide()else f.headings[i]:Show()end
+ local filtered=B.QoL and B.QoL.IsSearchFiltered
+ for _,mark in ipairs(marks)do
+  if mark:IsShown()then mark:SetAlpha(filtered and filtered(mark.slot)and 0 or 1)end
  end
 end
-local searching=false
-function U.UpdateSearchResults(matches,bankMatches)
- local active=matches~=nil or bankMatches~=nil
- if active~=searching then
-  searching=active
-  for _,view in pairs({categoryView,bank.view})do
-   if view.options.folded then view.repack=true;request()end
-  end
+local searchHits,carriedMatches,bankMatches
+local function sameSearchHits(hits)
+ if not hits or not searchHits then return hits==searchHits end
+ -- The caller has already confirmed that the total match counts agree.
+ for bag,slots in pairs(hits)do
+  local previous=searchHits[bag]
+  if not previous then return false end
+  for slot in pairs(slots)do if not previous[slot]then return false end end
  end
- if bank.frame then searchStatus(bank.frame,bankMatches)end
- if not panel or not U.open then return end
- searchStatus(panel,matches)
- local filtered=B.QoL and B.QoL.IsSearchFiltered
- for _,mark in ipairs(specialtyMarks)do
-  if mark:IsShown()then mark:SetAlpha(filtered and filtered(mark.slot)and 0 or 1)end
+ return true
+end
+function U.UpdateSearchResults(matches,inBank,hits)
+ if assignmentButton and not assignmentButton:GetParent():IsMouseEnabled()then assignmentButton:Hide()end
+ local changed=matches~=carriedMatches or inBank~=bankMatches or not sameSearchHits(hits)
+ carriedMatches,bankMatches=matches,inBank
+ if changed then
+  searchHits=hits
+  if U.Categorized()and (U.open or U.BankOpen())then request()end
+ end
+ if bank.frame then searchStatus(bank.frame,bankMatches,bank.marks)end
+ if panel and U.open then searchStatus(panel,carriedMatches,specialtyMarks)end
+end
+local function capacity(surface,free,total)
+ local value=free..' / '..total..' free'
+ if surface.readout~=value then
+  surface.count:SetText(value);surface.readout=value
+  if free==0 then surface.count:SetTextColor(1,.32,.24)
+  elseif free<5 then surface.count:SetTextColor(1,.67,.18)
+  else surface.count:SetTextColor(.93,.83,.63)end
  end
 end
 local function totalReadout()
  if not panel or not U.open then return end
  local free,total=0,0
  for id=0,LAST do free=free+(U.free[id]or 0);total=total+(U.sizes[id]or 0)end
- local value=free..' / '..total..' free'
- if U.readout~=value then
-  panel.count:SetText(value);U.readout=value
-  if free==0 then panel.count:SetTextColor(1,.32,.24)
-  elseif free<5 then panel.count:SetTextColor(1,.67,.18)
-  else panel.count:SetTextColor(.93,.83,.63)end
+ capacity(panel,free,total)
+end
+local function bankReadout()
+ if not U.BankOpen()then return end
+ local free,total=0,0
+ for id,size in pairs(bank.sizes)do
+  if size>0 then
+   total=total+size
+   free=free+(GetContainerNumFreeSlots(id)or 0)
+  end
  end
+ capacity(bank.frame,free,total)
 end
 local function updateBag(id)
  local free,family
@@ -8849,16 +9168,46 @@ local function connectHeader(backpack)
   token=watch;tokenState=watch and positionState(watch)
  end
  if token then placeWidget(token,'BOTTOMRIGHT',panel,'BOTTOMRIGHT',-13,26)end
- if search and search:IsShown()then
-  local onTextChanged=search:GetScript('OnTextChanged')
-  if onTextChanged then onTextChanged(search)end
- else U.UpdateSearchResults()end
 end
 -- Sections reorder the coordinates of native slots only. In particular, a
 -- stack shared by two saved outfits must still have exactly one click target.
 local sections={hearth={'0','Travel'},keys={'0k','Keys'},quest={'1','Quests'},sets={'2','Sets'},equipment={'3','Equipment'},
  consumables={'4','Consumables'},profession={'5','Professions'},misc={'6','Other'},
  review={'6r','Destroy only'},vendor={'6v','Vendor'},junk={'7','Junk for sale'},empty={'8','Free slots'}}
+local manualCategories={'quest','equipment','consumables','profession','misc'}
+local canAssign={}
+for _,key in ipairs(manualCategories)do canAssign[key]=true end
+local function setName(link)
+ local gear=E.GearRack
+ return gear and gear.BagSetName and gear.BagSetName(link)
+end
+local function assignment(settings,id)
+ local assignments=settings and settings.itemCategories
+ local category=type(assignments)=='table'and assignments[tostring(id)]
+ if canAssign[category]then return category end
+end
+local function assignmentConflict(bag,slot,id,name,class,classID,quest,set,mark,locked,action)
+ if not name or locked==true or locked==1 then return 'Checking item information.'end
+ if id==6948 then return 'The Hearthstone follows the Travel setting.'end
+ if quest or class=='Quest'or classID==12
+  or B.IsVendorQuestClass and B.IsVendorQuestClass(class,classID)
+  or B.IsVendorQuestSlot and B.IsVendorQuestSlot(bag,slot,id)then return 'Quest items keep their category.'end
+ if set then return 'Saved gear keeps its set or equipment category.'end
+ if mark then return 'Marked junk keeps its existing category.'end
+ if action then return 'This item is already in a junk review category.'end
+end
+local function slotAssignmentConflict(bag,slot,id,link,name,class,classID,quest,quality)
+ local _,count,locked=GetContainerItemInfo(bag,slot)
+ local marks=B.JunkMarks and B.JunkMarks()
+ local destroy=B.DestroyItems
+ local action=destroy and destroy.AutomaticCategory(destroy.AutomaticRules(),bag,slot,id,quality,link,count or 1)
+ return assignmentConflict(bag,slot,id,name,class,classID,quest,setName(link),marks and marks[id],locked,action)
+end
+function U.AssignedCategory(settings,bag,slot,id,link,name,class,quest,quality,classID)
+ if not settings or not settings.enabled or not settings.categories then return end
+ local category=assignment(settings,id)
+ if category and not slotAssignmentConflict(bag,slot,id,link,name,class,classID,quest,quality)then return category end
+end
 -- Split a band into columns or stacked sections. Prefer level bottoms beside
 -- each other and matching right edges between stacked sections when layouts
 -- have the same total height. Bound the search for split sets and materials.
@@ -8956,14 +9305,17 @@ local function planSections(groups,columns,aligned)
  plan.height=y
  return plan
 end
-function U.PackSections(groups,columns,aligned)
- local plan=sectionPlan
+function U.PackSections(groups,columns,aligned,projection)
+ -- The bank and backpack often have different match counts. Each open
+ -- search keeps its own last plan without evicting the inventory layout.
+ local plan=projection and projection.plan or sectionPlan
  if plan and plan.columns==columns and plan.aligned==aligned and #plan==#groups then
   for i,g in ipairs(groups)do
    if plan[i].count~=(g.collapsed and 0 or #g)or plan[i].min~=headingColumns(g)then plan=nil;break end
   end
  else plan=nil end
- if not plan then plan=planSections(groups,columns,aligned);sectionPlan=plan end
+ if not plan then plan=planSections(groups,columns,aligned)end
+ if projection then projection.plan=plan else sectionPlan=plan end
  for i,g in ipairs(groups)do
   local slot=plan[i]
   g.x,g.y,g.span,g.width=slot.x,slot.y,slot.span,slot.span*PITCH-4
@@ -8984,7 +9336,7 @@ local function packCategories(groups,columns,settings,options)
  local rank={}
  for i,key in ipairs(options.order or {})do rank[key]=i end
  if options.pin then rank[options.pin]=0 end
- for _,g in ipairs(groups)do g.collapsed=not searching and options.folded and options.folded[g.key]end
+ for _,g in ipairs(groups)do g.collapsed=options.folded and options.folded[g.key]end
  table.sort(groups,function(a,b)
   local x,y=rank[a.key]or math.huge,rank[b.key]or math.huge
   if x~=y then return x<y end
@@ -8998,8 +9350,6 @@ local function categoryLayout(settings,columns,order,sizes)
  local destroy=B.DestroyItems
  local automatic=destroy and destroy.AutomaticRules()
  B.RefreshItemClasses()
- local sets,itemID
- if E.GearRack and E.GearRack.BagSetIndex then sets,itemID=E.GearRack.BagSetIndex()end
  local groups,byKey,slots={},{},{}
  local function add(item,category,detail)
   local section=sections[category]
@@ -9015,29 +9365,37 @@ local function categoryLayout(settings,columns,order,sizes)
  for _,bag in ipairs(order)do
   for slot=1,sizes[bag]or 0 do
    local link=GetContainerItemLink(bag,slot)
-   local icon,count=GetContainerItemInfo(bag,slot)
-   local item={position=#slots+1,bag=bag,slot=slot,link=link or '',count=count or 1,id=0,category='misc'}
+   local icon,count,locked=GetContainerItemInfo(bag,slot)
+   local item={position=#slots+1,bag=bag,slot=slot,link=link or '',count=count or 1,id=0,category='misc',empty=not icon}
    slots[item.position]=item
    if link then
-    local name,_,q,level,req,class,sub,_,loc,_,value=GetItemInfo(link)
-    local quest,questID
-    if GetContainerItemQuestInfo then quest,questID=GetContainerItemQuestInfo(bag,slot)end
+    local name,_,q,level,req,class,sub,_,loc,_,value,classID=GetItemInfo(link)
+    local quest,questID,activeQuest
+    if GetContainerItemQuestInfo then quest,questID,activeQuest=GetContainerItemQuestInfo(bag,slot)end
+    local isQuest=quest==true or quest==1 or (tonumber(questID)or 0)>0
     item.id=tonumber(link:match('item:(%d+)'))or 0
     item.name,item.quality,item.itemLevel,item.requiredLevel=name,q,level,req
     item.subclass,item.equipLoc,item.sellPrice=sub,loc,value
     item.family=GetItemFamily and GetItemFamily(link)
-    item.category=B.Classify(item.id,class,quest==true or quest==1 or (tonumber(questID)or 0)>0,profile,loc,q)
-    item._subgroup=B.Subgroup(item)
-    item._sortName=(name or ''):lower()
-    local set=sets and sets[itemID(link)]
+    item.category=B.Classify(item.id,class,isQuest,profile,loc,q)
+    local set=setName(link)
     local action
     if automatic and item.category~='quest' and not set then
      action=destroy.AutomaticCategory(automatic,bag,slot,item.id,q,link,item.count)
     end
+    local assigned=assignment(settings,item.id)
+    if assigned and assignmentConflict(bag,slot,item.id,name,class,classID,isQuest or activeQuest==true or activeQuest==1,
+     set,marks and marks[item.id],locked,action)then
+     assigned=nil
+    end
+    item.category=assigned or item.category
+    item._subgroup=B.Subgroup(item)
+    item._sortName=(name or ''):lower()
     if item.id==6948 and settings.hearthstoneFirst~=false then add(item,'hearth')
     elseif set and settings.combineGear then add(item,'equipment')
     elseif set then add(item,'sets',settings.splitSets and set)
     elseif action then add(item,action)
+    elseif assigned then add(item,assigned)
     elseif item.category=='profession'and settings.splitMaterials and sub and sub~=''then add(item,'profession',sub)
     elseif item.category=='misc'and q==0 and value and value>0 and not (marks and marks[item.id])then add(item,'vendor')
     else add(item,item.category)end
@@ -9067,6 +9425,7 @@ end
 -- their current categories. Other sections retain their existing slot order.
 local function regroupSection(view,groups,key)
  local moved,byKey,result={},{},{}
+ local reorderFree=key=='8'
  local function append(g,item)
   local dest=byKey[g.key]
   if not dest then
@@ -9077,8 +9436,11 @@ local function regroupSection(view,groups,key)
  end
  for _,g in ipairs(groups)do
   for _,item in ipairs(g)do
-   if g.key==key or view.slots[item.position]and view.groups[view.slots[item.position].section].key==key then
+   local pos=view.slots[item.position]
+   local oldKey=pos and view.groups[pos.section].key
+   if g.key==key or oldKey==key then
     moved[item.position]=true
+    if g.key=='8'or oldKey=='8'then reorderFree=true end
    end
   end
  end
@@ -9088,8 +9450,8 @@ local function regroupSection(view,groups,key)
  for _,g in ipairs(groups)do
   for _,item in ipairs(g)do if moved[item.position]then append(g,item)end end
  end
- -- Empty slots have a native order even when a stack has just moved out.
- if byKey['8']then table.sort(byKey['8'],function(a,b)return a.position<b.position end)end
+ -- Restore native order when the regroup changes the free section.
+ if reorderFree and byKey['8']then table.sort(byKey['8'],function(a,b)return a.position<b.position end)end
  return result
 end
 function U.CategoryLayout(settings,columns,order)
@@ -9097,6 +9459,22 @@ function U.CategoryLayout(settings,columns,order)
  U.waiting=waiting
  return slots,groups,height
 end
+local function categoryEdges(groups,columns)
+ -- A gutter belongs between consecutive sections, even across split rows.
+ local edges={[0]=0}
+ local gutter=2*PAD+SECTION_GAP+SLOT-PITCH
+ for col=0,columns-1 do
+  edges[col+1]=math.max(edges[col+1]or 0,edges[col]+PITCH)
+  for _,g in ipairs(groups)do
+   if g.x==col*PITCH then
+    local last=col+g.span
+    edges[last]=math.max(edges[last]or 0,edges[col]+g.span*PITCH+gutter)
+   end
+  end
+ end
+ return edges
+end
+local function categoryWidth(g)return (g.span-1)*PITCH+SLOT+2*PAD end
 -- Freeze coordinates, never inventory contents. Native buttons continue to
 -- display and act on the current bag/slot, even when a sale leaves a hole.
 local function displayCategories(settings,columns,order,sizes,view,buildLayout)
@@ -9121,46 +9499,38 @@ local function displayCategories(settings,columns,order,sizes,view,buildLayout)
     height=packCategories(groups,columns,settings,options)
    end
   end
+  local observed=slots or view.slots
   view={columns=columns,aligned=settings.alignedRows,sets=settings.splitSets,mats=settings.splitMaterials,
    packed=groups,options=options,combine=settings.combineGear,checkCounts=view~=nil,
    hearth=settings.hearthstoneFirst,showKeys=sizes==U.sizes and settings.showKeys or false,
    order={},sizes={},slots={},keys={},groups={},height=height,waiting=waiting}
   for i,bag in ipairs(order)do view.order[i]=bag;view.sizes[bag]=sizes[bag]end
-  -- Shared column starts, fixed slot pitch. Only consecutive sections need
-  -- another gutter. A split in a different band must never stretch this row.
-  local edges={[0]=0}
-  local gutter=2*PAD+SECTION_GAP+SLOT-PITCH
-  for col=0,columns-1 do
-   edges[col+1]=math.max(edges[col+1]or 0,edges[col]+PITCH)
-   for _,g in ipairs(groups)do
-    if g.x==col*PITCH then
-     local last=col+g.span
-     edges[last]=math.max(edges[last]or 0,edges[col]+g.span*PITCH+gutter)
-    end
-   end
-  end
+  local edges=categoryEdges(groups,columns)
   view.width=edges[columns]
   for i,g in ipairs(groups)do
    local col=g.x/PITCH
    local x=edges[col]
-   local width=(g.span-1)*PITCH+SLOT+2*PAD
+   local width=categoryWidth(g)
    for j,item in ipairs(g)do
     if slots then
      -- Keep only slot identities for folding and moving frozen sections.
      g[j]={bag=item.bag,slot=item.slot,position=item.position,keySlot=item.keySlot,icon=item.icon,count=item.count}
     end
-    local pos={x=x+PAD+(j-1)%g.span*PITCH,y=item.y,section=i}
+    local pos={x=x+PAD+(j-1)%g.span*PITCH,y=item.y,section=i,index=j,missing=false}
     if item.keySlot then
      pos.slot,pos.icon,pos.count=item.keySlot,item.icon,item.count
      view.keys[#view.keys+1]=pos
     else
      pos.bag,pos.slot=item.bag,item.slot
+     pos.empty=observed[item.position].empty
      view.slots[item.position]=pos
     end
    end
    -- Empty slots can fill with purchases and loot before the next regroup.
-   view.groups[i]={label=g.key=='8'and 'New / free'or g.label,x=x,y=g.y+TITLE,width=width,
-    height=g.height-TITLE-SECTION_GAP,count=#g,empty=g.key=='8',key=g.key,category=g.category,collapsed=g.collapsed}
+   local empty=g.key=='8'
+   if empty then view.freeSection=i end
+   view.groups[i]={label=empty and 'New / free'or g.label,x=x,y=g.y+TITLE,width=width,
+    height=g.height-TITLE-SECTION_GAP,count=#g,empty=empty,key=g.key,category=g.category,collapsed=g.collapsed}
   end
  end
  return view
@@ -9168,6 +9538,58 @@ end
 function U.DisplayCategories(settings,columns,order)
  categoryView=displayCategories(settings,columns,order,U.sizes,categoryView,U.CategoryLayout)
  return categoryView.slots,categoryView.groups,categoryView.height,categoryView.width
+end
+local function projectCategories(view)
+ if not view then return end
+ if not searchHits then view.projection=nil;return end
+ if view.projection and view.projection.hits==searchHits then return view.projection end
+ -- Packing mutates coordinates. Reuse separate scratch slots so a search
+ -- never changes the frozen order or allocates two tables for every match.
+ local result=view.projection or {packed={},pool={},groups={},slots={},keys={}}
+ result.hits,result.scale=searchHits,1
+ wipe(result.slots);wipe(result.keys)
+ local groups,used=result.packed,0
+ local groupCount=0
+ for i,source in ipairs(view.packed)do
+  local group
+  for _,item in ipairs(source)do
+   local slots=searchHits[item.keySlot and KEYRING or item.bag]
+   if slots and slots[item.keySlot or item.slot]then
+    if not group then
+     groupCount=groupCount+1
+     group=groups[groupCount]
+     if group then wipe(group)else group={};groups[groupCount]=group end
+     group.label=view.groups[i].label
+    end
+    used=used+1
+    local match=result.pool[used]
+    if not match then match={};result.pool[used]=match end
+    match.position,match.keySlot=item.position,item.keySlot
+    group[#group+1]=match
+   end
+  end
+ end
+ for i=#groups,groupCount+1,-1 do groups[i]=nil;result.groups[i]=nil end
+ local height=U.PackSections(groups,view.columns,view.aligned,result)
+ local edges=categoryEdges(groups,view.columns)
+ local width=0
+ for i,g in ipairs(groups)do
+  local x=edges[g.x/PITCH]
+  local span=categoryWidth(g)
+  width=math.max(width,x+span)
+  local section=result.groups[i]or{}
+  result.groups[i]=section
+  section.label,section.x,section.y=g.label,x,g.y+TITLE
+  section.width,section.height,section.count=span,g.height-TITLE-SECTION_GAP,#g
+  for j,item in ipairs(g)do
+   item.x,item.section=x+PAD+(j-1)%g.span*PITCH,i
+   if item.keySlot then result.keys[item.keySlot]=item else result.slots[item.position]=item end
+  end
+ end
+ -- Expanding many folded matches can exceed the stationary tray.
+ if #groups>0 then result.scale=math.min(1,view.width/width,view.height/height)end
+ view.projection=result
+ return result
 end
 local function accentSection(outline)
  -- The native 128x16 tooltip atlas has a top-left corner at (64,0).
@@ -9223,43 +9645,186 @@ local function sectionLeave(button)
  local section=button.stormSection
  if section then section:SetAlpha(.88);section.label:SetTextColor(1,.82,.32)end
 end
-local function attachSection(button,section)
+local function assignmentSlot(button)
+ local bag=button and button.stormCategoryBag
+ if not bag or button.stormFolded or not button:IsShown()or not button:IsMouseEnabled()
+  or button:GetAlpha()==0 or InCombatLockdown()or not cursorFree()or hasSplit()then return end
+ local parent=button:GetParent()
+ if (parent==BankFrame and BANK_ID or parent:GetID())==bag then return bag end
+end
+local assignmentMenu
+local function openAssignment(button,bag,slot,link)
+ local id=link and tonumber(link:match('item:(%d+)'))
+ if not id or id==0 then return end
+ local settings=E.Settings('bags').unified
+ local function conflict()
+  local name,_,quality,_,_,class,_,_,_,_,_,classID=GetItemInfo(link)
+  local quest,questID,active
+  if GetContainerItemQuestInfo then quest,questID,active=GetContainerItemQuestInfo(bag,slot)end
+  return slotAssignmentConflict(bag,slot,id,link,name,class,classID,
+   quest==true or quest==1 or (tonumber(questID)or 0)>0 or active==true or active==1,quality)
+ end
+ local function save(category)
+  if not U.Categorized()or assignmentSlot(button)~=bag or button:GetID()~=slot or GetContainerItemLink(bag,slot)~=link
+   or E.Settings('bags').unified~=settings then return end
+  local blocked=category and conflict()
+  if blocked then E.Print(blocked);return end
+  local assignments=settings.itemCategories
+  if type(assignments)~='table'then assignments={};settings.itemCategories=assignments end
+  assignments[tostring(id)]=category
+  if not next(assignments)then settings.itemCategories=nil end
+  if B.QoL and B.QoL.RefreshStorageSearch then B.QoL.RefreshStorageSearch()end
+ end
+ assignmentMenu=assignmentMenu or CreateFrame('Frame','StormBagAssignmentMenu',UIParent,'UIDropDownMenuTemplate')
+ UIDropDownMenu_Initialize(assignmentMenu,function(_,level)
+  local function add(text,fn,checked)
+   local info=UIDropDownMenu_CreateInfo()
+   info.text=text;info.func=fn;info.isTitle=not fn
+   info.notCheckable=checked==nil;info.isNotRadio=true;info.checked=checked
+   UIDropDownMenu_AddButton(info,level)
+  end
+  add('Item '..id..' · Eligible copies after regroup')
+  local blocked=conflict()
+  local current=assignment(settings,id)
+  if blocked then add(blocked)
+  else
+   local section=button.stormSection
+   if section then add('Current section: '..section.label:GetText())end
+   for _,category in ipairs(manualCategories)do
+    add(sections[category][2],function()save(category)end,current==category)
+   end
+  end
+  if current then add('Reset item category',function()save(nil)end)end
+ end,'MENU')
+ ToggleDropDownMenu(1,nil,assignmentMenu,button,0,0)
+end
+-- Calling a saved Blizzard OnClick from addon Lua can block protected item
+-- use even on an unprotected button. Only our own Ctrl target handles clicks.
+local function ctrlOnly()
+ return C.IsClientFlag(IsControlKeyDown())and not C.IsClientFlag(IsAltKeyDown())and not C.IsClientFlag(IsShiftKeyDown())
+end
+local function assignmentClick(self,mouse)
+ local button=self:GetParent()
+ local bag=assignmentSlot(button)
+ if not bag or not self:IsShown()or not ctrlOnly()or not U.Categorized()then return end
+ local slot=button:GetID()
+ local link=GetContainerItemLink(bag,slot)
+ if slot~=self.slot or link~=self.link then self:Hide();return end
+ if mouse=='RightButton'then openAssignment(button,bag,slot,link)
+ elseif mouse=='LeftButton'and DressUpItemLink and C.IsClientFlag(IsModifiedClick('DRESSUP'))then
+  DressUpItemLink(link)
+ end
+end
+local function updateAssignment(button)
+ local target=assignmentButton
+ if target and button==target then button=target:GetParent()end
+ local bag=button and button.stormCategoryBag and ctrlOnly()and assignmentSlot(button)
+ local link=bag and U.Categorized()and GetContainerItemLink(bag,button:GetID())
+ if not link then
+  if target then target:Hide()end
+  return
+ end
+ if not target then
+  target=CreateFrame('Button',nil,button)
+  assignmentButton=target
+  target:RegisterForClicks('LeftButtonUp','RightButtonUp')
+  target:SetScript('OnClick',assignmentClick)
+  target:SetScript('OnEnter',function(self)
+   sectionEnter(self:GetParent())
+   tip(self,self.link,'Right-click to assign or reset the item category.')
+  end)
+  target:SetScript('OnLeave',function(self)self:Hide()end)
+  target:SetScript('OnHide',function(self)
+   sectionLeave(self:GetParent())
+   if GameTooltip and GameTooltip:IsOwned(self)then GameTooltip:Hide()end
+  end)
+  -- Cover missed key releases (for example, after switching windows).
+  target:SetScript('OnUpdate',function(self)
+   if not ctrlOnly()or not assignmentSlot(self:GetParent())then self:Hide()end
+  end)
+ elseif target:GetParent()~=button then
+  target:Hide();target:ClearAllPoints();target:SetParent(button)
+ end
+ target.slot,target.link=button:GetID(),link
+ target:SetAllPoints(button)
+ target:SetFrameLevel(button:GetFrameLevel()+1)
+ target:Show()
+end
+local function itemEnter(button)
+ sectionEnter(button)
+ if button.stormCategoryBag then updateAssignment(button)end
+end
+local function attachSection(button,section,bag)
  button.stormSection=section
+ if section and not section.collapsed and bag and (not button.IsProtected or not button:IsProtected())then
+  button.stormCategoryBag=bag
+ else releaseCategorySlot(button)end
  if section and section.collapsed then
   button.stormFolded=true;button:Hide()
  elseif button.stormFolded then button.stormFolded=nil;button:Show()end
  if section and not button.stormSectionHook then
   button.stormSectionHook=true
-  button:HookScript('OnEnter',sectionEnter)
+  button:HookScript('OnEnter',itemEnter)
   button:HookScript('OnLeave',sectionLeave)
   button:HookScript('OnShow',function(self)if self.stormFolded then self:Hide()end end)
  end
 end
+local function updateCount(f,view,pos,empty)
+ pos.empty=empty
+ local group=view.groups[pos.section]
+ local missing=group.empty~=empty
+ if missing==pos.missing then return end
+ group.count=group.count+(missing and -1 or 1)
+ pos.missing=missing
+ if not f.searchLayout then f.headings[pos.section].count:SetText(group.count)end
+end
+local function swapCategoryPositions(view,a,b)
+ local groupA,groupB=view.packed[a.section],view.packed[b.section]
+ groupA[a.index],groupB[b.index]=groupB[b.index],groupA[a.index]
+ a.x,b.x=b.x,a.x
+ a.y,b.y=b.y,a.y
+ a.section,b.section=b.section,a.section
+ a.index,b.index=b.index,a.index
+ -- Carry the previous count contribution with each position.
+ a.missing,b.missing=b.missing,a.missing
+end
 local function refreshCounts(f,view,bag)
  if not view or not f then return end
+ local free,first=view.freeSection,1
+ local packed=free and view.packed[free]
+ local moved
  for _,pos in ipairs(view.slots)do
   if not bag or pos.bag==bag then
    local empty=not GetContainerItemInfo(pos.bag,pos.slot)
-   local group=view.groups[pos.section]
-   local missing=group.empty~=empty
-   if missing~=pos.missing then
-    if missing then group.count=group.count-1 elseif pos.missing then group.count=group.count+1 end
-    pos.missing=missing
-    f.headings[pos.section].count:SetText(group.count)
+   if pos.empty and not empty and packed then
+    -- Packed order follows the displayed rows. An arrival already in the
+    -- free section only needs to look at positions ahead of itself.
+    local last=pos.section==free and pos.index-1 or #packed
+    while first<=last do
+     local vacant=view.slots[packed[first].position]
+     first=first+1
+     if not GetContainerItemInfo(vacant.bag,vacant.slot)then
+      swapCategoryPositions(view,pos,vacant)
+      updateCount(f,view,vacant,true)
+      moved=true
+      break
+     end
+    end
    end
+   updateCount(f,view,pos,empty)
   end
  end
+ if moved then view.projection=nil;request()end
 end
 local sectionMenu
 local function sectionClick(button,mouse)
  local f=button.surface
  local view=f==panel and categoryView or f==bank.frame and bank.view
- if not view or not cursorFree()then return end
+ if not view or searchHits or f.searchLayout or not cursorFree()then return end
  local index=button.index
  local g,options=view.groups[index],view.options
  local function repack()view.repack=true;request()end
  local function fold()
-  if searching then return end
   options.folded=options.folded or {}
   options.folded[g.key]=not options.folded[g.key]or nil
   if not next(options.folded)then options.folded=nil end
@@ -9279,7 +9844,7 @@ local function sectionClick(button,mouse)
  UIDropDownMenu_Initialize(sectionMenu,function(_,level)
   local function add(text,fn,checked)
    local info=UIDropDownMenu_CreateInfo()
-   info.text=text;info.func=fn;info.isTitle=not fn
+   info.text=text;info.func=fn and function()if not searchHits and not f.searchLayout then fn()end end;info.isTitle=not fn
    info.notCheckable=checked==nil;info.isNotRadio=true;info.checked=checked
    UIDropDownMenu_AddButton(info,level)
   end
@@ -9287,7 +9852,7 @@ local function sectionClick(button,mouse)
    add(text,function()toggleCategory(key)end,E.Settings('bags').unified[key]==true)
   end
   add(g.label)
-  if not searching then add(g.collapsed and 'Expand'or 'Collapse',fold)end
+  add(g.collapsed and 'Expand'or 'Collapse',fold)
   local pinned=options.pin==g.key
   add('Pin first',function()options.pin=not pinned and g.key or nil;repack()end,pinned)
   if not pinned then
@@ -9310,9 +9875,11 @@ local function sectionClick(button,mouse)
  end,'MENU')
  ToggleDropDownMenu(1,nil,sectionMenu,button,0,0)
 end
-local function drawSections(f,groups,x,top)
- f.headingCount=groups and #groups or 0
- for i=f.headingCount+1,#f.headings do f.headings[i]:Hide()end
+local function drawSections(f,groups,x,top,projection)
+ f.searchLayout=projection~=nil
+ local scale=projection and projection.scale or 1
+ groups=projection and projection.groups or groups
+ for i=(groups and #groups or 0)+1,#f.headings do f.headings[i]:Hide()end
  for i,g in ipairs(groups or {})do
   local outline=f.headings[i]
   if not outline then
@@ -9333,7 +9900,8 @@ local function drawSections(f,groups,x,top)
    count:SetTextColor(.82,.75,.58);outline.count=count
    outline.label=label;f.headings[i]=outline
   end
-  outline:ClearAllPoints();outline:SetPoint('TOPLEFT',f,'TOPLEFT',x+g.x,-top-g.y)
+  outline:SetScale(scale);outline:ClearAllPoints()
+  outline:SetPoint('TOPLEFT',f,'TOPLEFT',x/scale+g.x,-top/scale-g.y)
   outline:SetSize(g.width,g.height)
   outline.header:SetSize(g.width,TITLE)
   outline.collapsed=g.collapsed
@@ -9371,10 +9939,21 @@ local function keyClick(button,click)
  if click=='RightButton'and cursorFree()and not InCombatLockdown()
   and not (MerchantFrame and MerchantFrame:IsShown())then UseContainerItem(KEYRING,slot)end
 end
-local function drawKeys(f,view,x,top)
+local function searchSlot(button,projection,match)
+ local filter=B.QoL and B.QoL.SetSearchFiltered
+ if not projection or not filter then return true end
+ filter(button,not match)
+ -- Filtered native buttons are transparent and mouse-disabled. Their next
+ -- match (or clearing search) places them using the current layout.
+ return match~=nil
+end
+local function drawKeys(f,view,x,top,projection)
  if not f.keys then return end
  local keys=view and view.keys
- for i=#(keys or {})+1,#f.keys do f.keys[i]:Hide()end
+ local keyCount=keys and #keys or 0
+ if f.keyCount~=keyCount and B.QoL and B.QoL.RefreshStorageSearch then B.QoL.RefreshStorageSearch()end
+ f.keyCount=keyCount
+ for i=keyCount+1,#f.keys do f.keys[i]:Hide()end
  for i,pos in ipairs(keys or {})do
   local b=f.keys[i]
   if not b then
@@ -9388,8 +9967,13 @@ local function drawKeys(f,view,x,top)
   b:SetID(pos.slot);b.art:SetTexture(pos.icon)
   if B.AttachLootGlow then B.AttachLootGlow(b,KEYRING)end
   b.quantity:SetText((pos.count or 1)>1 and pos.count or '')
-  b:ClearAllPoints();b:SetPoint('TOPLEFT',f,'TOPLEFT',x+pos.x,-top-pos.y)
-  attachSection(b,f.headings[pos.section]);if not b.stormFolded then b:Show()end
+  local match=projection and projection.keys[pos.slot]
+  local visible=match or pos
+  local scale=match and projection.scale or 1
+  searchSlot(b,projection,match)
+  placeWidget(b,'TOPLEFT',f,'TOPLEFT',x+visible.x*scale,-top-visible.y*scale,f,scale)
+  attachSection(b,(match or not projection)and f.headings[visible.section]or nil)
+  if not b.stormFolded then b:Show()end
  end
 end
 -- The bag buttons already show the backpack. Wrap only if space is tight.
@@ -9456,10 +10040,11 @@ local function layout(total,settings,outline)
  surface:SetScale(scale);surface:ClearAllPoints()
  surface:SetPoint('BOTTOMRIGHT',UIParent,'BOTTOMRIGHT',(x or -offsetX)/scale,(y or offsetY)/scale);surface:SetSize(width,height)
  if outline then outline.columns=columns;return end
+ local projection=projectCategories(categoryView)
  panel.tray:ClearAllPoints();panel.tray:SetPoint('TOPLEFT',panel,'TOPLEFT',gridX-5,-trayTop)
  panel.tray:SetSize(gridWidth+7,trayHeight)
- drawSections(panel,groups,gridX,gridTop)
- drawKeys(panel,categoryView,gridX,gridTop)
+ drawSections(panel,groups,gridX,gridTop,projection)
+ drawKeys(panel,categoryView,gridX,gridTop,projection)
  U.columns=columns
  local slotPosition,specialtyCount=0,0
  for index,id in ipairs(order)do
@@ -9490,13 +10075,18 @@ local function layout(total,settings,outline)
     local button=_G[name..'Item'..(frame.size+1-slot)]
     local state=record.slots[button]
     if not state then state=positionState(button);record.slots[button]=state end
-    local pos=positions and positions[slotPosition+1]
-    attachSection(button,pos and panel.headings[pos.section])
-    local x=gridX+(pos and pos.x or (slotPosition%columns)*PITCH)
-    local y=-gridTop-(pos and pos.y or math.floor(slotPosition/columns)*PITCH)
-    placeWidget(button,'TOPLEFT',panel,'TOPLEFT',x,y)
-    styleSlotFace(button,state,family)
-    if family>0 and not button.stormFolded then specialtyCount=specialtyCount+1;markSpecialty(button,specialtyCount,family)end
+    local match=projection and projection.slots[slotPosition+1]
+    local pos=match or positions and positions[slotPosition+1]
+    local scale=match and projection.scale or 1
+    local shown=searchSlot(button,projection,match)
+    attachSection(button,pos and (match or not projection)and panel.headings[pos.section]or nil,id)
+    if shown then
+     local x=gridX+(pos and pos.x*scale or (slotPosition%columns)*PITCH)
+     local y=-gridTop-(pos and pos.y*scale or math.floor(slotPosition/columns)*PITCH)
+     placeWidget(button,'TOPLEFT',panel,'TOPLEFT',x,y,panel,scale)
+     styleSlotFace(button,state,family)
+     if family>0 and not button.stormFolded then specialtyCount=specialtyCount+1;markSpecialty(button,specialtyCount,family)end
+    end
     slotPosition=slotPosition+1
    end
   end
@@ -9504,6 +10094,8 @@ local function layout(total,settings,outline)
  for i=specialtyCount+1,#specialtyMarks do specialtyMarks[i]:Hide()end
  local opening=not U.open
  panel:Show();U.open=true;totalReadout();connectHeader(U.bags[0])
+ searchStatus(panel,carriedMatches,specialtyMarks)
+ if opening and B.QoL and B.QoL.RefreshStorageSearch then B.QoL.RefreshStorageSearch()end
  if opening and settings.categories and B.AutoSort then B.AutoSort.CategoryOpened(false)end
  if categoryView and categoryView.checkCounts then refreshCounts(panel,categoryView);categoryView.checkCounts=nil end
  raiseLoot(LootFrame)
@@ -9577,6 +10169,7 @@ end
 local function buildBank()
  local f=CreateFrame('Frame','StormUIUnifiedBank',UIParent)
  f:SetFrameStrata('DIALOG');f:SetFrameLevel(30);f:EnableMouse(true)
+ draggable(f);f:SetScript('OnHide',stopMoving)
  C.SetBagPanelAppearance(f,true)
  local tray=CreateFrame('Frame',nil,f);tray:SetFrameLevel(f:GetFrameLevel());tray:EnableMouse(false)
  C.SetBagInsetAppearance(tray,true)
@@ -9586,15 +10179,12 @@ local function buildBank()
  f.emptySearch:SetText('No matching items in bank');f.emptySearch:Hide()
  local title=f:CreateFontString(nil,'OVERLAY');C.Font(title,13,'OUTLINE')
  title:SetPoint('TOPLEFT',f,'TOPLEFT',14,-15);title:SetText(BANK or 'Bank');title:SetTextColor(1,.82,.15)
- local categories=E.CreateToolbarButton(f,'categories')
- categories:SetPoint('TOPRIGHT',f,'TOPRIGHT',-8,-7);categories:RegisterForClicks('LeftButtonUp','RightButtonUp')
- categories:SetScript('OnClick',function(self,button)
-  if button=='RightButton'then openCategoryMenu(self)else toggleCategory('categories')end
- end)
- categories:SetScript('OnEnter',function(self)
-  tip(self,U.Categorized()and 'Switch to grid'or'Show categories','Right-click for layout options.')
- end)
- f.categories=categories
+ U.BindTitle(f,title)
+ buildTools(f,true);buildFooter(f)
+ local buy=CreateFrame('Button',nil,f,'UIPanelButtonTemplate')
+ buy:SetSize(112,21);buy:SetPoint('RIGHT',f,'TOPRIGHT',-10,-48)
+ buy:SetScript('OnClick',offerBankSlot)
+ f.purchase=buy
  f:Hide()
  return f
 end
@@ -9606,42 +10196,37 @@ local function bounds(frame)
 end
 local function placeBankPanel(f,width,height,settings)
  local sl,sr,sb,st=bounds(UIParent)
- local nl,nr,nb,nt=bounds(BankFrame)
- if not nr then return false end
+ local nl,_,_,nt=bounds(BankFrame)
+ if not nl then return false end
+ local pos=settings.bankPosition
+ local fixed=type(pos)=='table'and tonumber(pos.x)and tonumber(pos.y)
+ if fixed then nl,nt=sl+pos.x,st+pos.y end
  local preferred=math.max(MIN_SCALE,math.min(MAX_SCALE,tonumber(settings.scale)or 100))/100
- local best,clear
- local cl,cr,cb,ct
- if U.open then cl,cr,cb,ct=bounds(panel)end
  local function fit(l,r,b,t)
   if r<=l or t<=b then return end
   local scale=math.min(preferred,(r-l)/width,(t-b)/height)
-  return {x=l,y=math.min(t,math.max(b+height*scale,nt)),scale=scale}
+  return {x=math.max(l,math.min(nl,r-width*scale)),y=math.min(t,math.max(b+height*scale,nt)),scale=scale}
  end
- local function consider(l,r,b,t)
-  local candidate=fit(l,r,b,t)
-  if not candidate then return end
-  if not best or candidate.scale>best.scale then best=candidate end
-  local spaces={{l,r,b,t}}
-  if cl and cl<r and cr>l and cb<t and ct>b then
-   spaces={{l,cl-8,b,t},{cr+8,r,b,t},{l,r,b,cb-8},{l,r,ct+8,t}}
-  end
-  for _,space in ipairs(spaces)do
-   local available=fit(unpack(space))
-   if available and (not clear or available.scale>clear.scale)then clear=available end
-  end
- end
- consider(nr+8,sr-8,sb+8,st-8)
- consider(sl+8,nl-8,sb+8,st-8)
- consider(sl+8,sr-8,sb+8,nb-8)
- consider(sl+8,sr-8,nt+8,st-8)
+ local l,r,b,t=sl+8,sr-8,sb+8,st-8
+ local best=fit(l,r,b,t)
  if not best then return false end
- local pos=clear and clear.scale>=best.scale*.75 and clear or best
- f:SetScale(pos.scale);f:ClearAllPoints()
- f:SetPoint('TOPLEFT',UIParent,'TOPLEFT',(pos.x-sl)/pos.scale,(pos.y-st)/pos.scale)
+ if U.open and not fixed then
+  local cl,cr,cb,ct=bounds(panel)
+  if cl and cl<r and cr>l and cb<t and ct>b then
+   local clear
+   for _,space in ipairs({{l,cl-8,b,t},{cr+8,r,b,t},{l,r,b,cb-8},{l,r,ct+8,t}})do
+    local available=fit(unpack(space))
+    if available and (not clear or available.scale>clear.scale)then clear=available end
+   end
+   if clear and clear.scale>=best.scale*.75 then best=clear end
+  end
+ end
+ f:SetScale(best.scale);f:ClearAllPoints()
+ f:SetPoint('TOPLEFT',UIParent,'TOPLEFT',(best.x-sl)/best.scale,(best.y-st)/best.scale)
  f:SetSize(width,height)
  return true
 end
-local function bankSlots()
+local function bankSlots(ordering)
  local order,buttons={BANK_ID},{}
  bank.sizes[BANK_ID]=NUM_BANKGENERIC_SLOTS or 28
  for slot=1,bank.sizes[BANK_ID]do
@@ -9651,7 +10236,8 @@ local function bankSlots()
  end
  bank.syncing=true
  local changed
- for id=LAST+1,LAST_BANK do
+ for i=2,#ordering do
+  local id=ordering[i]
   local size,frame=GetContainerNumSlots(id),nativeFrame(id)
   if size>0 and bank.opened[id]==nil then bank.opened[id]=not frame end
   if frame and frame.size~=size then CloseBag(id);frame=nil;changed=true end
@@ -9671,11 +10257,64 @@ local function bankSlots()
  if changed and U.open then request()end
  return order,buttons
 end
+-- Hiding BankFrame itself closes the bank. Its children must stay alive for
+-- native slot clicks, updates, Escape, and purchase confirmation.
+local function maskBankShell(f)
+ if not bank.shell then
+  local shell={hidden={},mouse=BankFrame:IsMouseEnabled()}
+  bank.shell=shell
+  BankFrame:EnableMouse(false)
+  for _,region in ipairs({BankFrame:GetRegions()})do mask(shell,region)end
+  for _,child in ipairs({BankFrame:GetChildren()})do
+   if child~=BankFrameMoneyFrame and not bank.slots[child]then mask(shell,child)end
+  end
+  -- The purchase button is nested under PurchaseInfo. A transparent parent
+  -- does not stop descendants from accepting mouse input.
+  mask(shell,BankFramePurchaseButton)
+  if BankFrameMoneyFrame then
+   local money=BankFrameMoneyFrame
+   shell.money=positionState(money)
+   shell.money.strata,shell.money.level=money:GetFrameStrata(),money:GetFrameLevel()
+   money:SetFrameStrata(f:GetFrameStrata());money:SetFrameLevel(f:GetFrameLevel()+2)
+  end
+ end
+ if BankFrameMoneyFrame then placeWidget(BankFrameMoneyFrame,'RIGHT',f,'BOTTOMRIGHT',-12,FOOTER_ROW_HEIGHT/2,f)end
+end
+local function bankTools(f,ordering)
+ local owned,full=GetNumBankSlots()
+ f.owned=owned
+ if C.IsClientFlag(full)or owned>=LAST_BANK-LAST then f.purchase:Hide()
+ else
+  local cost=GetBankSlotCost(owned)
+  f.slotPrice=GetCoinTextureString and GetCoinTextureString(cost,12)or cost..'c'
+  f.purchase:SetText('Buy slot  '..f.slotPrice);f.purchase:Show()
+ end
+ if U.Categorized()then f.sort:Hide()else f.sort:Show()end
+ for index=1,LAST_BANK-LAST do
+  local id=ordering[index+1]or LAST+index
+  local icon=f.bagIcons[id]
+  icon:SetPoint('TOPLEFT',f,'TOPLEFT',12+(index-1)*BAG_STEP,-36)
+  icon.locked=index>owned
+  if icon.locked then
+   bank.equipped[id]=nil
+   icon.art:SetTexture(icon.emptyArt);icon.art:SetVertexColor(.88,.19,.17)
+   icon.family=0
+  else
+   icon.art:SetVertexColor(1,1,1)
+   updateBagIcon(icon,id)
+   local _,family=GetContainerNumFreeSlots(id)
+   icon.family=family or 0
+  end
+  styleBagIcon(icon,icon.family)
+ end
+end
 local function refreshBank(settings)
  if not BankFrame or not BankFrame:IsShown()then return end
+ if bank.frame and bank.frame.movingBag then return end
  if bank.frame and bank.frame:IsShown()and (hasSplit()or not cursorFree())then bank.deferred=true;return end
  bank.deferred=nil
- local order,buttons=bankSlots()
+ local ordering=B.UnifiedBagOrder(settings,true)
+ local order,buttons=bankSlots(ordering)
  if not order then return end
  if InCombatLockdown()then
   for _,button in ipairs(buttons)do
@@ -9692,12 +10331,18 @@ local function refreshBank(settings)
  if not bank.frame then bank.frame=buildBank();U.ApplyBackgroundOpacity(B.BackgroundOpacity())end
  local f=bank.frame
  local gridWidth=bank.view and bank.view.width or columns*PITCH
- if not placeBankPanel(f,gridWidth+22,BANK_GRID_TOP+height+12,settings)then return end
- f.tray:SetPoint('TOPLEFT',f,'TOPLEFT',6,-BANK_GRID_TOP+6)
+ local width=math.max(320,gridWidth+22)
+ local gridX=(width-gridWidth)*.5
+ if not placeBankPanel(f,width,BANK_GRID_TOP+height+2+FOOTER_ROW_HEIGHT,settings)then return end
+ local projection=projectCategories(bank.view)
+ bankTools(f,ordering)
+ f.tray:SetPoint('TOPLEFT',f,'TOPLEFT',gridX-5,-BANK_GRID_TOP+6)
  f.tray:SetSize(gridWidth+7,height+8)
- drawSections(f,groups,11,BANK_GRID_TOP)
+ drawSections(f,groups,gridX,BANK_GRID_TOP,projection)
+ local specialtyCount=0
  for i,button in ipairs(buttons)do
   local parent=button:GetParent()
+  local state,family
   if parent==BankFrame then
    if not bank.slots[button]then
     local state=positionState(button)
@@ -9705,6 +10350,7 @@ local function refreshBank(settings)
     bank.slots[button]=state
     button:SetFrameStrata(f:GetFrameStrata());button:SetFrameLevel(f:GetFrameLevel()+2)
    end
+   state,family=bank.slots[button],0
   else
    local record=held[parent]
    if not record then
@@ -9717,19 +10363,32 @@ local function refreshBank(settings)
     mask(record,parent.epochBagAffinity);mask(record,parent.epochBagOrganize)
    end
    if not record.slots[button]then record.slots[button]=positionState(button)end
+   record.family=f.bagIcons[parent:GetID()].family
+   state,family=record.slots[button],record.family
   end
-  local pos=positions and positions[i]
-  attachSection(button,pos and f.headings[pos.section])
-  local x=pos and pos.x or (i-1)%columns*PITCH
-  local y=pos and pos.y or math.floor((i-1)/columns)*PITCH
-  placeWidget(button,'TOPLEFT',f,'TOPLEFT',11+x,-BANK_GRID_TOP-y,f)
+  local match=projection and projection.slots[i]
+  local pos=match or positions and positions[i]
+  local scale=match and projection.scale or 1
+  local shown=searchSlot(button,projection,match)
+  attachSection(button,pos and (match or not projection)and f.headings[pos.section]or nil,parent==BankFrame and BANK_ID or parent:GetID())
+  if shown then
+   local x=pos and pos.x*scale or (i-1)%columns*PITCH
+   local y=pos and pos.y*scale or math.floor((i-1)/columns)*PITCH
+   placeWidget(button,'TOPLEFT',f,'TOPLEFT',gridX+x,-BANK_GRID_TOP-y,f,scale)
+   styleSlotFace(button,state,family)
+   if family>0 and not button.stormFolded then
+    specialtyCount=specialtyCount+1
+    markSpecialty(button,specialtyCount,family,f,bank.marks)
+   end
+  end
  end
- f:Show()
+ for i=specialtyCount+1,#bank.marks do bank.marks[i]:Hide()end
+ maskBankShell(f)
+ local opening=not f:IsShown()
+ f:Show();bankReadout()
+ searchStatus(f,bankMatches,bank.marks)
  if bank.view and bank.view.checkCounts then refreshCounts(f,bank.view);bank.view.checkCounts=nil end
- if search and search:GetText()~=''then
-  local refreshSearch=search:GetScript('OnTextChanged')
-  if refreshSearch then refreshSearch(search)end
- end
+ if opening and B.QoL and B.QoL.RefreshStorageSearch then B.QoL.RefreshStorageSearch()end
 end
 refresh=function()
  driver:SetScript('OnUpdate',nil)
@@ -9745,7 +10404,7 @@ local function enableHooks()
  end)
  hooksecurefunc('ContainerFrame_Update',function(frame)
   local record=held[frame]
-  if record and not record.bank then
+  if record then
    for button,state in pairs(record.slots)do styleSlotFace(button,state,record.family)end
   end
  end)
@@ -9766,6 +10425,7 @@ function U.Apply()
  local state=E.Settings('bags')
  local previous=enabled==true
  enabled=E.ModuleEnabled('bags')and state.unified and state.unified.enabled==true
+ if assignmentButton and not (enabled and state.unified.categories)then assignmentButton:Hide()end
  if enabled then enableHooks();request()
  else driver:SetScript('OnUpdate',nil);stop();stopBank(true)end
  for _,event in ipairs(events)do if enabled then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
@@ -9777,6 +10437,11 @@ driver:RegisterEvent('GET_ITEM_INFO_RECEIVED')
 driver:SetScript('OnEvent',function(_,event,id)
  if event=='PLAYER_LOGIN'then U.Apply();return end
  if not enabled then return end
+ if event=='MODIFIER_STATE_CHANGED'then
+  if U.open or bank.view then updateAssignment(GetMouseFocus())end
+  return
+ end
+ if event=='PLAYER_REGEN_DISABLED'and assignmentButton then assignmentButton:Hide()end
  if nativeBagDrag and cursorFree()then clearBagDrag()end
  if event=='GET_ITEM_INFO_RECEIVED'then
   if U.waiting then regroupCarried()end
@@ -9786,15 +10451,17 @@ driver:SetScript('OnEvent',function(_,event,id)
  elseif event=='BANKFRAME_CLOSED'then
   stopBank(false)
  elseif event=='PLAYERBANKSLOTS_CHANGED'then
+  bankReadout()
   refreshCounts(bank.frame,bank.view,BANK_ID)
   if bank.view then bank.view.waiting=nil end
   if id and id>(NUM_BANKGENERIC_SLOTS or 28)then request()end
  elseif event=='BAG_UPDATE'then
   if id==KEYRING and U.open and categoryView and categoryView.showKeys then regroupCarried()end
   if (id==BANK_ID or bankBag(id))and BankFrame and BankFrame:IsShown()then
+   bankReadout()
    refreshCounts(bank.frame,bank.view,id)
    if bank.view then bank.view.waiting=nil end
-   if bankBag(id)and GetContainerNumSlots(id)~=bank.sizes[id]then request()end
+   if bankBag(id)and (GetContainerNumSlots(id)~=bank.sizes[id]or equippedBag(id)~=bank.equipped[id])then request()end
   end
   if U.open and carried(id)then
    refreshCounts(panel,categoryView,id)
@@ -9830,9 +10497,9 @@ B.ApplySettings=function(...)local a,b=prior(...);U.Apply();return a,b end
 local schema=C.schemas.bags
 table.insert(schema.sections,1,{id='unified',title='Bag layout',fields={
  {key='unified.enabled',label='Use One Bag for inventory and bank',type='toggle',default=false,
-  tooltip='Show carried inventory and bank storage in separate unified windows. Drag the carried bag icons to change their grid and sort order. Saved affinities apply in separate bags. Specialty bags retain their item restrictions.'},
+  tooltip='Drag either window by its title. Drag bag icons to reorder them or right-click to change bags. Both windows share category settings. Specialty bags retain their item restrictions.'},
  {key='unified.categories',label='Show categories',type='toggle',default=false,visibleWhen={key='unified.enabled',equals=true},
-  tooltip='Items stay in their slots apart from stack merges. Reopen the bag or choose Regroup now to fill gaps.'},
+  tooltip='Ctrl-right-click an item to assign or reset its visual category. Reopen the bag or choose Regroup now to apply assignments and fill gaps.'},
  {key='unified.autoStack',label='Combine partial stacks',type='toggle',default=true,visibleWhen={key='unified.categories',equals=true},
   tooltip='Combine matching stacks in category view without sorting other items. Bags and bank stack separately, even when automatic sorting is off.'},
  {key='unified.alignedRows',label='Align category rows',type='toggle',default=false,visibleWhen={key='unified.categories',equals=true},
@@ -9862,7 +10529,7 @@ local WHITE=[[Interface\Buttons\WHITE8X8]]
 local iconLeft=3
 M.unknownIcon=[[Interface\Icons\INV_Misc_QuestionMark]]
 local defaults={
- loot={enabled=false,items=true,rolls=true,money=true,professions=true,skills=true,quests=true,
+ loot={enabled=false,items=true,rolls=true,money=true,professions=true,skills=true,quests=true,history=false,
   minValue=0,x=210,y=30,scale=100,backdrop=12,rollX=-330,rollY=140,rollScale=100},
  banners={reputation=true,flightPaths=true},
  combat={enabled=false,incoming=true,outgoing=false,outcomes=true,icons=false,extras=false,
@@ -10106,8 +10773,12 @@ local E=EpochModsStormscion
 local M=E.TextDisplays
 local feed=M.NewFeed('loot',6,244,30,23,14)
 feed.group='loot'
-function M.ShowLoot(...)
- local row=M.Show(feed,...)
+local cfg,enabled
+function M.ShowLoot(label,icon,count,r,g,b,quest,crit,sample,progress,quality,link)
+ local row=M.Show(feed,label,icon,count,r,g,b,quest,crit,sample,progress,quality)
+ if row and not sample and enabled and cfg.history and E.SessionReview then
+  E.SessionReview.Loot(label,icon,count or progress,link)
+ end
  if row and row.icon.epochLootBorderActive then E.SetItemBorderAlpha(row.icon,.64)end
 end
 local lootEvents={'CHAT_MSG_LOOT','CHAT_MSG_MONEY','CHAT_MSG_SKILL','CHAT_MSG_SYSTEM','CURRENCY_DISPLAY_UPDATE','SKILL_LINES_CHANGED'}
@@ -10120,7 +10791,6 @@ local coins={
 local skillIcon=[[Interface\Icons\INV_Misc_Book_09]]
 local professionIcon=[[Interface\Icons\INV_Misc_Book_09]]
 local lootPatterns,moneyPatterns,skillPatterns
-local cfg,enabled
 local jobs,byKey,pool={}, {}, {}
 local tokens,tokenNames,specialCounts={}, {}, {}
 local skillIcons,professionNames,lastSkill={}, {}, {}
@@ -10209,12 +10879,17 @@ local function moneyText(copper)
  end
  return '+ '..table.concat(parts,'  ')
 end
-local function queue(key,link,id,count)
+local function queue(key,link,id,count,currencyIcon)
+ if E.CountSample then E.CountSample('loot')end
  local now=GetTime();local job=byKey[key]
- if job and now-job.started<=.24 then job.count=job.count+count;return end
+ if job and now-job.started<=.24 then
+  if E.CountSample then E.CountSample('merged')end
+  job.count=job.count+count;return
+ end
  if #jobs>=32 then return end
  job=table.remove(pool)or {}
  job.key,job.link,job.id,job.count=key,link,id,count
+ job.currencyIcon=currencyIcon
  job.started,job.due,job.deadline=now,now+.24,now+1
  byKey[key]=job;jobs[#jobs+1]=job;M.Wake()
 end
@@ -10231,7 +10906,7 @@ local function currency(name,count,extra,icon,id,notify)
   if notify and cfg.money and type(count)=='number'and type(old)=='number'and count>old then
    local faction=UnitFactionGroup and UnitFactionGroup('player')
    icon=icon or(extra==1 and [[Interface\PVPFrame\PVP-ArenaPoints-Icon]]or faction and('Interface\\TargetingFrame\\UI-PVP-'..faction))
-   M.ShowLoot('+'..(count-old),icon or coinIcon,nil,.98,.85,.50)
+   queue('currency:'..extra,nil,nil,count-old,icon or M.unknownIcon)
   end
   return
  end
@@ -10336,6 +11011,10 @@ local function itemProgress(name,goal)
 end
 E.QuestObjectiveProgress={Parse=parseObjective,Lookup=itemProgress}
 local function finish(job,now)
+ if job.currencyIcon then
+  if cfg.money then M.ShowLoot('+'..job.count,job.currencyIcon,nil,.98,.85,.50)end
+  return true
+ end
  if job.key=='money'then
   if cfg.money then M.ShowLoot(moneyText(job.count),nil,nil,.98,.85,.50)end
   return true
@@ -10359,12 +11038,13 @@ local function finish(job,now)
  if not quest and minimum>0 and (value or 0)*job.count<minimum then return true end
  local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality or 1]
  M.ShowLoot(name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
-  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,quality or 1)
+  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,quality or 1,job.link)
  return true
 end
 function M.SkillNoticeOwnsOutput()return enabled end
 function M.ApplyLoot(settings)
  cfg=settings;enabled=cfg.enabled==true
+ if E.SessionReview and not(enabled and cfg.history)then E.SessionReview.ClearLoot()end
  while #jobs>0 do forget(#jobs,jobs[#jobs])end
  wipe(tokens);wipe(tokenNames);wipe(specialCounts);wipe(lastSkill)
  professionsDirty=true;nextTokens=0
@@ -11314,9 +11994,15 @@ function B.PreviewQuest(show)
  return questPreview
 end
 
-function B.Show(kind,heading,title,category)
- if #queue>=25 then return end
- if kind~='nearby'and E.ClaimNotice and not E.ClaimNotice('banner',table.concat({kind or '',heading or '',title or '',category or ''},'\031'),.6)then return end
+function B.Show(kind,heading,title,category,identity)
+ if kind~='nearby'and E.ClaimNotice and not E.ClaimNotice('banner',table.concat({kind or '',heading or '',title or '',category or '',identity or ''},'\031'),.6)then return end
+ if #queue>=25 then
+  if kind~='quest'then return end
+  local remove
+  for i,entry in ipairs(queue)do if entry.kind~='quest'then remove=i;break end end
+  if not remove then return end
+  table.remove(queue,remove)
+ end
  queue[#queue+1]={kind=kind,heading=heading,title=title,category=category}
  B.Warm()
  if frame and not frame:IsShown()then playNext()end
@@ -11462,10 +12148,10 @@ E.Nearby=N
 local driver=CreateFrame('Frame')
 local cfg,watch,ignore,stealth
 local recent,rows={},{}
-local questSpawns,questNames={},{}
-local sightingLifetime,questCooldown=30,300
-local nextQuestCleanup=0
+local sightingLifetime=30
 local objectives,ids,names=nil,{},{}
+local notices,character,questLog,completeLog,logReady
+local accepted,logRevision={},0
 local dirty,nextScan,nextNotice=true,0,0
 local preview=false
 local pvp,combatActive,menu
@@ -11505,13 +12191,105 @@ local function toggle(key,name)
  if menu and menu:IsShown()then menu.refresh()end
 end
 
+local function normalized(name)return name:lower():gsub('^%s+',''):gsub('%s+$',''):gsub('%s+',' ')end
+local function questStorage(create)
+ local db=EpochModsStormscionDB
+ if not db or not character then return end
+ if create then
+  db.nearbyQuestNotices=db.nearbyQuestNotices or {}
+  db.nearbyQuestNotices[character]=db.nearbyQuestNotices[character]or {}
+ end
+ return db.nearbyQuestNotices and db.nearbyQuestNotices[character]
+end
+local function finished(value)return value==true or value==1 end
+-- Use the complete, unfiltered log to retire notices, including for unwatched quests.
+function N.QuestSnapshot(rows,revision)
+ if revision and revision~=logRevision then return end
+ if not next(rows)and not logReady then return end
+ for id in pairs(accepted)do
+  if notices then notices[id]=nil end
+  accepted[id]=nil
+ end
+ if not notices then return end
+ for id,goals in pairs(notices)do
+  local quest=rows[id]
+  if not quest or quest.done then notices[id]=nil
+  else
+   for _,line in pairs(quest.lines)do
+    if line.slot and (line.done or line.current and line.count and line.count>0 and line.current>=line.count)then
+     goals[line.slot]=nil
+    end
+   end
+   for ref in pairs(quest.nearbyCompleted or {})do
+    if type(goals[ref])=='table'then goals[ref]=nil end
+   end
+   for ref,slot in pairs(goals)do
+    if type(slot)=='number'and not goals[slot]then goals[ref]=nil end
+   end
+   if not next(goals)then notices[id]=nil end
+  end
+ end
+end
+function N.QuestLogRevision()return logRevision end
+function N.UsesQuestGoals()return N.active and cfg.quests~=false end
+local function readQuestLog()
+ local rows={}
+ if not GetNumQuestLogEntries then return rows end
+ local entries,total=GetNumQuestLogEntries()
+ local count,complete=0,true
+ for index=1,entries do
+  local title,_,_,_,header,_,done,_,id=GetQuestLogTitle(index)
+  if not finished(header)then
+   if title and id and id>0 and not rows[id]then
+    count=count+1
+    local lines={}
+    for slot=1,GetNumQuestLeaderBoards(index)or 0 do
+     local label,kind,ended=GetQuestLogLeaderBoard(slot,index)
+     local name,current,required
+     if label then name,current,required=label:match('^%s*(.-)%s*:%s*(%d+)%s*/%s*(%d+)%s*$')end
+     current,required=tonumber(current),tonumber(required)
+     local objectiveDone=finished(ended)or required and required>0 and current>=required
+     local target=kind=='monster'and current==0 and required==1 and name:gsub(' slain$',''):gsub(' killed$','')
+     lines[slot]={slot=slot,done=objectiveDone,name=target}
+    end
+    rows[id]={lines=lines,done=finished(done),failed=done==-1,watched=IsQuestWatched and finished(IsQuestWatched(index))}
+   else complete=false end
+  end
+ end
+ if complete and total==count then N.QuestSnapshot(rows)end
+ return rows,complete and total==count
+end
+local function addGoal(id,slot,name,npc,ref)
+ local key=normalized(name)
+ if key==''then return end
+ local goals=notices and notices[id]
+ if goals and ref then
+  local saved=goals[ref]
+  if slot==ref and type(saved)=='number'then slot=saved end
+  if slot~=ref then
+   if type(saved)=='table'then
+    goals[slot]=goals[slot]or {}
+    for source,value in pairs(saved)do goals[slot][source]=value end
+   end
+   if goals[slot]then goals[ref]=slot end
+  end
+ end
+ local goal={quest=id,slot=slot,ref=ref,label=name,name=key,npc=npc}
+ if not names[key]then names[key]={}end
+ names[key][#names[key]+1]=goal
+ if npc then
+  if not ids[npc]then ids[npc]={}end
+  ids[npc][#ids[npc]+1]=goal
+ end
+end
 -- The quest model replaces its index on rebuild. Never load a data pack for detection.
 local function refreshGoals()
  local units=E.QuestModel and E.QuestModel.units
  if units==objectives and not dirty then return end
+ if dirty and (N.UsesQuestGoals()or notices and next(notices))then questLog,completeLog=readQuestLog()end
  objectives,dirty=units,nil
  wipe(ids);wipe(names)
- if cfg.quests==false then syncCombat();return end
+ if not N.UsesQuestGoals()then syncCombat();return end
  local watched
  if GetNumQuestWatches and GetQuestIndexForWatch then
   watched={}
@@ -11526,8 +12304,12 @@ local function refreshGoals()
   for id,list in pairs(units)do
    for _,d in ipairs(list)do
     local r,line=d.ref,d.line
-    if (watched and watched[d.quest.id]or not watched and d.quest.watched)and d.style=='objective'and r.role=='A'and not d.quest.failed and not d.quest.done
-     and not d.dialogue and not d.observation and not (line and line.done)and (line and line.count or r.count)==1 then
+    local quest=questLog[d.quest.id]
+    local status=line and quest and quest.lines[line.slot]
+    if d.quest.id and (quest or not completeLog)and (not quest or not (quest.done or quest.failed))
+     and (watched and watched[d.quest.id]or not watched and (quest and quest.watched or not quest and d.quest.watched))
+     and d.style=='objective'and r.role=='A'and not d.quest.failed and not d.quest.done and not d.dialogue and not d.observation
+     and not (line and line.done)and not (status and status.done)and (line and line.count or r.count)==1 then
      local name
      if r.kind=='U'then name=r.name
      elseif r.kind=='I'and tonumber(r.units)==id and E.QuestData then
@@ -11535,18 +12317,18 @@ local function refreshGoals()
        if source.kind=='U'and source.id==id then name=source.name;break end
       end
      end
-     if name and name~=''then ids[id]=true;names[name]=true end
+     if name and name~=''then
+      local ref=r.kind..r.id
+      addGoal(d.quest.id,line and line.slot or ref,name,id,ref)
+     end
     end
    end
   end
- elseif GetNumQuestLogEntries then
-  for i=1,GetNumQuestLogEntries()do
-   local _,_,_,_,header,_,done=GetQuestLogTitle(i)
-   if not header and (not done or done==0)and IsQuestWatched and IsQuestWatched(i)then
-    for j=1,GetNumQuestLeaderBoards(i)or 0 do
-     local text,kind,finished=GetQuestLogLeaderBoard(j,i)
-     local name=kind=='monster'and not finished and text and text:match('^(.+):%s*0%s*/%s*1%s*$')
-     if name then names[name:gsub(' slain$',''):gsub(' killed$','')]=true end
+ else
+  for id,quest in pairs(questLog)do
+   if not quest.done and not quest.failed and (watched and watched[id]or not watched and quest.watched)then
+    for slot,line in pairs(quest.lines)do
+     if line.name and not line.done then addGoal(id,slot,line.name)end
     end
    end
   end
@@ -11665,45 +12447,68 @@ function N.Preview(on)
  cfg=E.Settings('nearby');preview=on~=false;paint()
 end
 function N.StopPreview()preview=false;paint()end
-local function pruneQuestSpawns(now)
- if now<nextQuestCleanup then return end
- nextQuestCleanup=now+1
- for guid,spawn in pairs(questSpawns)do
-  if now-spawn.time>=sightingLifetime and (not spawn.notice or now-spawn.notice>=questCooldown)then
-   questSpawns[guid]=nil
+local function questNotice(goal,id,save)
+ local name=goal.name
+ local goals=notices and notices[goal.quest]
+ local seen=goals and goals[goal.slot]
+ if seen then
+  if id then
+   if seen[name]then seen[name]=nil;seen[id]=name end
+   if seen[id]then return true end
+  else
+   if seen[name]then return true end
+   for source,label in pairs(seen)do
+    if type(source)=='number'and label==name then return true end
+   end
   end
  end
- for key,notice in pairs(questNames)do
-  if now-notice>=questCooldown then questNames[key]=nil end
+ if not save then return end
+ notices=notices or questStorage(true)
+ if not notices then return end
+ goals=goals or {};notices[goal.quest]=goals
+ seen=seen or {};goals[goal.slot]=seen
+ if goal.ref and goal.ref~=goal.slot then goals[goal.ref]=goal.slot end
+ if id then seen[id]=name else seen[name]=true end
+end
+local function questMatches(name,id)
+ local matched,pending
+ local function visit(goal)
+  matched=true
+  if not questNotice(goal,id)then
+   pending=pending or {};pending[#pending+1]=goal
+  end
+ end
+ if id then for _,goal in ipairs(ids[id]or {})do visit(goal)end end
+ for _,goal in ipairs(names[name]or {})do
+  if not id or not goal.npc then visit(goal)end
+ end
+ return matched,pending
+end
+local function announceQuest(name)
+ local sound=cfg.sound or 1
+ local played,result
+ if sound>1 then played,result=E.AlertEffects.PlaySound(sound-1)end
+ played=played and result~=false
+ if cfg.toast==false then return played end
+ local banners=E.ProgressBanners
+ banners.Warm()
+ local banner=StormUIProgressBanner
+ if played or banner and (not banner:IsShown()or banner.kind=='nearby')then
+  banners.Clear('nearby')
+  -- In banner-only mode, wait for room to display the toast immediately.
+  if played or not banner:IsShown()then banners.Show('nearby',labels.quest,name,'quest')end
+  return played or banner:IsShown()and banner.kind=='nearby'
  end
 end
-local function questSighting(key,guid,row,now)
- pruneQuestSpawns(now)
- if row and (row.kind~='quest'or now-row.time>=sightingLifetime)then row=nil end
- if not guid and row then guid=row.guid end
- if guid then
-  local spawn=questSpawns[guid]
-  local live=spawn and now-spawn.time<sightingLifetime
-  local cooling=spawn and spawn.notice and now-spawn.notice<questCooldown
-  if not spawn then
-   spawn={key=key};questSpawns[guid]=spawn
-  end
-  -- Assign a name-only announcement to the first GUID that can identify it.
-  local notice=questNames[key]
-  if notice and now-notice<questCooldown then
-   if not cooling then spawn.notice=notice end
-   questNames[key]=nil
-   cooling=true
-  end
-  spawn.time=now
-  return guid,spawn,live or cooling or row and not row.guid and row.questNotice
+local function deliverQuestNotice(entry,id,pending,now)
+ entry.pending,entry.pendingId=nil,nil
+ if not pending then return end
+ if now>=nextNotice and announceQuest(entry.name)then
+  nextNotice=now+2;entry.alert=now
+  for _,goal in ipairs(pending)do questNotice(goal,id,true)end
+  return true
  end
- local notice=questNames[key]
- if row or notice and now-notice<questCooldown then return nil,nil,true end
- -- An unidentified sighting could be a spawn that is still on cooldown.
- for _,spawn in pairs(questSpawns)do
-  if spawn.key==key and spawn.notice and now-spawn.notice<questCooldown then return nil,nil,true end
- end
+ if cfg.toast~=false or (cfg.sound or 1)>1 then entry.pending,entry.pendingId=true,id end
 end
 local elapsed=0
 local function tick(self,dt)
@@ -11711,10 +12516,14 @@ local function tick(self,dt)
  if elapsed<1 then return end
  elapsed=0
  local now=GetTime()
- pruneQuestSpawns(now)
  refreshGoals()
  for key,v in pairs(recent)do
-  if now-v.time>=sightingLifetime or v.kind=='quest'and not (v.id and ids[v.id]or names[v.name])then recent[key]=nil end
+  if now-v.time>=sightingLifetime or v.kind=='quest'and not (v.id and ids[v.id]or names[normalized(v.name)])then recent[key]=nil
+  elseif v.kind=='quest'and v.pending and now>=nextNotice then
+   local id=v.pendingId
+   local _,pending=questMatches(normalized(v.name),id)
+   deliverQuestNotice(v,id,pending,now)
+  end
  end
  if not next(recent)then self:SetScript('OnUpdate',nil)end
  if not preview then paint()end
@@ -11724,32 +12533,31 @@ local function sight(name,guid,kind,level,class,player)
  if not name or name==''or name==UNKNOWNOBJECT then return end
  if not kind then
   if cfg.quests~=false then refreshGoals()end
-  if not next(watch)and not names[name]then return end
+  if not next(watch)and not next(names)then return end
  end
  local key=name:lower()
  if ignore[key]then return end
- local id
+ local id,pending
  if not kind then
   if watch[key]then kind='watch'
-  elseif cfg.quests~=false and names[name]then
+  elseif cfg.quests~=false then
    if guid==''then guid=nil end
    id=guid and E.QuestModel and E.QuestModel.NPCId(guid)
-   if id and ids[id]or not id and names[name]then kind='quest'end
+   if not id and guid and (guid:find('^0xF13')or guid:find('^0xF15'))then id=tonumber(guid:sub(7,12),16)end
+   local matched
+   matched,pending=questMatches(normalized(name),id)
+   if matched then kind='quest'end
   end
  end
  if not kind then return end
  local now=GetTime()
  local v=recent[key]
- local spawn,suppressed
- if kind=='quest'then guid,spawn,suppressed=questSighting(key,guid,v,now)end
+ local quest=kind=='quest'
+ local repeated=v and v.kind=='quest'and quest
  if v then
-  if kind=='quest'and v.kind=='quest'then
-   if now-v.time>=sightingLifetime or guid then v.questNotice=nil end
-   v.guid,v.id=guid,id or guid and v.guid==guid and v.id or nil
-  end
   v.time=now;v.level=level or v.level
-  if kind=='quest'and v.kind=='quest'then
-   if suppressed then return end
+  if repeated then
+   v.guid,v.id=guid or v.guid,id or not guid and v.id or nil
    level=v.level
   elseif kind~='stealth'or v.kind=='stealth'and now-v.alert<10 then return end
  else
@@ -11759,23 +12567,24 @@ local function sight(name,guid,kind,level,class,player)
    if not oldest or other.time<oldest.time then oldest=other end
   end
   if count>=64 then recent[oldest.key]=nil end
-  v={name=name,key=key,id=id,guid=kind=='quest'and guid or nil};recent[key]=v
+  v={name=name,key=key,id=id,guid=quest and guid or nil};recent[key]=v
   if count==0 then driver:SetScript('OnUpdate',tick)end
  end
- v.kind,v.level,v.time,v.alert=kind,level,now,suppressed and now-1 or now
+ v.kind,v.level,v.time=kind,level,now
  if not class and guid and (kind=='player'or kind=='stealth')and GetPlayerInfoByGUID then
   class=select(2,GetPlayerInfoByGUID(guid))
  end
  v.class=class or v.class;v.player=player
- if not suppressed and (now>=nextNotice or kind=='stealth')then
+ if quest then
+  if deliverQuestNotice(v,id,pending,now)then repeated=false end
+  v.alert=v.alert or now-1
+ elseif now>=nextNotice or kind=='stealth'then
   nextNotice=now+2
   if cfg.toast~=false then E.ProgressBanners.Clear('nearby');E.ProgressBanners.Show('nearby',labels[kind],name,kind)end
   if (cfg.sound or 1)>1 then E.AlertEffects.PlaySound(cfg.sound-1)end
-  if kind=='quest'and (cfg.toast~=false or (cfg.sound or 1)>1)then
-   if spawn then spawn.notice=now else questNames[key]=now;v.questNotice=true end
-  end
  end
- if not preview then paint()end
+ if not quest then v.alert=now end
+ if not preview and not repeated then paint()end
 end
 function N.CheckPlates()
  local now=GetTime()
@@ -11808,14 +12617,17 @@ local function combatant(guid,name,flags,hidden)
   if not pvp or band(flags,0x7)~=0 then return end
   if cfg.players==false and not hidden and not watch[name:lower()]then return end
   sight(name,guid,hidden and cfg.stealth~=false and 'stealth'or cfg.players~=false and 'player'or nil,nil,nil,true)
- elseif band(flags,0x800)~=0 and (next(watch)or names[name])then
+ elseif band(flags,0x800)~=0 and (next(watch)or next(names))then
   sight(name,guid)
  end
 end
 local function combat(_,event,src,sname,sflags,dst,dname,dflags,spell)
  if event=='UNIT_DIED'or event=='UNIT_DESTROYED'or event=='PARTY_KILL'then
   local key=dname and dname:lower()
-  if key and recent[key]then recent[key]=nil;if not preview then paint()end end
+  local entry=key and recent[key]
+  if entry and (entry.kind~='quest'or not entry.guid or entry.guid==dst)then
+   recent[key]=nil;if not preview then paint()end
+  end
   return
  end
  local hidden=(event=='SPELL_CAST_SUCCESS'or event=='SPELL_AURA_APPLIED')and stealth[spell]
@@ -11827,20 +12639,29 @@ function N.ApplySettings(preserve)
  driver:UnregisterAllEvents();driver:SetScript('OnUpdate',nil);combatActive=false
  driver:RegisterEvent('PLAYER_ENTERING_WORLD')
  cfg=E.Settings('nearby')
+ local name,realm=UnitName and UnitName('player'),GetRealmName and GetRealmName()
+ local who=name and realm and name..' - '..realm
+ if who~=character then logReady=nil;wipe(accepted);logRevision=logRevision+1 end
+ character=who;notices=questStorage()
  N.active=E.ModuleEnabled('nearby')and not IsInInstance()
  if not preserve or not N.active then wipe(recent)end
  wipe(names);wipe(ids);dirty=true;nextScan=0;nextNotice=0
  E.ProgressBanners.Clear('nearby')
  watch,ignore=parse(cfg.watch),parse(cfg.ignore)
+ if N.active and cfg.quests~=false or notices and next(notices)then
+  driver:RegisterEvent('QUEST_LOG_UPDATE')
+  driver:RegisterEvent('QUEST_WATCH_UPDATE')
+  driver:RegisterEvent('QUEST_ACCEPTED')
+ end
+ refreshGoals()
  if N.active then
   pvp=playerFlagged()
   driver:RegisterEvent('UNIT_FLAGS');driver:RegisterEvent('UNIT_FACTION');driver:RegisterEvent('ZONE_CHANGED_NEW_AREA')
   stealth={[1784]=true,[1785]=true,[1786]=true,[1787]=true,[1856]=true,[1857]=true,[26889]=true,[5215]=true,[6783]=true,[9913]=true,[58984]=true}
   for event in pairs(events)do driver:RegisterEvent(event)end
-  if cfg.quests~=false then driver:RegisterEvent('QUEST_LOG_UPDATE')end
-  refreshGoals();syncCombat()
+  syncCombat()
   for key,v in pairs(recent)do
-   if ignore[key]or v.kind=='watch'and not watch[key]or v.kind=='quest'and not names[v.name]
+   if ignore[key]or v.kind=='watch'and not watch[key]or v.kind=='quest'and not (v.id and ids[v.id]or names[normalized(v.name)])
     or v.kind=='rare'and cfg.rares==false or v.kind=='player'and cfg.players==false
     or v.kind=='stealth'and cfg.stealth==false then recent[key]=nil end
   end
@@ -11850,8 +12671,8 @@ function N.ApplySettings(preserve)
  paint()
 end
 local function questsChanged()
- if not N.active or cfg.quests==false then return end
- dirty=true
+ if not (N.active and cfg.quests~=false or notices and next(notices))then return end
+ dirty=true;logRevision=logRevision+1
  driver:SetScript('OnUpdate',tick)
 end
 if hooksecurefunc then
@@ -11862,7 +12683,13 @@ driver:RegisterEvent('PLAYER_LOGIN')
 driver:SetScript('OnEvent',function(_,event,...)
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then combat(...)
  elseif events[event]then unitSeen(events[event])
- elseif event=='QUEST_LOG_UPDATE'then questsChanged()
+ elseif event=='QUEST_LOG_UPDATE'then logReady=true;questsChanged()
+ elseif event=='QUEST_WATCH_UPDATE'then questsChanged()
+ elseif event=='QUEST_ACCEPTED'then
+  local index,id=...
+  id=id or index and select(9,GetQuestLogTitle(index))
+  if id and notices and notices[id]then accepted[id]=true end
+  questsChanged()
  elseif event=='UNIT_FLAGS'or event=='UNIT_FACTION'or event=='ZONE_CHANGED_NEW_AREA'then
   if event~='ZONE_CHANGED_NEW_AREA'and (...)~='player'then return end
   local flagged=playerFlagged()
@@ -11873,7 +12700,7 @@ driver:SetScript('OnEvent',function(_,event,...)
     E.ProgressBanners.Clear('nearby');paint()
    end
   end
- else N.ApplySettings()end
+ else logReady=nil;logRevision=logRevision+1;N.ApplySettings()end
 end)
 -- Create controls only on the first use of the minimap shortcut.
 local function makeMenu()
@@ -11960,7 +12787,7 @@ local function makeMenu()
   for key,b in pairs(buttons)do if key==tab then b:Disable()else b:Enable()end end
   show(input,not auto);show(target,not auto);show(addName,not auto);show(hint,auto)
   local list={}
-  if auto then for name in pairs(names)do list[#list+1]=name end
+  if auto then for _,goals in pairs(names)do list[#list+1]=goals[1].label end
   else for name in (cfg[tab]or ''):gmatch('[^,;]+')do list[#list+1]=name:match('^%s*(.-)%s*$')end end
   table.sort(list);count=#list;offset=math.max(0,math.min(offset,count-6))
   empty:SetText(count==0 and (auto and 'No active single targets.'or 'Add a name or your current target above.')or '')
@@ -12043,6 +12870,10 @@ E.CPA.schemas.displays={title='Loot & Text',noMaster=true,hideActions=true,secti
   loot('rolls','Track group loot rolls','Hover the roll item for choices. Open Loot rolls from the Storm UI minimap menu or use /suirolls.'),
   {type='action',label='Recent loot rolls',action=function()M.Rolls.Toggle()end,tooltip='Review the last 12 group rolls from this session, including votes and winners.'},
   loot('money','Money and currency','Show colored coin amounts and icons for other currencies gained.'),
+  loot('history','Keep recent loot this session','Keep the last 30 loot and progress notices until logout or reload. Turning this off clears them.'),
+  {type='action',label='Recent loot and progress',action=function()E.SessionReview.Open('loot')end,
+   visibleWhen={key='loot.history',equals=true},
+   tooltip='Review recent pickups, currency and skill gains. Enable session history to start recording.'},
   loot('quests','Quest items','Show quest-class loot with a gold icon rim.'),
   loot('professions','Profession gains','Show the profession icon and the new rank.'),
   loot('skills','Other skill gains','Show weapon, defense and other skill gains with their new rank.'),
@@ -15423,10 +16254,10 @@ local function makeBox()
  if Q.box then return end
  local box=CreateFrame('EditBox','StormUIQuestSearchBox',QuestLogFrame,'InputBoxTemplate');Q.box=box
  box:SetHeight(20);box:SetPoint('LEFT',QuestLogCount,'RIGHT',10,0)
- box:SetAutoFocus(false);box:SetMaxLetters(120);box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
+ box:SetAutoFocus(false);box:SetMaxLetters(120);box:SetJustifyV('MIDDLE')
  local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
  close:SetWidth(20);close:SetHeight(20);close:SetPoint('RIGHT',box,'RIGHT',2,0)
- E.UISearch.Attach(box,{placeholder='Search quests',clear=close,
+ E.UISearch.Attach(box,{native=true,placeholder='Search quests',clear=close,
   onChange=function(value)if enabled()then Q.SetQuery(value)end end,
   onClear=Q.SetQuery})
  Q.placeholder,Q.clear=box.placeholder,close
@@ -15536,6 +16367,7 @@ local keys={[129]=3273,[164]=2018,[165]=2108,[171]=2259,[185]=2550,[186]=2656,
 local categories={[0]='Enchantments',[1]='Consumables',[3]='Weapons',[4]='Gems',[5]='Armor',[8]='Trade goods',[16]='Other'}
 local trainerSeen={}
 local unpack=unpack
+local inventory={}
 
 local scheduleRefresh,updateExpandedRows
 
@@ -15601,16 +16433,9 @@ local function queryMatches(query,...)
  return true
 end
 
-local function newSearch(frame,placeholder,onQuery,native)
- local U=E.ResourceConfigUI
- local box=not native and U and U.EditBox(frame,113,18)or CreateFrame('EditBox',nil,frame,'InputBoxTemplate')
- box:SetSize(113,native and 20 or 18);box:SetAutoFocus(false);box:SetMaxLetters(100)
- if not native then box:SetFontObject(GameFontHighlightSmall)end
- box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
- local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
- local size=native and 20 or 17
- close:SetSize(size,size);close:SetPoint('RIGHT',native and 2 or -1,0)
- E.UISearch.Attach(box,{placeholder=placeholder,clear=close,onChange=function(value)
+local function newSearch(frame,placeholder,onQuery)
+ local box=E.UISearch.NativeInput(frame,113,100)
+ E.UISearch.Attach(box,{native=true,placeholder=placeholder,onChange=function(value)
   onQuery(value:lower():match('^%s*(.-)%s*$'))
  end})
  return box
@@ -15681,6 +16506,8 @@ local function makeList(parent,priceColumns,catalogue)
     row.right:SetPoint('RIGHT',-3,0);row.right:SetJustifyH('RIGHT')
     row.left:SetPoint('RIGHT',row.right,'LEFT',-6,0)
     if self.priceColumns then
+     row.available=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
+     row.available:SetPoint('LEFT',row,'LEFT',0,0)
      row.right:SetWidth(63);row.right:SetWordWrap(false)
      row.cost=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
      row.cost:SetPoint('RIGHT',row.right,'LEFT',-3,0)
@@ -15694,6 +16521,7 @@ local function makeList(parent,priceColumns,catalogue)
    local changed=row.entry~=entry or row.result~=(entry and entry.result)
    row.entry=entry
    row.result=entry and entry.result
+   if self.PaintSource then self:PaintSource(row,entry)end
    if entry then
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
     if entry.markColor then row.right:SetTextColor(unpack(entry.markColor))end
@@ -15703,7 +16531,14 @@ local function makeList(parent,priceColumns,catalogue)
       row.toggle:SetTexture(entry.expanded and [[Interface\Buttons\UI-MinusButton-Up]] or [[Interface\Buttons\UI-PlusButton-Up]])
       row.toggle:Show()
      else row.toggle:Hide()end
-     row.left:ClearAllPoints();row.left:SetPoint('LEFT',entry.header and 16 or 24,0)
+     -- Keep craftable counts in the indent, out of the clipped name column.
+     -- Read visible rows even when a bag change reused the recipe cache.
+     local count=not entry.header and tonumber((select(3,GetTradeSkillInfo(entry.index))))
+     local available=count and count>0 and ('['..count..']')or ''
+     row.available:SetText(available)
+     if available~=''then row.available:SetTextColor(unpack(entry.color))end
+     local indent=available~=''and math.max(24,math.ceil(row.available:GetStringWidth())+4)or 24
+     row.left:ClearAllPoints();row.left:SetPoint('LEFT',entry.header and 16 or indent,0)
      if entry.costLabel and entry.costLabel~=''then row.left:SetPoint('RIGHT',row.cost,'LEFT',-4,0)
      elseif entry.detail and entry.detail~=''then row.left:SetPoint('RIGHT',row.right,'LEFT',-4,0)
      else row.left:SetPoint('RIGHT',row,'RIGHT',-3,0)end
@@ -15839,29 +16674,36 @@ local function statusOf(record)
  local status=record and record.status
  return type(status)=='string'and status:lower():gsub('[%s%-]','_')or ''
 end
+local function scanItemBinding(link)
+ if not bindScanner then
+  bindScanner=CreateFrame('GameTooltip','StormUIProfessionBindingScanner',UIParent,'GameTooltipTemplate')
+ end
+ bindScanner:SetOwner(UIParent,'ANCHOR_NONE');bindScanner:ClearLines();bindScanner:SetHyperlink(link)
+ local lines=bindScanner:NumLines()or 0
+ local bound,binding=false,nil
+ for i=2,lines do
+  local region=_G['StormUIProfessionBindingScannerTextLeft'..i]
+  local label=region and region:GetText()
+  if label and label==ITEM_BIND_ON_EQUIP then binding='boe'end
+  if label and (label==ITEM_BIND_ON_PICKUP or label==ITEM_SOULBOUND or label==ITEM_BIND_TO_ACCOUNT
+   or label==ITEM_BIND_TO_BNETACCOUNT or label==ITEM_ACCOUNTBOUND or label==ITEM_QUEST_ITEM or label==ITEM_BIND_QUEST)then
+   bound=true
+   binding=label==ITEM_BIND_ON_PICKUP and 'bop'or nil
+   break
+  end
+ end
+ bindScanner:Hide()
+ if lines>0 then return bound,binding end
+end
 local function cannotTrade(item)
  if not item.id then return end
  bindCache=bindCache or {}
  if bindCache[item.id]~=nil then return bindCache[item.id]end
  local _,link=GetItemInfo(item.id)
  if not link then return end
- if not bindScanner then
-  bindScanner=CreateFrame('GameTooltip','StormUIProfessionBindingScanner',UIParent,'GameTooltipTemplate')
- end
- bindScanner:SetOwner(UIParent,'ANCHOR_NONE');bindScanner:ClearLines();bindScanner:SetHyperlink(link)
- local lines=bindScanner:NumLines()or 0
- local bound=false
- for i=2,lines do
-  local region=_G['StormUIProfessionBindingScannerTextLeft'..i]
-  local label=region and region:GetText()
-  if label and (label==ITEM_BIND_ON_PICKUP or label==ITEM_SOULBOUND or label==ITEM_BIND_TO_ACCOUNT
-   or label==ITEM_BIND_TO_BNETACCOUNT or label==ITEM_ACCOUNTBOUND or label==ITEM_QUEST_ITEM or label==ITEM_BIND_QUEST)then
-   bound=true
-   break
-  end
- end
- bindScanner:Hide()
- if lines>0 then bindCache[item.id]=bound;return bound end
+ local bound=scanItemBinding(link)
+ bindCache[item.id]=bound
+ return bound
 end
 local function unitPrice(record)
  local value=record and record.unitPrice
@@ -16013,25 +16855,45 @@ local function quoteText(quote)
  if statusOf(record)=='unverified_identity'then source=source..' · identity unverified'end
  return source..' · '..coins(quote.unit)..' each'
 end
-local function addPriceTooltip(result)
- local cost,profit=costText(result),profitText(result)
- if cost then GameTooltip:AddLine(cost,1,.82,.35,true)end
- if profit then GameTooltip:AddLine(profit,1,1,1,true)end
- if result.yield then
-  GameTooltip:AddLine(('Yield %g per craft · %s'):format(result.yield,quoteText(result.sale)),.88,.88,.88,true)
-  GameTooltip:AddLine(result.cutText,.88,.88,.88,true)
- end
- if result.breakEven then
-  GameTooltip:AddLine('Break-even sale per item '..coins(result.breakEven)..(result.net and ''or ' before AH cut'),.88,.88,.88,true)
- end
- if result.minYield and result.minYield~=result.maxYield and result.minProfit then
-  GameTooltip:AddLine(('Yield %d–%d · Profit %s to %s'):format(result.minYield,result.maxYield,
-   coins(result.minProfit),coins(result.maxProfit)),.88,.88,.88,true)
- end
- if result.limited then GameTooltip:AddLine('Some prices are based on limited listings or stock.',1,.82,.35,true)end
+local function pricePair(title,value,r,g,b)
+ GameTooltip:AddDoubleLine(title,value,.79,.82,.87,r or 1,g or 1,b or 1)
 end
 local function itemName(item)
  return item.id and GetItemInfo(item.id)or item.name or item.id and ('Item '..item.id)or 'Unknown ingredient'
+end
+local function addPriceTooltip(result)
+ local showCost=costText(result)
+ if showCost then pricePair('Materials',coins(result.cost))end
+ if result.gross then
+  local label=result.net and 'Sale after fees'or 'Sale before fees'
+  if result.yield~=1 then label=label..' ×'..('%g'):format(result.yield)end
+  pricePair(label,coins(result.net or result.gross))
+ end
+ if result.profit then
+  local loss=result.profit<0
+  local title=loss and 'Est. loss'or 'Est. profit'
+  if not result.net then title=title..' before fees'end
+  pricePair(title,coins(math.abs(result.profit)),loss and 1 or .54,loss and .48 or .93,loss and .42 or .57)
+ end
+ if result.limited then GameTooltip:AddLine('Limited price data',1,.76,.34)end
+ if result.yield or result.breakEven or #result.materials>0 then
+  local shift=IsShiftKeyDown and IsShiftKeyDown()
+  if shift and shift~=0 then
+   for _,material in ipairs(result.materials)do
+    local item,quote=material.item,material.quote
+    local name=(item.quantity or 1)..' × '..itemName(item)
+    if material.subtotal then
+     pricePair(name..' · '..quote.source,coins(material.subtotal))
+    else pricePair(name,quote.reason or 'No price',1,.76,.34)end
+   end
+   if result.breakEven then pricePair('Break-even per item',coins(result.breakEven))end
+   if result.minYield and result.minYield~=result.maxYield and result.minProfit then
+    pricePair('Profit range',coins(result.minProfit)..' – '..coins(result.maxProfit))
+   end
+   if result.cutText then GameTooltip:AddLine(result.cutText,.75,.78,.83,true)end
+   if result.sale then GameTooltip:AddLine(quoteText(result.sale),.75,.78,.83,true)end
+  else GameTooltip:AddLine('Shift for price details',.59,.67,.77)end
+ end
 end
 local function bagCount(item)
  local prices=E.MarketPrices
@@ -16040,13 +16902,27 @@ local function bagCount(item)
  if identity and GetItemCount then return GetItemCount(identity,false)end
  return item.have
 end
-local function shoppingItems(result,crafts,context)
+local function reagentPlan(item,required,carried,mail)
+ local prices=E.MarketPrices
+ local suffix=prices and prices.Key and select(3,prices.Key(item))
+ local bank=item.id and (not suffix or suffix==0)and inventory.Query(item.id,'bank')or nil
+ local missing=required and carried and math.max(0,required-carried)
+ local toBuy=missing and math.max(0,missing-mail)
+ local withdraw
+ if toBuy and bank and bank.complete then withdraw=math.min(toBuy,bank.count)end
+ return {required=required,carried=carried,bank=bank,missing=missing,withdraw=withdraw,
+  mail=math.min(mail,missing or 0),toBuy=toBuy,buyAfterWithdrawal=withdraw and toBuy-withdraw}
+end
+local function shoppingItems(result,crafts,context,plans)
  local targets,known,unknown,vendorCost,blocked={},0,0,0,0
- for _,material in ipairs(result.materials)do
+ for index,material in ipairs(result.materials)do
   local item=material.item
   local have=bagCount(item)
   local target=item.quantity and item.quantity*crafts
-  local quantity=target and target-(have or 0)
+  local journal=E.MarketJournal
+  local mail=journal and journal.MailCount and journal.MailCount(item)or 0
+  if plans then plans[index]=reagentPlan(item,target,have,mail)end
+  local quantity=target and target-(have or 0)-mail
   if quantity and quantity>0 and itemKey(item)then
    local quote=materialQuote(context,item,quantity,true)
    if quote.source=='Vendor'then
@@ -16156,8 +17032,7 @@ local function updateSearch(state)
     local subtitle=craft and ''or sub or''
     if queryMatches(query,name,header,subtitle,tostring(rank or''))then
      local color=craft and TradeSkillTypeColor and TradeSkillTypeColor[kind]
-     local available=craft and type(third)=='number'and third>0 and (' ['..third..']')or ''
-     entries[#entries+1]={label=name..available,detail=rank and rank>0 and tostring(rank)or subtitle,
+     entries[#entries+1]={label=name,detail=rank and rank>0 and tostring(rank)or subtitle,
       color=color and {color.r,color.g,color.b}or trainerColors[kind]or ordinary,index=index,
       recipe=pricing and craftRecipe(index,name),click=function(entry)selectEntry(state,entry)end}
     end
@@ -16296,9 +17171,12 @@ end
 
 -- Index by the item that teaches the recipe. An ambiguous plan has no reliable match.
 local plans,planSource
+local function isRecipeClass(class)
+ return class and (class=='Recipe'or class==ITEM_CLASS_RECIPE or class==select(6,GetItemInfo(7288)))
+end
 local function isRecipeItem(item)
  local class=GetItemInfo and select(6,GetItemInfo(item))
- return class and (class=='Recipe'or class==ITEM_CLASS_RECIPE or class==select(6,GetItemInfo(7288))),class
+ return isRecipeClass(class),class
 end
 local function planFor(item)
  local source=E.ProfessionRecipes
@@ -16388,7 +17266,6 @@ end
 local nativeLearned={}
 local merchantButton,merchantPane
 
-local inventory={}
 local client=E.Client or {}
 local function containerLink(bag,slot)
  if GetContainerItemLink then return GetContainerItemLink(bag,slot)end
@@ -16408,7 +17285,7 @@ do
  local bankContainer=BANK_CONTAINER or -1
  local driver=CreateFrame('Frame')
  local changeEvents={'BAG_UPDATE','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED'}
- local live,pending,waiting={},{},{}
+ local live,pending,waiting,lastSeen={},{},{},{}
  local liveRealm,liveName,bankOpen,entered,active,recording
 
  local function historyEnabled()
@@ -16433,6 +17310,24 @@ do
   local records=history[realm]
   if type(records)=='table'then return records end
   if create then records={};history[realm]=records;return records end
+ end
+
+ local function visibleRecord(records,realm,name,player)
+  local record=records and records[name]
+  if type(record)~='table'or record.hidden then return end
+  if name~=player then
+   -- Respect opt-outs saved before inventory records had a visibility flag.
+   local characters=EpochModsStormscionDB.characters
+   local character=type(characters)=='table'and characters[name..' - '..realm]
+   local settings=type(character)=='table'and character.interface
+   if type(settings)=='table'and settings.inventoryHistory==false then return end
+  end
+  return record
+ end
+
+ local function refreshStorage()
+  if configs.craft.box then scheduleRefresh(configs.craft)end
+  if inventory.RefreshSearch then inventory.RefreshSearch()end
  end
 
  local function addContainer(items,bag,required)
@@ -16472,12 +17367,15 @@ do
  local function flush()
   driver:SetScript('OnUpdate',nil)
   local realm,name=identity()
-  if liveRealm~=realm or liveName~=name then live={};liveRealm,liveName=realm,name end
+  if liveRealm~=realm or liveName~=name then live,lastSeen={},{};liveRealm,liveName=realm,name end
+  local save=historyEnabled()
+  local bankChanged=pending.bank
   for source in pairs(pending)do
    local snapshot=realm and (source~='bank'or bankOpen)and scan(source)or nil
    live[source]=snapshot
+   if snapshot then lastSeen[source]=snapshot.seen end
    waiting[source]=not snapshot or nil
-   if recording and snapshot and snapshot.seen and snapshot.seen>0 then
+   if save and snapshot and snapshot.seen and snapshot.seen>0 then
     local records=savedRealm(realm,true)
     if records then
      if type(records[name])~='table'then records[name]={}end
@@ -16487,6 +17385,8 @@ do
   end
   pending={}
   watchIncomplete()
+  if bankChanged then refreshStorage()
+  elseif inventory.RefreshSearch then inventory.RefreshSearch()end
   if merchantPane and merchantPane:IsVisible()then merchantPane:RefreshSoon()end
  end
 
@@ -16501,21 +17401,30 @@ do
  function inventory.Apply()
   local wasActive,wasRecording=active,recording
   recording=historyEnabled()
+  local realm,name=identity()
+  local records=realm and savedRealm(realm)
+  local record=records and records[name]
+  if type(record)=='table'then
+   record.hidden=E.Settings('interface').inventoryHistory==false or nil
+  end
+  if not recording and GameTooltip and GameTooltip.stormInventoryHistory then GameTooltip:Hide()end
   active=entered and client.GetContainerNumSlots and client.GetContainerItem
-   and (recording or catalogueEnabled())or false
+   and (recording or catalogueEnabled()or pricingEnabled()and TradeSkillFrame and TradeSkillFrame:IsVisible())or false
   if active~=wasActive then
    for _,event in ipairs(changeEvents)do
     if active then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
    end
   end
   if not active then
-   live,pending,waiting={},{},{}
+   live,pending,waiting,lastSeen={},{},{},{}
    driver:SetScript('OnUpdate',nil)
    watchIncomplete()
   elseif entered and (not wasActive or recording and not wasRecording)then
    queue('bags')
    if bankOpen then queue('bank')end
   end
+  if recording~=wasRecording then refreshStorage()
+  elseif inventory.RefreshSearch then inventory.RefreshSearch()end
  end
 
  for _,event in ipairs({'PLAYER_ENTERING_WORLD','PLAYER_LOGOUT','BANKFRAME_OPENED','BANKFRAME_CLOSED'})do
@@ -16523,14 +17432,19 @@ do
  end
  driver:SetScript('OnEvent',function(_,event,bag)
   if event=='PLAYER_ENTERING_WORLD'then
+   local realm,name=identity()
+   if realm~=liveRealm or name~=liveName then
+    live,pending,waiting,lastSeen={},{},{},{};bankOpen=nil
+    if GameTooltip and GameTooltip.stormInventoryHistory then GameTooltip:Hide()end
+   end
    entered=true;inventory.Apply();queue('bags')
   elseif event=='PLAYER_LOGOUT'then
    if next(pending)then flush()end
   elseif event=='BANKFRAME_OPENED'then
-   bankOpen=true;queue('bank')
+   bankOpen=true;queue('bank');refreshStorage()
   elseif event=='BANKFRAME_CLOSED'then
-   bankOpen=false;pending.bank=nil;waiting.bank=nil
-   watchIncomplete()
+   bankOpen=false;pending.bank=nil;waiting.bank=nil;lastSeen.bank=nil
+   watchIncomplete();refreshStorage()
   elseif event=='BAG_UPDATE'then
    if type(bag)=='number'and bag>=0 and bag<=lastBag then queue('bags')
    elseif bag==bankContainer or type(bag)=='number'and bag>lastBag and bag<=lastBankBag then queue('bank')end
@@ -16545,8 +17459,84 @@ do
   if type(snapshot)~='table'or type(snapshot.items)~='table'then return end
   local value=snapshot.items[item]
   if value==nil then return 0 end
-  if type(value)=='number'and value>=0 then return value end
+  if type(value)=='number'and value>=0 and value%1==0 then return value end
  end
+
+ local function savedSnapshot(record,source)
+  local snapshot=record and record[source]
+  if type(snapshot)=='table'and type(snapshot.items)=='table'and type(snapshot.seen)=='number'
+   and snapshot.seen>0 then return snapshot end
+ end
+
+ local function observation(source,character,realm)
+  local currentRealm,player=identity()
+  if not currentRealm or realm and realm~=currentRealm then return end
+  character=character or player
+  local current=character==player
+  local records=historyEnabled()and savedRealm(currentRealm)
+  local record=visibleRecord(records,currentRealm,character,player)
+  if not current and not record then return end
+  local saved=savedSnapshot(record,source)
+  local open=current and (source=='bags'or bankOpen)
+  local observed=open and currentRealm==liveRealm and player==liveName
+  local latest=observed and live[source]
+  local snapshot=latest or not open and saved
+  local seen=observed and lastSeen[source]or saved and saved.seen
+  local checking=open and (pending[source]or waiting[source])or false
+  return currentRealm,character,snapshot,latest and true or false,checking,seen
+ end
+
+ -- A saved count describes the last complete observation at seen.
+ -- An open source undergoing a scan reports no current count or location.
+ function inventory.Query(item,source,character,realm)
+  if (source~='bags'and source~='bank')or type(item)~='number'or item<=0 or item%1~=0 then return end
+  local matchedRealm,name,snapshot,isLive,checking,seen=observation(source,character,realm)
+  if not matchedRealm then return end
+  local quantity=count(snapshot,item)
+  return {count=quantity,source=source,character=name,realm=matchedRealm,
+   seen=seen,
+   complete=quantity~=nil,live=isLive,checking=checking}
+ end
+
+ function inventory.FindItems(query,character,realm)
+  local matches,pending,checked={},{},{}
+  for _,source in ipairs({'bags','bank'})do
+   local _,_,snapshot=observation(source,character,realm)
+   if snapshot then
+    for item,quantity in pairs(snapshot.items)do
+     if type(item)=='number'and item>0 and item%1==0 and type(quantity)=='number'and quantity>0
+      and not checked[item]then
+      checked[item]=true
+      local name=GetItemInfo(item)
+      if not name then pending[item]=true
+      elseif name:lower()==query then matches[#matches+1]=item end
+     end
+    end
+   end
+  end
+  table.sort(matches)
+  return matches,pending
+ end
+
+ function inventory.Characters()
+  local realm,player=identity()
+  if not realm or not historyEnabled()then return {} end
+  local names,records={},savedRealm(realm)
+  for name in pairs(records or {})do
+   if type(name)=='string'and name~=player then
+    local record=visibleRecord(records,realm,name,player)
+    if savedSnapshot(record,'bags')or savedSnapshot(record,'bank')then names[#names+1]=name end
+   end
+  end
+  table.sort(names)
+  table.insert(names,1,player)
+  return names,realm
+ end
+
+ function inventory.CanBrowse()
+  return identity()~=nil and historyEnabled()
+ end
+ E.InventorySnapshots={Query=inventory.Query,Characters=inventory.Characters}
 
  function inventory.Count(item)
   local realm,name=identity()
@@ -16555,7 +17545,7 @@ do
 
  local function sourceText(snapshot,item)
   local quantity=count(snapshot,item)
-  if not quantity or type(snapshot.seen)~='number'or snapshot.seen<=0 then return 'unknown' end
+  if not quantity then return 'unknown' end
   return tostring(quantity)
  end
 
@@ -16564,12 +17554,11 @@ do
   local realm,player=identity()
   if not realm then return end
   local records=savedRealm(realm)or {}
-  local names,owners={},{}
-  for name,record in pairs(records)do
-   if type(name)=='string'and type(record)=='table'and name~=player then
-    names[#names+1]=name
-    owners[name]=(count(record.bags,item)or 0)>0 or (count(record.bank,item)or 0)>0
-   end
+  local names,owners=inventory.Characters(),{}
+  table.remove(names,1)
+  for _,name in ipairs(names)do
+   local record=records[name]
+   owners[name]=(count(savedSnapshot(record,'bags'),item)or 0)>0 or (count(savedSnapshot(record,'bank'),item)or 0)>0
   end
   table.sort(names,function(a,b)
    if owners[a]~=owners[b]then return owners[a]end
@@ -16584,10 +17573,176 @@ do
     tip:AddLine(('Alt+Shift for %d more characters'):format(#names-limit),.65,.8,1)
     break
    end
-   local record=type(records[name])=='table'and records[name]or {}
-   tip:AddLine(('%s · Bags %s · Bank %s'):format(name,sourceText(record.bags,item),sourceText(record.bank,item)),1,1,1,true)
+   local record=visibleRecord(records,realm,name,player)
+   tip:AddLine(('%s · Bags %s · Bank %s'):format(name,
+    sourceText(savedSnapshot(record,'bags'),item),sourceText(savedSnapshot(record,'bank'),item)),1,1,1,true)
   end
   return true
+ end
+end
+
+local function scanAge(seen)
+ if not seen or not time then return '' end
+ local minutes=math.floor(math.max(0,time()-seen)/60)
+ if minutes==0 then return 'less than a minute ago' end
+ if minutes<60 then return minutes..' min ago' end
+ if minutes<1440 then return math.floor(minutes/60)..' h ago' end
+ return math.floor(minutes/1440)..' d ago'
+end
+
+do
+ local bags=E.Bags and E.Bags.QoL
+ if bags then
+  local launcher,panel
+
+  local function sourceDetail(label,record)
+   if not record or not record.complete then
+    if record and record.checking then return label..' · Checking…' end
+    return label..' · Unknown'
+   end
+   local state=record.live and 'live'or 'saved '..scanAge(record.seen)
+   return ('%s · %d (%s)'):format(label,record.count,state)
+  end
+
+  local function refresh()
+   if not launcher then return end
+   local icon=bags.searchBox.searchIcon
+   if not inventory.CanBrowse()then
+    if icon then icon:Show()end
+    if panel then panel:Hide()end
+    launcher:Hide()
+    return
+   end
+   if icon then icon:Hide()end
+   launcher:Show()
+   if not panel or not panel:IsShown()then return end
+   local names,realm=inventory.Characters()
+   if panel.realm~=realm then panel:Hide();return end
+   local character
+   for _,name in ipairs(names)do if name==panel.character then character=name;break end end
+   panel.character=character or names[1]
+   panel.picker:SetText(panel.character..'  ▾')
+   local query=panel.query
+   local id=query and (query:match('^%d+$')or query:match('^item:(%d+)')or query:match('|hitem:(%d+)'))
+   id=tonumber(id)
+   local matches,pending
+   if id and id>0 and id<=2147483647 then matches={id};pending={[id]=true}
+   elseif query and query~=''then matches,pending=inventory.FindItems(query,panel.character,realm)
+   else matches,pending={},{} end
+   panel.matches,panel.pending=matches,pending
+   local selected
+   for _,item in ipairs(matches)do if item==panel.item then selected=item;break end end
+   selected=selected or matches[1];panel.item=selected
+   if selected then
+    local name=GetItemInfo(selected)
+    if name then panel.pending[selected]=nil end
+    panel.label:SetText(name and ('%s  (#%d)'):format(name,selected)or ('Item #%d'):format(selected))
+    panel.bags:SetText(sourceDetail('Bags',inventory.Query(selected,'bags',panel.character,realm)))
+    panel.bank:SetText(sourceDetail('Bank',inventory.Query(selected,'bank',panel.character,realm)))
+   else
+    panel.label:SetText(query and query~=''and 'No exact match in available scans.'or 'Enter an item ID or exact name.')
+    panel.bags:SetText('');panel.bank:SetText('')
+   end
+   if #matches>1 then panel.variants:Show()else panel.variants:Hide()end
+  end
+  inventory.RefreshSearch=refresh
+
+  local function openMenu(button,options,selected,choose)
+   panel.menu=E.ResourceChoiceMenu(button,options,selected,choose)
+  end
+  local function makePanel(box)
+   local frame=CreateFrame('Frame',nil,box)
+   frame:SetSize(260,165);frame:SetFrameStrata('DIALOG')
+   frame:SetPoint('TOPRIGHT',box,'BOTTOMRIGHT',0,-4)
+   frame:SetClampedToScreen(true);frame:EnableMouse(true)
+   E.CPA.SetPanelAppearance(frame,'window')
+   local function label(font,y,width)
+    local text=frame:CreateFontString(nil,'OVERLAY',font)
+    text:SetPoint('TOPLEFT',12,-y);text:SetWidth(width);text:SetJustifyH('LEFT')
+    return text
+   end
+   label('GameFontNormal',12,218):SetText('Character inventory')
+   local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton')
+   close:SetPoint('TOPRIGHT',-2,-2)
+   close:SetScript('OnClick',function()frame:Hide()end)
+   local picker=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+   frame.picker=picker;picker:SetSize(236,20);picker:SetPoint('TOPLEFT',12,-32)
+   picker:SetScript('OnClick',function(self)
+    local names,realm=inventory.Characters()
+    if realm~=frame.realm then frame:Hide();return end
+    local options={}
+    for index,name in ipairs(names)do
+     options[#options+1]={value=name,label=index==1 and name..' (current)'or name}
+    end
+    openMenu(self,options,frame.character,function(name)frame.character=name;frame.item=nil;refresh()end)
+   end)
+   local search=E.UISearch.NativeInput(frame,170,100)
+   frame.search=search;search:SetPoint('TOPLEFT',16,-58)
+   local submit=E.UISearch.Attach(search,{native=true,placeholder='Item ID or exact name',
+    onChange=function()frame.query=nil;refresh()end,
+    onSubmit=function(value)frame.query=value:lower():match('^%s*(.-)%s*$');frame.item=nil;refresh()end})
+   local find=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+   find:SetSize(56,20);find:SetPoint('LEFT',search,'RIGHT',6,0);find:SetText('Find')
+   find:SetScript('OnClick',submit)
+   frame.label=label('GameFontNormalSmall',88,171)
+   frame.bags=label('GameFontHighlightSmall',122,236)
+   frame.bank=label('GameFontHighlightSmall',140,236)
+   local variants=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+   frame.variants=variants;variants:SetSize(64,20);variants:SetPoint('TOPRIGHT',-12,-86)
+   variants:SetText('Matches')
+   variants:SetScript('OnClick',function(self)
+    local options={}
+    for _,item in ipairs(frame.matches)do
+     options[#options+1]={value=item,label=('%s (#%d)'):format(GetItemInfo(item)or 'Item',item)}
+    end
+    openMenu(self,options,frame.item,function(item)frame.item=item;refresh()end)
+   end)
+   frame:SetScript('OnEvent',function(_,_,item,success)
+    if success~=false and frame.pending and frame.pending[item]then refresh()end
+   end)
+   frame:SetScript('OnHide',function()
+    frame:UnregisterEvent('GET_ITEM_INFO_RECEIVED')
+    if frame.menu and (frame.menu.anchor==picker or frame.menu.anchor==variants)then E.HideChoiceMenu()end
+    frame.realm,frame.character,frame.query,frame.item,frame.matches,frame.pending,frame.menu=nil,nil,nil,nil,nil,nil,nil
+    search:ClearFocus()
+    picker:SetText('');frame.label:SetText('');frame.bags:SetText('');frame.bank:SetText('')
+   end)
+   frame:Hide()
+   E.CPA.RegisterEscapeWindow(frame)
+   return frame,submit
+  end
+
+  local function attach()
+   local box=bags.searchBox
+   if box and not launcher then
+    launcher=CreateFrame('Button',nil,box)
+    launcher:SetSize(14,14);launcher:SetPoint('LEFT',box,'LEFT',-2,0)
+    launcher:SetFrameLevel(box:GetFrameLevel()+1)
+    launcher:SetNormalTexture([[Interface\Common\UI-Searchbox-Icon]])
+    launcher:SetHighlightTexture([[Interface\Buttons\ButtonHilight-Square]])
+    launcher:SetScript('OnEnter',function(self)
+     GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Search inventory by character')
+     GameTooltip:AddLine('Click to look up an item in bags and previously visited banks on this realm.',.84,.85,.89,true)
+     GameTooltip:Show()
+    end)
+    launcher:SetScript('OnLeave',clearTip);launcher:SetScript('OnHide',clearTip)
+    local submit
+    launcher:SetScript('OnClick',function(self)
+     if panel and panel:IsShown()then panel:Hide();return end
+     local names,realm=inventory.Characters()
+     if not realm then return end
+     if not panel then panel,submit=makePanel(box)end
+     panel.realm,panel.character=realm,names[1]
+     panel.search:SetText(box:GetText()or '')
+     panel:Show();panel:RegisterEvent('GET_ITEM_INFO_RECEIVED');submit()
+     clearTip(self)
+    end)
+    box:HookScript('OnHide',function()if panel then panel:Hide()end end)
+   end
+   refresh()
+  end
+  E.InventorySnapshots.AttachSearch=attach
+  attach()
  end
 end
 
@@ -16655,6 +17810,12 @@ if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
  driver:RegisterEvent('MODIFIER_STATE_CHANGED')
  driver:SetScript('OnEvent',function(_,_,key)
   local tip=GameTooltip
+  local row=hoveredRecipe
+  if (key=='LSHIFT'or key=='RSHIFT')and row and row.entry and row.entry.tip==learnedPriceTip
+   and row:IsVisible()and tip:IsShown()and tip:GetOwner()==row then
+   learnedPriceTip(row,row.entry)
+   return
+  end
   local method=tip.stormDetailMethod
   if not method or not tip:IsShown()or tip:GetOwner()~=tip.stormDetailOwner then return end
   if key~='LALT'and key~='RALT'and not(detailsHeld()and (key=='LSHIFT'or key=='RSHIFT'))then return end
@@ -16718,6 +17879,14 @@ if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
  end)
 end
 
+local catalogueBindings={}
+local sourceIcons={
+ trainer=[[Interface\Icons\INV_Misc_Book_09]],
+ bop=[[Interface\Icons\INV_Scroll_03]],
+ boe=[[Interface\Icons\INV_Misc_Note_01]],
+ unknown=[[Interface\Icons\INV_Misc_QuestionMark]],
+}
+
 local function recipeTip(button,entry)
  local row=entry.recipe
  hoveredRecipe=button
@@ -16735,6 +17904,11 @@ local function recipeTip(button,entry)
  local required=entry.min>0 and ('Requires %s (%d)'):format(skill,entry.min)or ('Required %s skill unknown'):format(skill)
  GameTooltip:AddLine(required,1,1,1)
  GameTooltip:AddLine(acquire(row),1,.82,.35,true)
+ if row[7]>0 and not trainerSeen[row[1]]then
+  local binding=catalogueBindings[entry.plan]
+  local label=binding=='bop'and ITEM_BIND_ON_PICKUP or binding=='boe'and ITEM_BIND_ON_EQUIP or 'Unknown'
+  GameTooltip:AddLine('Recipe item binding: '..label,1,.82,.35,true)
+ end
  local profit=recipeProfit(row)
  if profit then GameTooltip:AddLine(profit,1,1,1,true)end
  if #row>=11 then
@@ -16766,6 +17940,74 @@ local function recipeTip(button,entry)
   end
   tipWatcher:RegisterEvent('GET_ITEM_INFO_RECEIVED')
  elseif tipWatcher then tipWatcher:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+end
+
+local function paintSourceIcon(button,source)
+ if button.source==source then return end
+ button.source=source
+ if source then
+  if not button.sourceIcon then
+   button.sourceIcon=button:CreateTexture(nil,'ARTWORK')
+   button.sourceIcon:SetSize(12,12);button.sourceIcon:SetPoint('LEFT',3,0)
+  end
+  button.sourceIcon:SetTexture(sourceIcons[source]);button.sourceIcon:Show()
+  button.left:SetPoint('LEFT',20,0)
+ else
+  button.sourceIcon:Hide();button.left:SetPoint('LEFT',4,0)
+ end
+end
+
+local function scanVisibleSources(list)
+ list:SetScript('OnUpdate',nil);list.sourceScanQueued=nil
+ -- Recycled rows may change between the scroll event and this update.
+ local scanned=0
+ for _,button in ipairs(list.rows)do
+  local entry=button.entry
+  local item=button:IsShown()and entry and entry.plan
+  if item and catalogueBindings[item]==nil and not list.pendingSources[item]then
+   if scanned==4 then
+    list.sourceScanQueued=true;list:SetScript('OnUpdate',scanVisibleSources);break
+   end
+   scanned=scanned+1
+   local _,link,_,_,_,class=GetItemInfo(item)
+   if link and class then
+    local binding
+    if isRecipeClass(class)then _,binding=scanItemBinding(link)end
+    catalogueBindings[item]=binding or false
+    paintSourceIcon(button,binding or entry.source)
+    if binding and hoveredRecipe==button and GameTooltip:GetOwner()==button then recipeTip(button,entry)end
+   else
+    list.pendingSources[item]=true;list:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+   end
+  end
+ end
+end
+
+local function queueSourceScan(list)
+ if list.sourceScanQueued then return end
+ list.sourceScanQueued=true;list:SetScript('OnUpdate',scanVisibleSources)
+end
+
+local function catalogueSourceIcons(list,pane)
+ list.pendingSources={}
+ function list:PaintSource(button,entry)
+  local item=entry and entry.plan
+  paintSourceIcon(button,catalogueBindings[item]or entry and entry.source)
+  if item and catalogueBindings[item]==nil and not self.pendingSources[item]then
+   queueSourceScan(self)
+  end
+ end
+ list:SetScript('OnEvent',function(self,_,item,success)
+  if success==false or not self.pendingSources[item]then return end
+  self.pendingSources[item]=nil
+  if not next(self.pendingSources)then self:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+  queueSourceScan(self)
+ end)
+ pane:HookScript('OnHide',function()
+  list:SetScript('OnUpdate',nil);list.sourceScanQueued=nil
+  list:UnregisterEvent('GET_ITEM_INFO_RECEIVED');list.pendingSources={}
+  if hoveredRecipe and hoveredRecipe:GetParent()==list then clearTip(hoveredRecipe)end
+ end)
 end
 
 local function scanLearned(known)
@@ -16816,8 +18058,12 @@ local function recipeList(state)
    local minimum=trainerSeen[spell]or required
    if label and queryMatches(pane.query or'',label,group,tostring(minimum),acquire(row))then
     local list=groups[group]or{};groups[group]=list
+    local item=row[7]
+    -- The reference AH flag also covers unbound items. Use the live tooltip for binding.
+    local plan=not trainerSeen[spell]and item>0 and planFor(item)==row and item or nil
+    local source=(trainerSeen[spell]or row[6]%2==1)and 'trainer'or 'unknown'
     list[#list+1]={label=label,detail=minimum>0 and tostring(minimum)or'—',min=minimum,
-     color=minimum>0 and minimum<=(rank or 0) and canLearn or locked,recipe=row,tip=recipeTip}
+     color=minimum>0 and minimum<=(rank or 0) and canLearn or locked,recipe=row,tip=recipeTip,plan=plan,source=source}
    end
   end
  end
@@ -16851,6 +18097,7 @@ local function openCatalogue(state)
   local skill=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   skill:SetPoint('TOPRIGHT',-25,-40);skill:SetText('Skill')
   frame.list=makeList(frame,false,true);frame.list:SetSize(279,357);frame.list:SetPoint('TOPLEFT',12,-62);frame.list:Show()
+  catalogueSourceIcons(frame.list,frame)
   frame:Hide()
   frame:HookScript('OnHide',function(self)self.open=nil;self.search:ClearFocus()end)
   E.CPA.RegisterEscapeWindow(frame)
@@ -16881,10 +18128,6 @@ local function drawEstimate(frame,y,width,result)
  end
  local top=y
  local cost,profit=costText(result),profitText(result)
- if result.missing>0 then
-  cost=('%d material prices needed'):format(result.missing)
-  if result.knownCost>0 then cost=cost..' · Priced mats '..coins(result.knownCost)end
- end
  if cost then y=y+detailLine(frame,'marketCost',y,width,cost)
  elseif frame.marketCost then frame.marketCost:Hide()end
  if profit then y=y+detailLine(frame,'marketProfit',y,width,profit)
@@ -16926,12 +18169,13 @@ local function newProduct(parent)
 end
 local function drawProduct(frame,link,maxLines)
  if not link or maxLines==0 then frame.link=nil;frame:Hide();return 0 end
- local width=frame:GetWidth()
+ local pad=frame.statPadding or 0
+ local width=frame:GetWidth()-2*pad
  if frame.link==link and frame.statWidth==width and frame.maxLines==maxLines then frame:Show();return frame.textHeight end
  if not productScanner then productScanner=CreateFrame('GameTooltip','StormUIProfessionProductScanner',UIParent,'GameTooltipTemplate')end
  productScanner:SetOwner(UIParent,'ANCHOR_NONE');productScanner:ClearLines();productScanner:SetHyperlink(link)
  local lines=math.min(maxLines or 40,productScanner:NumLines())
- local height=0
+ local height=pad
  for i=1,lines do
   local row=frame.stats[i]
   if not row then
@@ -16943,15 +18187,17 @@ local function drawProduct(frame,link,maxLines)
   local text=left and left:GetText()or''
   local extra=right and right:IsShown()and right:GetText()
   row:SetWidth(width);row:SetWordWrap(maxLines==nil)
-  row:ClearAllPoints();row:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-height)
+  row:ClearAllPoints();row:SetPoint('TOPLEFT',frame,'TOPLEFT',pad,-height)
   row:SetText(extra and text..'    '..extra or text)
   if left then row:SetTextColor(left:GetTextColor())end
   row:Show()
   height=height+math.max(12,not maxLines and row.GetStringHeight and math.ceil(row:GetStringHeight())+1 or 0)
+  if pad>0 and i==1 then height=height+4 end
  end
  productScanner:Hide()
  for i=lines+1,#frame.stats do frame.stats[i]:Hide()end
- if height==0 then frame.link=nil;frame:Hide();return 0 end
+ if lines==0 then frame.link=nil;frame:Hide();return 0 end
+ height=height+pad
  local refresh=frame.link and frame.link~=link and GameTooltip.GetOwner and GameTooltip:GetOwner()==frame
  frame.link,frame.statWidth,frame.maxLines,frame.textHeight=link,width,maxLines,height
  frame:SetHeight(height);frame:Show()
@@ -17133,14 +18379,27 @@ local function buyMissing()
   if reason and UIErrorsFrame then UIErrorsFrame:AddMessage(reason,1,ok and .82 or .3,ok and .35 or .2)end
  end
 end
-local function reagentPriceTip(button)
- local material=button.material
- local item=material.item
- GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
- local link=item.link or item.id and select(2,GetItemInfo(item.id))
- if link then GameTooltip:SetHyperlink(link)else GameTooltip:AddLine(itemName(item),1,.82,.35)end
- GameTooltip:AddLine(quoteText(material.quote),1,.82,.35,true)
- if material.subtotal then GameTooltip:AddLine('Est. ingredient cost '..coins(material.subtotal),1,1,1,true)end
+local function materialsTip(row)
+ local panel=row:GetParent()
+ GameTooltip:SetOwner(row,'ANCHOR_LEFT');GameTooltip:ClearLines()
+ GameTooltip:AddLine(panel.crafts==1 and 'Materials' or 'Materials · '..panel.crafts..' crafts',1,.82,.35)
+ for i,material in ipairs(panel.result.materials)do
+  local plan,quote=panel.plans[i],material.quote
+  local stock=('%s / %s'):format(plan.carried or '–',plan.required or '–')
+  pricePair(itemName(material.item),stock,plan.missing==0 and .53 or 1,plan.missing==0 and .92 or .74,.45)
+  local parts={}
+  if plan.mail>0 then parts[#parts+1]='Mail '..plan.mail end
+  if plan.withdraw and plan.withdraw>0 then parts[#parts+1]='Withdraw '..plan.withdraw end
+  local need=plan.buyAfterWithdrawal or plan.toBuy
+  if need and need>0 then parts[#parts+1]=(quote.untradeable and 'Find 'or 'Buy ')..need end
+  local price=quote.unit and ((quote.source or 'AH')..' '..coins(quote.unit)..' each')
+  if price then parts[#parts+1]=price end
+  if #parts>0 then GameTooltip:AddLine(table.concat(parts,'  ·  '),.72,.79,.88,true)end
+ end
+ if panel.result.missing>0 then
+  GameTooltip:AddLine(('Missing prices · %d'):format(panel.result.missing),1,.76,.35)
+ end
+ if panel.blocked>0 then GameTooltip:AddLine('Some materials need another source.',1,.76,.35)end
  GameTooltip:Show()
 end
 local function drawCraftPricing(frame,y,width,result,context,link)
@@ -17148,58 +18407,68 @@ local function drawCraftPricing(frame,y,width,result,context,link)
  if not result then if panel then panel:Hide()end;return 0 end
  if not panel then
   panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
-  panel.materials={}
+  craftStyle(panel)
+  panel.summary=CreateFrame('Button',nil,panel)
+  panel.summary:SetScript('OnEnter',materialsTip)
+  panel.summary:SetScript('OnLeave',clearTip);panel.summary:SetScript('OnHide',clearTip)
+  panel.summary:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]],'ADD')
   panel.shop=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
   panel.shop:SetText('Buy missing mats');panel.shop:SetScript('OnClick',buyMissing)
   panel.shop:SetScript('OnEnter',function(self)
    GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:ClearLines()
-   GameTooltip:AddLine('Open missing materials in Market for the selected quantity. Review stacks before buying.',1,.82,.35,true)
+   GameTooltip:AddLine('Save a shopping list for this recipe',1,.82,.35)
+   GameTooltip:AddLine('Counts bags and mail. Withdraw bank materials first to reduce your shopping target.',.87,.90,.95,true)
    GameTooltip:Show()
   end)
   panel.shop:SetScript('OnLeave',clearTip);panel.shop:SetScript('OnHide',clearTip)
  end
  panel:ClearAllPoints();panel:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-y);panel:SetWidth(width+2*detailsPadding)
- local offset=drawEstimate(panel,0,width,result)
+ local offset=detailsPadding
+ local cost,profit=costText(result),profitText(result)
+ if cost or profit then
+  offset=offset+detailLine(panel,'estimate',offset,width,(cost or '')..(cost and profit and '   'or '')..(profit or ''))
+ elseif panel.estimate then panel.estimate:Hide()end
  offset=offset+drawDisenchant(panel,offset,width,link)
- for i,material in ipairs(result.materials)do
-  if itemKey(material.item) then
-   local row=panel.materials[i]
-   if not row then
-    row=CreateFrame('Button',nil,panel);panel.materials[i]=row
-    row:SetScript('OnEnter',reagentPriceTip);row:SetScript('OnLeave',clearTip);row:SetScript('OnHide',clearTip)
-   end
-   row.material=material
-   row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset);row:SetWidth(width)
-   local item,quote=material.item,material.quote
-   local have,need=bagCount(item),item.quantity
-   local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
-   local price=quote.unit and (quote.source..' '..coins(quote.unit)..' each')or quote.reason or 'Price unavailable'
-   local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
-   row:SetHeight(height);row:Show();offset=offset+height
-  elseif panel.materials[i]then panel.materials[i]:Hide()end
- end
- for i,row in pairs(panel.materials)do if i>#result.materials then row:Hide()end end
- local crafts=requestedCrafts()
- local shopping,known,unknown,vendorCost,blocked=shoppingItems(result,crafts,context)
- if panel.shopping then panel.shopping:Hide()end
- if #shopping>0 then
-  panel.shop:ClearAllPoints();panel.shop:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-detailsPadding,-offset-2)
-  panel.shop:SetSize(122,20);panel.shop:Show()
-  local height=20
-  if width>=208 then
-   local budget=unknown==0 and ('Est. buy '..coins(known))or ('%d AH prices missing'):format(unknown)
-   if unknown>0 and known>0 then budget=budget..' · '..coins(known)..' priced'end
-   height=math.max(height,detailLine(panel,'shopping',offset+4,width-130,
-    (crafts>1 and crafts..' crafts · 'or '')..budget))
+ local crafts,plans=requestedCrafts(),{}
+ local shopping,known,unknown,vendorCost,blocked=shoppingItems(result,crafts,context,plans)
+ panel.crafts,panel.plans,panel.result,panel.blocked=crafts,plans,result,blocked
+ local ready,banked,first,mailed=0,0,nil,0
+ for i,plan in ipairs(plans)do
+  if plan.missing==0 then ready=ready+1 end
+  if plan.mail>0 then mailed=mailed+1 end
+  if plan.withdraw and plan.withdraw>0 then
+   banked=banked+1
+   first=first or (plan.withdraw..'× '..itemName(result.materials[i].item))
   end
-  offset=offset+height+6
- else panel.shop:Hide()end
- if vendorCost>0 then offset=offset+detailLine(panel,'vendorBudget',offset,width,'Vendor bundles to buy '..coins(vendorCost))
- elseif panel.vendorBudget then panel.vendorBudget:Hide()end
- if blocked>0 then offset=offset+detailLine(panel,'blockedMats',offset,width,('%d materials need another source'):format(blocked))
- elseif panel.blockedMats then panel.blockedMats:Hide()end
- panel:SetHeight(offset);panel:Show()
- return offset
+ end
+ local hasShop=#shopping>0
+ if #plans>0 then
+  local row=panel.summary
+  row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',0,-offset)
+  local room=width-(hasShop and 130 or 0)
+  local status=('Materials  %d/%d ready'):format(ready,#plans)
+  if crafts>1 then status=status..' · '..crafts..' crafts'end
+  local hh=detailLine(row,'headline',3,math.max(70,room),status)
+  row.headline:SetTextColor(1,.82,.35)
+  row:SetSize(math.max(70,room)+detailsPadding,math.max(20,hh+4));row:Show()
+  if hasShop then
+   panel.shop:ClearAllPoints()
+   if room<90 then offset=offset+hh+4 end
+   panel.shop:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-detailsPadding,-offset)
+   panel.shop:SetSize(math.min(122,width),20);panel.shop:Show()
+  else panel.shop:Hide()end
+  offset=offset+math.max(20,hh+4)
+ else panel.summary:Hide();panel.shop:Hide()end
+ local actions={}
+ if banked>0 then actions[#actions+1]='|cff9fd6ffBank|r '..(banked==1 and first or banked..' materials')end
+ if mailed>0 then actions[#actions+1]='|cff9fd6ffMail|r '..mailed..(mailed==1 and ' material'or ' materials')end
+ if vendorCost>0 then actions[#actions+1]='Vendor '..coins(vendorCost)end
+ if hasShop and unknown==0 then actions[#actions+1]='AH '..coins(known)end
+ if #actions>0 then offset=offset+detailLine(panel,'actions',offset+2,width,table.concat(actions,'   '))+2
+ elseif panel.actions then panel.actions:Hide()end
+ if offset==detailsPadding then panel:Hide();return 0 end
+ panel:SetHeight(offset+detailsPadding);panel:Show()
+ return panel:GetHeight()
 end
 local function displayCraftProduct()
  local child=TradeSkillDetailScrollChildFrame
@@ -17220,12 +18489,14 @@ local function displayCraftProduct()
  local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(index)or 0
  local frame=craft.productPanel
  if not frame then
-  frame=CreateFrame('Frame',nil,child);craftStyle(frame)
-  frame.product=newProduct(frame)
+  frame=CreateFrame('Frame',nil,child)
+  frame.product=newProduct(frame);frame.product.statPadding=detailsPadding
+  craftStyle(frame.product)
   craft.productPanel=frame
  end
  local width=math.max(80,child:GetWidth()-12)
- if frame:GetWidth()~=width then frame:SetWidth(width);frame.product:SetWidth(width-2*detailsPadding)end
+ if frame:GetWidth()~=width then frame:SetWidth(width)end
+ if frame.product:GetWidth()~=width then frame.product:SetWidth(width)end
  local result,context
  craft.detailPending=nil
  if recipe then
@@ -17233,14 +18504,15 @@ local function displayCraftProduct()
   result=estimate(recipe,context)
   craft.detailPending=context.pending
  end
- local marketHeight=drawCraftPricing(frame,detailsPadding,width-2*detailsPadding,result,context,not waiting and link)
+ local marketHeight=drawCraftPricing(frame,0,width-2*detailsPadding,result,context,not waiting and link)
+ local gap=marketHeight>0 and 6 or 0
  if frame.marketHeight~=marketHeight then
-  frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-detailsPadding-marketHeight)
+  frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-marketHeight-gap)
   frame.marketHeight=marketHeight
  end
  local height=drawProduct(frame.product,not waiting and link)
  if height+marketHeight==0 then frame:Hide();craftHeight();return end
- frame:SetHeight(height+marketHeight+2*detailsPadding)
+ frame:SetHeight(height+marketHeight+(height>0 and gap or 0))
  positionCraftProduct(frame,child,count)
  return true
 end
@@ -17269,11 +18541,8 @@ end
 local function newPriceHeader(state,root)
  local frame=CreateFrame('Frame',nil,root)
  local function button(field,icon,help,x)
-  local control=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
-  control:SetSize(23,18);control:SetPoint('RIGHT',frame,'RIGHT',x,0)
-  local texture=control:CreateTexture(nil,'ARTWORK')
-  texture:SetSize(13,13);texture:SetPoint('CENTER');texture:SetTexture([[Interface\Icons\]]..icon)
-  texture:SetTexCoord(.08,.92,.08,.92)
+  local control=E.CreateToolbarButton(frame,icon,nil,23,18)
+  control:SetPoint('RIGHT',frame,'RIGHT',x,0)
   control.sortHelp=help
   control:SetScript('OnClick',function()sortRecipes(state,field);frame:Update()end)
   control:SetScript('OnEnter',function(self)
@@ -17288,9 +18557,9 @@ local function newPriceHeader(state,root)
   control:SetScript('OnLeave',clearTip);control:SetScript('OnHide',clearTip)
   return control
  end
- local name=button(nil,'INV_Scroll_03','Restore recipe categories',-52)
- local cost=button('cost','INV_Ingot_02','Sort by estimated material cost',-26)
- local profit=button('profit','INV_Misc_Coin_01','Sort by estimated profit (* before AH cut)',0)
+ local name=button(nil,'categories','Restore recipe categories',-52)
+ local cost=button('cost','materials','Sort by estimated material cost',-26)
+ local profit=button('profit','profit','Sort by estimated profit (* before AH cut)',0)
  function frame:Update()
   for _,control in ipairs({name,cost,profit})do control:UnlockHighlight()end
   local selected=state.sort=='profit'and profit or state.sort=='cost'and cost or name
@@ -17398,13 +18667,11 @@ local function prepare(state)
  local craft=state==configs.craft
  if not state.box then
   state.query='';state.list=makeList(root,craft)
-  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end,not craft)
+  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
    manageNativeScrollbar(state.list,state)
    if TradeSkillFrameEditBox then
     TradeSkillFrameEditBox:HookScript('OnShow',function(box)if enabled(state)then box:Hide()end end)
-    local fill=state.box:CreateTexture(nil,'BACKGROUND',nil,-8)
-    fill:SetAllPoints(state.box);fill:SetTexture(.04,.04,.04,1)
    end
    state.priceHeader=newPriceHeader(state,root)
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
@@ -17438,7 +18705,7 @@ local function prepare(state)
    state.list:Hide()
    if state.pane then state.pane:Hide();state.pane.open=nil end
    if state.details then state.details:Hide();watchTrainer()end
-   if craft then updateCraftProduct()end
+   if craft then updateCraftProduct();inventory.Apply()end
   end)
   if craft then
    local events=CreateFrame('Frame',nil,root);state.events=events
@@ -17665,7 +18932,7 @@ local reset=I.ResetProfessions
 if reset then
  I.ResetProfessions=function(...)
   local settings=E.Settings('interface')
-  settings.professionPricing=true;settings.inventoryHistory=true
+   settings.professionPricing=true
   return reset(...)
  end
 end
@@ -17682,15 +18949,20 @@ if schema then
    table.insert(section.fields,#section.fields,{key='professionPricing',type='toggle',default=true,
     label='Recipe pricing',tooltip='Shows material costs, estimated profit, and a shopping list for missing recipe materials.'})
    table.insert(section.fields,#section.fields,{key='inventoryHistory',type='toggle',default=true,
-    label='Inventory history',tooltip='Record bags and visited banks for each character. Hold Alt over an item for bag and bank counts on this realm. Turning this off pauses recording and hides counts.'})
+     label='Inventory history',tooltip='Record bags and visited banks for each character. Use character search or hold Alt over an item for saved counts on this realm. Turning this off pauses recording and hides saved counts.'})
    break
   end
  end
 end
 local prior=P.ApplySettings
+if E.CPA.Set and hooksecurefunc then
+ hooksecurefunc(E.CPA,'Set',function(module,key)
+  if module=='interface'and (key=='inventoryHistory'or key=='enabled')then inventory.Apply()end
+ end)
+end
 P.ApplySettings=function(...)
  prior(...)
- if not InCombatLockdown()then B.Apply()end
+ if InCombatLockdown()then inventory.Apply()else B.Apply()end
 end
 if MerchantFrame and MerchantFrame.HookScript then
  -- Showing the frame alone is not evidence of a new merchant visit.
@@ -18334,10 +19606,12 @@ local function transition(event,unit)
  return true
 end
 local function concealModel(record)
- if not record.model:IsShown()then return end
- if record.fx then finishEffect(record.fx)end
- record.model:Hide()
- record.backing:Hide()
+ record.model:SetScript('OnUpdate',nil)
+ if record.model:IsShown()then
+  if record.fx then finishEffect(record.fx)end
+  record.model:Hide()
+ end
+ if record.backing:IsShown()then record.backing:Hide()end
 end
 local function hideModel(record)
  if not record or not record.texture then return end
@@ -18421,12 +19695,12 @@ local function sizeModel(record,texture,unit)
  local diameter=math.min(texture:GetWidth(),texture:GetHeight())
  if diameter<=0 then return false end
  if record.diameter==diameter and record.layoutUnit==unit and record.anchor==texture then return true end
- local aperture=diameter*(unit=='target'and 54 or 56)/64
+ local aperture=diameter*(unit=='npc'and 52 or unit=='target'and 54 or 56)/64
  local side=math.floor(aperture/squareDiagonal)
  if side<1 then return false end
  record.diameter,record.layoutUnit,record.anchor=diameter,unit,texture
- record.offsetX=diameter*(unit=='target'and -2 or 2)/64
- record.offsetY=-diameter/64
+ record.offsetX=diameter*(unit=='npc'and 0 or unit=='target'and -2 or 2)/64
+ record.offsetY=unit=='npc'and 0 or -diameter/64
  record.aperture,record.side=aperture,side
  record.backing:ClearAllPoints()
  record.backing:SetAllPoints(texture)
@@ -18441,13 +19715,17 @@ end
 local function targetPlayer(unit)
  return unit=='target'and yes(UnitIsPlayer(unit))
 end
+local function hasModelFile(model)
+ local file=model.GetModel and model:GetModel()
+ return file and file~=''and file~=0
+end
 local function hasTargetModel(model)
  if not model.GetModel then return yes(UnitIsVisible('target'))end
- local file=model:GetModel()
- return file and file~=''and file~=0
+ return hasModelFile(model)
 end
 local function showModel(key,parent,texture,unit,force)
  local record=models[key]
+ local auction=key=='auction'
  local guid=UnitGUID(unit)
  local visible=guid and yes(UnitIsVisible(unit))
  local playerTarget=guid and targetPlayer(unit)
@@ -18463,11 +19741,12 @@ local function showModel(key,parent,texture,unit,force)
   model:SetFrameLevel(parent:GetFrameLevel()+1)
   -- The edge texture fades to the same black as the opaque part of the disk.
   -- Give the viewport its own backing so the native texture stays untouched.
-  local backing=parent:CreateTexture(nil,'OVERLAY')
+  -- AuctionPortraitTexture is in BACKGROUND and its metal rim is in ARTWORK.
+  local backing=parent:CreateTexture(nil,auction and 'BORDER'or 'OVERLAY')
   backing:SetTexture(C.media..'Circle.tga');backing:SetVertexColor(0,0,0,1);backing:Hide()
   local edge=CreateFrame('Frame',nil,model)
   edge:SetAllPoints(model);edge:EnableMouse(false)
-  if edge.SetFrameLevel then edge:SetFrameLevel(model:GetFrameLevel()+3)end
+  if edge.SetFrameLevel then edge:SetFrameLevel(model:GetFrameLevel()+(auction and 1 or 3))end
   local shade=edge:CreateTexture(nil,'OVERLAY')
   shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
   record={model=model,backing=backing,window=window,parent=parent};models[key]=record
@@ -18518,7 +19797,7 @@ local function showModel(key,parent,texture,unit,force)
   model:Show()
   local loaded=model:SetUnit(unit)
   -- Wrath's SetUnit can return nil even when it populated the viewport.
-  if loaded==false or loaded==0 or playerTarget and not hasTargetModel(model)then
+  if loaded==false or loaded==0 or playerTarget and not hasTargetModel(model)or auction and not hasModelFile(model)then
    concealModel(record);return false
   end
   if not restoreCamera(model)then concealModel(record);return false end
@@ -18630,12 +19909,47 @@ function Class.Update(unit,force)
   record.cell=cell
  end
 end
+local auctionFrame,auctionOpen,auctionGUID,auctionLoaderHooked
+local function closeAuctionPortrait()
+ auctionOpen,auctionGUID=nil,nil
+ hideModel(models.auction)
+end
+local function updateAuctionPortrait(force)
+ if not auctionGUID or not animated(Class.mode,'target')or not auctionFrame:IsVisible()
+  or UnitGUID('npc')~=auctionGUID or yes(UnitIsPlayer('npc'))then
+  hideModel(models.auction);return
+ end
+ local record=models.auction
+ if record and record.loaded and not hasModelFile(record.model)then hideModel(record)end
+ showModel('auction',auctionFrame,AuctionPortraitTexture,'npc',force)
+end
+local function hookAuctionPortrait()
+ if auctionFrame or not AuctionFrame or not AuctionPortraitTexture or not AuctionFrame_Show then return end
+ auctionFrame=AuctionFrame
+ auctionFrame:HookScript('OnHide',closeAuctionPortrait)
+ -- UIParent calls this for AUCTION_HOUSE_SHOW after loading Blizzard_AuctionUI.
+ -- Capture the same interaction token Blizzard uses to paint the portrait.
+ hooksecurefunc('AuctionFrame_Show',function()
+  if not auctionOpen and auctionFrame:IsVisible()then
+   auctionOpen=true
+   if not yes(UnitIsPlayer('npc'))then auctionGUID=UnitGUID('npc')end
+  end
+  updateAuctionPortrait()
+ end)
+end
 function Class.Apply()
  local enabled=E.ModuleEnabled('playerframe')
  local settings=E.Settings('playerframe')
  Class.player=enabled and settings.playerClassPortrait==true
  Class.target=enabled and settings.targetClassPortrait==true
  Class.mode=enabled and settings.animatedPortraits or 1
+ if hooksecurefunc then
+  hookAuctionPortrait()
+  if not auctionFrame and AuctionFrame_LoadUI and not auctionLoaderHooked then
+   hooksecurefunc('AuctionFrame_LoadUI',hookAuctionPortrait)
+   auctionLoaderHooked=true
+  end
+ end
  Class.effects=animated(Class.mode,'player')and settings.portraitEffects~=false
  if not Class.effects and models.player and models.player.fx then finishEffect(models.player.fx)end
  local active=animated(Class.mode,'player')or animated(Class.mode,'target')
@@ -18643,14 +19957,22 @@ function Class.Apply()
   modelEvents=CreateFrame('Frame')
   modelEvents:SetScript('OnEvent',function(_,event,unit)
    if event=='PLAYER_ENTERING_WORLD'then
+    closeAuctionPortrait()
     if Class.effects then seedState()end
     Class.Update('player',true);Class.Update('target',true)
-   elseif event=='PLAYER_TARGET_CHANGED'then Class.Update('target')
+   elseif event=='PLAYER_TARGET_CHANGED'then
+    Class.Update('target');updateAuctionPortrait()
+   elseif event=='AUCTION_HOUSE_CLOSED'then closeAuctionPortrait()
+   elseif event=='GOSSIP_SHOW'then updateAuctionPortrait()
    elseif event=='UNIT_ENTERED_VEHICLE'or event=='UNIT_EXITED_VEHICLE'or event=='UNIT_CONNECTION'then
     if unit=='player'or unit=='target'then Class.Update(unit)end
+    if unit=='npc'then updateAuctionPortrait()end
    elseif Class.effects and transition(event,unit)then return
    elseif event=='UPDATE_SHAPESHIFT_FORM'then Class.Update('player',true)
-   elseif (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
+   else
+    if (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
+    if auctionGUID and unit and (unit=='npc'or UnitGUID(unit)==auctionGUID)then updateAuctionPortrait(true)end
+   end
   end)
  end
  if modelEvents then
@@ -18669,7 +19991,10 @@ function Class.Apply()
     modelEvents:RegisterEvent('UPDATE_STEALTH');modelEvents:RegisterEvent('PLAYER_REGEN_DISABLED')
     modelEvents:RegisterEvent('UNIT_HEALTH');modelEvents:RegisterEvent('UNIT_MANA')
    end
-   if animated(Class.mode,'target')then modelEvents:RegisterEvent('PLAYER_TARGET_CHANGED')end
+   if animated(Class.mode,'target')then
+    modelEvents:RegisterEvent('PLAYER_TARGET_CHANGED')
+    modelEvents:RegisterEvent('AUCTION_HOUSE_CLOSED');modelEvents:RegisterEvent('GOSSIP_SHOW')
+   end
   end
  end
  if (active or Class.player or Class.target)and not classHooked and UnitFramePortrait_Update then
@@ -18683,6 +20008,7 @@ function Class.Apply()
   classHooked=true
  end
  Class.Update('player');Class.Update('target')
+ updateAuctionPortrait()
 end
 
 local Range={};P.TargetRange=Range
@@ -19724,9 +21050,9 @@ S.presets={
  {id='basic',name='Basic',summary='Quality of life',icon='INV_Misc_Book_11',
   tooltip='Keeps Blizzard’s layout with bag and quest search, map coordinates and chat copy. No extra combat timers.'},
  {id='balanced',name='Balanced',summary='Class-aware tracking',icon='Spell_Nature_FarSight',
-  tooltip='Adds school-colored target debuffs, range, nearby alerts and tank threat colors. Keeps Blizzard’s bars.'},
- {id='enhanced',name='Enhanced',summary='Full visual suite',icon='Spell_Holy_SurgeOfLight',
-  tooltip='Adds a multi-target timeline, enemy buffs and cooldowns, animated portraits, categorized bags and group tools.'},
+  tooltip='Adds school-colored target debuffs, range, nearby alerts and tank threat colors. StormBar stays optional.'},
+ {id='enhanced',name='Enhanced',summary='Visual suite + StormBar',icon='Spell_Holy_SurgeOfLight',
+  tooltip='Adds StormBar, a multi-target timeline, enemy buffs and cooldowns, animated portraits, categorized bags and group tools. New bars start on the top edge and hide in combat.'},
 }
 S.items={
  {id='general',name='General conveniences',page='gameplay',tab=8,note='Gameplay, chat and interface utilities.'},
@@ -23191,7 +24517,7 @@ end
 if not (C and C.Get and GameTooltip and GameTooltip.HookScript and CreateFrame) then return end
 
 local function active()
- return E.ModuleEnabled('tooltips') and C.Get('interface',setting,false) and IsAltKeyDown and IsAltKeyDown()
+ return E.ModuleEnabled('tooltips') and IsAltKeyDown and IsAltKeyDown()
 end
 
 local function coins(amount)
@@ -23250,12 +24576,38 @@ local function render(tip,result)
  end
 end
 
+-- Use the source recorded by the native item hooks. An item ID alone cannot
+-- tell which of several differently sized stacks is under the pointer.
+local function stackCount(tip,owner,link)
+ local lot=owner and owner.lot
+ if lot and lot.link==link then return lot.count end
+ if tip.stormDetailOwner~=owner then return end
+ local method,a,b=tip.stormDetailMethod,tip.stormDetailA,tip.stormDetailB
+ if method=='SetInventoryItem' then
+  local name=owner and owner.GetName and owner:GetName()
+  b=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+  if not b then return end
+  a=BANK_CONTAINER or -1
+ elseif method=='SetAuctionItem' and GetAuctionItemInfo then
+  return (select(3,GetAuctionItemInfo(a,b)))
+ elseif method=='SetAuctionSellItem' and GetAuctionSellItemInfo then
+  return (select(3,GetAuctionSellItemInfo()))
+ elseif method=='SetMerchantItem' and GetMerchantItemInfo then
+  return (select(4,GetMerchantItemInfo(a)))
+ elseif method~='SetBagItem' then return end
+ local read=E.Client and E.Client.GetContainerItem
+ if read then
+  local _,current,count=read(a,b)
+  if current==link then return count end
+ end
+end
+
 local driver=CreateFrame('Frame')
-local panel,shownTip,shownOwner,shownLink,subscribed
+local panel,shownTip,shownOwner,shownLink,shownCount,shownDE,subscribed
 local function hide()
  if panel then panel:Hide() end
  if subscribed then subscribed.Unsubscribe(driver);subscribed=nil end
- shownTip,shownOwner,shownLink=nil,nil,nil
+ shownTip,shownOwner,shownLink,shownCount,shownDE=nil,nil,nil,nil,nil
 end
 
 local function currentItem(tip)
@@ -23277,18 +24629,31 @@ update=function()
  if not link then tip=ItemRefTooltip;link=currentItem(tip) end
  if not link then hide();return end
  local owner=tip:GetOwner()
- if tip==shownTip and owner==shownOwner and link==shownLink then return end
- local result=lookup(link,true)
- if not result or not result.isGear then hide();return end
- result=value(result) or result
+ local count=tonumber(stackCount(tip,owner,link) or 1) or 1
+ local showDE=C.Get('interface',setting,false)
+ if tip==shownTip and owner==shownOwner and link==shownLink and count==shownCount and showDE==shownDE
+  and panel:IsShown() then return end
+ local auction=E.AuctionHouse
+ local unit=auction and auction.LastPrice and auction.LastPrice(link)
+ local result=showDE and lookup(link,true)
+ if result and result.isGear then result=value(result) or result else result=nil end
+ if not unit and not result then hide();return end
  if not panel then
   panel=CreateFrame('GameTooltip','StormUIDisenchantTooltip',UIParent,'GameTooltipTemplate')
   panel:SetClampedToScreen(true)
   panel:EnableMouse(false)
  end
- panel:SetOwner(tip,'ANCHOR_NONE')
+ -- A bag button can hide and rebuild its tooltip during the same refresh.
+ -- Anchor to the native tip, but do not inherit its temporary hide.
+ panel:SetOwner(UIParent,'ANCHOR_NONE')
  panel:ClearLines()
- render(panel,result)
+ if unit then
+  panel:AddDoubleLine(count>1 and 'AH each' or 'AH price',coins(unit),1,.82,.35,1,1,1)
+  if count>1 then
+   panel:AddDoubleLine('Stack ×'..count,coins(unit*count),.78,.88,1,1,1,1)
+  end
+ end
+ if result then render(panel,result) end
  panel:ClearAllPoints()
  local below=(tip:GetBottom() or 0)*tip:GetEffectiveScale()
  panel:SetPoint('TOPLEFT',tip,'BOTTOMLEFT',0,-4)
@@ -23297,7 +24662,7 @@ update=function()
   panel:ClearAllPoints()
   panel:SetPoint('BOTTOMLEFT',tip,'TOPLEFT',0,4)
  end
- shownTip,shownOwner,shownLink=tip,owner,link
+ shownTip,shownOwner,shownLink,shownCount,shownDE=tip,owner,link,count,showDE
  local prices=E.MarketPrices
  if not subscribed and prices and prices.Subscribe and prices.Unsubscribe then
   subscribed=prices
@@ -23308,11 +24673,12 @@ end
 local function install(tip)
  if not tip or not tip.HookScript then return end
  tip:HookScript('OnTooltipSetItem',function() if active() then schedule() end end)
- tip:HookScript('OnTooltipCleared',function() if active() or shownTip==tip then schedule() end end)
- tip:HookScript('OnHide',function()
-  if shownTip==tip then hide() end
-  if active() then schedule() end
- end)
+ local function onReset()
+  -- Resolve the final owner and item once after native callbacks finish.
+  if shownTip==tip or active() then schedule() end
+ end
+ tip:HookScript('OnTooltipCleared',onReset)
+ tip:HookScript('OnHide',onReset)
 end
 install(GameTooltip)
 install(ItemRefTooltip)
@@ -25183,12 +26549,24 @@ local banner,halo,target,command,label,restoreConfig,restoreLayout
 local hiddenPanel,pending
 local emptySlots={}
 local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
- 'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
+ 'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE','SPELLS_CHANGED','UPDATE_BINDINGS'}
 local instruction='Hover a slot and press a key.'
+local function buffList()
+    local tracker=E.PlayerAuras and E.PlayerAuras.Trackers
+    return tracker and tracker.BuffBindings and tracker.BuffBindings()
+end
+local function buffKeyText(key)
+    return key and (GetBindingText and GetBindingText(key,'KEY_',1)or key)
+end
 local function visible(frame)
     return frame:IsVisible() and (frame.GetEffectiveAlpha and frame:GetEffectiveAlpha() or frame:GetAlpha())>0
 end
 local function binding(frame)
+    if frame.stormBuffID then
+        local tracker=E.PlayerAuras and E.PlayerAuras.Trackers
+        if tracker and tracker.BuffBinding then return tracker.BuffBinding(frame.stormBuffID)end
+        return
+    end
     local rack=E.GearRack
     if rack and rack.TrinketBinding then
         local key,name=rack.TrinketBinding(frame)
@@ -25234,14 +26612,19 @@ local function updateTarget()
         end
     end
     if nextTarget==target and nextCommand==command then return end
-    if pending then
+    if pending or target and target.stormBuffID then
         pending=nil
         banner.message:SetText(instruction);banner.message:SetTextColor(.88,.91,.94)
     end
     target,command,label=nextTarget,nextCommand,nextLabel
     banner:EnableKeyboard(target~=nil)
     if target then
-        halo:SetFrameLevel(target.bindSource and math.max(20,target:GetFrameLevel()+2) or 20)
+        if target.stormBuffID then
+            local key=buffKeyText(GetBindingKey(command))
+            banner.message:SetText(label..(key and ' · '..key..' · Delete to clear' or ' · Press a key to bind'))
+            banner.message:SetTextColor(.88,.91,.94)
+        end
+        halo:SetFrameLevel((target.bindSource or target.stormBuffID)and math.max(20,target:GetFrameLevel()+2) or 20)
         halo:ClearAllPoints();halo:SetAllPoints(target);halo:Show()
     else halo:Hide()end
 end
@@ -25253,7 +26636,7 @@ local function buildHiddenPanel()
     panel.rows={}
     local title=panel:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',panel,'TOPLEFT',10,-8);C.Font(title,11,'OUTLINE')
-    title:SetText('Hidden action slots');title:SetTextColor(1,.84,.5)
+    panel.title=title;title:SetTextColor(1,.84,.5)
     return panel
 end
 local function hiddenRow(index)
@@ -25286,6 +26669,30 @@ end
 local function refreshHiddenSlots()
     local rowCount=0
     for i=#emptySlots,1,-1 do emptySlots[i]=nil end
+    -- Buffs keep their own row even while everybody is fully buffed. Never
+    -- bind to a transient visual slot that another spell may occupy later.
+    local buffs=buffList()
+    if buffs then
+        for first=1,#buffs,12 do
+            rowCount=rowCount+1
+            local row=hiddenRow(rowCount)
+            row.label:SetText('Auto-buff');row:Show()
+            local count=math.min(12,#buffs-first+1)
+            for i=1,count do
+                local model=buffs[first+i-1]
+                local button=hiddenButton(row,i)
+                button.bindSource=nil;button.stormBuffID=model.id
+                button.icon:SetTexture(model.icon or [[Interface\Icons\INV_Misc_QuestionMark]])
+                local cmd=binding(button)
+                local key=cmd and buffKeyText(GetBindingKey(cmd))
+                if key and I.CompactHotkey then key=I.CompactHotkey(key)end
+                button.number:SetText(key and (#key<=4 and key or '*') or '')
+                button:Show()
+            end
+            for i=count+1,#row.buttons do row.buttons[i]:Hide()end
+        end
+    end
+    local buffRows=rowCount
     local function addBar(prefix,title,count,hasSlot)
         local used=0
         local row
@@ -25304,7 +26711,7 @@ local function refreshHiddenSlots()
                 local button=hiddenButton(row,used)
                 local icon=_G[name..'Icon']
                 local texture=icon and icon:GetTexture() or source.action and GetActionTexture and GetActionTexture(source.action)
-                button.bindSource=source;button.icon:SetTexture(texture)
+                button.stormBuffID=nil;button.bindSource=source;button.icon:SetTexture(texture)
                 button.number:SetText(index);button:Show()
             end
         end
@@ -25333,11 +26740,31 @@ local function refreshHiddenSlots()
     if not hiddenPanel then return end
     for index=rowCount+1,#hiddenPanel.rows do hiddenPanel.rows[index]:Hide()end
     if rowCount>0 then
+        hiddenPanel.title:SetText(buffRows>0 and 'Auto-buff · Each key tries its spell first, then unbound buffs.' or 'Hidden action slots')
         local height=32+rowCount*29
         hiddenPanel:SetSize(460,height)
         hiddenPanel:SetScale(math.max(.1,math.min(1,(UIParent:GetWidth()-20)/460,(UIParent:GetHeight()-140)/height)))
         hiddenPanel:Show()
     else hiddenPanel:Hide()end
+end
+local function clearBuffKeys(bindingSet)
+    pending=nil
+    local keys={GetBindingKey(command)}
+    if #keys==0 then banner.message:SetText(label..' has no shortcut.');return end
+    if bindingSet~=1 and bindingSet~=2 then return end
+    local saved=true
+    for _,key in ipairs(keys)do
+        if not SetBinding(key)then saved=false;break end
+    end
+    if saved then
+        local ok,result=pcall(SaveBindings,bindingSet)
+        saved=ok and result~=false
+    end
+    if not saved then
+        for _,key in ipairs(keys)do SetBinding(key,command)end
+    end
+    banner.message:SetText(saved and label..' · Shortcut cleared' or 'Could not clear '..label)
+    banner.refreshSlots=true
 end
 local function stop(openConfig)
     if not banner or not banner:IsShown()then return end
@@ -25354,6 +26781,9 @@ local function use(key)
     updateTarget()
     if not command then return end
     local bindingSet=GetCurrentBindingSet()
+    if target.stormBuffID and key=='DELETE'and not IsShiftKeyDown()and not IsAltKeyDown()and not IsControlKeyDown()then
+        clearBuffKeys(bindingSet);return
+    end
     local confirm=pending and key==pending.confirm
     local raw=key
     if confirm then
@@ -25387,6 +26817,7 @@ local function use(key)
         end
     end
     if saved then
+        banner.refreshSlots=true
         local name=GetBindingText and GetBindingText(key,'KEY_',1) or key
         banner.message:SetText((name or key)..' bound to '..label)
         banner.message:SetTextColor(.62,.92,.55)
@@ -25443,7 +26874,7 @@ end
 function I.CanStartQuickBind()
     local rack=E.GearRack
     return not InCombatLockdown() and SetBinding~=nil and (E.ModuleEnabled('actionBars')
-        or rack and rack.CanQuickBindTrinkets and rack.CanQuickBindTrinkets())
+        or rack and rack.CanQuickBindTrinkets and rack.CanQuickBindTrinkets()or buffList()~=nil)
 end
 function I.CancelQuickBind()stop(false)end
 function I.StartQuickBind(onClose)
@@ -26439,7 +27870,7 @@ local fields={
 for i=2,#fields do fields[i].visible=function()return get('enabled',false)end end
 if I.StartQuickBind then
  fields[#fields+1]={type='action',label='Bind Mode',method='StartQuickBind',
-  tooltip='Hover a bar slot or a slot in the hidden-action list. Press a key, mouse button or wheel direction to bind it.'}
+  tooltip='Hover an action slot, trinket or auto-buff. Press a key, mouse button or wheel direction to bind it.'}
 end
 local function hasCustomSelection()
  local group=selected()
@@ -26720,6 +28151,59 @@ end
 end)()
 
 ;(function()
+-- The same non-interactive mark is shared by container buttons, reward rows
+-- and dungeon loot. It never participates in equipment or disposal decisions.
+do
+local E=EpochModsStormscion
+local function stroke(button,anchor,w,h,r,g,b,alpha)
+ local t=button:CreateTexture(nil,'OVERLAY')
+ t:SetTexture([[Interface\Buttons\WHITE8X8]])
+ t:SetVertexColor(r,g,b,alpha)
+ t:SetSize(w,h);t:SetPoint('CENTER',anchor,'TOPLEFT',7,-7)
+ return t
+end
+function E.PaintGearUpgrade(button,link,icon)
+ local rack=E.GearRack
+ local show=link and rack and rack.ItemComparisonStatus and rack.ItemComparisonStatus(link)=='clear_upgrade'
+ local mark=button.stormGearUpgrade
+ if show and not mark then
+  local anchor=icon or button
+  mark={stroke(button,anchor,11,11,.015,.055,.04,.93),
+   stroke(button,anchor,8,2,.44,1,.63,1),stroke(button,anchor,2,8,.44,1,.63,1)}
+  button.stormGearUpgrade=mark
+ end
+ if mark then
+  for i=1,3 do if show then mark[i]:Show()else mark[i]:Hide()end end
+ end
+end
+local function rewards()
+ if not QuestInfoFrame then return end
+ local lookup=GetQuestItemLink
+ if QuestInfoFrame.questLog then lookup=GetQuestLogItemLink end
+ local rack=E.GearRack
+ local enabled=rack and rack.config and rack.config.enabled and rack.config.comparisonEnabled
+ for i=1,MAX_NUM_ITEMS or 10 do
+  local button=_G['QuestInfoItem'..i]
+  if not button then break end
+  local link
+  if enabled and lookup and button:IsShown() and button.rewardType~='spell'
+     and (button.type=='reward'or button.type=='choice')then
+   link=lookup(button.type,button:GetID())
+  end
+  E.PaintGearUpgrade(button,link,_G['QuestInfoItem'..i..'IconTexture'])
+ end
+end
+if hooksecurefunc and QuestInfo_Display then hooksecurefunc('QuestInfo_Display',rewards)end
+function E.RefreshGearAdvice()
+ if QuestInfoRewardsFrame and QuestInfoRewardsFrame:IsVisible()then rewards()end
+ if E.DungeonLoot and E.DungeonLoot.RefreshGearAdvice then E.DungeonLoot.RefreshGearAdvice()end
+ if E.QuestChains and E.QuestChains.RefreshGearAdvice then E.QuestChains.RefreshGearAdvice()end
+end
+end
+
+end)()
+
+;(function()
 do
 local E,C=EpochModsStormscion,EpochModsStormscion.CPA
 if not C or not C.RegisterModule then return end
@@ -26734,7 +28218,8 @@ local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
 local actionRim=[[Interface\Buttons\UI-Quickslot2]]
 local defaults={enabled=false,bagDowngrades=true,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
- readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105}
+ readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105,
+ comparisonEnabled=false,comparisonSet='',comparisonRole='general'}
 local tooltipDriver
 local itemTooltip={}
 function M.IsItemComparisonModified()
@@ -26795,8 +28280,209 @@ end
 local function canListSet(r,name,set,includeHidden)
  return equipmentSet(name,set)and (includeHidden or not r.Data().options.AllowHidden or not set.hidden)
 end
+local comparisonCache,comparisonSize,comparisonContext={},0
+local function invalidateComparison()
+ comparisonCache,comparisonSize,comparisonContext={},0,nil
+end
+local comparisonLabels={
+ clear_upgrade='Clear stat upgrade',mixed='Tradeoffs',downgrade='Lower role stats',
+ sidegrade='No clear role gain',unknown='Uncertain',ineligible='Cannot equip',
+}
+local roleOrder={'general','healing','tank','physical','ranged','spell'}
+local function comparisonEnabled()
+ return M.config and M.config.enabled and M.config.comparisonEnabled
+end
+local function comparisonReference()
+ local name=M.config.comparisonSet
+ return type(name)=='string'and name or ''
+end
+local function comparisonKey(identity,worn)
+ return (worn and 'w:'or 's:')..identity
+end
+function M.ComparisonOptions(key)
+ local r=provider()
+ if key=='comparisonRole'then
+  local choices={}
+  local roles=r and r.ComparisonRoles and r.ComparisonRoles()
+  for _,value in ipairs(roleOrder)do
+   if roles then choices[#choices+1]={value=value,label=roles[value].label}end
+  end
+  return choices
+ end
+ local choices={{value='',label='Currently worn'}}
+ if r then
+  local names={}
+  for name,set in pairs(r.Data().sets)do
+   if equipmentSet(name,set)then names[#names+1]=name end
+  end
+  table.sort(names,function(a,b)
+   local lowerA,lowerB=a:lower(),b:lower()
+   if lowerA==lowerB then return a<b end
+   return lowerA<lowerB
+  end)
+  for _,name in ipairs(names)do choices[#choices+1]={value=name,label=name}end
+ end
+ return choices
+end
+
+local function compareItem(link,worn)
+ if not comparisonEnabled()then return end
+ local r=activeProvider()
+ if not r or not r.CompareEquipment then return end
+ local identity=r.ItemID(link)
+ if type(identity)~='string'then return end
+ local name=comparisonReference()
+ local roles=r.ComparisonRoles()
+ local role=M.config.comparisonRole
+ if not roles[role]then role='general'end
+ local selected=name~=''and r.Data().sets[name]
+ local equipment=selected and selected.equip
+ local context=comparisonContext
+ if not context or context.provider~=r or context.name~=name or context.role~=role or context.equipment~=equipment then
+  invalidateComparison()
+  context={provider=r,name=name,role=role,equipment=equipment};comparisonContext=context
+ end
+ local useWorn=worn or name==''
+ local ref=useWorn and 'Currently worn'or name
+ local key=comparisonKey(identity,useWorn)
+ local now=GetTime()
+ local cached=comparisonCache[key]
+ if cached and now<cached.expires then return cached.result end
+ local result
+ local waiting={}
+ if useWorn then
+  if not context.worn then context.worn=r.WornComparisonGear()end
+  result=r.CompareEquipment(link,context.worn,role,waiting)
+ elseif equipmentSet(name,selected)then
+  result=r.CompareEquipment(link,equipment,role,waiting)
+ else
+  -- Check the item through the same classifier before showing a missing set
+  -- message, so consumable and other irrelevant tooltips stay clean.
+  if r.CompareEquipment(link,{},role,waiting)then
+   result={status='unknown',reason='This saved set is unavailable. Choose a reference in Gear Rack.'}
+  end
+ end
+ if result then result.reference,result.role=ref,roles[role].label end
+ if comparisonSize>=384 then comparisonCache,comparisonSize={},0 end
+ if not comparisonCache[key]then comparisonSize=comparisonSize+1 end
+ comparisonCache[key]={result=result,expires=now+(result and result.status=='unknown'and 2 or 30),
+  identity=identity,waiting=next(waiting)and waiting or nil}
+ return result
+end
+
+-- link -> status, read-only details. A nil status means comparison is off
+-- or the link has no comparable equipment slot. Only clear_upgrade warrants
+-- a visual upgrade mark. The result describes the primary reference only.
+function M.ItemComparisonStatus(link)
+ local result=compareItem(link)
+ if result then return result.status,result end
+end
+
+local tooltipComparisons=setmetatable({},{__mode='k'})
+local function watchTooltip(tooltip)
+ local state=tooltipComparisons[tooltip]
+ if state then return state end
+ state={};tooltipComparisons[tooltip]=state
+ if tooltip.HookScript then
+  local function clear()state.appended=nil end
+  tooltip:HookScript('OnTooltipCleared',clear)
+  tooltip:HookScript('OnHide',clear)
+ end
+ return state
+end
+local function appendComparisonResult(tooltip,result,compact)
+ local label=comparisonLabels[result.status]
+ local color=result.status=='clear_upgrade'and {.43,1,.57}or {.83,.86,.95}
+ tooltip:AddLine(result.reference..' · '..result.role..' · '..label,color[1],color[2],color[3],true)
+ if result.reason then tooltip:AddLine(result.reason,.86,.8,.65,true)end
+ for _,path in ipairs(result.paths or {})do
+  if not compact or path.status~='sidegrade'or path.stats and #path.stats>0 then
+   local text=path.label..(path.against and ' vs. '..path.against or '')
+   if #result.paths>1 or path.status~=result.status then text=text..' · '..comparisonLabels[path.status]end
+   tooltip:AddLine(text,.92,.92,.92,true)
+   for _,relevant in ipairs({true,false})do
+    local stats={}
+    for _,stat in ipairs(path.stats or {})do
+     if stat.relevant==relevant then stats[#stats+1]=('%+.2f %s'):format(stat.value,stat.label):gsub('%.?0+ ',' ')end
+    end
+    if #stats>0 then
+     local prefix=relevant and ''or 'Other stats: '
+     tooltip:AddLine(prefix..table.concat(stats,' · '),relevant and .92 or .76,.9,.82,true)
+    end
+   end
+   for _,note in ipairs(path.notes)do tooltip:AddLine(note,.86,.8,.65,true)end
+  end
+ end
+end
+
+-- Call after the tooltip's native item setter. Returns true when it
+-- appended lines. It shares the tooltip's clear/hide lifecycle with the
+-- automatic GameTooltip and ItemRefTooltip hooks.
+function M.AppendItemComparison(tooltip,link)
+ if not comparisonEnabled()or not tooltip or not tooltip.AddLine then return false end
+ local state=watchTooltip(tooltip)
+ if state.appended then return false end
+ local status,result=M.ItemComparisonStatus(link)
+ if not status then return false end
+ state.appended=true
+ appendComparisonResult(tooltip,result)
+ if comparisonReference()~=''then
+  local worn=compareItem(link,true)
+  if worn then appendComparisonResult(tooltip,worn,true)end
+ end
+ return true
+end
+
+local function comparisonFromTooltip(tooltip,link)
+ if not comparisonEnabled()then return end
+ if not link and tooltip.GetItem then
+  local _,tooltipLink=tooltip:GetItem()
+  link=tooltipLink
+ end
+ M.AppendItemComparison(tooltip,link)
+end
+local function hookComparisonTooltip(tooltip)
+ if not tooltip or not tooltip.HookScript then return end
+ local state=watchTooltip(tooltip)
+ if state.watching then return end
+ state.watching=true
+ pcall(tooltip.HookScript,tooltip,'OnTooltipSetItem',comparisonFromTooltip)
+ if not hooksecurefunc then return end
+ if tooltip.SetHyperlink then hooksecurefunc(tooltip,'SetHyperlink',comparisonFromTooltip)end
+ if tooltip.SetBagItem then
+  hooksecurefunc(tooltip,'SetBagItem',function(tip,bag,slot)
+   comparisonFromTooltip(tip,GetContainerItemLink and GetContainerItemLink(bag,slot))
+  end)
+ end
+ if tooltip.SetInventoryItem then
+  hooksecurefunc(tooltip,'SetInventoryItem',function(tip,unit,slot)
+   local link=GetInventoryItemLink and GetInventoryItemLink(unit,slot)
+   if unit=='player'and not link and BankButtonIDToInvSlotID and GetContainerItemLink then
+    local owner=tip:GetOwner()
+    local name=owner and owner.GetName and owner:GetName()
+    local bankSlot=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+    if bankSlot and BankButtonIDToInvSlotID(bankSlot)==slot then
+     link=GetContainerItemLink(BANK_CONTAINER or -1,bankSlot)
+    end
+   end
+   comparisonFromTooltip(tip,link)
+  end)
+ end
+ local legacySources={
+  SetQuestItem=GetQuestItemLink,SetQuestLogItem=GetQuestLogItemLink,SetLootItem=GetLootSlotLink,
+  SetMerchantItem=GetMerchantItemLink,SetAuctionItem=GetAuctionItemLink,
+ }
+ for method,getLink in pairs(legacySources)do
+  if tooltip[method]then
+   local lookup=getLink
+   hooksecurefunc(tooltip,method,function(tip,...)comparisonFromTooltip(tip,lookup(...))end)
+  end
+ end
+end
 -- A visual comparison only. Never feed these hints to selling or destruction.
 local bagHints,bagHooks,bagIndex={},false,nil
+local paintedBagItems=setmetatable({},{__mode='k'})
+local refreshBagTooltip
 local fishingPole=6256
 local tools={[2901]=true,[5956]=true,[6219]=true,[fishingPole]=true,[7005]=true,[40772]=true,[40892]=true,[40893]=true}
 local twoHandedWeapons={Staff=true,Staves=true,Polearms=true,
@@ -26821,31 +28507,65 @@ local function bagKey(item)
  return item
 end
 local function indexGear(r)
- local saved={}
+ local saved,matching,exact={},{},{}
  for name,set in pairs(r.Data().sets)do
   if equipmentSet(name,set)then
+   local seen,seenExact={},{}
    for _,item in pairs(set.equip)do
-    local key=bagKey(r.ItemID(item))
-    if key and (not saved[key]or name<saved[key])then saved[key]=name end
+    local identity=r.ItemID(item)
+    local key=bagKey(identity)
+    if key and not seen[key]then
+     seen[key]=true
+     if not saved[key]or name<saved[key]then saved[key]=name end
+     local names=matching[key]or {};matching[key]=names;names[#names+1]=name
+    end
+    -- An exact payload with a client instance ID can identify a copy. A base
+    -- ID, or identical payloads without that ID, only establish a possible match.
+    local instance=key and tonumber(identity:match(':([%-0-9]+)$'))
+    if instance and instance~=0 and not seenExact[identity]then
+     seenExact[identity]=true
+     local names=exact[identity]or {};exact[identity]=names;names[#names+1]=name
+    end
    end
   end
  end
- return saved
+ for _,names in pairs(matching)do table.sort(names)end
+ for _,names in pairs(exact)do table.sort(names)end
+ return {provider=r,saved=saved,matching=matching,exact=exact,waiting={}}
 end
-local function bagGearStatus(r,bag,slot)
- if not r or not M.config or M.config.bagDowngrades==false then return end
- local link=GetContainerItemLink(bag,slot)
+local function index(r)
+ if not bagIndex or bagIndex.provider~=r then bagIndex=indexGear(r)end
+ return bagIndex
+end
+local function membership(r,link)
+ local gear=index(r)
+ local identity=r.ItemID(link)
+ local names=gear.matching[bagKey(identity)]
+ if names then return names,gear.exact[identity]end
+end
+function M.BagSetName(link)
+ local r=activeProvider()
+ if not r then return end
+ local names,exact=membership(r,link)
+ local preferred=exact or names
+ return preferred and preferred[1]
+end
+local function bagGearStatus(r,bag,slot,link)
+ if not r then return end
+ link=link or GetContainerItemLink(bag,slot)
  if not link then return end
- if not bagIndex then bagIndex={saved=indexGear(r),waiting={}}end
- if not next(bagIndex.saved)or bagIndex.saved[bagKey(r.ItemID(link))]then return end
+ local gear=index(r)
+ if not next(gear.saved)then return end
+ local names,exact=membership(r,link)
+ if names then return exact and 'used'or 'possible',names,exact end
  local base=r.BaseID(link)
- if base==0 then return end
+ if base==0 then return 'checking' end
  if tools[base]then return 'tool'end
- local _,_,quality,_,_,_,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(link)
+ local _,_,quality,_,_,class,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(link)
  if not loc or not quality or not price then
-  _,_,quality,_,_,_,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(base)
+  _,_,quality,_,_,class,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(base)
  end
- if not loc or not quality or not price then bagIndex.waiting[base]=true;return end
+ if not loc or not quality or not price then gear.waiting[base]=true;return 'checking',nil,nil,base end
  if loc==''or loc=='INVTYPE_BAG'or loc=='INVTYPE_QUIVER'or loc=='INVTYPE_AMMO'then return end
  local unknownWeapon
  if loc=='INVTYPE_2HWEAPON'then
@@ -26855,49 +28575,80 @@ local function bagGearStatus(r,bag,slot)
  end
  if price<=0 then return 'noPrice'end
  if quality>=5 then return 'quality'end
- if GetContainerItemQuestInfo then
-  local quest,questID=GetContainerItemQuestInfo(bag,slot)
-  if quest==1 or quest==true or (tonumber(questID)or 0)>0 then return 'quest'end
+ local bags=E.Bags
+ if bags and bags.IsVendorQuestSlot and not GetContainerItemQuestInfo then return 'checking'end
+ if classID==12 or class=='Quest'or bags and bags.IsVendorQuestClass and bags.IsVendorQuestClass(class,classID)
+  or bags and bags.IsVendorQuestSlot and bags.IsVendorQuestSlot(bag,slot,base)then return 'quest'end
+ if GetContainerItemQuestInfo and not (bags and bags.IsVendorQuestSlot)then
+  local quest,questID,active=GetContainerItemQuestInfo(bag,slot)
+  if C.IsClientFlag(quest)or (tonumber(questID)or 0)>0 or C.IsClientFlag(active)then return 'quest'end
  end
+ local _,_,locked=GetContainerItemInfo(bag,slot)
+ if C.IsClientFlag(locked)then return 'checking'end
  if unknownWeapon then
-  bagIndex.waiting[subclass and subclass~=''and fishingPole or base]=true
-  return
+  local waiting=subclass and subclass~=''and fishingPole or base
+  gear.waiting[waiting]=true
+  return 'checking',nil,nil,waiting
  end
  return 'outside'
+end
+function M.BagItemStatus(bag,slot,link)
+ return bagGearStatus(activeProvider(),bag,slot,link)
+end
+local function paintBagButton(frame,button,bag,r,gold,upgrade)
+ local slot=button:GetID()
+ local link=(gold or upgrade)and button:IsShown()and GetContainerItemLink(bag,slot)or nil
+ local status,waiting
+ if gold and link then
+  local state,_,_,dependency=bagGearStatus(r,bag,slot,link)
+  status,waiting=state,dependency
+ end
+ local hint=bagHints[button]
+ if status=='outside'then
+  if not hint then
+   hint=CreateFrame('Frame',nil,button)
+   hint:EnableMouse(false);hint:SetSize(13,13)
+   hint:SetPoint('TOPRIGHT',button,'TOPRIGHT',-2,-2)
+   local coin=hint:CreateTexture(nil,'ARTWORK');coin:SetAllPoints(hint)
+   local art=[[Interface\Icons\INV_Misc_Coin_01]]
+   if SetPortraitToTexture then SetPortraitToTexture(coin,art)
+   else coin:SetTexture([[Interface\MoneyFrame\UI-GoldIcon]])end
+   local rim=hint:CreateTexture(nil,'OVERLAY')
+   rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]])
+   rim:SetTexCoord(0,40/64,0,40/64);rim:SetSize(18,18)
+   rim:SetPoint('CENTER',hint,'CENTER',0,0)
+   bagHints[button]=hint
+  end
+  hint:SetFrameLevel(button:GetFrameLevel()+1)
+  hint:Show()
+ elseif hint then hint:Hide()end
+ if E.PaintGearUpgrade then E.PaintGearUpgrade(button,upgrade and link or nil)end
+ local identity=upgrade and link and r.ItemID(link)
+ if waiting or identity then
+  local watched=paintedBagItems[button]or {}
+  watched.frame,watched.bag,watched.slot,watched.identity,watched.waiting=frame,bag,slot,identity,waiting
+  local cached=identity and comparisonCache[comparisonKey(identity,comparisonReference()=='')]
+  watched.comparisonWaiting=cached and cached.waiting
+  paintedBagItems[button]=watched
+ else paintedBagItems[button]=nil end
 end
 local function paintBag(frame)
  if not frame or not frame:IsShown()or not frame:GetName()then return end
  local bag=frame:GetID()
  local r=bag and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)and activeProvider()
+ local gold=r and M.config and M.config.bagDowngrades~=false
+ local upgrade=r and comparisonEnabled()
  for i=1,frame.size or 0 do
   local button=_G[frame:GetName()..'Item'..i]
-  if button then
-   local hint=bagHints[button]
-   if r and button:IsShown()and bagGearStatus(r,bag,button:GetID())=='outside'then
-    if not hint then
-     hint=CreateFrame('Frame',nil,button)
-     hint:EnableMouse(false);hint:SetSize(13,13)
-     hint:SetPoint('TOPRIGHT',button,'TOPRIGHT',-2,-2)
-     local coin=hint:CreateTexture(nil,'ARTWORK');coin:SetAllPoints(hint)
-     local art=[[Interface\Icons\INV_Misc_Coin_01]]
-     if SetPortraitToTexture then SetPortraitToTexture(coin,art)
-     else coin:SetTexture([[Interface\MoneyFrame\UI-GoldIcon]])end
-     local rim=hint:CreateTexture(nil,'OVERLAY')
-     rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]])
-     rim:SetTexCoord(0,40/64,0,40/64);rim:SetSize(18,18)
-     rim:SetPoint('CENTER',hint,'CENTER',0,0)
-     bagHints[button]=hint
-    end
-    hint:SetFrameLevel(button:GetFrameLevel()+1)
-    hint:Show()
-   elseif hint then hint:Hide()end
-  end
+  if button then paintBagButton(frame,button,bag,r,gold,upgrade)end
  end
 end
 function M.BagSetIndex()
  local r=activeProvider()
  if not r then return end
- return indexGear(r),function(link)return bagKey(r.ItemID(link))end
+ local saved={}
+ for key,name in pairs(index(r).saved)do saved[key]=name end
+ return saved,function(link)return bagKey(r.ItemID(link))end
 end
 local function paintOpenBags(changedBag)
  for i=1,NUM_CONTAINER_FRAMES or 13 do
@@ -26907,90 +28658,155 @@ local function paintOpenBags(changedBag)
 end
 local function refreshBagHints()
  bagIndex=nil
- if M.config and M.config.enabled and M.config.bagDowngrades~=false then paintOpenBags()
- else for _,hint in pairs(bagHints)do hint:Hide()end end
+ paintOpenBags()
+ if not(M.config and M.config.enabled and M.config.bagDowngrades~=false)then
+  for _,hint in pairs(bagHints)do hint:Hide()end
+ end
+ if refreshBagTooltip then refreshBagTooltip()end
+ if E.RefreshGearAdvice then E.RefreshGearAdvice()end
 end
 local function refreshBagSets()
+ invalidateComparison()
  refreshBagHints()
  local unified=E.Bags and E.Bags.Unified
  if unified and unified.RefreshCategories then unified.RefreshCategories()end
+ local search=E.Bags and E.Bags.QoL
+ if search and search.RefreshStorageSearch then search.RefreshStorageSearch()end
 end
-local function hasPendingBagItems()
- return bagIndex and next(bagIndex.waiting)
+local readyItems,itemInfoFrame
+local function itemInfoAffects(waiting,ready)
+ if not waiting then return false end
+ for id in pairs(waiting)do if ready[id]then return true end end
+ return false
+end
+local function flushItemInfo()
+ local ready=readyItems
+ readyItems=nil
+ local r=activeProvider()
+ if not r then return end
+ if r.InvalidateComparisonItems then r.InvalidateComparisonItems(ready)end
+ local affected={}
+ for key,entry in pairs(comparisonCache)do
+  if itemInfoAffects(entry.waiting,ready)then
+   affected[entry.identity]=true
+   comparisonCache[key]=nil
+   comparisonSize=comparisonSize-1
+  end
+ end
+ local gold=M.config.bagDowngrades~=false
+ local upgrade=comparisonEnabled()
+ local refreshTooltip=next(affected)~=nil
+ if bagIndex then
+  for id in pairs(ready)do
+   if bagIndex.waiting[id]then refreshTooltip=true;bagIndex.waiting[id]=nil end
+  end
+ end
+ for button,watched in pairs(paintedBagItems)do
+  if ready[watched.waiting]or affected[watched.identity]or itemInfoAffects(watched.comparisonWaiting,ready)then
+   local frame,bag=watched.frame,watched.bag
+   if frame:IsShown()and button:IsShown()and frame:GetID()==bag and button:GetID()==watched.slot then
+    paintBagButton(frame,button,bag,r,gold,upgrade)
+   end
+  end
+ end
+ if refreshTooltip and refreshBagTooltip then refreshBagTooltip()end
+ -- Other surfaces may be waiting for their very first usable link and have
+ -- no cached comparison yet. Let them retry once for the entire batch.
+ if upgrade and E.RefreshGearAdvice then E.RefreshGearAdvice()end
+end
+local function queueItemInfo(id)
+ if readyItems then readyItems[id]=true;return end
+ readyItems={[id]=true}
+ if not itemInfoFrame then itemInfoFrame=CreateFrame('Frame')end
+ local elapsed=0
+ itemInfoFrame:SetScript('OnUpdate',function(self,delta)
+  elapsed=elapsed+delta
+  if elapsed<.1 then return end
+  self:SetScript('OnUpdate',nil)
+  flushItemInfo()
+ end)
 end
 local function setupBagHints(r)
  if r and not bagHooks and hooksecurefunc then
   bagHooks=true
   if ContainerFrame_Update then hooksecurefunc('ContainerFrame_Update',paintBag)end
-  if ContainerFrame_OnShow then
-   hooksecurefunc('ContainerFrame_OnShow',function(frame)
-    if hasPendingBagItems()then refreshBagHints()else paintBag(frame)end
-   end)
-  end
+  if ContainerFrame_OnShow then hooksecurefunc('ContainerFrame_OnShow',paintBag)end
   hooksecurefunc(r,'SaveSet',refreshBagSets)
   hooksecurefunc(r,'DeleteSet',refreshBagSets)
  end
  for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE'})do
-  if r and M.config.bagDowngrades~=false then driver:RegisterEvent(event)
-  else driver:UnregisterEvent(event)end
+  if r and (M.config.bagDowngrades~=false or comparisonEnabled())then pcall(driver.RegisterEvent,driver,event)
+  else pcall(driver.UnregisterEvent,driver,event)end
  end
  refreshBagSets()
 end
-local bagTooltipHooked,bagSetLine
+local bagTooltipHooked,bagSetLine,bagTooltip
 local bagGearDetails={
+ checking='Checking equipment',
  tool='Protected profession tool',
  noPrice='This item has no vendor value.',
  quality='High-rarity gear is protected.',
  quest='Protected quest item',
 }
-local function appendBagSetLine(tooltip,bag,slot)
- if bagSetLine or type(bag)~='number'or bag<0 or bag>(NUM_BAG_SLOTS or 4)then return end
- local owner=tooltip:GetOwner()
- local name=owner and owner.GetName and owner:GetName()
- if not name or not name:match('^ContainerFrame%d+Item%d+$')then return end
- if owner:GetID()~=slot or owner:GetParent():GetID()~=bag then return end
- local r=activeProvider()
- local sets=r and r.Data().sets
- if not sets then return end
- local item=r.GetID(bag,slot)
- if not item or item==0 then return end
- local key=bagKey(r.ItemID(item))
- if not key then return end
- local matching
- for setName,set in pairs(sets)do
-  if equipmentSet(setName,set)then
-   for _,saved in pairs(set.equip)do
-    if bagKey(r.ItemID(saved))==key then
-     matching=matching or {}
-     matching[#matching+1]=setName
-     break
-    end
-   end
+local function bagSetDetail(tooltip,bag,slot)
+ if bagSetLine then return end
+ local status,names,exact=M.BagItemStatus(bag,slot)
+ local text=bagGearDetails[status]
+ if status=='outside'then text='Outside saved sets · Review before selling'
+ elseif status=='used'then
+  text='Used by '..table.concat(exact,' and ')
+  if #names>#exact then
+   local confirmed,possible={},{}
+   for _,name in ipairs(exact)do confirmed[name]=true end
+   for _,name in ipairs(names)do if not confirmed[name]then possible[#possible+1]=name end end
+   text=text..' · Also matches '..table.concat(possible,' and ')
   end
- end
- local text,marked
- if matching then
-  table.sort(matching)
-  text=(#matching==1 and 'Gear set: 'or 'Gear sets: ')..table.concat(matching,', ')
- else
-  local status=bagGearStatus(r,bag,slot)
-  marked=status=='outside'
-  if marked then text='Outside your saved sets · Review before selling'
-  else text=bagGearDetails[status] end
+ elseif status=='possible'then
+  text='Matches gear saved in '..table.concat(names,' and ')..' · Copy unverified'
  end
  if not text then return end
  bagSetLine=true
- if marked then tooltip:AddLine(text,1,.82,.35,true)
+ if status=='outside'then tooltip:AddLine(text,1,.82,.35,true)
  else tooltip:AddLine(text,.86,.77,.53,true)end
  tooltip:Show()
+end
+local function appendBagSetLine(tooltip,bag,slot)
+ if type(bag)~='number'or bag>(NUM_BAG_SLOTS or 4)+(NUM_BANKBAGSLOTS or 7)then return end
+ local owner=tooltip:GetOwner()
+ local name=owner and owner.GetName and owner:GetName()
+ if not name or owner:GetID()~=slot then return end
+ if bag==(BANK_CONTAINER or -1)then
+  if tonumber(name:match('^BankFrameItem(%d+)$'))~=slot then return end
+ elseif bag<0 or not name:match('^ContainerFrame%d+Item%d+$')or owner:GetParent():GetID()~=bag then return end
+ bagTooltip={owner=owner,slot=slot,method='SetBagItem',first=bag,second=slot}
+ bagSetDetail(tooltip,bag,slot)
+end
+refreshBagTooltip=function()
+ local detail=bagTooltip
+ if not detail or not GameTooltip:IsShown()or GameTooltip:GetOwner()~=detail.owner
+  or not detail.owner:IsVisible()or detail.owner:GetID()~=detail.slot then return end
+ if detail.method=='SetBagItem'and detail.first>=0 and detail.owner:GetParent():GetID()~=detail.first then return end
+ if detail.owner.UpdateTooltip then detail.owner:UpdateTooltip()
+ else GameTooltip[detail.method](GameTooltip,detail.first,detail.second)end
 end
 local function hookBagSetTooltip()
  if bagTooltipHooked or not GameTooltip or not GameTooltip.SetBagItem or not hooksecurefunc then return end
  bagTooltipHooked=true
- local function clear()bagSetLine=nil end
+ local function clear()bagSetLine=nil;bagTooltip=nil end
  GameTooltip:HookScript('OnTooltipCleared',clear)
  GameTooltip:HookScript('OnHide',clear)
  hooksecurefunc(GameTooltip,'SetBagItem',appendBagSetLine)
+ if GameTooltip.SetInventoryItem then
+  hooksecurefunc(GameTooltip,'SetInventoryItem',function(tooltip,unit,inventorySlot)
+   local owner=tooltip:GetOwner()
+   local name=owner and owner.GetName and owner:GetName()
+   local slot=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+   if unit=='player'and slot and BankButtonIDToInvSlotID and BankButtonIDToInvSlotID(slot)==inventorySlot then
+    bagTooltip={owner=owner,slot=slot,method='SetInventoryItem',first=unit,second=inventorySlot}
+    bagSetDetail(tooltip,BANK_CONTAINER or -1,slot)
+   end
+  end)
+ end
 end
 function M.GetEquippedSet(includeHidden)
  local r=activeProvider()
@@ -27228,12 +29044,20 @@ local interval,deadline
 local function tick(self)
  if GetTime()>=deadline then M.Refresh()end
 end
-local events={'UNIT_INVENTORY_CHANGED','BAG_UPDATE_COOLDOWN','ACTIONBAR_UPDATE_COOLDOWN'}
+local events={'BAG_UPDATE_COOLDOWN','ACTIONBAR_UPDATE_COOLDOWN'}
 local setEvents={'PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD'}
+local comparisonEvents={'PLAYER_LEVEL_UP','PLAYER_TALENT_UPDATE','ACTIVE_TALENT_GROUP_CHANGED',
+ 'SKILL_LINES_CHANGED','SPELLS_CHANGED','UPDATE_FACTION'}
 driver=CreateFrame('Frame')
 function M.Refresh(gearChanged)
  local frame,s=M.live,M.config
  local visible=not not(frame and frame:IsShown() and s and s.enabled and s.trinkets and not s.trinketsHidden and not M.previewing)
+ local inventory=visible or not not(comparisonEnabled()and activeProvider())
+ if M.listeningForInventory~=inventory then
+  if inventory then driver:RegisterEvent('UNIT_INVENTORY_CHANGED')
+  else driver:UnregisterEvent('UNIT_INVENTORY_CHANGED')end
+  M.listeningForInventory=inventory
+ end
  if M.listening~=visible then
   for _,event in ipairs(events)do if visible then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
   M.listening=visible
@@ -27262,11 +29086,12 @@ function M.Refresh(gearChanged)
 end
 function M.ApplySettings()
  local s=settings();M.config=s
+ invalidateComparison()
  local profile,profileName=M.GetSwapProfile()
  if M.queuedSet and (M.queuedSet.profile~=profile or M.queuedSet.profileName~=profileName)then M.CancelMinimapSet()end
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
-  if not s.enabled or s.bagDowngrades==false then refreshBagHints()end
+  refreshBagHints()
   if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
   M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');return true
  end
@@ -27274,7 +29099,11 @@ function M.ApplySettings()
  local r,message
  if s.enabled then
   r,message=ensureRuntime()
-  if r then hookBagSetTooltip()end
+  if r then
+   hookBagSetTooltip()
+   hookComparisonTooltip(GameTooltip)
+   hookComparisonTooltip(ItemRefTooltip)
+  end
  end
  M.runtimeMessage=message
  setupBagHints(r)
@@ -27288,6 +29117,14 @@ function M.ApplySettings()
  if M.listeningForSets~=not not r then
   for _,event in ipairs(setEvents)do if r then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
   M.listeningForSets=not not r
+ end
+ local watchComparison=not not(r and comparisonEnabled())
+ if M.listeningForComparison~=watchComparison then
+  for _,event in ipairs(comparisonEvents)do
+   if watchComparison then pcall(driver.RegisterEvent,driver,event)
+   else pcall(driver.UnregisterEvent,driver,event)end
+  end
+  M.listeningForComparison=watchComparison
  end
  M.RefreshMinimapSet()
  M.Refresh(true)
@@ -27362,22 +29199,42 @@ function M.ResetPositions()
  return M.ApplySettings()
 end
 driver:RegisterEvent('PLAYER_LOGIN')
-driver:SetScript('OnEvent',function(self,event,unit)
+driver:SetScript('OnEvent',function(self,event,unit,success)
  if event=='GET_ITEM_INFO_RECEIVED'then
-  if bagIndex and bagIndex.waiting[tonumber(unit)]then refreshBagHints()end
+  local item=tonumber(unit)
+  if item and success~=false and success~=0 and (comparisonEnabled()or bagIndex and bagIndex.waiting[item])then
+   queueItemInfo(item)
+  end
  elseif event=='BAG_UPDATE'then
   if type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
    -- Retry missing item data on clients that skip the item-info event.
-   if hasPendingBagItems()then refreshBagHints()else paintOpenBags(unit)end
+   paintOpenBags(unit)
   end
  elseif event=='PLAYER_LOGIN'then self:UnregisterEvent(event);M.ApplySettings()
  elseif event=='PLAYER_REGEN_ENABLED'then M.ApplySettings()
  elseif event=='PLAYER_EQUIPMENT_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
   local r=activeProvider()
+  invalidateComparison()
+  if r and r.InvalidateComparisonItems and event=='PLAYER_ENTERING_WORLD'then r.InvalidateComparisonItems()end
   if not(r and r.transaction)then M.RefreshMinimapSet()end
-  if M.config and M.config.bagDowngrades~=false then refreshBagHints()end
+  refreshBagHints()
   M.Refresh(true)
+ elseif event=='PLAYER_LEVEL_UP'or event=='PLAYER_TALENT_UPDATE'or event=='ACTIVE_TALENT_GROUP_CHANGED'or
+  event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'or event=='UPDATE_FACTION'then
+  local r=activeProvider()
+  if r and r.InvalidateComparisonItems then r.InvalidateComparisonItems()end
+  invalidateComparison()
+  refreshBagHints()
  elseif event~='UNIT_INVENTORY_CHANGED'or unit=='player'then
+  if event=='UNIT_INVENTORY_CHANGED'and comparisonContext and comparisonContext.worn then
+   local r=activeProvider()
+   local worn=r and r.WornComparisonGear and r.WornComparisonGear()
+   for slot,item in pairs(worn or {})do
+    if item~=comparisonContext.worn[slot]then
+     invalidateComparison();refreshBagHints();break
+    end
+   end
+  end
   M.Refresh(event=='UNIT_INVENTORY_CHANGED')
  end
 end)
@@ -27388,6 +29245,7 @@ local numeric={
  SetMenuWrapValue={min=1,max=30,step=1},
 }
 function M.GetOption(path)
+ if defaults[path]~=nil and path:find('^comparison')then return settings()[path]end
  if path=='trinketScale'then return M.Scale()*100 end
  local r=provider()
  if path=='swapScale'then return settings().swapScale or (r and r.Data().options.MenuScale or .85)*100 end
@@ -27395,6 +29253,17 @@ function M.GetOption(path)
  if key and r then return r.Data().options[key]end
 end
 function M.SetOption(path,value)
+ if path=='comparisonEnabled'or path=='comparisonSet'or path=='comparisonRole'then
+  if path=='comparisonEnabled'then value=not not value
+  else
+   local found
+   for _,entry in ipairs(M.ComparisonOptions(path))do if entry.value==value then found=true;break end end
+   if not found then return false,'Choose a Gear Rack comparison option.'end
+  end
+  settings()[path]=value
+  M.ApplySettings()
+  return true
+ end
  if path=='trinketScale'or path=='swapScale'then
   if InCombatLockdown()then return false,'Change trinket settings outside combat.'end
   if path=='trinketScale'then M.SetScale(value)else settings().swapScale=value end
@@ -27469,6 +29338,9 @@ local schema={title='Gear Rack',description='Manage equipment sets, swaps, and q
  {id='rack_options',title='Character sheet',fields={
   editor('Equipment sets',2),editor('Equipment slots',5),editor('Item queues',4),editor('Automatic swaps',3),editor('Gear Rack options',1),
  }},
+ {id='rack_comparison',title='Item comparison',fields={
+  editor('Comparison options',6),
+ }},
 }}
 schema.sections[1].fields[5].visibleWhen={key='fadeNearReady',equals=true}
 schema.sections[#schema.sections+1]={id='rack_provider',title='Runtime status',visible=function()return M.runtimeMessage~=nil end,fields={
@@ -27491,7 +29363,7 @@ local C=E.CPA
 local PANE='StormUIGearRackCharacterPane'
 local pane,content,characterTab,watched
 local buttons={}
-local views={{2,'Sets',50},{5,'Slots',50},{4,'Queues',58},{3,'Events',55},{1,'Options',61}}
+local views={{2,'Sets',40},{5,'Slots',42},{4,'Queues',49},{3,'Events',46},{1,'Options',52},{6,'Compare',58}}
 
 local function hideFloatingEditor()
  local runtime=E.GearRackRuntime
@@ -27575,7 +29447,7 @@ local function createPane(editor)
   buttons[id]=button
   button:SetSize(width,20);button:SetText(label);C.StyleActionButton(button,10)
   button:SetFrameLevel(frame:GetFrameLevel()+5)
-  if index==1 then button:SetPoint('TOPLEFT',frame,'TOPLEFT',55,-51)
+  if index==1 then button:SetPoint('TOPLEFT',frame,'TOPLEFT',32,-51)
   else button:SetPoint('LEFT',buttons[views[index-1][1]],'RIGHT',4,0)end
   button:SetScript('OnClick',function()open(id)end)
  end
@@ -28194,7 +30066,12 @@ function P.Get(item,maxAge)
   end
   local match=recordsByName[name:lower()]
   if match==false then return {name=name,status='ambiguous'} end
-  record=match or record
+  -- A cold-cache search may have only a name. Its completed absence must
+  -- supersede an older ID estimate until another seller is actually observed.
+  if match and not (record and noSupply(record) and
+   (record.lastCompleteAt or record.checkedAt or 0)>max(match.time or 0,match.recent and match.recent.time or 0,match.lastCompleteAt or 0)) then
+   record=match
+  end
  end
  if record then
   local unavailable=noSupply(record)
@@ -28318,15 +30195,101 @@ E.MarketJournal=J
 local DAY,MAX_RECORDS=86400,400
 local floor=math.floor
 
-local function records()
+local function character()
  local db=EpochModsStormscionDB
  if not db then return end
  local player=UnitName('player')
  if not player then return end
- local key=(GetRealmName() or '')..'/'..player
+ return db,(GetRealmName() or '')..'/'..player
+end
+local function records()
+ local db,key=character()
+ if not db then return end
  db.auctionJournal=db.auctionJournal or {}
  db.auctionJournal[key]=db.auctionJournal[key] or {}
  return db.auctionJournal[key]
+end
+
+-- Shopping uses current, claimable attachments, never historical purchases.
+-- Retain only item keys, counts and expiry times for this character.
+local function stock(create)
+ local db,key=character()
+ if not db then return end
+ local all=db.auctionMailStock
+ if not create then return all and all[key]end
+ if not all then all={};db.auctionMailStock=all end
+ if not all[key]then all[key]={contents={},incoming={}}end
+ return all[key]
+end
+local function units(rows,now)
+ local count=0
+ if rows then for _,row in ipairs(rows)do if row.expires>now then count=count+row.count end end end
+ return count
+end
+function J.MailCount(item)
+ local saved=stock(false)
+ local key=saved and E.MarketPrices.Key(item)
+ if not key then return 0 end
+ local now=time()
+ return units(saved.contents[key],now)+units(saved.incoming[key],now)
+end
+local function addStack(map,key,count,expires)
+ local list=map[key]or{}
+ map[key]=list
+ list[#list+1]={count=count,expires=expires}
+end
+function J.RememberPurchase(lot)
+ local key=lot and E.MarketPrices.Key(lot)
+ if not key or not lot.count or lot.count<=0 then return end
+ local saved=stock(true)
+ if saved then addStack(saved.incoming,key,lot.count,time()+30*DAY)end
+end
+local function readStock(now)
+ if not GetInboxItem or not GetInboxItemLink then return end
+ local saved=stock(true)
+ if not saved then return end
+ local loaded,total=GetInboxNumItems()
+ local contents,bought={},{}
+ for i=1,loaded do
+  local _,_,_,_,_,cod,days,attached=GetInboxHeaderInfo(i)
+  if not days then return end
+  if days>0 and (cod or 0)==0 and attached and attached~=0 then
+   local count=0
+   local invoice=GetInboxInvoiceInfo and GetInboxInvoiceInfo(i)
+   for slot=1,ATTACHMENTS_MAX_RECEIVE or 12 do
+    local link=GetInboxItemLink(i,slot)
+    local key=link and E.MarketPrices.Key(link)
+    if key then
+     local quantity=select(3,GetInboxItem(i,slot))
+     if not quantity or quantity<=0 then return end
+     addStack(contents,key,quantity,now+days*DAY)
+     if invoice=='buyer'then bought[key]=(bought[key]or 0)+quantity end
+     count=count+1
+     if count==attached then break end
+    end
+   end
+   if count==0 or type(attached)=='number'and count<attached then return end
+  end
+ end
+ -- Match new auction attachments once. A mailbox update may precede the
+ -- invoice cache or arrive while purchases are still in transit.
+ for key,rows in pairs(saved.incoming)do
+  local arrived=math.max(0,(bought[key]or 0)-(saved.bought and saved.bought[key]or 0))
+  if not GetInboxInvoiceInfo or not bought[key]then
+   arrived=math.max(0,units(contents[key],now)-units(saved.contents[key],now))
+  end
+  for i=#rows,1,-1 do
+   local row=rows[i]
+   if row.expires>now then
+    local claimed=math.min(row.count,arrived)
+    row.count,arrived=row.count-claimed,arrived-claimed
+   end
+   if row.count==0 or row.expires<=now then table.remove(rows,i)end
+  end
+  if #rows==0 then saved.incoming[key]=nil end
+ end
+ saved.contents,saved.bought=contents,bought
+ saved.partial=total and loaded<total or nil
 end
 
 local function subjectName(subject,format)
@@ -28368,10 +30331,12 @@ local function read(index,now)
 end
 
 function J.ReadInbox()
- if not (GetInboxNumItems and GetInboxHeaderInfo and GetInboxInvoiceInfo and E.ModuleEnabled('auctions')) then return end
+ if not (GetInboxNumItems and GetInboxHeaderInfo and E.ModuleEnabled('auctions')) then return end
+ local now=time()
+ readStock(now)
+ if not GetInboxInvoiceInfo then return end
  local log=records()
  if not log then return end
- local now=time()
  local prior,counted={},{}
  for i=#log,1,-1 do
   local record=log[i]
@@ -28398,16 +30363,40 @@ end
 
 function J.Find(query)
  local result={}
+ local totals={bought=0,sold=0,spent=0,earned=0,expired=0,unknown=0}
  local needle=(query or ''):lower()
  for _,record in ipairs(records() or {}) do
-  if record.name:lower():find(needle,1,true) then result[#result+1]=record end
+  if record.name:lower():find(needle,1,true) then
+   result[#result+1]=record
+   -- Invoices are for the whole auction. A seller receipt already excludes
+   -- the AH cut and its net field also excludes the returned deposit.
+   if record.kind=='Bought' then
+    totals.bought=totals.bought+1
+    if record.gross and record.gross>0 then totals.spent=totals.spent+record.gross
+    else totals.unknown=totals.unknown+1 end
+   elseif record.kind=='Sold' then
+    totals.sold=totals.sold+1
+    if record.net then totals.earned=totals.earned+record.net
+    else totals.unknown=totals.unknown+1 end
+   elseif record.kind=='Expired' then totals.expired=totals.expired+1 end
+  end
  end
- return result
+ if totals.unknown==0 then totals.net=totals.earned-totals.spent end
+ return result,totals
 end
 
 local driver=CreateFrame('Frame')
+local open=false
+driver:RegisterEvent('MAIL_SHOW')
+driver:RegisterEvent('MAIL_CLOSED')
 driver:RegisterEvent('MAIL_INBOX_UPDATE')
-driver:SetScript('OnEvent',J.ReadInbox)
+driver:SetScript('OnEvent',function(_,event)
+ if event=='MAIL_CLOSED'then open=false
+ elseif event=='MAIL_SHOW'then
+  open=true
+  if GetInboxNumItems and GetInboxNumItems()>0 then J.ReadInbox()end
+ elseif open then J.ReadInbox()end
+end)
 end
 
 end)()
@@ -28421,7 +30410,7 @@ if not C or not C.RegisterModule then return end
 local A={rows={}}
 E.AuctionHouse=A
 local defaults={enabled=false,shopping={},lists={},shoppingTargets={},recent={},scanScope=2,undercutCopper=1,
- recipePriceWatch={},autoRefreshRecipePrices=true}
+ recipePriceWatch={},recipeLists={},autoRefreshRecipePrices=true}
 local scanScopes={'Watched items','All items'}
 local PAGE_SIZE=NUM_AUCTION_ITEMS_PER_PAGE or 50
 local HISTORY_AGE=30*86400
@@ -28448,13 +30437,53 @@ function A.UnitPriceText(total,count)
  local copper=('%.2f'):format((hundredths%10000)/100)
  return '≈ '..(higherCoins>0 and amount(higherCoins)..' ' or '')..copper..'|TInterface\\MoneyFrame\\UI-CopperIcon:12:12|t'
 end
-function A.Inset(parent)
- local frame=CreateFrame('Frame',nil,parent)
+function A.Inset(parent,name)
+ local frame=CreateFrame('Frame',name,parent)
  frame:SetFrameLevel(parent:GetFrameLevel())
  frame:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=9,insets={left=3,right=3,top=3,bottom=3}})
  frame:SetBackdropColor(.09,.075,.055,.80);frame:SetBackdropBorderColor(.59,.47,.31,.76)
  return frame
+end
+-- Keep Storm's confirmations inside Market. Never move a shared Blizzard
+-- popup. The accept button sits just above the action that opened it.
+function A.DismissOrder()
+ if A.orderPrompt then A.orderPrompt:Hide()end
+end
+function A.ConfirmOrder(anchor,text,data,submit)
+ local prompt=A.orderPrompt
+ if not prompt then
+  prompt=A.Inset(A.market,'StormUIMarketOrder')
+  A.orderPrompt=prompt
+  prompt:SetWidth(278)
+  prompt:SetBackdropColor(.06,.05,.04,.98)
+  prompt:SetFrameStrata('DIALOG')
+  prompt:SetClampedToScreen(true)
+  prompt:EnableMouse(true)
+  prompt.message=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlight')
+  prompt.message:SetPoint('TOPLEFT',12,-11)
+  prompt.message:SetWidth(254)
+  prompt.message:SetJustifyH('LEFT')
+  prompt.message:SetWordWrap(true)
+  local button=E.ResourceConfigUI.Button
+  prompt.yes=button(prompt,YES or 'Yes',79,function()
+   local accept,order=prompt.accept,prompt.order
+   if not accept or not prompt:IsVisible()then return end
+   prompt:Hide()
+   accept(prompt,order)
+  end)
+  prompt.yes:SetPoint('BOTTOMRIGHT',-10,8)
+  prompt.no=button(prompt,NO or 'No',79,A.DismissOrder)
+  prompt.no:SetPoint('RIGHT',prompt.yes,'LEFT',-6,0)
+  prompt:SetScript('OnHide',function(self)self.accept,self.order,self.anchor=nil,nil,nil end)
+  if UISpecialFrames then table.insert(UISpecialFrames,'StormUIMarketOrder')end
+ end
+ prompt.order,prompt.accept,prompt.anchor=data,submit,anchor
+ prompt.message:SetText(text)
+ prompt:SetHeight(math.max(14,prompt.message:GetStringHeight()or 0)+53)
+ prompt:ClearAllPoints()
+ prompt:SetPoint('BOTTOMRIGHT',anchor,'TOP',50,5)
+ prompt:Show()
 end
 local function addUnique(list,value,limit)
  for i=#list,1,-1 do if lower(list[i])==lower(value)then table.remove(list,i)end end
@@ -28573,13 +30602,24 @@ local function ownerIsPlayer(owner)
  local player=UnitName('player')
  return player and lower(owner:match('^[^-]+')or owner)==lower(player)
 end
+-- The win message identifies the item but carries no listing ID. Keep timed-out
+-- items reserved while the client is running so a late win cannot credit a new bid.
+local unconfirmed={}
 local function buyable(lot,money)
- return lot and lot.itemID and lot.link and lot.owner and not ownerIsPlayer(lot.owner)and lot.price<=money
+ return lot and A.search and A.search.listings[lot] and not A.busy and not A.purchaseRefresh
+  and not A.purchasePending and not unconfirmed[lower(lot.name)]
+  and lot.itemID and lot.link and lot.owner and not ownerIsPlayer(lot.owner)and lot.price>0 and lot.price<=money
 end
-local function nextStack(money)
+local function nextStack(money,need)
+ if need==0 then return end
+ local smallest,at
  for index,lot in ipairs(A.results or {})do
-  if buyable(lot,money)then return lot,index end
+  if buyable(lot,money)then
+   if not need or lot.count<=need then return lot,index end
+   if not smallest or lot.price<smallest.price then smallest,at=lot,index end
+  end
  end
+ return smallest,at
 end
 local function enabled()return E.ModuleEnabled('auctions') and not conflict()end
 local function scanScope()return settings().scanScope==1 and 1 or 2 end
@@ -28609,7 +30649,8 @@ local function redraw()
    row.unit:SetText(A.UnitPriceText(lot.price,lot.count))
    row.total:SetText(amount(lot.price))
    row.owner:SetText(ownerIsPlayer(lot.owner)and 'Yours' or lot.owner or '')
-   if A.selected==lot then row.selected:Show()else row.selected:Hide()end
+   local picked=A.search and A.search.picked
+   if picked and picked[lot] or not picked and A.selected==lot then row.selected:Show()else row.selected:Hide()end
    row:Show()
   else row:Hide()end
  end
@@ -28617,8 +30658,7 @@ local function redraw()
  if A.scanButton then A.scanButton:SetText(A.pageScan and 'Stop scan' or 'Scan market')end
  if not A.buy then return end
  local money=GetMoney()
- if not A.purchaseRefresh and buyable(A.selected,money)then A.buy:Enable()else A.buy:Disable()end
- if not A.purchaseRefresh and nextStack(money)then A.buyNext:Enable()else A.buyNext:Disable()end
+ A.PaintCart(money)
  if (A.page or 0)>0 then A.back:Enable()else A.back:Disable()end
  if ((A.page or 0)+1)*PAGE_SIZE<(A.total or 0)then A.next:Enable()else A.next:Disable()end
  A.pageLabel:SetText(A.term and A.total and A.total>0 and
@@ -28696,7 +30736,8 @@ local function matchesQuery(rows,query,item)
    and not (item and item.id and row.itemID==item.id)then return false end
   if query.className and row.link and GetItemInfo then
    local _,_,_,_,_,class,subclass=GetItemInfo(row.link)
-   if class and class~=query.className or query.subclassName and subclass and subclass~=query.subclassName then
+   if class and lower(class):gsub('s$','')~=lower(query.className):gsub('s$','')
+    or query.subclassName and subclass and lower(subclass):gsub('s$','')~=lower(query.subclassName):gsub('s$','') then
     return false
    end
   end
@@ -28704,6 +30745,9 @@ local function matchesQuery(rows,query,item)
  return true
 end
 local function validatePage(data,pending)
+ if data and pending.job and pending.job.singlePage and data.count==0 and data.total<=pending.page*PAGE_SIZE then
+  return true
+ end
  if not data or not pageShape(data,pending.page,pending.getAll)then return false,'Incomplete auction page' end
  local scope=pending.scope
  if scope and scope.total and scope.total~=data.total then return false,'The result count changed' end
@@ -28718,7 +30762,24 @@ local function validatePage(data,pending)
  -- An unchanged cache is useful only if we already know which request
  -- populated it. An empty page has no item identity and gets the full grace.
  if data.count>0 and samePage(data,pending.before)and not pending.sameRequest then
-  return false,'Unchanged auction cache'
+  local query,cache=pending.query,session.cache
+  -- A broad search for "Leather" can already be the entire result for
+  -- "Medium Leather". Accept that equivalent page only after a fresh event
+  -- and the full grace period, with known sellers and an exact item match.
+  if scope and scope.item and pending.page==0 and data.known and data.count==data.total
+   and cache and cache.page==0 and samePage(data,cache.data)and not cache.query.filtered
+   and cache.query.class==0 and cache.query.subclass==0 and not cache.query.getAll
+   and query.needle:find(cache.query.needle,1,true)then
+   for _,row in ipairs(data.rows)do
+    if not itemMatches(scope.item,row)then return false,'Unchanged auction cache'end
+   end
+   return true,nil,true
+  end
+  local limit=scope and scope.marketScan and data.ready and pending.page==0 and query.subclass>0 and cache
+   and cache.query.class==query.class and cache.query.subclass==0 and samePage(data,cache.data)and pageLimit()
+  -- A subclass can start with the same capped prefix as its parent. It is
+  -- useful as a partial sample, and the cap still prevents complete coverage.
+  if not limit or data.total<limit then return false,'Unchanged auction cache' end
  end
  return true
 end
@@ -28726,14 +30787,14 @@ local function settled(pending,now)
  if not pending.eventAt or now<(pending.nextRead or 0)then return end
  pending.nextRead=now+(pending.getAll and SEARCH_INTERVAL or QUERY_RETRY)
  local data=readPage(pending.getAll)
- local valid,reason=validatePage(data,pending)
+ local valid,reason,waitForGrace=validatePage(data,pending)
  if not valid then pending.candidate=nil;pending.rejected=reason;return end
  local candidate=pending.candidate
  if not candidate or not samePage(data,candidate.data)then
   candidate={data=data,since=now};pending.candidate=candidate
  end
  local enriched=now-candidate.since>=ENRICH_TIME
- if (enriched or data.count>0 and data.ready)and now-math.max(pending.eventAt,candidate.since)>=SETTLE_TIME then
+ if (enriched or not waitForGrace and data.count>0 and data.ready)and now-math.max(pending.eventAt,candidate.since)>=SETTLE_TIME then
   return data
  end
 end
@@ -28790,7 +30851,7 @@ local function cancel(job)if job then job.cancelled=true end end
 
 local function consume(job,data)
  local scope=job.scope
- if job.singlePage then job.finish(job,true);return end
+ if job.singlePage then job.finish(job,true,nil,data);return end
  local page=scope.page
  scope.total=scope.total or data.total
  scope.retried=nil
@@ -28819,8 +30880,9 @@ local function consume(job,data)
  local capped=limit and data.total>=limit
  local endOffset=page*PAGE_SIZE+data.count
  local last=endOffset>=data.total or (capped or false)and endOffset>=limit
- local complete=last and not capped and not scope.unidentified and scope.exactCoverage~=false
- local problem=capped and 'Result cap reached' or scope.unidentified and 'Item or seller details unavailable' or nil
+ local complete=last and not capped and (scope.marketScan or not scope.unidentified) and scope.exactCoverage~=false
+ local problem=capped and 'Result cap reached' or not scope.marketScan and scope.unidentified
+  and 'Item or seller details unavailable' or nil
  if job.onPage then job.onPage(job,rows,data,complete,capped)end
  if job.scope~=scope or job.cancelled then return end
  if last then job.finish(job,complete,problem)
@@ -28852,6 +30914,7 @@ local function pollActive(now)
   session.cache={query=flight.query,page=flight.page,data=data}
   if not flight.job.cancelled then
    session.live=session.cache
+   session.live.search=flight.job.search or (flight.job==A.busy and flight.job or nil)
    consume(flight.job,data)
   end
  elseif now>=flight.deadline then
@@ -28861,16 +30924,22 @@ local function pollActive(now)
    local job=flight.job
    local reason=flight.rejected or 'No auction response'
    local changed=reason=='The result count changed'
-   if not flight.scope.retried and not job.singlePage and not (changed and flight.scope.restarted)then
+   if job==A.purchaseRefresh and not flight.scope.retried then
+    flight.scope.retried=true
+    label('The auction page stalled. Retrying…')
+   elseif not flight.scope.retried and not job.singlePage and not (changed and flight.scope.restarted)
+    and (not flight.scope.marketScan or changed)then
     -- Restart a moving result set from page one. Otherwise retry this cursor once.
     if changed then
      if job.restart then job.restart(job) end
      job.scope=scopeFor(flight.query,flight.scope.item)
      job.scope.exactCoverage=flight.scope.exactCoverage
+     job.scope.marketScan=flight.scope.marketScan
      job.scope.restarted=true
     end
     job.scope.retried=true
     if job==A.pageScan then job.onSend(job,'Retrying')end
+    if job==A.busy then label('Auction results stalled. Retrying…')end
    else job.finish(job,false,reason)end
   end
  end
@@ -28881,6 +30950,15 @@ tick=function()
  local now=GetTime()
  pollOutside(now)
  pollActive(now)
+ if A.purchasePending then return end
+ local buyJob=A.purchaseRefresh or A.busy
+ if buyJob then
+  buyJob.pageDeadline=buyJob.pageDeadline or now+SLOT_WAIT+2*(RESPONSE_WAIT+2*LATE_GRACE)
+  if now>=buyJob.pageDeadline then
+   cancel(buyJob)
+   buyJob.finish(buyJob,false,'Auction results timed out')
+  end
+ end
  if session.hold then
   if now<session.hold.untilTime then return end
   session.hold=nil
@@ -28893,7 +30971,7 @@ tick=function()
   or session.manualBrowse and nativeBrowseVisible())then return end
  if not enabled()or now<session.nextSend or now<(session.blockedUntil or 0)then return end
  if job.prepare and not job.prepare(job,now)then return end
- job.waitUntil=job.waitUntil or (now+SLOT_WAIT)
+ job.waitUntil=job.waitUntil or (now+(job==A.purchaseRefresh and RESPONSE_WAIT or SLOT_WAIT))
  if now<(job.retryAt or 0)then return end
  local canSend=CanSendAuctionQuery('list')
  if not canSend or canSend==0 then
@@ -28905,20 +30983,26 @@ tick=function()
  local query,page=scope.query,scope.page
  local before,cache=readPage(),session.cache
  session.flight={job=job,scope=scope,query=query,page=page,before=before,
-  sameRequest=not job.afterPurchase and cache and cache.page==page and sameQuery(cache.query,query)
-   and samePage(cache.data,before),
+  sameRequest=cache and cache.page==page and sameQuery(cache.query,query) and samePage(cache.data,before),
   deadline=now+RESPONSE_WAIT+LATE_GRACE}
  session.live,session.native,session.nativeContext,session.origin=nil,nil,nil,'ours'
- session.nextSend=now+(job==A.pageScan and SCAN_INTERVAL or SEARCH_INTERVAL)
+ session.nextSend=now+(job==A.pageScan and job.watched and SCAN_INTERVAL or SEARCH_INTERVAL)
  job.waitUntil,job.retryAt=nil,nil
  if job.onSend then job.onSend(job)end
  session.sending=true
- local ok=pcall(QueryAuctionItems,query.term,'','',nil,query.class,query.subclass,page,nil,nil)
+ local class,subclass=query.class,query.subclass
+ -- The stock Browse frame leaves these unset for an unrestricted search.
+ if class==0 then class=nil end
+ if subclass==0 then subclass=nil end
+ local ok=pcall(QueryAuctionItems,query.term,'','',nil,class,subclass,page,nil,nil)
  session.sending=nil
  if not ok then
   session.flight=nil
   session.blockedUntil=now+LATE_GRACE
-  job.finish(job,false,'Auction query could not be sent')
+  if (job==A.busy or job==A.purchaseRefresh)and not scope.retried then
+   scope.retried=true
+   label('Auction query could not be sent. Retrying…')
+  else job.finish(job,false,'Auction query could not be sent')end
  end
 end
 
@@ -29006,6 +31090,21 @@ end
 local function rememberRecipeAttempt(job)
  if job.watchSettings then job.watchSettings.recipePriceCursor=itemKey(job.items[job.index])end
 end
+-- Match tradable variants, excluding the unique instance and viewer level.
+-- Price history may combine enchantments; a listing comparison must not.
+function A.ListingKey(link)
+ local payload=type(link)=='string'and (link:match('^item:([%d:%-]+)$')or link:match('|Hitem:([%d:%-]+)|h'))
+ if not payload then return end
+ local fields={}
+ for field in (payload..':'):gmatch('(.-):')do
+  if field~=''and not field:match('^%-?%d+$')then return end
+  fields[#fields+1]=tonumber(field)or 0
+  if #fields==7 then break end
+ end
+ if not fields[1] or fields[1]<=0 then return end
+ for i=#fields+1,7 do fields[i]=0 end
+ return table.concat(fields,':')
+end
 local function finishRefreshItem(job,complete,reason)
  local scope=job.scope
  local item=scope and scope.item or job.items[job.index]
@@ -29020,7 +31119,20 @@ local function finishRefreshItem(job,complete,reason)
  end
  markChecked(item,status,complete)
  rememberRecipeAttempt(job)
- job.results[#job.results+1]={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
+ local result={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
+ if job.listings and complete then
+  local offers={}
+  for _,row in ipairs(scope.rows)do
+   if row.buyout>0 and not ownerIsPlayer(row.owner)then
+    local key=A.ListingKey(row.link)
+    if not key or not row.owner then offers=nil;break end
+    local unit=row.buyout/row.count
+    if not offers[key]or offers[key]>unit then offers[key]=unit end
+   end
+  end
+  result.competitors=offers
+ end
+ job.results[#job.results+1]=result
  job.scope=nil;job.index=job.index+1;job.nameDeadline=nil
  if complete then job.completed=job.completed+1 end
  if job.index>#job.items then finishRefresh(job)end
@@ -29045,7 +31157,7 @@ local function newRefresh(items,labelText,onFinish)
  return {items=items,index=1,completed=0,results={},label=labelText,
   callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
 end
-function A.QueuePriceRefresh(items,labelText,onFinish)
+function A.QueuePriceRefresh(items,labelText,onFinish,listings)
  if not session.open or session.leaving or not enabled()then return false,'Market queries are unavailable' end
  if refresh then return false,'A price refresh is already queued' end
  if type(items)~='table'then return false,'Provide items to refresh' end
@@ -29059,6 +31171,7 @@ function A.QueuePriceRefresh(items,labelText,onFinish)
  end
  if #refs==0 then return false,'No items to refresh' end
  refresh=newRefresh(refs,labelText,onFinish)
+ refresh.listings=listings==true
  wake()
  return true
 end
@@ -29156,16 +31269,44 @@ local function watchNames()
  table.sort(names)
  return names
 end
+local function auctionLabels(...)
+ return {n=select('#',...),...}
+end
 local function scanRoots(watched)
  local roots={}
  if watched then
   for _,name in ipairs(watchNames())do roots[#roots+1]={name=name,query=querySpec(name)}end
- else
-  local classes=GetAuctionItemClasses and {GetAuctionItemClasses()}or {}
-  for index,name in ipairs(classes)do roots[#roots+1]={name=name,query=querySpec('',index,0,name)}end
-  if #roots==0 then roots[1]={name='All items',query=querySpec('')}end
+  return roots,#roots
  end
- return roots
+ local classes=GetAuctionItemClasses and auctionLabels(GetAuctionItemClasses())or {n=0}
+ local stock=classes.n>=12 -- Wrath's localized Browse order has Trade Goods sixth.
+ local hasTradeGoods,hasReagents
+ for index=1,classes.n do
+  local name=classes[index]
+  if type(name)=='string'and name~=''then
+   local needle=lower(name)
+   local reagents=needle=='reagent'or needle=='reagents'
+   local trade=needle=='trade goods'or needle=='tradegoods'or needle=='profession materials'
+   local equipment=needle=='weapon'or needle=='weapons'or needle=='armor'
+   if stock and index<=2 then equipment=true end
+   hasTradeGoods,hasReagents=hasTradeGoods or trade,hasReagents or reagents
+   roots[#roots+1]={name=name,query=querySpec('',index,0,name),priority=(trade or reagents)and 1 or equipment and 3 or 2}
+  end
+ end
+ if stock and not hasTradeGoods then
+  for _,root in ipairs(roots)do if root.query.class==6 then root.priority=1 end end
+ end
+ table.sort(roots,function(a,b)
+  return a.priority==b.priority and a.query.class<b.query.class or a.priority<b.priority
+ end)
+ if #roots==0 then return {{name='All items',query=querySpec('')}},1 end
+ if not stock or hasReagents then return roots,#roots end
+ -- Stock Browse has no separate Reagent filter. Give trade goods a head start,
+ -- then page the unfiltered market once so classes without a filter are visible.
+ local index=1
+ while roots[index]and roots[index].priority==1 do index=index+1 end
+ table.insert(roots,index,{name='All listings',query=querySpec(''),sweep=true})
+ return roots,index
 end
 local function checkpoint(watched,roots)
  local db=EpochModsStormscionDB
@@ -29173,8 +31314,8 @@ local function checkpoint(watched,roots)
  local prices=E.MarketPrices
  local realm=prices and prices.MarketKey and prices.MarketKey()or marketKey()
  local key=realm..(watched and '/watched' or '/all')
- local names={}
- for i,root in ipairs(roots)do names[i]=root.name end
+ local names=watched and {} or {'2'}
+ for _,root in ipairs(roots)do names[#names+1]=watched and root.name or root.query.class..':'..root.name end
  local signature=table.concat(names,'\31')
  local saved=db.auctionScanProgress[key]
  if not saved or saved.signature~=signature or saved.finished then
@@ -29190,11 +31331,17 @@ local function checkpoint(watched,roots)
  return saved
 end
 local function scanProgress(job,message)
+ local sweep=job.roots[job.index]and job.roots[job.index].sweep and job.scope
  local progress={listings=job.listings,pages=job.pages,buyouts=job.buyouts,completed=job.completed,
-  total=#job.roots,complete=job.completed==#job.roots,reason=message}
+  total=job.total,complete=job.completed==job.total,unresolved=job.unresolved,reason=message}
+ if sweep and sweep.pages>0 then
+  progress.listings,progress.pages,progress.buyouts=job.rootCount,job.rootPages,job.rootOffers
+  progress.unresolved=job.rootUnresolved
+ end
  A.ScanProgress=progress
  local summary=('%s · %d/%d searches complete · %d listings · %d buyouts'):format(
   job.watched and 'Watched' or 'All items',progress.completed,progress.total,progress.listings,progress.buyouts)
+ if progress.unresolved>0 then summary=summary..(' · %d missing details'):format(progress.unresolved)end
  label(message and (summary..' · '..message)or summary)
 end
 local function stopScan(reason)
@@ -29204,56 +31351,111 @@ local function stopScan(reason)
  scanProgress(job,reason or 'Stopped')
  redraw()
 end
+local function scanScopeFor(job,query)
+ local scope=scopeFor(query)
+ scope.marketScan=not job.watched or nil
+ return scope
+end
+local function addCheckpoint(job,category)
+ job.listings=job.listings+category.listings;job.pages=job.pages+category.pages;job.buyouts=job.buyouts+category.buyouts
+ job.unresolved=job.unresolved+(category.unresolved or 0);job.completed=job.completed+1
+end
 local function startRoot(job)
- while job.index<=#job.roots do
+ while job.index<=job.total do
   local root=job.roots[job.index]
   if not job.saved.categories[job.index]then
-   job.scope=scopeFor(root.query)
-   job.rootCount,job.rootPages,job.rootOffers=0,0,0
+   job.scope=scanScopeFor(job,root.query)
+   job.rootCount,job.rootPages,job.rootOffers,job.rootUnresolved=0,0,0,0
    job.parts,job.part,job.expected,job.rootPartial,job.rootReason=nil,nil,nil,nil,nil
    return true
   end
   job.index=job.index+1
  end
- job.saved.finished=job.completed==#job.roots
+ job.saved.finished=job.completed==job.total
  stopScan(job.saved.finished and 'Finished' or job.partialReason or 'Partial scan')
 end
 local function splitRoot(job,total)
  local query=job.scope.query
  if job.parts or query.class==0 or not GetAuctionItemSubClasses then return false end
- local classes={GetAuctionItemSubClasses(query.class)}
- if #classes==0 then return false end
+ local classes=auctionLabels(GetAuctionItemSubClasses(query.class))
+ local parts={}
+ for index=1,classes.n do
+  local name=classes[index]
+  if type(name)=='string'and name~=''then parts[#parts+1]=querySpec('',query.class,index,query.className,name)end
+ end
+ if #parts==0 then return false end
  job.listings=job.listings-job.rootCount;job.pages=job.pages-job.rootPages;job.buyouts=job.buyouts-job.rootOffers
- job.rootCount,job.rootPages,job.rootOffers=0,0,0
- job.parts,job.part,job.expected=classes,1,total
- job.scope=scopeFor(querySpec('',query.class,1,query.className,classes[1]))
+ job.unresolved=job.unresolved-job.rootUnresolved
+ job.rootCount,job.rootPages,job.rootOffers,job.rootUnresolved=0,0,0,0
+ job.parts,job.part,job.expected=parts,1,total
+ job.scope=scanScopeFor(job,parts[1])
  return true
+end
+local function scanMissing(row)
+ return not row.itemID or row.buyout>0 and not row.owner
+end
+local function scanObservations(rows)
+ local names,full,partial={},{},{}
+ for _,row in ipairs(rows)do if scanMissing(row)then names[lower(row.name)]=true end end
+ for _,row in ipairs(rows)do
+  local list=names[lower(row.name)]and partial or full
+  list[#list+1]=row
+ end
+ observe(full,'scan',true,true)
+ observe(partial,'scan',false,false)
 end
 local function scanPage(job,rows,data,complete,capped)
  local scope=job.scope
+ local sweep=job.roots[job.index].sweep
+ if sweep and capped then
+  observe(rows,'scan',false,false)
+  job.finish(job,false,'Unfiltered market reached the result cap')
+  return
+ end
  if capped and splitRoot(job,data.total)then return end
- local buyouts=0
- for _,row in ipairs(rows)do if row.buyout>0 and row.owner and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end end
+ local buyouts,unresolved=0,0
+ for _,row in ipairs(rows)do
+  if row.buyout>0 and row.owner and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end
+  if scanMissing(row)then unresolved=unresolved+1 end
+ end
  job.rootCount=job.rootCount+data.count;job.listings=job.listings+data.count
  job.rootOffers=job.rootOffers+buyouts;job.buyouts=job.buyouts+buyouts
  job.rootPages=job.rootPages+1;job.pages=job.pages+1
- observe(complete and scope.rows or rows,'scan',complete,complete)
+ job.rootUnresolved=job.rootUnresolved+unresolved;job.unresolved=job.unresolved+unresolved
+ if complete and scope.marketScan and scope.unidentified then scanObservations(scope.rows)
+ else observe(complete and scope.rows or rows,'scan',complete,complete)end
  scanProgress(job)
 end
 local function finishScanScope(job,complete,reason)
- local query=job.scope.query
  if reason=='The auction house stayed busy'then stopScan(reason);return end
+ if job.roots[job.index].sweep then
+  if complete then
+   job.listings,job.pages,job.buyouts,job.unresolved=job.rootCount,job.rootPages,job.rootOffers,job.rootUnresolved
+   job.completed=job.total
+   job.index=job.total+1
+   startRoot(job)
+   return
+  end
+  job.listings=job.listings-job.rootCount;job.pages=job.pages-job.rootPages;job.buyouts=job.buyouts-job.rootOffers
+  job.unresolved=job.unresolved-job.rootUnresolved
+  job.total=#job.roots
+  for index=job.index+1,job.total do
+   local category=job.saved.categories[index]
+   if category then addCheckpoint(job,category)end
+  end
+ end
  if not complete and job.scope.pages>0 and (reason=='Repeated auction page'or reason=='Incomplete auction page')
   and splitRoot(job,job.scope.total)then return end
  job.rootPartial=job.rootPartial or not complete
  job.rootReason=job.rootReason or reason
  if job.parts and job.part<#job.parts then
   job.part=job.part+1
-  job.scope=scopeFor(querySpec('',query.class,job.part,query.className,job.parts[job.part]))
+  job.scope=scanScopeFor(job,job.parts[job.part])
   return
  end
  if not job.rootPartial and (not job.expected or job.rootCount>=job.expected)then
-  job.saved.categories[job.index]={listings=job.rootCount,pages=job.rootPages,buyouts=job.rootOffers,completedAt=time()}
+  job.saved.categories[job.index]={listings=job.rootCount,pages=job.rootPages,buyouts=job.rootOffers,
+   unresolved=job.rootUnresolved,completedAt=time()}
   job.completed=job.completed+1
  else
   job.partialReason=job.rootReason or job.partialReason or 'Partial category'
@@ -29268,25 +31470,27 @@ local function scanSending(job,action)
 end
 local function restartScanScope(job)
  local scope=job.scope
- local buyouts=0
+ local buyouts,unresolved=0,0
  for _,row in ipairs(scope.rows)do
   if row.buyout>0 and row.owner and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end
+  if scanMissing(row)then unresolved=unresolved+1 end
  end
  job.rootCount=job.rootCount-scope.checked;job.listings=job.listings-scope.checked
  job.rootPages=job.rootPages-scope.pages;job.pages=job.pages-scope.pages
  job.rootOffers=job.rootOffers-buyouts;job.buyouts=job.buyouts-buyouts
+ job.rootUnresolved=job.rootUnresolved-unresolved;job.unresolved=job.unresolved-unresolved
 end
 local function startScan()
  if A.pageScan then return false end
  local watched=scanScope()==1
- local roots=scanRoots(watched)
+ local roots,total=scanRoots(watched)
  if #roots==0 then label('Add or search for an item before scanning watched items.');return false end
  local saved=checkpoint(watched,roots)
- local job={watched=watched,roots=roots,saved=saved,index=1,listings=0,pages=0,buyouts=0,completed=0,
+ local job={watched=watched,roots=roots,saved=saved,index=1,total=total,listings=0,pages=0,buyouts=0,completed=0,unresolved=0,
   onPage=scanPage,onSend=scanSending,finish=finishScanScope,restart=restartScanScope}
- for _,category in pairs(saved.categories)do
-  job.listings=job.listings+category.listings;job.pages=job.pages+category.pages;job.buyouts=job.buyouts+category.buyouts
-  job.completed=job.completed+1
+ for index=1,total do
+  local category=saved.categories[index]
+  if category then addCheckpoint(job,category)end
  end
  A.pageScan=job
  startRoot(job)
@@ -29307,18 +31511,28 @@ local function showPage(page)
  A.page=math.max(0,math.min(page,last));A.offset=A.page*PAGE_SIZE
  redraw()
 end
+local function shoppingNeed(item)
+ local target=item and item.targetStock
+ if not target then return end
+ local prices=E.MarketPrices
+ local stock=A.ItemsOwned and A.ItemsOwned(item)
+ if stock==nil and prices and prices.BagCount then stock=prices.BagCount(item)end
+ if stock then return math.max(0,target-stock)end
+end
 local function buyProgress(job,reason)
  local scope=job.scope
  local count=scope and scope.checked or 0
  local pages=scope and scope.pages or 0
- local target=job.item and job.item.targetStock
- local stock=target and E.MarketPrices and E.MarketPrices.BagCount and E.MarketPrices.BagCount(job.item)
- local needed=stock and (' · %d still needed'):format(math.max(0,target-stock))or ''
+ local needed=shoppingNeed(job.item)
  label(('%d buyouts · %d listings checked · %d pages%s · %s'):format(
-  A.total or 0,count,pages,needed,reason or 'Searching…'))
+  A.total or 0,count,pages,needed and (' · %d still needed'):format(needed)or '',reason or 'Searching…'))
 end
 local function finishBuy(job,complete,reason)
  A.busy=nil
+ if job.retaining and (complete or job.scope and job.scope.pages>0)then
+  A.results,A.total,A.selected=job.results,#job.results,nil
+  showPage(A.page)
+ end
  if complete and job.scope.item and job.scope.item.id and #job.scope.rows==0 then
   markChecked(job.scope.item,'empty',true,'buy')
  end
@@ -29327,21 +31541,24 @@ local function finishBuy(job,complete,reason)
 end
 local function buyPage(job,rows,_,complete)
  local scope=job.scope
- job.afterPurchase=nil
+ job.pageDeadline=nil
  observe(complete and scope.rows or rows,'buy',complete,complete and scope.item~=nil)
  for _,row in ipairs(rows)do
   if row.buyout>0 and row.count>=job.minQty and row.buyout<=job.maxCopper*row.count then
-   A.results[#A.results+1]=row
+   job.listings[row]=true
+   job.results[#job.results+1]=row
   end
  end
- table.sort(A.results,buyOrder)
- A.total=#A.results
+ table.sort(job.results,buyOrder)
+ if not job.retaining then A.results,A.total=job.results,#job.results end
  buyProgress(job)
  redraw()
 end
-local function restartBuy()
- A.results,A.selected,A.total,A.page,A.offset={},nil,0,0,0
- if StaticPopup_Hide then StaticPopup_Hide('STORM_UI_MARKET_BUY')end
+local function restartBuy(job)
+ job.results,job.listings={},{}
+ job.retaining=true
+ A.selected=nil
+ A.DismissOrder()
 end
 local function prepareBuy(job,now)
  if job.scope then return true end
@@ -29361,21 +31578,30 @@ local function prepareBuy(job,now)
  return true
 end
 local function startBuy(term,item,minQty,maxCopper,recent)
+ A.StopBatch()
  cancel(A.busy);cancel(A.purchaseRefresh)
- A.purchaseRefresh,session.hold=nil,nil
- A.term,A.results,A.selected,A.total,A.page,A.offset=term or item.name,{},nil,0,0,0
+ A.purchaseRefresh,session.hold,session.confirmation=nil,nil,nil
+ local previous=A.search
+ local displayTerm=term or item and item.name
  local job={term=term,item=item,minQty=math.max(1,tonumber(minQty)or 1),maxCopper=tonumber(maxCopper)or math.huge,
-  onPage=buyPage,finish=finishBuy,prepare=prepareBuy,restart=restartBuy}
+  results={},listings={},onPage=buyPage,finish=finishBuy,prepare=prepareBuy,restart=restartBuy}
+ local oldItem=previous and previous.item
+ job.retaining=previous and displayTerm==A.term and previous.minQty==job.minQty and previous.maxCopper==job.maxCopper
+  and (not oldItem and not item or oldItem and item and oldItem.id==item.id and oldItem.suffix==item.suffix)
+ if not job.retaining then A.results,A.total,A.page,A.offset=job.results,0,0,0 end
+ A.term,A.selected=displayTerm,nil
+ A.DismissOrder()
  if not item then job.scope=scopeFor(querySpec(term))end
  A.busy,A.search=job,job
  if recent and term then addUnique(settings().recent,term,16)end
- label('Waiting for auction results…')
+ label(job.retaining and 'Refreshing auction results…' or 'Waiting for auction results…')
  wake();redraw()
  return true
 end
 function A.Query(term,page,full)
  if not session.open or not A.panel or not A.panel:IsVisible()or not enabled()then return false end
  if full then return startScan()end
+ if itemID(term)then return A.ShowExact(term)end
  term=trim(term)
  if term==''then label('Enter an item name to search.');return false end
  if page and page>0 and term==A.term then showPage(page);return true end
@@ -29387,62 +31613,209 @@ function A.Query(term,page,full)
  return startBuy(term,item,nil,nil,true)
 end
 
+local function listingIdentity(lot)
+ return table.concat({lot.link or '',lot.owner or '',lot.count,lot.price},'\31')
+end
+local function listingCount(data,lot)
+ local count=0
+ for _,row in ipairs(data.rows)do if same(lot,row)then count=count+1 end end
+ return count
+end
+local function trustedPage(live,fresh)
+ if not fresh then return false end
+ if fresh.total==live.data.total and fresh.identity==live.data.identity then return true end
+ if not live.removed or not fresh.known or fresh.total>live.data.total then return false end
+ -- A buyout can compact the client list without refilling the server page.
+ local remaining={}
+ for _,row in ipairs(live.data.rows)do
+  local key=listingIdentity(row)
+  remaining[key]=(remaining[key]or 0)+1
+ end
+ for _,row in ipairs(fresh.rows)do
+  local key=listingIdentity(row)
+  if not remaining[key]or remaining[key]==0 then return false end
+  remaining[key]=remaining[key]-1
+ end
+ for key,count in pairs(remaining)do if count>(live.removed[key]or 0)then return false end end
+ return true
+end
 local function liveListing(lot)
- local live,search=session.live,A.search
- if not live or not search or not search.scope or lot.page~=live.page
-  or not sameQuery(live.query,search.scope.query)then return end
+ local live=session.live
+ if not live or live.search~=A.search or lot.page~=live.page then return end
  local fresh=readPage()
- if not fresh or not pageShape(fresh,live.page)then return end
- for _,row in ipairs(fresh.rows)do if same(lot,row)then return row end end
+ if not trustedPage(live,fresh)then return end
+ local key=listingIdentity(lot)
+ local spent=session.spent and session.spent[key]
+ if spent then
+  if not fresh.known or live.page~=spent.page or not sameQuery(live.query,spent.query)
+   or listingCount(fresh,lot)>=spent.count then return end
+  session.spent[key]=nil
+ end
+ for _,row in ipairs(fresh.rows)do if same(lot,row)then return row,fresh end end
 end
-local function shoppingNeed(item)
- local target=item and item.targetStock
- local prices=E.MarketPrices
- local stock=target and prices and prices.BagCount and prices.BagCount(item)
- if stock then return math.max(0,target-stock)end
+-- Discard only this listing. Identical stacks can still be for sale.
+local function removeListing(search,lot)
+ search.listings[lot]=nil
+ if search.picked then
+  search.picked[lot]=nil
+  if not next(search.picked)then search.picked=nil end
+ end
+ search.anchor=nil
+ if A.selected==lot then A.selected=nil end
+ for index,result in ipairs(A.results or {})do
+  if result==lot then
+   table.remove(A.results,index)
+   A.total=#A.results
+   if A.page*PAGE_SIZE>=A.total and A.page>0 then showPage(A.page)
+   elseif A.offset and A.offset>A.page*PAGE_SIZE then
+    A.offset=math.min(A.offset,math.max(A.page*PAGE_SIZE,A.total-(A.visibleRows or ROWS)))
+   end
+   break
+  end
+ end
 end
-local function finishResolve(job,_,reason)
+local function finishResolve(job,_,reason,data)
  A.purchaseRefresh=nil
- if liveListing(job.lot)and A.selected==job.lot then
+ local valid=A.selected==job.lot and liveListing(job.lot)~=nil
+ if valid then
   session.hold={untilTime=GetTime()+30,lot=job.lot}
-  label('Listing found. Click Buy selected stack again to confirm.')
+  label('Listing verified. Click Buy to continue.')
  else
+  if data and data.known and listingCount(data,job.lot)==0 then removeListing(job.search,job.lot)end
   if A.selected==job.lot then A.selected=nil end
-  label(reason or 'The selected listing is no longer available on that page.')
+  label(reason or 'The selected listing could not be verified on that page.')
  end
  redraw()
+ if A.BatchPageReady then A.BatchPageReady(job.lot,valid)end
 end
-function A.Purchase(lot)
- if not session.open or not enabled()or not A.panel or not A.panel:IsVisible()or A.purchaseRefresh
-  or not lot or lot~=A.selected or not lot.itemID or not lot.link or not lot.owner or ownerIsPlayer(lot.owner)then return false end
- if GetMoney()<lot.price then label('There is not enough money for that buyout.');return false end
+local function resolveListing(lot)
  local search=A.search
- if not search or not search.scope then return false end
- if shoppingNeed(search.item)==0 then label('Your shopping target is already in your bags.');return false end
- local live=liveListing(lot)
- if not live then
-  A.purchaseRefresh={lot=lot,scope=scopeFor(search.scope.query,nil,lot.page),finish=finishResolve,singlePage=true}
-  session.hold=nil
-  label('Returning to the selected listing’s auction page…')
-  wake();redraw()
+ A.purchaseRefresh={lot=lot,search=search,scope=scopeFor(search.scope.query,nil,lot.page),
+  finish=finishResolve,singlePage=true}
+ session.hold=nil
+ label('Checking the selected listing’s auction page…')
+ wake();redraw()
+end
+function A.CanPurchase(lot)
+ return session.open and enabled()and A.panel and A.panel:IsVisible()and buyable(lot,GetMoney())
+end
+local function preparePurchase(lot)
+ if not A.CanPurchase(lot)or lot~=A.selected then return false end
+ if shoppingNeed(A.search.item)==0 then label('Your shopping target is met.');return false end
+ local row,data=liveListing(lot)
+ if not row then resolveListing(lot);return false end
+ return true,row,data
+end
+function A.PreparePurchase(lot)
+ session.confirmation=nil
+ if not preparePurchase(lot)then return end
+ session.confirmation={lot=lot,live=session.live}
+ return session.confirmation
+end
+
+local purchaseEvents=CreateFrame('Frame')
+local function finishPurchase(purchase,confirmed,reason,recheck)
+ local lot,search=purchase.lot,purchase.search
+ unconfirmed[lower(lot.name)]=nil
+ if A.purchasePending==purchase then A.purchasePending=nil end
+ if not A.purchasePending then purchaseEvents:SetScript('OnUpdate',nil)end
+ if not A.purchasePending and not next(unconfirmed)then purchaseEvents:UnregisterAllEvents()end
+ if confirmed then
+  session.spent=session.spent or {}
+  session.spent[purchase.key]={query=purchase.live.query,page=lot.page,count=purchase.count}
+  local removed=purchase.live.removed or {}
+  removed[purchase.key]=(removed[purchase.key]or 0)+1
+  purchase.live.removed=removed
+  removeListing(search,lot)
+  if A.RememberPurchase then A.RememberPurchase(lot)end
+  if A.search==search then
+   local bought=('Bought %d × %s.'):format(lot.count,lot.name)
+   label(shoppingNeed(search.item)==0 and (bought..' Shopping target met.')or bought)
+  end
+ elseif A.search==search then
+  session.live=nil
+  label(reason)
+  if recheck and A.selected==lot and A.CanPurchase(lot)then resolveListing(lot)end
+ end
+ redraw()
+ if not purchase.timedOut and A.BatchResolved then A.BatchResolved(lot,confirmed,reason)end
+end
+local function purchaseMessage(text,event)
+ text=text:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):gsub('|H.-|h%[(.-)%]|h','%1')
+ local last,now=session.purchaseReceipt,GetTime()
+ if last and last.text==text and last.event~=event and now-last.time<SETTLE_TIME then return end
+ for _,purchase in pairs(unconfirmed)do
+  if text==purchase.won then
+   session.purchaseReceipt={text=text,event=event,time=now}
+   finishPurchase(purchase,true)
+   return
+  end
+ end
+end
+purchaseEvents:SetScript('OnEvent',function(_,event,message,detail)
+ if event~='CHAT_MSG_SYSTEM'and type(detail)=='string'then message=detail end
+ if type(message)~='string'then return end
+ if event=='CHAT_MSG_SYSTEM'or event=='UI_INFO_MESSAGE'then
+  purchaseMessage(message,event)
+ elseif A.purchasePending and (message==ERR_AUCTION_DATABASE_ERROR or message==ERR_AUCTION_HIGHER_BID
+  or message==ERR_AUCTION_BID_OWN or message==ERR_AUCTION_ALREADY_BID or message==ERR_ITEM_NOT_FOUND
+  or message==ERR_AUCTION_ITEM_NOT_FOUND)then
+  finishPurchase(A.purchasePending,false,message,true)
+ end
+end)
+local function purchaseUnconfirmed(purchase,reason)
+ A.purchasePending=nil
+ purchase.timedOut=true
+ purchaseEvents:SetScript('OnUpdate',nil)
+ if A.search==purchase.search then label(reason)end
+ redraw()
+ if A.BatchResolved then A.BatchResolved(purchase.lot,false,reason)end
+end
+local function pollPurchase()
+ local purchase=A.purchasePending
+ if GetTime()>=purchase.deadline then
+  purchaseUnconfirmed(purchase,'Buyout outcome unknown. Check your mail for the item.')
+ end
+end
+function A.Purchase(lot,confirmation)
+ if confirmation and (confirmation~=session.confirmation or confirmation.lot~=lot)then return false end
+ session.confirmation=nil
+ local ready,row,data=preparePurchase(lot)
+ if not ready then return false end
+ if confirmation and confirmation.live~=session.live then
+  label('The auction page changed. Confirm the listing again.')
   return false
  end
- session.live,session.hold=nil,nil
- PlaceAuctionBid('list',live.index,lot.price)
- session.nextSend=math.max(session.nextSend,GetTime()+SEARCH_INTERVAL)
- startBuy(search.term,search.item,search.minQty,search.maxCopper)
- A.busy.afterPurchase=true
- label('Buyout requested. Refreshing results…')
- return true
+ local now=GetTime()
+ local template=ERR_AUCTION_WON_S
+ if template then template=template:gsub('%%1%$s','%%s')end
+ local purchase={lot=lot,search=A.search,live=session.live,key=listingIdentity(lot),count=listingCount(data,lot),
+  deadline=now+RESPONSE_WAIT,won=template and template:format(lot.name)}
+ A.purchasePending=purchase
+ unconfirmed[lower(lot.name)]=purchase
+ session.hold=nil
+ session.nextSend=math.max(session.nextSend,now+SEARCH_INTERVAL)
+ purchaseEvents:RegisterEvent('CHAT_MSG_SYSTEM')
+ purchaseEvents:RegisterEvent('UI_INFO_MESSAGE')
+ purchaseEvents:RegisterEvent('UI_ERROR_MESSAGE')
+ purchaseEvents:SetScript('OnUpdate',pollPurchase)
+ label('Waiting for buyout confirmation…')
+ wake();redraw()
+ local ok=pcall(PlaceAuctionBid,'list',row.index,lot.price)
+ if not ok and A.purchasePending==purchase then
+  purchaseUnconfirmed(purchase,'Buyout call failed. Check your mail for the item.')
+ end
+ return ok
 end
 
 local function release()
+ if A.StopBatch then A.StopBatch()end
  cancel(A.busy);cancel(A.purchaseRefresh)
  A.busy,A.purchaseRefresh,A.search,A.selected,A.results,A.term,A.total=nil,nil,nil,nil,nil,nil,nil
  A.offset,A.page=0,0
- session.hold=nil
+ session.hold,session.confirmation=nil,nil
  stopScan('Scan paused')
- if StaticPopup_Hide then StaticPopup_Hide('STORM_UI_MARKET_BUY')end
+ A.DismissOrder()
 end
 
 local function choice(anchor,list,onClick)
@@ -29453,9 +31826,14 @@ local function choice(anchor,list,onClick)
 end
 local function shopping(s)return A.listName and s.lists[A.listName] or s.shopping end
 local function forgetTarget(term)
- local targets=settings().shoppingTargets
+ local cfg=settings()
+ local targets=cfg.shoppingTargets
  local list=targets and targets[A.listName or '']
- if list and term then list['search:'..lower(term)]=nil end
+ if not term then return end
+ local key='search:'..lower(term)
+ if list then list[key]=nil end
+ local recipe=cfg.recipeLists and cfg.recipeLists[A.listName]
+ if recipe then recipe[key]=nil end
 end
 local function selectTab(index)
  local button=_G['AuctionFrameTab'..index]
@@ -29499,6 +31877,162 @@ function A.SetMode(mode)
   redraw()
  end
  return true
+end
+-- A batch holds only the listings explicitly marked in the current search.
+-- PlaceAuctionBid requires fresh hardware input for every stack. Receipts and
+-- page callbacks can prepare a listing, but only BuyMarked may submit it.
+do
+ local batch
+ local delay=CreateFrame('Frame')
+ local function summary(search,money)
+  local stacks,units,cost,valid=0,0,0,true
+  for lot in pairs(search.picked)do
+   stacks,units,cost=stacks+1,units+lot.count,cost+lot.price
+   if not buyable(lot,money)then valid=false end
+  end
+  return stacks,units,cost,valid and cost<=money
+ end
+ function A.PaintCart(money)
+  local search=A.search
+  local item=search and search.item
+  local need=shoppingNeed(item)
+  local text=''
+  local ready=need~=0 and buyable(A.selected,money)
+  local caption='Buy selected stack'
+  if search and search.picked then
+   local stacks,units,cost,valid=summary(search,money)
+   text=('%d stacks · %d items · %s'):format(stacks,units,amount(cost))
+   if need and units>need then text='|cffffaa66+'..(units-need)..' above target|r · '..amount(cost)end
+   if cost>money then text='|cffff8888Not enough gold|r · '..amount(cost)end
+   ready=stacks>0 and valid and (not need or units<=need)
+   caption=stacks>1 and ('Buy stack 1/'..stacks)or 'Buy selected (1)'
+  elseif need and A.ItemsOwned then
+   local _,bags,mail=A.ItemsOwned(item)
+   text=('Bags %d · Mail %d · %s'):format(bags or 0,mail or 0,need==0 and 'Target met'or 'Need '..need)
+  elseif A.selected then
+   text=A.selected.count..' items · '..amount(A.selected.price)
+  elseif A.total and A.total>0 then text='Ctrl-click or Shift-click stacks'end
+  A.cartSummary:SetText(text)
+  if batch then
+   ready=ready and batch.ready and batch.rows[batch.index]==A.selected
+   caption=A.purchasePending and 'Waiting…' or not batch.ready and 'Checking…'
+    or ('Buy stack %d/%d'):format(batch.index,#batch.rows)
+  end
+  A.buy:SetText(caption)
+  if ready then A.buy:Enable()else A.buy:Disable()end
+  A.buyNext:SetText(batch and 'Stop buying' or 'Buy next stack')
+  if batch or not (search and search.picked)and not A.purchaseRefresh and nextStack(money,need)then A.buyNext:Enable()else A.buyNext:Disable()end
+ end
+ function A.SelectResult(lot,index)
+  local search=A.search
+  if batch or not search or not lot or A.purchasePending then return end
+  A.DismissOrder()
+  local ctrl=IsControlKeyDown and IsControlKeyDown()
+  local shift=IsShiftKeyDown and IsShiftKeyDown()
+  ctrl,shift=ctrl and ctrl~=0,shift and shift~=0
+  if A.selected~=lot then session.hold=nil;wake()end
+  if not shift and not ctrl then
+   search.picked=nil;search.anchor=index;A.selected=lot
+  else
+   if not buyable(lot,math.huge)then return end
+   local picked=search.picked or {}
+   if not search.picked and buyable(A.selected,math.huge)then picked[A.selected]=true end
+   if shift then
+    if not ctrl then picked={}end
+    local anchor=search.anchor or index
+    for i=math.min(anchor,index),math.max(anchor,index)do
+     local row=A.results[i]
+     if buyable(row,math.huge)then picked[row]=true end
+    end
+    search.anchor=anchor
+   else
+    picked[lot]=not picked[lot]or nil;search.anchor=index
+   end
+   search.picked=next(picked)and picked or nil
+   A.selected=picked[lot]and lot or next(picked)
+  end
+  redraw()
+ end
+ function A.StopBatch(reason)
+  if not batch then return false end
+  delay:SetScript('OnUpdate',nil)
+  local search=batch.search
+  batch=nil
+  if reason and search==A.search then label(reason);redraw()end
+  return true
+ end
+ local function prepareNext()
+  delay:SetScript('OnUpdate',nil)
+  if not batch then return end
+  local search=batch.search
+  if search~=A.search or not A.panel:IsVisible()then A.StopBatch();return end
+  local lot=batch.rows[batch.index]
+  local needed=shoppingNeed(search.item)
+  if not lot or needed==0 then
+   search.picked,search.anchor=nil,nil
+   A.StopBatch(('Bought %d items in %d stacks for %s.'):format(batch.units,batch.index-1,amount(batch.spent)))
+   return
+  end
+  if not search.picked or not search.picked[lot]or needed and lot.count>needed or not A.CanPurchase(lot)then
+   A.StopBatch('Selection changed. Review the remaining stacks.');return
+  end
+  A.selected=lot
+  if not preparePurchase(lot)then
+   if A.purchaseRefresh then batch.waiting=lot;return end
+   A.StopBatch('Could not verify the selected stack.');return
+  end
+  batch.ready=true
+  session.hold={untilTime=GetTime()+30,lot=lot}
+  label(('Next · %d × %s for %s'):format(lot.count,lot.name,amount(lot.price)))
+  redraw()
+ end
+ function A.BatchPageReady(lot,valid)
+  if not batch or batch.waiting~=lot then return end
+  batch.waiting=nil
+  if valid then prepareNext()else A.StopBatch('Listing changed. Remaining stacks were not purchased.')end
+ end
+ function A.BatchResolved(lot,confirmed,reason)
+  if not batch or batch.rows[batch.index]~=lot then return end
+  if not confirmed then A.StopBatch(reason or 'Purchase stopped.');return end
+  batch.index=batch.index+1
+  batch.spent=batch.spent+lot.price;batch.units=batch.units+lot.count
+  if batch.index>#batch.rows then prepareNext();return end
+  label(('Bought %d of %d stacks · %s spent'):format(batch.index-1,#batch.rows,amount(batch.spent)))
+  redraw()
+  local ready=GetTime()+.25
+  delay:SetScript('OnUpdate',function()if GetTime()>=ready then prepareNext()end end)
+ end
+ function A.BuyMarked()
+  if batch and not batch.ready then return true end
+  local search=A.search
+  if not search or not search.picked then return false end
+  local stacks,units,_,valid=summary(search,GetMoney())
+  local need=shoppingNeed(search.item)
+  if not valid or need and units>need then redraw();return true end
+  if not batch then
+   local rows={}
+   for _,lot in ipairs(A.results)do if search.picked[lot]then rows[#rows+1]=lot end end
+   if #rows~=stacks or stacks==0 then return true end
+   A.DismissOrder()
+   batch={rows=rows,search=search,index=1,spent=0,units=0}
+  end
+  local lot=batch.rows[batch.index]
+  if batch.search~=search or not search.picked[lot]then
+   A.StopBatch('Selection changed. Review the remaining stacks.');return true
+  end
+  batch.ready=nil
+  A.selected=lot
+  -- Re-check the live index and exact buyout on the click, even if the page
+  -- was verified a moment ago. A changed page needs another click once ready.
+  local confirmation=A.PreparePurchase(lot)
+  if not confirmation then
+   if A.purchaseRefresh then batch.waiting=lot
+   else A.StopBatch('Could not verify the selected stack.')end
+  elseif not A.Purchase(lot,confirmation)then
+   A.StopBatch('Purchase stopped. Review the remaining stacks.')
+  end
+  return true
+ end
 end
 local function build()
  local U=E.ResourceConfigUI
@@ -29557,12 +32091,13 @@ local function build()
  A.buyHeader=buyInset
  buyInset:SetPoint('TOPLEFT',container,'TOPLEFT',9,-8)
  buyInset:SetPoint('BOTTOMRIGHT',container,'BOTTOMRIGHT',-9,4)
- local box=U.EditBox(buyInset,245,24);box:SetPoint('TOPLEFT',13,-10);box:SetMaxLetters(63)
- box:SetTextInsets(8,20,2,0)
- local search=E.UISearch.Attach(box,{placeholder='Search auctions',placeholderX=8,onSubmit=function(term)
+ local box=E.UISearch.NativeInput(buyInset,240,63);box:SetPoint('TOPLEFT',18,-12)
+ local search=E.UISearch.Attach(box,{native=true,placeholder='Search auctions',onSubmit=function(term)
   A.Query(term,0)
  end})
- local function chooseName(name)box:SetText(name);search()end
+ local function chooseName(name)
+  if itemID(name)then A.ShowExact(name)else box:SetText(name);search()end
+ end
  btn(buyInset,'Search',77,266,-10,search)
  btn(buyInset,'Saved',93,352,-10,function(self)choice(self,shopping(settings()),chooseName)end)
  btn(buyInset,'Recent',75,454,-10,function(self)choice(self,settings().recent,chooseName)end)
@@ -29607,7 +32142,7 @@ local function build()
    A.listName=name or nil;label('Shopping list   '..(name or'Favorites'))
   end)
  end)
- local listName=U.EditBox(buyInset,162,24);listName:SetPoint('TOPLEFT',97,-40);listName:SetMaxLetters(36)
+ local listName=E.UISearch.NativeInput(buyInset,157,36);listName:SetPoint('TOPLEFT',102,-42)
  local function createList()
   local name=trim(listName:GetText())
   if name==''then label('Enter a list name and click New list.');return end
@@ -29615,10 +32150,10 @@ local function build()
   lists[name]=lists[name] or {};A.listName=name
   listName:SetText('');listName:ClearFocus();label('Shopping list   '..name)
  end
- listName:SetScript('OnEnterPressed',createList)
+ E.UISearch.Attach(listName,{placeholder='List name',onSubmit=createList})
  btn(buyInset,'New list',76,267,-40,createList)
  local scopes={{value=2,label=scanScopes[2]},{value=1,label=scanScopes[1]}}
- A.scopeControl=U.Dropdown(buyInset,scanScopes[scanScope()],137,function(self)
+ A.scopeControl=E.UISearch.NativeDropdown(buyInset,'StormUIMarketScope',scanScopes[scanScope()],137,function(self)
   E.ResourceChoiceMenu(self,scopes,scanScope(),function(value)
    settings().scanScope=value;self:SetText(scanScopes[value])
   end)
@@ -29646,14 +32181,12 @@ local function build()
   row.unit=U.Text(row,'',320,-4,11,124)
   row.total=U.Text(row,'',458,-4,11,127)
   row.owner=U.Text(row,'',599,-4,11,133)
-  row:SetScript('OnClick',function(self)
-   if A.selected~=self.lot then session.hold=nil;wake()end
-   A.selected=self.lot
-   redraw()
-  end)
+  row:SetScript('OnClick',function(self)A.SelectResult(self.lot,(A.offset or 0)+i)end)
   row:SetScript('OnEnter',function(self)
    if self.lot and self.lot.link then
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.lot.link);GameTooltip:Show()
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.lot.link)
+    GameTooltip:AddLine('Ctrl-click to toggle · Shift-click for a range',1,.82,.35)
+    GameTooltip:Show()
    end
   end)
   row:SetScript('OnLeave',function()GameTooltip:Hide()end)
@@ -29666,35 +32199,38 @@ local function build()
  A.status=footer(U.Text(buyInset,'',0,0,10,700),14,35)
  A.back=footer(btn(buyInset,'Previous',76,0,0,function()showPage(A.page-1)end),13,8)
  A.next=footer(btn(buyInset,'Next',70,0,0,function()showPage(A.page+1)end),96,8)
- A.pageLabel=footer(U.Text(buyInset,'',0,0,11,120),180,14)
- local function confirmBuy(lot)
+ A.pageLabel=footer(U.Text(buyInset,'',0,0,11,62),175,14)
+ A.cartSummary=footer(U.Text(buyInset,'',0,0,10,216),238,14)
+ local function submitBuy(_,lot)A.Purchase(lot)end
+ local function confirmBuy(lot,anchor)
   if A.purchaseRefresh or not buyable(lot,GetMoney())then return end
   local item=A.search and A.search.item
   local needed=shoppingNeed(item)
   local description=lot.name..' ×'..lot.count
   if needed then
-   if needed==0 then label('Your shopping target is already in your bags.');return end
+   if needed==0 then label('Your shopping target is met.');return end
    if lot.count>needed then description=description..(' (%d above target)'):format(lot.count-needed)end
   end
-  StaticPopup_Show('STORM_UI_MARKET_BUY',description,amount(lot.price),lot)
+  A.ConfirmOrder(anchor,'Buy '..description..' for '..amount(lot.price)..'?',lot,submitBuy)
  end
- A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()confirmBuy(A.selected)end)
+ A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()if not A.BuyMarked()then confirmBuy(A.selected,A.buy)end end)
+ U.Tip(A.buy,'Ctrl-click stacks or Shift-click a range. Click once per stack. The next stack is checked and selected for you. Stop buying keeps the remaining selection.')
  A.buy:ClearAllPoints();A.buy:SetPoint('BOTTOMRIGHT',buyInset,'BOTTOMRIGHT',-13,8)
  A.buyNext=btn(buyInset,'Buy next stack',117,0,0,function()
+  if A.StopBatch(A.purchasePending and 'Stopped. Waiting for the last buyout.' or 'Stopped. Remaining stacks are still selected.')then return end
   if A.purchaseRefresh then return end
-  local lot,index=nextStack(GetMoney())
+  local lot,index=nextStack(GetMoney(),shoppingNeed(A.search and A.search.item))
   if not lot then return end
+  A.search.picked,A.search.anchor=nil,index
   if A.selected~=lot then session.hold=nil;wake()end
   A.selected=lot
   local page=math.floor((index-1)/PAGE_SIZE)
   local first=page*PAGE_SIZE
   A.page,A.offset=page,math.max(first,index-(A.visibleRows or ROWS))
   redraw()
-  confirmBuy(lot)
+  confirmBuy(lot,A.buyNext)
  end)
  A.buyNext:ClearAllPoints();A.buyNext:SetPoint('RIGHT',A.buy,'LEFT',-9,0)
- StaticPopupDialogs.STORM_UI_MARKET_BUY={text='Buy %s for %s?',button1=YES,button2=NO,
-  OnAccept=function(_,lot)A.Purchase(lot)end,timeout=0,hideOnEscape=1,whileDead=0}
  A.box=box
  if A.BuildSell then A.sell=A.BuildSell(market,container)end
  A.buyMode=btn(market,'Buy',58,0,0,function()A.SetMode('buy')end)
@@ -29917,8 +32453,7 @@ function A.BuildSell(parent,buyPanel)
  end
  local bagInset=A.Inset(panel)
  bagInset:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8);bagInset:SetPoint('BOTTOMRIGHT',panel,'BOTTOMLEFT',262,LIST_BOTTOM)
- local search=U.EditBox(panel,230,23);search:SetPoint('TOPLEFT',20,-33);search:SetMaxLetters(60)
- search:SetTextInsets(8,20,2,0)
+ local search=E.UISearch.NativeInput(panel,225,60);search:SetPoint('TOPLEFT',25,-34)
  local heading=U.Text(panel,'Items in your bags',20,-15,11,230);heading:SetTextColor(.98,.84,.55)
  local prompt=U.Text(panel,'Select an item from your bags to sell.',287,-21,12,340)
  local portrait=form:CreateTexture(nil,'ARTWORK');portrait:SetSize(34,34);portrait:SetPoint('TOPLEFT',14,-12)
@@ -29952,8 +32487,8 @@ function A.BuildSell(parent,buyPanel)
  status:ClearAllPoints();status:SetPoint('BOTTOMLEFT',offerInset,'BOTTOMLEFT',14,4)
 
  local function numberField()
-  local box=U.EditBox(form,68,23)
-  box:SetNumeric(true);box:SetMaxLetters(4)
+  local box=E.UISearch.NativeInput(form,68,4)
+  box:SetNumeric(true)
   return box
  end
  local function input(label,x,y)
@@ -30263,7 +32798,7 @@ function A.BuildSell(parent,buyPanel)
   row:SetScript('OnLeave',GameTooltip_Hide)
   rows[i]=row
  end
- E.UISearch.Attach(search,{placeholder='Filter bag items',placeholderX=8,onChange=function()filter(true)end})
+ E.UISearch.Attach(search,{native=true,placeholder='Filter bag items',onChange=function()filter(true)end})
  local function scroll(_,delta)
   offset=offset-delta*3;showRows()
  end
@@ -30288,7 +32823,6 @@ function A.BuildSell(parent,buyPanel)
   end)
  end
  durations[duration]:Disable()
- local confirmation='STORM_UI_MARKET_SELL'
  local function remember(order)
   local book=preferences()
   local key=P and P.Key(order.stage.link) or order.stage.key
@@ -30327,15 +32861,13 @@ function A.BuildSell(parent,buyPanel)
   status:SetText(('Posting %d stacks…'):format(order.stacks));details()
   StartAuction(order.bid,order.buyout,order.duration,order.size,order.stacks)
  end
- StaticPopupDialogs[confirmation]={text='Post %s?\n%s',button1=YES,button2=NO,
-  OnAccept=submit,timeout=0,hideOnEscape=1,whileDead=0}
  post=button('Post auctions',135,0,0,function()
   local order=validate()
   if order and order.fee<=GetMoney()then
    local summary=('Bid per stack  %s\nBuyout per stack  %s\nDeposit  %s'):format(
     coin(order.bid),order.buyout>0 and coin(order.buyout)or 'None',coin(order.fee))
    if order.belowVendor then summary=summary..'\n|cffff804dBelow vendor value per stack  '..coin(order.vendor)..'|r'end
-   StaticPopup_Show(confirmation,('%d × %d %s'):format(order.stacks,order.size,stage.name),summary,order)
+   A.ConfirmOrder(post,('Post %d × %d %s?\n%s'):format(order.stacks,order.size,stage.name,summary),order,submit)
   end
  end)
  post:ClearAllPoints();post:SetPoint('BOTTOMRIGHT',form,'BOTTOMRIGHT',-14,12)
@@ -30386,7 +32918,7 @@ function A.BuildSell(parent,buyPanel)
   if not posting then rebuild();syncSellSlot();filter()end
  end)
  panel:SetScript('OnHide',function()
-  if StaticPopup_Hide then StaticPopup_Hide(confirmation)end
+  A.DismissOrder()
   if not posting then
    scanning=nil;watcher:SetScript('OnUpdate',nil);watcher:UnregisterAllEvents()
    clearStage()
@@ -30503,13 +33035,12 @@ local function topText(panel,text,x,w)
  return U.Text(panel.card,text,x,-12,11,w)
 end
 
-local function edit(panel,placeholder,width,x,y,onChange,numeric)
- local box=U.EditBox(panel.card,width,23)
- box:SetPoint('TOPLEFT',x,y)
- box:SetMaxLetters(numeric and 10 or 64)
- box:SetTextInsets(7,6,0,0)
+local function edit(panel,placeholder,width,x,y,onChange,numeric,limit)
+ local box=E.UISearch.NativeInput(panel.card,width-5,limit or (numeric and 10 or 64))
+ box:SetPoint('TOPLEFT',x+5,y-2)
+ box:SetTextInsets(5,18,0,0)
  if numeric then box:SetNumeric(true) end
- E.UISearch.Attach(box,{placeholder=placeholder,placeholderX=7,onChange=onChange})
+ E.UISearch.Attach(box,{native=not numeric,placeholder=placeholder,placeholderX=5,onChange=onChange})
  return box
 end
 
@@ -30519,18 +33050,34 @@ local function bagCount(entry)
  return 0
 end
 
+function A.ItemsOwned(entry)
+ local bags=bagCount(entry)
+ local mail=J and J.MailCount and J.MailCount(entry)or 0
+ return (bags or 0)+mail,bags or 0,mail
+end
+function A.RememberPurchase(lot)
+ if J and J.RememberPurchase then J.RememberPurchase(lot)end
+end
+
 local function targetCount(value)
  value=tonumber(value)
  if value and value>0 and value<math.huge then return math.min(999999,math.ceil(value)) end
 end
 
-local function prepare(items,targets)
+local function trim(value)
+ return value:match('^%s*(.-)%s*$')
+end
+
+local function prepare(items,targets,recipe)
  local result,seen={},{}
  for _,item in ipairs(items or {}) do
-  local key,id,suffix=P.Key(item)
+  local searchKey=type(item)=='string'and 'search:'..item:lower()
+  local material=recipe and searchKey and recipe[searchKey]
+  local key,id,suffix=P.Key(material and (material.link or material.id)or item)
   local name,link=type(item)=='table' and item.name,type(item)=='table' and item.link
   if type(item)=='string' then
-   if item:find('item:',1,true) then link=item elseif not id then name=item end
+   if id and item:find('item:',1,true) then link=item elseif material or not id then name=trim(item) end
+   if material then link=material.link end
   end
   if not id and name then
    local cached,cachedLink=GetItemInfo(name)
@@ -30542,21 +33089,23 @@ local function prepare(items,targets)
    link=link or cachedLink
   end
   if key then
+   local targetKey=searchKey or key
    local entry=seen[key]
    if not entry then
-    local targetKey=type(item)=='string' and 'search:'..item:lower() or key
     entry={id=id,link=link,name=name or (id and ('Item '..id)) or key,key=key,suffix=suffix,targetKey=targetKey,
-     classified=id~=nil or name~=nil,savedValue=item}
+     savedValues={},targetKeys={},quantity=material and material.quantity}
     seen[key]=entry
     result[#result+1]=entry
    end
+   entry.savedValues[item]=true
+   entry.targetKeys[targetKey]=true
    local quantity=type(item)=='table' and targetCount(item.quantity or item.count)
-   local target=type(item)=='table' and targetCount(item.targetStock) or targets and targets[entry.targetKey]
+   local target=type(item)=='table' and targetCount(item.targetStock) or targets and targetCount(targets[targetKey])
    if target then entry.targetStock=max(entry.targetStock or 0,target) end
    if quantity then
     entry.quantity=(entry.quantity or 0)+quantity
     if not target then
-     entry.targetStock=(entry.targetStock or (bagCount(entry) or 0))+quantity
+     entry.targetStock=(entry.targetStock or A.ItemsOwned(entry))+quantity
     end
    end
   end
@@ -30565,22 +33114,35 @@ local function prepare(items,targets)
 end
 
 local function shoppingPanel(parent,anchor)
- local panel,heading,selected,filter,target,minQty,maxPrice,browseButton,refresh,applyTarget,remove,fetching
+ local panel,heading,selected,filter,target,minQty,maxPrice,browseButton,textSearch,refresh,applyTarget,remove,fetching
  local items,label={},'Shopping'
+ local function priceStatus(entry)
+  local quote=entry.quote
+  local status=entry.check and entry.check.status or quote and quote.status
+  if fetching and fetching.entries[entry.key] then
+   return status=='pending' and 'Checking…' or 'In refresh'
+  end
+  if status=='empty' then return entry.id and 'None at last check' or 'No exact match' end
+  if status=='no_buyout' then return 'No buyouts' end
+  if status=='partial' then return 'Partial' end
+  if status=='cancelled' then return 'Not checked' end
+  if status=='pending' then return 'Checking…' end
+  if quote and quote.status=='stale' then return 'Stale' end
+  if quote and quote.status=='ambiguous' then return 'Ambiguous name' end
+  return quote and (quote.coverage or quote.status) or 'Unpriced'
+ end
  local function format(entry)
-  local stock,quote=entry.stock,entry.quote
   local need=entry.targetStock and (entry.need==0 and 'Ready' or entry.need..' needed') or '—'
-  local price=quote and money(quote.unitPrice) or '—'
-  local status=quote and (quote.status=='empty' and 'None at last check' or quote.status=='no_buyout' and 'No buyouts'
-   or quote.status=='pending' and 'Checking…' or quote.status=='stale' and 'Stale'
-   or quote.coverage or quote.status) or 'Unpriced'
-  return entry.name,need,stock and tostring(stock) or '—',price,status
+  local unit=entry.unitPrice
+  local price=unit and A.UnitPriceText and A.UnitPriceText(unit,1) or money(unit)
+  return entry.name,need,tostring(entry.bags),entry.mail>0 and tostring(entry.mail)or '—',
+   price,money(entry.cost),priceStatus(entry)
  end
  local function syncTarget()
   target:SetText(selected and selected.targetStock and tostring(selected.targetStock) or '')
  end
  local function draw(reset)
-  local needle=filter:GetText():lower()
+  local needle=trim(filter:GetText()):lower()
   local visible,needed,unpriced,total={},0,0,0
   local selectedVisible
   for _,entry in ipairs(items) do
@@ -30588,22 +33150,29 @@ local function shoppingPanel(parent,anchor)
     local name,link=GetItemInfo(entry.link or entry.id)
     if name then entry.name,entry.link=name,entry.link or link end
    end
-   entry.stock=bagCount(entry)
+   entry.stock,entry.bags,entry.mail=A.ItemsOwned(entry)
    entry.need=entry.targetStock and max(0,entry.targetStock-(entry.stock or 0))
    entry.quote=P.Get(entry,RECENT)
+   if entry.check and (time()-entry.checkAt>RECENT or entry.quote and (entry.quote.checkedAt or 0)>entry.checkAt) then
+    entry.check=nil
+   end
+   local status=entry.check and entry.check.status
+   entry.unitPrice=status~='empty' and status~='no_buyout' and entry.quote and entry.quote.unitPrice or nil
+   entry.cost=entry.need and entry.need>0 and entry.unitPrice and entry.need*entry.unitPrice or nil
    if entry.need and entry.need>0 then
     needed=needed+1
-    if entry.quote and entry.quote.unitPrice then total=total+entry.need*entry.quote.unitPrice else unpriced=unpriced+1 end
+    if entry.cost then total=total+entry.cost else unpriced=unpriced+1 end
    end
-   if entry.name:lower():find(needle,1,true) then
+   if entry.name:lower():find(needle,1,true) or entry.id and tostring(entry.id)==needle then
     visible[#visible+1]=entry
     if selected==entry then selectedVisible=true end
    end
   end
   if not selectedVisible and selected~=visible[1] then selected=visible[1];syncTarget() end
-  if selected and selected.classified and selected.need~=0 then browseButton:Enable() else browseButton:Disable() end
+  if selected and selected.need~=0 then browseButton:Enable() else browseButton:Disable() end
+  if selected and not selected.id and selected.need~=0 then textSearch:Enable() else textSearch:Disable() end
   if selected then applyTarget:Enable();remove:Enable() else applyTarget:Disable();remove:Disable() end
-  local summary=#items==0 and 'This list is empty.' or ('%d items'):format(#items)
+  local summary=#items==0 and 'Empty' or (#visible<#items and ('%d of %d items'):format(#visible,#items) or ('%d items'):format(#items))
   if needed>0 then
    summary=summary..(' · %d still needed'):format(needed)
    if total>0 then summary=summary..' · '..(unpriced>0 and 'Priced subtotal ' or 'Est. remaining ')..money(total) end
@@ -30617,8 +33186,8 @@ local function shoppingPanel(parent,anchor)
   syncTarget()
   draw()
  end
- panel=tablePanel(parent,anchor,{{'Item',18,249},{'Shopping qty',276,106},{'In bags',387,78},
-  {'Unit estimate',474,111},{'Coverage',598,119}},selectEntry,74,11)
+ panel=tablePanel(parent,anchor,{{'Item',18,204},{'Remaining',226,79},{'Bags',311,40},{'Mail',356,39},
+  {'Unit estimate',400,94},{'Est. cost',501,98},{'Coverage',606,113}},selectEntry,104,11)
  heading=topText(panel,'Shopping',18,530)
  local function listNames(self)
   local cfg=E.Settings('auctions')
@@ -30629,49 +33198,102 @@ local function shoppingPanel(parent,anchor)
   for _,name in ipairs(names) do options[#options+1]={value=name,label=name} end
   E.ResourceChoiceMenu(self,options,A.listName or false,function(name)
    A.listName=name or nil
-   A.shoppingRequest=nil
    panel.Restore()
   end)
  end
- local lists=U.Dropdown(panel.card,'Saved lists',133,listNames)
+ local lists=E.UISearch.NativeDropdown(panel.card,'StormUIMarketLists','Saved lists',133,listNames)
  lists:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-14,-8)
- filter=edit(panel,'Filter this list',152,18,-37,function() if filter then draw(true) end end)
- target=edit(panel,'Target in bags',110,178,-37,nil,true)
- minQty=edit(panel,'Min stack qty',120,397,-37,nil,true)
- maxPrice=edit(panel,'Max copper / item',142,525,-37,nil,true)
+ local add=edit(panel,'Item name, ID or link',264,18,-37,nil,nil,255)
+ filter=edit(panel,'Filter this list',152,18,-67,function() if filter then draw(true) end end)
+ target=edit(panel,'Target qty',110,178,-67,nil,true)
+ minQty=edit(panel,'Min stack qty',120,397,-67,nil,true)
+ maxPrice=edit(panel,'Max copper / item',142,525,-67,nil,true)
  U.Tip(minQty,'Only show listings with at least this many items per stack.')
  U.Tip(maxPrice,'Filter by maximum copper per item. Leave blank for any price.')
  local function browse()
-  if not selected or not selected.classified or not A.ShowExact then return end
-  if selected.targetStock and (bagCount(selected) or 0)>=selected.targetStock then draw();return end
+  if not selected or not A.ShowExact then return end
+  if selected.targetStock and A.ItemsOwned(selected)>=selected.targetStock then draw();return end
   local minimum=tonumber(minQty:GetText())
   local ceiling=tonumber(maxPrice:GetText())
-  if not A.ShowExact(selected,minimum,ceiling,selected.name) then
-   panel.status:SetText('Open the auction house to find stacks.')
+  if minimum and minimum<1 or ceiling and ceiling<1 then
+   panel.status:SetText('Enter positive stack and price limits, or leave them blank.')
+   return
+  end
+  if not A.ShowExact(selected,minimum,ceiling) then
+   panel.status:SetText('Stack search is unavailable. Check that Market is open.')
   end
  end
  browseButton=button(panel,'Find stacks',105,14,9,browse)
+ U.Tip(browseButton,'Find buyout listings for the selected item ID or exact name, using the stack and price limits.')
+ textSearch=button(panel,'Search by text',115,367,9,function()
+  if not selected or selected.id then return end
+  if selected.targetStock and A.ItemsOwned(selected)>=selected.targetStock then draw();return end
+  if minQty:GetText()~='' or maxPrice:GetText()~='' then
+   panel.status:SetText('Clear the stack and price limits to search by text, or click Find stacks for an exact match.')
+  elseif not A.Show or not A.Show(selected.name) then
+   panel.status:SetText('Text search is unavailable. Check that Market is open.')
+  end
+ end)
+ U.Tip(textSearch,'Use a saved partial name to search Buy. Stack and price limits apply only to Find stacks.')
+ local function stopRefresh()
+  if not fetching then return end
+  fetching=nil
+  refresh:SetText('Refresh prices')
+  if A.CancelPriceRefresh then A.CancelPriceRefresh() end
+  return true
+ end
  refresh=button(panel,'Refresh prices',116,129,9,function()
   if fetching then
    if A.CancelPriceRefresh then A.CancelPriceRefresh() end
    return
   end
   if #items==0 then return end
-  local accepted,reason
-  local wanted={}
-  for _,entry in ipairs(items) do if entry.need~=0 then wanted[#wanted+1]=entry end end
-  if #wanted==0 then panel.status:SetText('All targets are in your bags.');return end
-  if A.QueuePriceRefresh then accepted,reason=A.QueuePriceRefresh(wanted,label,function(result)
+  draw()
+  local wanted,batch={},{entries={}}
+  for _,entry in ipairs(items) do
+   if entry.need~=0 then
+    wanted[#wanted+1]=entry
+    batch.entries[entry.key]=entry
+   end
+  end
+  if #wanted==0 then panel.status:SetText('All shopping targets are met.');return end
+  if not A.QueuePriceRefresh then panel.status:SetText('Price refresh is unavailable.');return end
+  fetching=batch
+  local accepted,reason=A.QueuePriceRefresh(wanted,label,function(result)
+   if fetching~=batch then return end
    fetching=nil
    refresh:SetText('Refresh prices')
-   local message=type(result)=='table' and (result.reason or ('Checked %d of %d items.'):format(result.completed,result.total))
-   panel.status:SetText(message or 'Price refresh finished. Each row shows its coverage.')
+   local buyouts,empty,noBuyout,partial=0,0,0,0
+   local detail=result.reason
+   local nameMiss
+   for _,check in ipairs(result.results or {}) do
+    local entry=batch.entries[P.Key(check.item)]
+    if entry then entry.check,entry.checkAt=check,time() end
+    if check.status=='complete' then buyouts=buyouts+1
+    elseif check.status=='empty' then empty=empty+1;nameMiss=nameMiss or entry and not entry.id
+    elseif check.status=='no_buyout' then noBuyout=noBuyout+1
+    elseif check.status=='partial' then partial=partial+1;detail=detail or check.reason end
+   end
+   local message=('Checked %d of %d items'):format(result.completed,result.total)
+   if buyouts>0 then message=message..(' · %d with buyouts'):format(buyouts) end
+   if empty>0 then message=message..(' · %d with no exact match'):format(empty) end
+   if noBuyout>0 then message=message..(' · %d without buyouts'):format(noBuyout) end
+   if partial>0 then message=message..(' · %d partial'):format(partial) end
+   detail=detail or nameMiss and 'Try Search by text for partial names.'
+   panel.status:SetText(detail and message..'. '..detail or message..'.')
    draw()
-  end) end
-  fetching=accepted
-  if fetching then refresh:SetText('Stop refresh') end
-  panel.status:SetText(accepted and 'Refreshing exact items…' or reason or 'Open the auction house to refresh prices.')
+  end)
+  if not accepted then
+   fetching=nil
+   panel.status:SetText(reason or 'Price refresh is unavailable. Check that Market is open.')
+  elseif fetching==batch then
+   for _,entry in ipairs(wanted) do entry.check=nil end
+   refresh:SetText('Stop refresh')
+   panel.status:SetText(('Refreshing prices for %d item%s by exact name or ID…'):format(#wanted,#wanted==1 and '' or 's'))
+   draw()
+  end
  end)
+ U.Tip(refresh,'Check exact prices for the whole list, including rows hidden by the filter. Items with met targets are skipped.')
  local function targetMap()
   local cfg=E.Settings('auctions')
   cfg.shoppingTargets=cfg.shoppingTargets or {}
@@ -30679,27 +33301,53 @@ local function shoppingPanel(parent,anchor)
   cfg.shoppingTargets[key]=cfg.shoppingTargets[key] or {}
   return cfg.shoppingTargets[key]
  end
+ local function addItem()
+  local value=trim(add:GetText())
+  if value=='' then panel.status:SetText('Enter an item name, ID or link.');return end
+  local candidate=prepare({value})[1]
+  if not candidate or not candidate.id and value:match('^%d+$') then
+   panel.status:SetText('Enter a valid item ID or link.');return
+  end
+  if not candidate.id and #value>63 then panel.status:SetText('Use up to 63 characters for an item name.');return end
+  for _,entry in ipairs(items) do
+   if entry.key==candidate.key or entry.targetKeys[candidate.targetKey] then
+    filter:SetText('')
+    selectEntry(entry)
+    panel.status:SetText(entry.name..' is already in '..label..'.')
+    return
+   end
+  end
+  table.insert(panel.source,1,value)
+  panel.Restore()
+  panel.status:SetText('Added '..candidate.name..' to '..label..'.')
+ end
+ local addButton=U.Button(panel.card,'Add item',92,function() add:ClearFocus();addItem() end)
+ addButton:SetPoint('TOPLEFT',panel.card,'TOPLEFT',296,-37)
+ add:SetScript('OnEnterPressed',function() add:ClearFocus();addItem() end)
  local function setTarget()
   if not selected then return end
   local count=targetCount(target:GetText())
   selected.targetStock=count
-  if not panel.request then targetMap()[selected.targetKey]=count end
+  local targets=targetMap()
+  for key in pairs(selected.targetKeys) do targets[key]=count end
   syncTarget();draw()
  end
  applyTarget=U.Button(panel.card,'Set target',92,setTarget)
- applyTarget:SetPoint('TOPLEFT',panel.card,'TOPLEFT',296,-37)
+ applyTarget:SetPoint('TOPLEFT',panel.card,'TOPLEFT',296,-67)
  target:SetScript('OnEnterPressed',setTarget)
- U.Tip(target,'Set the total you want in your bags. Clear the field to remove the target.')
+ U.Tip(target,'Set a total for bags and mail together. Mail includes confirmed purchases in transit. Clear the field to remove the target.')
  remove=button(panel,'Remove item',102,255,9,function()
   if not selected then return end
-  if not panel.request then
-   local cfg=E.Settings('auctions')
-   local list=A.listName and cfg.lists[A.listName] or cfg.shopping
-   for i=#list,1,-1 do if list[i]==selected.savedValue then table.remove(list,i) end end
-   targetMap()[selected.targetKey]=nil
+  local cfg=E.Settings('auctions')
+  local list=panel.source
+  for i=#list,1,-1 do if selected.savedValues[list[i]] then table.remove(list,i) end end
+  local targets=targetMap()
+  local recipe=cfg.recipeLists and cfg.recipeLists[A.listName]
+  for key in pairs(selected.targetKeys) do
+   targets[key]=nil
+   if recipe then recipe[key]=nil end
   end
-  for i,entry in ipairs(items) do if entry==selected then table.remove(items,i);break end end
-  selected=nil;syncTarget();draw()
+  panel.Restore()
  end)
  panel:SetScript('OnEvent',function(self)
   self:SetScript('OnUpdate',function()
@@ -30710,39 +33358,43 @@ local function shoppingPanel(parent,anchor)
  panel:SetScript('OnShow',function(self)
   self:RegisterEvent('BAG_UPDATE')
   self:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+  self:RegisterEvent('MAIL_INBOX_UPDATE')
   P.Subscribe(panel,function() draw() end)
+  panel.Restore()
   draw()
  end)
  panel:SetScript('OnHide',function(self)
+  if stopRefresh() then panel.status:SetText('Price refresh stopped.') end
   self:UnregisterAllEvents()
   self:SetScript('OnUpdate',nil)
   P.Unsubscribe(panel)
  end)
- function panel.Set(source,title,prepared,targets)
-  if fetching and A.CancelPriceRefresh then A.CancelPriceRefresh() end
-  label,items=title or 'Shopping',prepared and source or prepare(source,targets)
+ function panel.Set(source,title,targets,recipe)
+  stopRefresh()
+  label,items=title or 'Shopping',prepare(source,targets,recipe)
   selected=items[1]
-  filter:SetText('');minQty:SetText('');maxPrice:SetText('');syncTarget()
+  add:SetText('');filter:SetText('');minQty:SetText('');maxPrice:SetText('');syncTarget()
+  for _,control in ipairs({filter,target,applyTarget,minQty,maxPrice}) do
+   if #items>0 then control:Show() else control:Hide() end
+  end
   if #items>0 then refresh:Enable() else refresh:Disable() end
-  panel.status:SetText(#items>0 and 'Auctions sell by whole stack. Check the quantity before buying.' or 'This list is empty.')
+  local saved=next(panel.config.lists)
+  panel.status:SetText(#items>0 and 'Find stacks uses the selected item. Refresh prices checks the list.'
+   or saved and 'Add an item above or choose a list from Saved lists.' or 'Add an item above by name, ID or link.')
   draw(true)
  end
  function panel.Restore()
-  local request=A.shoppingRequest
-  if request then
-   if panel.request~=request then panel.Set(request.items,request.label,true) end
-   panel.request=request
-   return
-  end
-  local name=A.listName or false
   local cfg=E.Settings('auctions')
+  cfg.lists=cfg.lists or {}
+  cfg.shopping=cfg.shopping or {}
+  if A.listName and not cfg.lists[A.listName]then A.listName=nil end
+  local name=A.listName or false
   local source=name and cfg.lists[name] or cfg.shopping
   local signature=type(source)=='table' and table.concat(source,'\31') or ''
-  if panel.request or panel.listName~=name or panel.signature~=signature or panel.config~=cfg then
-   panel.Set(source,name or 'Favorites',false,cfg.shoppingTargets and cfg.shoppingTargets[name or ''])
-   panel.listName,panel.signature,panel.config=name,signature,cfg
+  if panel.source~=source or panel.listName~=name or panel.signature~=signature or panel.config~=cfg then
+   panel.listName,panel.signature,panel.config,panel.source=name,signature,cfg,source
+   panel.Set(source,name or 'Favorites',cfg.shoppingTargets and cfg.shoppingTargets[name or ''],cfg.recipeLists and cfg.recipeLists[name])
   end
-  panel.request=nil
  end
  return panel
 end
@@ -30758,7 +33410,7 @@ local function ownedPanel(parent,anchor)
  local panel,selection,redraw,cancel,compare,repost,offsetAll,total,pageLabel
  local page=0
  local selectedQuotes={}
- local request,cancelling
+ local cancelling,batch,checkPage,loadingPage
  local function selectEntry(lot)
   selection=lot
   redraw()
@@ -30767,27 +33419,40 @@ local function ownedPanel(parent,anchor)
   {'Competitor / item',440,135},{'Status',586,130}},selectEntry,45)
  topText(panel,'Active listings',18,170)
  pageLabel=topText(panel,'',212,283)
+ local function changePage(newPage)
+  if batch or cancelling or not GetOwnerAuctionItems then return end
+  page,selection,offsetAll,loadingPage=newPage,nil,{},true
+  StaticPopup_Hide('STORM_UI_MARKET_CANCEL')
+  panel.status:SetText('Loading listings…')
+  redraw()
+  GetOwnerAuctionItems(page)
+ end
  local prev=U.Button(panel.card,'Previous',73,function()
-  if page>0 and GetOwnerAuctionItems then page=page-1;GetOwnerAuctionItems(page) end
+  if page>0 then changePage(page-1)end
  end)
  prev:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-90,-7)
  local nextPage=U.Button(panel.card,'Next',65,function()
   if GetOwnerAuctionItems and total and (page+1)*(NUM_AUCTION_ITEMS_PER_PAGE or 50)<total then
-   page=page+1;GetOwnerAuctionItems(page)
+   changePage(page+1)
   end
  end)
  nextPage:SetPoint('TOPRIGHT',panel.card,'TOPRIGHT',-14,-7)
  local function state(lot)
-  local key=P.Key(lot.link)
+  local key=A.ListingKey(lot.link)
   local quote=key and selectedQuotes[key]
   if quote and GetTime()-quote.time>1200 then quote=nil end
   local undercut=quote and quote.price and lot.price>0 and quote.price<lot.price/lot.count
   return lot.name,tostring(lot.count),money(lot.price),money(quote and quote.price),
-   quote and (undercut and 'Undercut' or quote.price and 'Competitive' or 'No buyouts') or 'Unchecked'
+   lot.price<=0 and 'Bid only' or quote and (undercut and 'Undercut' or quote.price and 'Competitive' or 'No buyouts') or 'Unchecked'
  end
  local function buttons()
-  if selection and selection.link and not request and not cancelling then cancel:Enable();compare:Enable();repost:Enable()
+  local canPage=not batch and not cancelling and GetOwnerAuctionItems
+  if canPage and page>0 then prev:Enable() else prev:Disable() end
+  if canPage and (page+1)*(NUM_AUCTION_ITEMS_PER_PAGE or 50)<(total or 0) then nextPage:Enable() else nextPage:Disable() end
+  if selection and selection.link and not cancelling and not batch then cancel:Enable();compare:Enable();repost:Enable()
   else cancel:Disable();compare:Disable();repost:Disable() end
+  checkPage:SetText(batch and 'Stop checking' or 'Check active listings')
+  if batch or not cancelling and offsetAll and #offsetAll>0 then checkPage:Enable()else checkPage:Disable()end
  end
  redraw=function()
   panel.Draw(offsetAll or {},state,selection)
@@ -30805,14 +33470,13 @@ local function ownedPanel(parent,anchor)
    if lot then offsetAll[#offsetAll+1]=lot end
   end
   pageLabel:SetText(('%d listings  ·  Page %d'):format(total or count or 0,page+1))
-  if page>0 then prev:Enable() else prev:Disable() end
-  if (page+1)*(NUM_AUCTION_ITEMS_PER_PAGE or 50)<(total or 0) then nextPage:Enable() else nextPage:Disable() end
+  if loadingPage then loadingPage=nil;panel.status:SetText('')end
   redraw()
  end
  local confirm='STORM_UI_MARKET_CANCEL'
  StaticPopupDialogs[confirm]={text='Cancel %s?',button1=YES,button2=NO,timeout=0,hideOnEscape=1,
   OnAccept=function(_,lot)
-   if not (lot and panel:IsVisible() and selection==lot and not cancelling) then return end
+   if not (lot and panel:IsVisible() and selection==lot and not cancelling and not batch) then return end
    local live=ownedLot(lot.index)
    if not live or live.link~=lot.link or live.count~=lot.count or live.price~=lot.price or
     live.minBid~=lot.minBid or live.bid~=lot.bid or live.bidder~=lot.bidder then
@@ -30835,25 +33499,50 @@ local function ownedPanel(parent,anchor)
    StaticPopup_Show(confirm,selection.name..' ×'..selection.count,nil,selection)
   end
  end)
- compare=button(panel,'Check competition',143,130,9,function()
-  local lot=selection
-  if not lot or not lot.link or not A.RequestSellQuote then return end
-  request=A.RequestSellQuote(lot.name,lot.link,function(result)
-   request=nil
-   if not panel:IsVisible() then return end
-   local key=P.Key(lot.link)
-   local quote=result.lowestOffer or result.lowest
-   if not result.complete or not result.priced then
-    panel.status:SetText('Comparison incomplete. Try again when the house is idle.')
-   elseif key then
-    selectedQuotes[key]={price=quote and quote.buyout/quote.count,time=GetTime()}
-    panel.status:SetText('Comparison refreshed. Status excludes your own auctions.')
+ local function check(lots)
+  if batch then A.CancelPriceRefresh();return end
+  if cancelling or not lots then return end
+  local refs,variants={},{}
+  for _,lot in ipairs(lots)do
+   local key=A.ListingKey(lot.link)
+   if key and lot.price>0 and not variants[key]then
+    refs[#refs+1]={name=lot.name,link=lot.link}
+    variants[key]=P.Key(lot.link)
    end
+  end
+  if #refs==0 then panel.status:SetText('No resolved buyout listings on this page.');return end
+  local token={}
+  batch=token
+  local ok,reason=A.QueuePriceRefresh(refs,'Active listings',function(summary)
+   if batch~=token then return end
+   batch=nil
+   if not panel:IsVisible()then return end
+   local done=0
+   for _,result in ipairs(summary.results)do
+    if result.competitors then
+     local key=P.Key(result.item)
+     for variant,base in pairs(variants)do
+      if key==base then
+       selectedQuotes[variant]={price=result.competitors[variant],time=GetTime()}
+       done=done+1
+      end
+     end
+    end
+   end
+   panel.status:SetText(('Checked %d of %d variants · %s'):format(done,#refs,
+    done==#refs and 'Lowest competitor buyout per item' or 'Partial results · unchecked prices are unknown'))
    redraw()
-  end)
-  panel.status:SetText(request and 'Checking competitor stacks…' or 'The auction house is busy.')
-  buttons()
- end)
+  end,true)
+  if not ok then batch=nil;panel.status:SetText(reason or 'The auction house is busy.')
+  elseif batch then
+   for key in pairs(variants)do selectedQuotes[key]=nil end
+   panel.status:SetText(('Checking %d variants on this page…'):format(#refs))
+  end
+  redraw()
+ end
+ compare=button(panel,'Check competition',143,130,9,function()if selection then check({selection})end end)
+ checkPage=button(panel,'Check active listings',163,438,9,function()check(offsetAll)end)
+ U.Tip(checkPage,'Compare each distinct buyout listing on this page. Excludes your own auctions. Stops when you leave My Auctions.')
  repost=button(panel,'Stage another stack',149,281,9,function()
   local lot=selection
   if not (lot and lot.link and A.sell and A.sell.StageItem) then return end
@@ -30873,11 +33562,19 @@ local function ownedPanel(parent,anchor)
   self:SetScript('OnUpdate',nil)
   cancelling=nil
   StaticPopup_Hide(confirm)
-  if request and A.CancelSellQuote then A.CancelSellQuote();request=nil end
+  if batch then batch=nil;A.CancelPriceRefresh()end
+  selectedQuotes={}
  end)
  return panel
 end
 
+local function activitySummary(t)
+ local function coins(n) return n==0 and '0c' or money(n) end
+ local net=t.net and ((t.net<0 and '|cffff9185-' or t.net>0 and '|cff85e6a5+' or '|cffffffff')..coins(math.abs(t.net))..'|r')
+ local balance=net and ('Net  '..net) or (t.unknown..' missing amounts')
+ return ('Bought (%d)  %s     Sold (%d)  %s     %s%s'):format(
+  t.bought,coins(t.spent),t.sold,coins(t.earned),balance,t.expired>0 and ('     Expired  '..t.expired) or '')
+end
 local function pricesPanel(parent,anchor,inMarket)
  local draw,panel,query,selected,historyButton,refreshButton,deButton,autoButton,watchButton,which
  local refreshStatus
@@ -30885,7 +33582,7 @@ local function pricesPanel(parent,anchor,inMarket)
  local function selectEntry(entry) selected=entry;draw() end
  panel=tablePanel(parent,anchor,{{'Item',18,253},{'Price',282,129},{'Source',425,145},{'Seen',587,125}},selectEntry,45)
  query=edit(panel,'Filter items',225,18,-7,function() selected=nil;refreshStatus=nil;if draw then draw(true) end end)
- local modes=U.Dropdown(panel.card,which,154,function(self)
+ local modes=E.UISearch.NativeDropdown(panel.card,inMarket and 'StormUIMarketHistory' or 'StormUIOfflineHistory',which,154,function(self)
   E.ResourceChoiceMenu(self,{{label='Market estimates',value='Market estimates'},
    {label='My auction activity',value='My auction activity'}},which,function(value)
    which=value
@@ -30911,9 +33608,14 @@ local function pricesPanel(parent,anchor,inMarket)
   if row.coverage=='partial' and row.source then source=source..' · partial' end
   return row.name,money(row.unitPrice),source,seen
  end
+ local receipts,totals,receiptFilter
  draw=function(reset)
   local phrase=query:GetText()
-  local data=which=='Market estimates' and P.Find(phrase) or J and J.Find(phrase) or {}
+  if J and (reset or receiptFilter~=phrase) then
+   receipts,totals=J.Find(phrase)
+   receiptFilter=phrase
+  end
+  local data=which=='Market estimates' and P.Find(phrase) or receipts or {}
   panel.Draw(data,format,selected,reset)
   if selected and selected.history and #selected.history>0 then historyButton:Enable() else historyButton:Disable() end
   if refreshButton then
@@ -30923,6 +33625,7 @@ local function pricesPanel(parent,anchor,inMarket)
   local message=which=='Market estimates' and 'Listing estimates per item · Select a row to see its daily history.'
    or 'Completed auction mail · Sold amounts show proceeds after fees.'
   if #data==0 then message='Nothing recorded for this filter.' end
+  if totals and #receipts>0 then message=activitySummary(totals) end
   panel.status:SetText(refreshStatus or message)
  end
  historyButton=button(panel,'Daily history',104,14,9,function(self)
@@ -30977,7 +33680,7 @@ local function pricesPanel(parent,anchor,inMarket)
   if autoButton then updateWatchControls() end
   draw(true)
  end)
- panel:SetScript('OnEvent',function() if which=='My auction activity' then draw() end end)
+ panel:SetScript('OnEvent',function() receiptFilter=nil;draw() end)
  panel:SetScript('OnHide',function(self) self:UnregisterAllEvents();P.Unsubscribe(panel);selected=nil;refreshStatus=nil end)
  return panel
 end
@@ -31021,12 +33724,9 @@ function A.BuildMarketExtras(parent,anchor)
  local previous
  for _,tab in ipairs({{'shopping','Shopping',93},{'owned','My auctions',105},{'prices','Prices',76}}) do
   local mode,title,width=tab[1],tab[2],tab[3]
-  local control=U.Button(parent,title,width,function()
-   if mode=='shopping' then A.extraPanels.shopping.Restore() end
-   A.SetMode(mode)
-  end)
+  local control=U.Button(parent,title,width,function() A.SetMode(mode) end)
   if previous then control:SetPoint('LEFT',previous,'RIGHT',5,0)
-  else control:SetPoint('TOPLEFT',parent,'TOPLEFT',23,-38) end
+  else control:SetPoint('TOPLEFT',parent,'TOPLEFT',85,-38) end
   previous=control
   A.extraModes[mode]=control
  end
@@ -31036,14 +33736,43 @@ function A.OpenShoppingItems(items,label)
  if not E.ModuleEnabled('auctions') then return false,'Enable Auction House in Storm UI to use recipe shopping.' end
  local prepared=prepare(items)
  if #prepared==0 then return false,'There are no items to add to Shopping.' end
- A.shoppingRequest={items=prepared,label=label}
+ -- Keep normal search strings for the Buy tab and watch scan. The per-list
+ -- metadata lets Shopping recover exact materials even with a cold item cache.
+ local cfg=E.Settings('auctions')
+ cfg.lists=cfg.lists or {}
+ cfg.recipeLists=cfg.recipeLists or {}
+ cfg.shoppingTargets=cfg.shoppingTargets or {}
+ label=label and label~=''and label or 'Crafting materials'
+ local name,index=label,1
+ while name=='Favorites'or cfg.lists[name]and (not cfg.recipeLists[name]or cfg.recipeLists[name].recipe~=label)do
+  name=label..(index==1 and ' (recipe)'or ' (recipe '..index..')')
+  index=index+1
+ end
+ local previous,oldTargets=cfg.recipeLists[name],cfg.shoppingTargets[name]
+ local list,metadata,targets={},{recipe=label},{}
+ for _,entry in ipairs(prepared)do
+  local key='search:'..entry.name:lower()
+  if not metadata[key]then list[#list+1]=entry.name end
+  metadata[key]={id=entry.id,link=entry.suffix and entry.suffix~=0 and entry.link or nil,quantity=entry.quantity}
+  targets[key]=entry.targetStock
+ end
+ -- Leave any personal searches added to this recipe's list in place.
+ for _,term in ipairs(cfg.lists[name]or {})do
+  local key='search:'..term:lower()
+  if not previous[key]and not metadata[key]then
+   list[#list+1]=term
+   targets[key]=oldTargets and oldTargets[key]
+  end
+ end
+ cfg.lists[name],cfg.recipeLists[name],cfg.shoppingTargets[name]=list,metadata,targets
+ A.listName=name
  if A.Show and A.Show() and A.extraPanels and A.SetMode then
   if A.SetMode('shopping') then
    A.extraPanels.shopping.Restore()
    return true
   end
  end
- return true,'Saved for Market → Shopping on your next auction visit.'
+ return true,'Saved '..name..' in Market → Shopping for your next auction visit.'
 end
 
 SLASH_STORMUIMARKET1='/stormmarket'

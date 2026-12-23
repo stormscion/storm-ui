@@ -118,9 +118,32 @@ assert(not player:IsShown()and not target:IsShown())
 
 local style=E.CPA.schemas.horizontalBars.sections[2].fields[3]
 assert(style.key=='horizontalTimers.swingStyle'and style.visible()and style.default==2)
+assert(cfg.resourceStyleOverride and H.ResourceSpark(resource),'old separate swing spark retained')
+R.ApplySettings=function()H.LoadSettings();return true end
+assert(H.UseSharedStyle()and not cfg.resourceStyleOverride and not H.ResourceSpark(resource))
+cfg.showCastSpark=true;cfg.sparkIntensity=40;cfg.timerPrecision=3
+cfg.timerFontSize=11;cfg.timerOutline=3
+H.LoadSettings()
+local enabled,strength=H.ResourceSpark(resource)
+assert(enabled and strength==.4 and H.sparkEnabled)
+local size,outline,precision=H.TimerText(resource,16,'')
+assert(size==11 and outline=='THICKOUTLINE'and precision==3)
+local heal=H.CastPalette(false,nil,true)
+local channel=H.CastPalette(true,'Arcane Missiles')
+local normal=H.CastPalette(false,'Frostbolt')
+assert(heal[2]>heal[1]and channel[3]>channel[1]and normal[1]>normal[3])
+cfg.contextCastColors=false;lanes.separateChannelColor=true;lanes.channelColor={.12,.24,.48}
+assert(H.CastPalette(true,nil,false)==lanes.channelColor)
+local manual={.4,.3,.2}
+assert(H.CastPalette(false,nil,false,manual,true)==manual)
+H.WriteLabels(player,'Teleport: Moonglade',false,11.25)
+assert(player.time.text=='11.3')
+cfg.timerPrecision=2
+H.WriteLabels(player,'Teleport: Moonglade',false,.7)
+assert(player.time.text=='1')
 print('PASS: Storm and native swing rendering, preview, timing, and observed attack lifecycle')
 
-local sender={resources={horizontalTimers={swingStyle=1}},auras={combatTimers={timelineUpwards=true}}}
+local sender={resources={horizontalTimers={swingStyle=1,timerOutline=3,timerFontSize=11,sparkIntensity=40,timerPrecision=3}},auras={combatTimers={timelineUpwards=true}}}
 local receiver={resources={horizontalTimers={swingStyle=2}},auras={combatTimers={timelineUpwards=false}}}
 local profile=sender
 function E.DefaultProfile()return {}end
@@ -141,6 +164,7 @@ local sharing=E.LayoutSharing
 local swingCode=assert(sharing.Export('resources'))
 local timelineCode=assert(sharing.Export('auras'))
 assert(swingCode:find('resources.horizontalTimers.swingStyle=1',1,true))
+assert(swingCode:find('resources.horizontalTimers.sparkIntensity=40',1,true))
 assert(timelineCode:find('auras.combatTimers.timelineUpwards=1',1,true))
 profile=receiver
 for _,code in ipairs({swingCode,timelineCode})do assert(sharing.Apply(assert(sharing.Preview(code))))end

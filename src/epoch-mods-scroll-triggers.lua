@@ -168,3 +168,132 @@ function M.UnitTrigger(event,unit)
  M.CheckTriggers(event,unitData)
 end
 end
+
+-- Built-in cast cues use the same event, sound and area settings as other
+-- notifications. Only a live focus cast needs range or cooldown rechecks.
+do
+local E=EpochModsStormscion
+local M=E.CombatText
+local focusID,zfID='NOTIFICATION_FOCUS_CAST','NOTIFICATION_ZF_CAST'
+local spells={
+ ROGUE={1766,1767,1768,1769,38768},MAGE={2139},DEATHKNIGHT={47528},
+ WARRIOR={6552,6554,72,1671,1672,29704},SHAMAN={57994},
+ DRUID={16979},HUNTER={34490},PRIEST={15487},WARLOCK={19647,19244},
+}
+local watching,watchZF,known,cast,announced,wasZF,lastBossCast
+local function flag(value)return value==true or value==1 end
+local function clearFocus()
+ if announced then M.ClearCue(focusID)end
+ cast,announced,M.FocusCheckAt=nil,nil,nil
+end
+local function loadKicks()
+ known={}
+ local _,class=UnitClass('player')
+ local pet=class=='WARLOCK'
+ local seen={}
+ for _,id in ipairs(spells[class]or{})do
+  if IsSpellKnown and flag(IsSpellKnown(id,pet))then
+   local name=GetSpellInfo(id)
+   if name and not seen[name]then seen[name]=true;known[#known+1]={name=name,pet=pet}end
+  end
+ end
+end
+local function available(now)
+ local unknown
+ for _,kick in ipairs(known)do
+  local name=kick.name
+  if (not kick.pet or flag(UnitExists('pet'))and not flag(UnitIsDeadOrGhost('pet')))and flag(IsUsableSpell(name))then
+   local start,duration,enabled=GetSpellCooldown(name)
+   if start and duration and flag(enabled)and (start==0 or start+duration<=now)then
+    local range=IsSpellInRange(name,'focus')
+    if flag(range)then return true end
+    if range==nil then unknown=true end
+   end
+  end
+ end
+ if unknown then return 'unknown'end
+end
+function M.CheckFocusCast()
+ local guid=watching and UnitGUID('focus')
+ if not guid or #known==0 or not flag(UnitCanAttack('player','focus'))or flag(UnitIsDeadOrGhost('player'))or flag(UnitIsDeadOrGhost('focus'))then
+  clearFocus();return
+ end
+ local name,_,_,icon,start,finish,_,line,immune=UnitCastingInfo('focus')
+ local now=GetTime()
+ if not name or not start or not finish or finish<=now*1000 then clearFocus();return end
+ if not cast or cast.guid~=guid or cast.name~=name or cast.line~=(line or start)then
+  clearFocus();cast={guid=guid,name=name,line=line or start}
+  if lastBossCast and lastBossCast.guid==guid and lastBossCast.name==name and now-lastBossCast.time<.5 then cast.warned=true end
+ end
+ if not M.FocusCheckAt then M.Wake()end
+ M.FocusCheckAt=math.min(finish/1000,now+.15)
+ if flag(immune)then
+  if announced then M.ClearCue(focusID)end
+  return
+ end
+ if announced or cast.warned then return end
+ local ready=available(now)
+ if not ready then return end
+ local label=name
+ if immune==nil then label=label..' · interrupt?'end
+ if ready=='unknown'then label=label..' · range?'end
+ M.Notify(focusID,nil,label,icon)
+ announced=true
+end
+local function clearInstance()
+ if lastBossCast then lastBossCast=nil;M.ClearCue(zfID)end
+end
+local function zone()
+ clearInstance()
+ local name,kind
+ if watchZF and GetInstanceInfo then name,kind=GetInstanceInfo()end
+ wasZF=kind=='party'and name=="Zul'Farrak"
+end
+local function bossCast(guid,source,id,name)
+ if not wasZF or not guid or not id then return end
+ if id~=426719 or source~="Gahz'rilla"then
+  if E.SampleDungeonCast then E.SampleDungeonCast(id)end
+  return
+ end
+ local now=GetTime()
+ if lastBossCast and lastBossCast.guid==guid and now-lastBossCast.time<.5 then return end
+ name=name or 'Freeze Solid'
+ lastBossCast={time=now,guid=guid,name=name}
+ if cast and cast.guid==guid and cast.name==name then
+  if announced then return end
+  cast.warned=true
+ end
+ M.Notify(zfID,nil,name,M.SpellIcon(id,name))
+end
+local function event(kind,unit)
+ if kind=='PLAYER_ENTERING_WORLD'or kind=='ZONE_CHANGED_NEW_AREA'then
+  clearFocus();zone()
+ elseif kind=='PLAYER_DEAD'or kind=='PLAYER_REGEN_ENABLED'then
+  clearFocus();clearInstance()
+ elseif watching then
+  if kind=='PLAYER_FOCUS_CHANGED'then clearFocus()
+  elseif kind=='SPELLS_CHANGED'or kind=='UNIT_PET'and unit=='player'then loadKicks()
+  elseif unit=='focus'and(kind=='UNIT_SPELLCAST_STOP'or kind=='UNIT_SPELLCAST_INTERRUPTED'or kind=='UNIT_SPELLCAST_FAILED')then
+   clearFocus();return
+  elseif not (unit=='focus'and(kind=='UNIT_SPELLCAST_START'or kind=='UNIT_SPELLCAST_DELAYED')or
+   cast and(kind=='SPELL_UPDATE_COOLDOWN'or kind=='UPDATE_SHAPESHIFT_FORM'))then return end
+  M.CheckFocusCast()
+ end
+end
+function M.ConfigureCues(active,watched)
+ clearFocus()
+ watching=active and M.EventIsEnabled(focusID)and UnitCastingInfo and IsSpellKnown and IsUsableSpell and GetSpellCooldown and IsSpellInRange
+ watchZF=active and M.EventIsEnabled(zfID)
+ M.CueEvent=(watching or watchZF)and event or nil
+ M.WatchDungeonCast=watchZF and bossCast or nil
+ zone()
+ if M.CueEvent then watched.PLAYER_DEAD=true;watched.ZONE_CHANGED_NEW_AREA=true end
+ if not watching then return end
+ loadKicks()
+ for _,kind in ipairs({'PLAYER_FOCUS_CHANGED','UNIT_SPELLCAST_START','UNIT_SPELLCAST_DELAYED','UNIT_SPELLCAST_STOP',
+  'UNIT_SPELLCAST_INTERRUPTED','UNIT_SPELLCAST_FAILED','SPELL_UPDATE_COOLDOWN','SPELLS_CHANGED','UPDATE_SHAPESHIFT_FORM'})do
+  watched[kind]=true
+ end
+ M.CheckFocusCast()
+end
+end

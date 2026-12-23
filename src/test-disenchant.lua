@@ -44,6 +44,7 @@ local function nativeTooltip()
  function tip:GetEffectiveScale() return 1 end
  return tip
 end
+UIParent={}
 GameTooltip,ItemRefTooltip=nativeTooltip(),nativeTooltip()
 local panel,driver
 CreateFrame=function(kind)
@@ -54,7 +55,7 @@ CreateFrame=function(kind)
   return driver
  end
  assert(kind=='GameTooltip')
- panel={lines={},draws=0}
+ panel={lines={},draws=0,hides=0}
  function panel:SetClampedToScreen() end
  function panel:EnableMouse(state) assert(not state) end
  function panel:SetOwner(owner) self.owner=owner end
@@ -62,11 +63,12 @@ CreateFrame=function(kind)
  function panel:AddLine(text) self.lines[#self.lines+1]=text end
  function panel:AddDoubleLine(left,right) self:AddLine(left..' '..right) end
  function panel:ClearAllPoints() end
- function panel:SetPoint(point) self.point=point end
+ function panel:SetPoint(point,anchor) self.point,self.anchor=point,anchor end
  function panel:GetHeight() return 80 end
  function panel:GetEffectiveScale() return 1 end
  function panel:Show() self.shown=true;self.draws=self.draws+1 end
- function panel:Hide() self.shown=false end
+ function panel:IsShown() return self.shown end
+ function panel:Hide() if self.shown then self.hides=self.hides+1 end;self.shown=false end
  return panel
 end
 
@@ -254,7 +256,7 @@ assert(not panel.shown,'the feature is opt-in')
 enabled=true
 apply()
 tick()
-assert(panel.shown and panel.owner==GameTooltip and panel.point=='BOTTOMLEFT' and notice)
+assert(panel.shown and panel.anchor==GameTooltip and panel.point=='BOTTOMLEFT' and notice)
 assert(has('75% × 2–4') and has('Vendor sell price 121c') and has('Expected materials (AH net) 27c'))
 local reads,draws=infoCalls,panel.draws
 for _=1,8 do
@@ -285,10 +287,69 @@ GameTooltip.link=nil
 ItemRefTooltip.link=link(102)
 ItemRefTooltip.hooks.OnTooltipSetItem()
 tick()
-assert(panel.shown and panel.owner==ItemRefTooltip and has('No materials 25%'))
+assert(panel.shown and panel.anchor==ItemRefTooltip and has('No materials 25%'))
 E.Interface.ResetWorldTooltipSettings()
 tick()
 assert(not enabled and not panel.shown)
+
+-- Alt uses the market cache even when the optional disenchant readout is off.
+-- It prices only the hovered stack, and rounds the total from the raw quote.
+do
+ local current,quantity,reads=link(108,-7),4,0
+ local before=loads
+ E.AuctionHouse.LastPrice=function(request)
+  reads=reads+1
+  if request==current then return 10.25 end
+ end
+ E.Client={GetContainerItem=function(bag,slot)
+  assert((bag==0 and slot==3) or (bag==-1 and slot==2))
+  return 108,current,quantity
+ end}
+ ItemRefTooltip.link=nil
+ GameTooltip.link=current
+ GameTooltip.stormDetailMethod,GameTooltip.stormDetailA,GameTooltip.stormDetailB='SetBagItem',0,3
+ GameTooltip.stormDetailOwner=GameTooltip.owner
+ alt=true;modifier('LALT');tick()
+ assert(panel.shown and #panel.lines==2 and has('AH each 10c') and has('Stack ×4 41c'))
+ assert(not has('Disenchant') and loads==before and queryCalls==1)
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(reads==1,'native hover rebuilds reuse the quote')
+ -- Re-entering the same bag slot can clear and re-owner its native tooltip
+ -- during the new-item hover fade. A tooltip owned by the hidden tip also hides.
+ local hides,draws,listener=panel.hides,panel.draws,notice
+ for _=1,6 do
+  GameTooltip.link=nil
+  GameTooltip.hooks.OnTooltipCleared()
+  if panel.owner==GameTooltip then panel:Hide() end
+  GameTooltip.hooks.OnHide()
+  assert(panel.shown and notice==listener,'same-frame native refresh blinked the Alt readout')
+  GameTooltip.link=current
+  GameTooltip.hooks.OnTooltipSetItem()
+  tick()
+ end
+ assert(panel.hides==hides and panel.draws==draws and reads==1,'same-slot refresh must not repaint or reprice')
+ GameTooltip.link=nil;GameTooltip.hooks.OnHide();tick()
+ assert(not panel.shown and not notice and not driver.scripts.OnUpdate,'leaving the slot must clear and idle')
+ GameTooltip.link=current;GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(panel.shown and panel.anchor==GameTooltip and notice)
+ quantity=8;GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Stack ×8 82c') and #panel.lines==2)
+ GameTooltip.stormDetailMethod='SetInventoryItem'
+ GameTooltip.owner.GetName=function()return 'BankFrameItem2'end
+ quantity=12;GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Stack ×12 123c'))
+ GameTooltip.owner.lot={link=current,count=20}
+ GameTooltip.hooks.OnTooltipSetItem();tick()
+ assert(has('Stack ×20 205c'))
+ alt=false;modifier('LALT');assert(not panel.shown and not notice)
+ GameTooltip.link=nil;ItemRefTooltip.link=current
+ alt=true;modifier('RALT');tick()
+ assert(panel.anchor==ItemRefTooltip and #panel.lines==1 and has('AH price 10c'))
+ ItemRefTooltip.link=link(108,1);ItemRefTooltip.hooks.OnTooltipSetItem();tick()
+ assert(not panel.shown and not notice and loads==before and queryCalls==1,'no quote for a different suffix')
+ alt=false;modifier('RALT')
+ E.AuctionHouse.LastPrice=nil
+end
 
 -- A fresh runtime with the optional addon absent remembers the failed attempt.
 E.CPA=nil

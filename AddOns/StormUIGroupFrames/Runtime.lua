@@ -645,11 +645,18 @@ function G.RefreshTimerPresentation()
  end
 end
 local nextAuraPaint,watchPredictions
+-- A single active healing strip should not wake the entire raid at 20 Hz.
+-- Rebuild this short list on a normal paint. Roster changes and expiration
+-- deadlines always take the full path before a cached tile can be reused.
+local movingStrips={}
+local function trimStrips(keep)
+ for i=#movingStrips,keep+1,-1 do movingStrips[i]=nil end
+end
 function G.Tick()
  local indexed=reindex
  if indexed then indexRoster()end
  if personalDirty then personalDirty=nil;updatePersonalBar()end
- if not next(visible)then tick();return end
+ if not next(visible)then trimStrips(0);tick();return end
  local now=GetTime()
  if not indexed and now<(G.nextPaint or 0)then return end
  G.nextPaint=now+.05
@@ -659,10 +666,15 @@ function G.Tick()
  -- and timer pass, or a pending heal check or aura deadline.
  if not indexed and not checkRange and not (checkHeal and watchPredictions)
     and not next(dirty)and (not nextAuraPaint or now<nextAuraPaint)then
+  for i=1,#movingStrips do
+   local tile=movingStrips[i]
+   if tile.hotAura then G.PaintHotStrip(tile,tile.hotAura,now)end
+  end
   if hovered then refreshTooltip(now)end
   return
  end
  nextAuraPaint,watchPredictions=nil,nil
+ local moving=0
  local missing=G.ShowsMissing(cfg,context)
  local fade=cfg.fadeOutOfRange~=false
  local distance=role==2 and 3 or cfg.rangeDistance or 2
@@ -716,10 +728,15 @@ function G.Tick()
    end
   end
   if (m.heal or 0)>0 or (m.shield or 0)>0 then watchPredictions=true end
-  if m.hotKey then nextAuraPaint=now
-  elseif m.hotExpiry and (not nextAuraPaint or m.hotExpiry<nextAuraPaint)then nextAuraPaint=m.hotExpiry end
+  if m.hotKey then
+   for _,f in ipairs(frames)do
+    if f.tile.hotAura then moving=moving+1;movingStrips[moving]=f.tile end
+   end
+  end
+  if m.hotExpiry and (not nextAuraPaint or m.hotExpiry<nextAuraPaint)then nextAuraPaint=m.hotExpiry end
   dirty[guid]=nil
  end
+ trimStrips(moving)
  if hovered then refreshTooltip(now)end
 end
 local tankOrderEvents={PARTY_MEMBERS_CHANGED=true,RAID_ROSTER_UPDATE=true,PARTY_ASSIGNMENT_UPDATE=true,

@@ -1,6 +1,11 @@
 local E=EpochModsStormscion
 local B={widgets={},order={},sizes={compact=19,normal=25,full=38},edges={'TOP','BOTTOM','LEFT','RIGHT'}}
 E.StormBar=B
+B.Replacements={
+ {key='replaceZone',label='Replace minimap zone title',tooltip='Needs a readable Zone on a horizontal bar.'},
+ {key='hideBags',label='Hide native backpack button',tooltip='Bind a bag key or show Bags on a persistent bar.'},
+ {key='hideMenu',label='Replace game menu shortcut',tooltip='Show Menu on a persistent bar.'},
+}
 local function row(left,middle,right)
  local t={}
  for i,items in ipairs({left,middle,right})do
@@ -64,6 +69,18 @@ function B.DB()
  return d
 end
 function B.Vertical(bar)return bar.edge=='LEFT'or bar.edge=='RIGHT'end
+-- Keep a widget's text and icon choice orthogonal to its progress layer.
+function B.BarTrack(style)return style=='barLine'or style=='barFill'end
+function B.SetTrack(row,widget,style)
+ if B.BarTrack(style)then
+  for _,other in ipairs(row)do
+   if other~=widget and B.BarTrack(other.track)then
+    other.track=other.track=='barLine'and'line'or'fill'
+   end
+  end
+ end
+ widget.track=style
+end
 function B.CanPlace(bar,edge,size,swap,bars)
  if not B.sizes[size]then return false end
  for _,other in ipairs(bars or B.DB().bars)do
@@ -90,6 +107,7 @@ function B.MoveWidget(src,w,dest,anchor,index)
    table.remove(src,i)
    if src==dest and i<index then index=index-1 end
    w.anchor=anchor
+   if src~=dest then B.SetTrack(dest,w,w.track)end
    table.insert(dest,math.max(1,math.min(#dest+1,index)),w)
    return
   end

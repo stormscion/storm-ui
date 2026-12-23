@@ -131,18 +131,26 @@ function D.Source(ref,index)
  local sources=index and D.Sources(ref)
  return sources and sources[index]
 end
+function D.SourceRate(ref,kind,id)
+ if ref.kind~='I'or (kind~='U'and kind~='O')then return end
+ local rate,found,conflict
+ local function add(value)
+  if found and rate~=value then conflict=true end
+  rate,found=value,true
+ end
+ for _,source in ipairs(D.Sources(ref)or {})do
+  if source.kind==kind and source.id==id then add(source.rate)end
+ end
+ if kind=='U'and ref.packedRates then
+  for npc,value in ref.packedRates:gmatch('(%d+),([^;]*)')do
+   if tonumber(npc)==id then add(tonumber(value))end
+  end
+ end
+ if conflict then return nil,true,true end
+ return rate,found,false
+end
 function D.DropRate(ref,npc)
- local sources=D.Sources(ref)
- if sources then
-  for _,source in ipairs(sources)do
-   if source.kind=='U'and source.id==npc then return source.rate end
-  end
- end
- if ref.packedRates then
-  for id,rate in ref.packedRates:gmatch('(%d+),([^;]+)')do
-   if tonumber(id)==npc then return tonumber(rate)end
-  end
- end
+ return D.SourceRate(ref,'U',npc)
 end
 function D.Quest(id,headerOnly)
  local cached=cache[id]
@@ -201,6 +209,32 @@ local epochDungeonGroups={
 function D.DungeonMapGroups()
  return D.provider=='Epoch'and epochDungeonGroups or standardDungeonGroups
 end
+-- Map selection can come from Blizzard, another addon, or a floor change.
+-- Resolve the displayed chart without requiring a click in our own picker.
+local dungeonLookups={}
+function D.BrowsedDungeon(area,token)
+ local groups=D.DungeonMapGroups()
+ local lookup=dungeonLookups[groups]
+ if not lookup then
+  lookup={}
+  for _,group in ipairs(groups)do
+   for _,map in ipairs(group[2])do
+    lookup[map[1]]=map[2]
+    lookup[map[2]:lower():gsub('[^a-z0-9]','')]=map[2]
+   end
+  end
+  dungeonLookups[groups]=lookup
+ end
+ local normalized=token and token:lower():gsub('[^a-z0-9]','')
+ -- Share the optional loot index's map aliases without loading any loot pack.
+ local index=E.DungeonLootIndex
+ local dataset=index and index[D.provider]
+ local key=dataset and dataset.tokens[normalized]
+ if key then return dataset.names[key]end
+ if lookup[normalized]then return lookup[normalized]end
+ key=dataset and dataset.areas[area]
+ return key and dataset.names[key]or lookup[area]
+end
 -- Maps with named wings whose English labels are missing from the 3.3.5 strings.
 local dungeonWingNames={
  SCARLETMONASTERY={'Graveyard','Library','Armory','Cathedral'},
@@ -230,6 +264,46 @@ local function instanceKey(name)
  return instanceAliases[key]or key
 end
 function D.SameInstance(a,b)return a and b and instanceKey(a)==instanceKey(b)end
+function D.InstanceKey(name)return type(name)=='string'and instanceKey(name)or nil end
+local function scarletWing(name)
+ for floor,wing in ipairs(dungeonWingNames.SCARLETMONASTERY)do
+  if name:lower():find(wing:lower(),1,true)then return floor end
+ end
+end
+-- Read the client's saved-instance list only while the preparation card
+-- is open. An empty list says nothing about unsaved resets or entry limits.
+function D.DungeonLockout(name,difficulty)
+ local count=GetNumSavedInstances and GetNumSavedInstances()
+ if type(count)~='number'or not GetSavedInstanceInfo then return 'Lockout unavailable' end
+ -- The quest index combines Scarlet wings, but some realms save each separately.
+ local wing
+ if D.SameInstance(name,'Scarlet Monastery')then
+  if GetMapInfo and GetMapInfo()=='ScarletMonastery'and GetCurrentMapDungeonLevel then
+   local floor=(GetCurrentMapDungeonLevel()or 0)-(DungeonUsesTerrainMap and DungeonUsesTerrainMap()and 1 or 0)
+   if dungeonWingNames.SCARLETMONASTERY[floor]then wing=floor end
+  end
+  wing=wing or scarletWing(name)
+ end
+ local shortest,matches,unknown=nil,0,false
+ for i=1,count do
+  local title,_,seconds,mode,locked,extended=GetSavedInstanceInfo(i)
+  if not title then unknown=true
+  elseif D.SameInstance(title,name)and (not difficulty or not mode or difficulty==mode)then
+   local savedWing=wing and scarletWing(title)
+   if not savedWing or savedWing==wing then
+    if type(seconds)~='number'or locked==nil or difficulty and not mode then unknown=true
+    elseif seconds>0 and (locked==true or locked==1 or extended==true or extended==1)then
+     matches=matches+1
+     shortest=math.min(shortest or seconds,seconds)
+    end
+   end
+  end
+ end
+ if not shortest then return unknown and 'Lockout unavailable'or 'No saved lockout listed'end
+ local minutes=math.ceil(shortest/60)
+ local duration=minutes>=60 and ('%dh %02dm'):format(math.floor(minutes/60),minutes%60)or minutes..'m'
+ return (matches>1 and matches..' saves · Next reset 'or 'Saved · Reset in ')..duration
+end
 -- The Naralex event starts through dungeon dialogue and has no quest-giver row.
 local naralexEvent={instance='Wailing Caverns',
  instructions='Defeat the four Fanglords, then speak with the Disciple of Naralex.'}

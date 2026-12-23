@@ -10,7 +10,7 @@ local function buildGroups()
  for _,key in ipairs(keys)do
   local slot=L.slots[key]
   if slot and slot.meter then
-   slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil
+   slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil;slot.layoutSource=nil;slot.layoutHeld=nil
    if slot.available and slot.source~=1 and slot.independentAnchor~=key then
     local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
     local owner=slot.physicalOwner or(slot.ownerCenter and slot.owner or slot.meter.kind)
@@ -28,7 +28,7 @@ local function buildGroups()
      side=-side;groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
     end
     local g=groups[groupKey]
-    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter,independent=independent};groups[groupKey]=g else g.width=math.max(g.width,width)end
+    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},placed={},owner=owner,meter=slot.meter,independent=independent};groups[groupKey]=g else g.width=math.max(g.width,width)end
     g.slots[#g.slots+1]=slot
     slot.compactGroup=g;slot.compactWidth=width
     if slot.source==9 then g.swing=slot elseif slot.source==2 then g.cast=slot end
@@ -68,9 +68,9 @@ local function closeSwingGaps()
 end
 local function statusSize(slot,now,scale)
  if slot.castFadeOffset then return slot.castFadeReadout end
- if not L.db[slot.meter.kind].textEnabled then return 0 end
  local source,state=slot.playingSource or slot.source,slot.selected
  if (source==2 and not (R.CastFX and R.CastFX.result))or ((source==9 or source==10)and state and not state.ready and state.expires>now)then
+  if not L.ValueWanted(slot.key,L.db[slot.meter.kind].textEnabled)then return 0 end
   return R.ReadoutCrossSize(slot.meter,true)
  end
  if L.DurationIconWanted and L.DurationIconWanted(slot,now,API.Preview())then
@@ -80,6 +80,49 @@ local function statusSize(slot,now,scale)
  return 0
 end
 local function outward(a,b)return a.outward<b.outward or(a.outward==b.outward and a.key<b.key)end
+local function holdCycle(slot,source,now,castName,castStart,kind)
+ local state=slot.selected
+ local identity,finish,progress
+ if source==2 then
+  -- Keep the last native identity during the wait for a cast result event.
+  if castName then identity,progress=castName,castStart
+  elseif slot.layoutSource==2 then
+   identity,progress,kind=slot.layoutIdentity,slot.layoutProgress,slot.layoutKind
+  end
+ elseif source==3 then
+  finish=API.FiveSecondExpiry();identity=finish
+ elseif source==12 or source==13 then
+  progress=state and state.progress
+ elseif state and state.duration and state.duration>0 and not state.ready then
+  identity=state.cycle or state.id
+  kind=state.kind
+  finish=state.expires
+ end
+ local continuing=slot.layoutSource==source and slot.layoutItem==slot.currentItem
+  and slot.layoutIdentity==identity and slot.layoutKind==kind
+ local active
+ if source==2 then
+  active=identity~=nil
+  continuing=continuing and slot.layoutProgress==progress
+ elseif source==12 or source==13 then
+  active=progress~=nil and(progress<1 or state.fillAlpha>0)
+  continuing=continuing and progress and slot.layoutProgress and progress>=slot.layoutProgress
+ else
+  active=finish and finish>now
+  continuing=continuing and slot.layoutFinish and slot.layoutFinish>now
+ end
+ slot.layoutSource=active and source or nil
+ slot.layoutItem,slot.layoutIdentity,slot.layoutKind=slot.currentItem,identity,kind
+ slot.layoutFinish,slot.layoutProgress=finish,progress
+ return active and continuing
+end
+local function clearance(slot,other,gap,labelGap)
+ local distance=(slot.activeWidth+other.activeWidth)/2+gap
+ if slot.readoutCross>0 and other.readoutCross>0 then
+  distance=math.max(distance,(slot.readoutCross+other.readoutCross)/2+labelGap)
+ end
+ return distance
+end
 local function spaceReadouts(g,now)
  local side,ordered=g.side,g.ordered
  local n,changed=0,false
@@ -113,30 +156,60 @@ local function spaceReadouts(g,now)
    labelEdge=side*R.MeterLabelOffset(m,size)+size/2
   end
  end
+ local placed=g.placed
+ local fixed=0
+ for i=1,n do
+  local slot=ordered[i]
+  local size,icon=statusSize(slot,now,scale)
+  slot.readoutCross,slot.layoutIcon=size,icon
+  if slot.layoutHeld then
+   slot.layoutPosition=side*(slot.offset+slot.contentShift)
+   fixed=fixed+1;placed[fixed]=slot
+  end
+ end
+ local reserve=L.config.compact or fixed>0
  for i=1,n do
   local slot=ordered[i]
   local half=slot.activeWidth/2
   local position=slot.castFadeOffset and slot.outward or math.max(slot.outward,barEdge+L.config.gap+half)
-  local size,icon=statusSize(slot,now,scale)
-  slot.readoutCross=size
+  local size,icon=slot.readoutCross,slot.layoutIcon
+  if slot.layoutHeld then position=slot.layoutPosition end
   if size>0 then
    local edge=labelEdge
    local row=g.owner==m.kind and m.statusIcons
    if icon and row and row:IsVisible() and R.VisibleResourceMeter(m) and not m.geometry.horizontal then
     edge=math.max(edge or -math.huge,side*R.MeterLabelOffset(m,0)+row:GetWidth()/2)
    end
-   if edge and not slot.castFadeOffset then position=math.max(position,edge+gap+size/2)end
-   labelEdge=math.max(labelEdge or -math.huge,position+size/2)
+   if edge and not slot.layoutHeld then position=math.max(position,edge+gap+size/2)end
+   if not reserve then labelEdge=math.max(labelEdge or -math.huge,position+size/2)end
   end
-  barEdge=math.max(barEdge,position+half)
-  if move(slot,side*position-slot.contentShift)then changed=true end
+  if reserve and not slot.layoutHeld then
+   -- Reserve the rendered positions before packing, including space consumed
+   -- by readouts. A new timer can fit into a hole without displacing its neighbor.
+   local prior
+   repeat
+    prior=position
+    for j=1,fixed do
+     local other=placed[j]
+     local distance=clearance(slot,other,L.config.gap,gap)
+     local lower,upper=other.layoutPosition-distance,other.layoutPosition+distance
+     if position>lower and position<upper then position=upper end
+    end
+   until position==prior
+   slot.layoutPosition=position
+   fixed=fixed+1;placed[fixed]=slot
+  end
+  if not reserve then barEdge=math.max(barEdge,position+half)end
+  if not slot.layoutHeld and move(slot,side*position-slot.contentShift)then changed=true end
  end
+ for i=#placed,fixed+1,-1 do placed[i]=nil end
  return changed
 end
 local function innerEdge(m,side)
  local geo=m.geometry
  local curve=math.max(0,side*16*geo.curvature*geo.mirror)
  local body,label=-math.huge,-math.huge
+ local heldNear,heldFar=math.huge,-math.huge
  if R.VisibleResourceMeter(m)then body=L.db[m.kind].width/2+curve end
  local size=R.ReadoutCrossSize(m,false)
  if size>0 then label=side*R.MeterLabelOffset(m,size)+size/2 end
@@ -146,9 +219,14 @@ local function innerEdge(m,side)
    local cross=side*(slot.offset+slot.contentShift)
    body=math.max(body,cross+slot.activeWidth/2+curve)
    if slot.readoutCross and slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
+   if slot.layoutHeld then
+    local half=math.max(slot.activeWidth/2+16*math.abs(geo.curvature*geo.mirror),(slot.readoutCross or 0)/2)
+    heldNear=math.min(heldNear,cross-half);heldFar=math.max(heldFar,cross+half)
+   end
   end
  end
- return side*geo.offset+body,side*geo.offset+label
+ local origin=side*geo.offset
+ return origin+body,origin+label,origin+heldNear,origin+heldFar
 end
 local function moveMeter(m,shift)
  if shift==m.readoutBankShift then return end
@@ -158,16 +236,42 @@ local function moveMeter(m,shift)
  if m.geometry.horizontal then y=y-shift else x=x+shift end
  m.root:ClearAllPoints();m.root:SetPoint('CENTER',UIParent,'CENTER',x,y)
 end
-local function spaceBanks()
+local function spaceBanks(heldHealth,heldMana)
  if R.IsUnlocked()then return end -- The user owns the drag anchor while arranging the group.
  local health,mana=R.meters.health,R.meters.mana
  local side=health.geometry.offset<mana.geometry.offset and 1 or -1
- local healthBody,healthLabel=innerEdge(health,side)
- local manaBody,manaLabel=innerEdge(mana,-side)
+ local healthBody,healthLabel,healthNear,healthFar=innerEdge(health,side)
+ local manaBody,manaLabel,manaNear,manaFar=innerEdge(mana,-side)
  local scale=health.root.GetEffectiveScale and health.root:GetEffectiveScale()or health.root:GetScale()
- local overlap=math.max(healthBody+manaBody,healthLabel+manaLabel)+3/math.max(.01,scale)
- local shift=math.max(0,overlap/2)
- moveMeter(health,-side*shift);moveMeter(mana,side*shift)
+ local gap=3/math.max(.01,scale)
+ local overlap=math.max(healthBody+manaBody,healthLabel+manaLabel)+gap
+ local healthShift,manaShift=math.max(0,overlap/2),math.max(0,overlap/2)
+ if heldHealth then healthShift=-side*(health.readoutBankShift or 0)end
+ if heldMana then manaShift=side*(mana.readoutBankShift or 0)end
+ if heldHealth and not heldMana then manaShift=math.max(0,overlap-healthShift)end
+ if heldMana and not heldHealth then healthShift=math.max(0,overlap-manaShift)end
+ -- If both banks are held and a new lane would intersect the other bank, make
+ -- room on each bank's own side of the held bars. Counter the anchor movement
+ -- on those bars so their rendered curves stay in place.
+ local expanded=heldHealth and heldMana and overlap>healthShift+manaShift+.00001
+ if expanded then
+  local extra=(overlap-healthShift-manaShift)/2
+  local healthLimit=math.min(healthNear-healthShift,manaShift-manaFar)
+  local manaLimit=math.min(manaNear-manaShift,healthShift-healthFar)
+  local healthExtra=math.max(extra,math.max(healthBody,healthLabel)-healthShift-healthLimit+gap)
+  local manaExtra=math.max(extra,math.max(manaBody,manaLabel)-manaShift-manaLimit+gap)
+  for _,key in ipairs(keys)do
+   local lane=L.slots[key]
+   if lane and lane.layoutHeld then
+    local delta=lane.meter==health and side*healthExtra or -side*manaExtra
+    move(lane,lane.offset+delta)
+    if lane.castFadeOffset then lane.castFadeOffset=lane.offset end
+   end
+  end
+  healthShift=healthShift+healthExtra;manaShift=manaShift+manaExtra
+ end
+ moveMeter(health,-side*healthShift);moveMeter(mana,side*manaShift)
+ return expanded
 end
 function L.HoldCastLayout(result)
  if not L.enabled then return end
@@ -182,16 +286,24 @@ function L.HoldCastLayout(result)
  end
 end
 local function compact(now)
+ if E.CountSample then E.CountSample('resourceLayouts')end
  if not groups then buildGroups()end
  now=now or GetTime()
  local castSlot
  local fading=R.CastFX and R.CastFX.result
  local heldSlot=fading and fading.laneSlot
+ local preview=API.Preview()
+ local castRunning=API.CastRunning()
+ local castName,castStart,_,castChannel
+ if not preview and castRunning and not heldSlot then
+  castName,castStart,_,castChannel=R.ReadActiveCast()
+ end
+ local heldHealth,heldMana
  -- Release first, so simultaneous starts see every available hole.
  for _,key in ipairs(keys)do local slot=L.slots[key]
   if slot and(slot.compactGroup or slot.independentAnchor==key)then
    local source=slot.playingSource or slot.source
-   slot.compactActive=slot==heldSlot or source==2 and(API.Preview()or API.CastRunning())or(source~=2 and slot.host and slot.host:IsShown())or false
+   slot.compactActive=slot==heldSlot or source==2 and(preview or castRunning)or(source~=2 and slot.host and slot.host:IsShown())or false
    if slot~=heldSlot then slot.castFadeOffset,slot.castFadeReadout=nil,nil end
    slot.wantedOffset=slot.baseOffset
    if slot.independentAnchor==key then
@@ -202,7 +314,13 @@ local function compact(now)
     local scale=root.GetEffectiveScale and root:GetEffectiveScale()or root:GetScale()
     slot.readoutCross=slot.compactActive and statusSize(slot,now,scale)or 0
    end
-   if not slot.compactActive and slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
+   slot.layoutHeld=slot==heldSlot
+   if slot.compactActive and not preview and not slot.layoutHeld then
+    slot.layoutHeld=holdCycle(slot,source,now,castName,castStart,source==2 and castChannel or nil)
+   else slot.layoutSource=nil end
+   if slot.layoutHeld then
+    if slot.meter.kind=='health'then heldHealth=true else heldMana=true end
+   elseif slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
   end
  end
  for _,key in ipairs(keys)do local slot=L.slots[key]
@@ -212,15 +330,28 @@ local function compact(now)
    local width=L.CurrentWidth(slot.playingSource or slot.source)
    slot.wantedOffset=g.edge+g.side*(L.config.gap+width/2+(slot.lease-1)*(g.width+L.config.gap))
   end
+  if slot and slot.independentAnchor==key and not slot.layoutHeld then move(slot,slot.baseOffset)end
   if slot and slot.available and(slot.playingSource or slot.source)==2 and not castSlot then castSlot=slot end
  end
  if not L.config.compact then closeSwingGaps()end
- local priorCastOffset=castSlot and castSlot.offset
+ local displayedCast=heldSlot or castSlot
+ local priorCastOffset=displayedCast and displayedCast.offset
  for _,g in pairs(groups)do spaceReadouts(g,now)end
- -- Moving either bank would also move the cast anchored to that bank.
- if not heldSlot then
-  spaceBanks()
-  if castSlot and castSlot.offset~=priorCastOffset then L.routeDirty=true;L.RouteListCast(castSlot)end
+ -- The lane offset and its meter anchor both contribute to the rendered position.
+ local expanded=spaceBanks(heldHealth,heldMana)
+ if expanded then
+  for _,g in pairs(groups)do spaceReadouts(g,now)end
+ end
+ if displayedCast and displayedCast.offset~=priorCastOffset then
+  if heldSlot then
+   local m=heldSlot.meter
+   for _,stroke in ipairs({m.cast,m.cast.track,m.cast.sparkStroke})do
+    stroke.laneOffset=L.ContentOffset(heldSlot,stroke.width);API.Layout(m,stroke,1)
+   end
+  else
+   L.routeDirty=true;L.RouteListCast(castSlot)
+  end
+  if expanded then R.CastFX.Tick(now)end
  end
 end
 L.UpdateCompaction=compact
@@ -295,7 +426,7 @@ local function timing(stroke,length,reverse,parent,wanted)
 end
 local function readout(slot,now)
  local text=slot.swingText;local state=slot.selected;local s=L.db[slot.meter.kind]
- local wanted=slot.host and slot.host:IsShown()and state and state.duration>0 and not state.ready and state.expires>now and s.textEnabled
+ local wanted=slot.host and slot.host:IsShown()and state and state.duration>0 and not state.ready and state.expires>now and L.ValueWanted(slot.key,s.textEnabled)
  if not wanted then if text and text:IsShown()then text:Hide()end;return end
  if not text then text=slot.host:CreateFontString(nil,'OVERLAY');text:SetJustifyH('CENTER');slot.swingText=text end
  local r,g,b=slot.fill.laneColorR,slot.fill.laneColorG,slot.fill.laneColorB
@@ -336,7 +467,15 @@ L.Apply=function(...)
 end
 -- Route cold casts synchronously, before the frame can draw the old slot.
 local function afterEvent(event,unit)
- if unit=='player'and event:sub(1,15)=='UNIT_SPELLCAST_'and L.enabled and not R.IsDisplaySuspended()then L.Tick(GetTime())end
+ if unit~='player'or event:sub(1,15)~='UNIT_SPELLCAST_'or not L.enabled or R.IsDisplaySuspended()then return end
+ if event=='UNIT_SPELLCAST_DELAYED'or event=='UNIT_SPELLCAST_CHANNEL_UPDATE'then
+  -- Pushback may revise the native start timestamp within the same cast.
+  local name,start,_,channel=R.ReadActiveCast()
+  for _,slot in pairs(L.slots)do
+   if slot.layoutSource==2 and slot.layoutIdentity==name and slot.layoutKind==(channel or nil)then slot.layoutProgress=start end
+  end
+ end
+ L.Tick(GetTime())
 end
 local native=R.events:GetScript('OnEvent')
 R.events:SetScript('OnEvent',function(self,event,unit,...)native(self,event,unit,...);afterEvent(event,unit)end)

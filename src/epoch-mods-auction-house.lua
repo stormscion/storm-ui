@@ -6,7 +6,7 @@ if not C or not C.RegisterModule then return end
 local A={rows={}}
 E.AuctionHouse=A
 local defaults={enabled=false,shopping={},lists={},shoppingTargets={},recent={},scanScope=2,undercutCopper=1,
- recipePriceWatch={},autoRefreshRecipePrices=true}
+ recipePriceWatch={},recipeLists={},autoRefreshRecipePrices=true}
 local scanScopes={'Watched items','All items'}
 local PAGE_SIZE=NUM_AUCTION_ITEMS_PER_PAGE or 50
 local HISTORY_AGE=30*86400
@@ -33,13 +33,53 @@ function A.UnitPriceText(total,count)
  local copper=('%.2f'):format((hundredths%10000)/100)
  return '≈ '..(higherCoins>0 and amount(higherCoins)..' ' or '')..copper..'|TInterface\\MoneyFrame\\UI-CopperIcon:12:12|t'
 end
-function A.Inset(parent)
- local frame=CreateFrame('Frame',nil,parent)
+function A.Inset(parent,name)
+ local frame=CreateFrame('Frame',name,parent)
  frame:SetFrameLevel(parent:GetFrameLevel())
  frame:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=9,insets={left=3,right=3,top=3,bottom=3}})
  frame:SetBackdropColor(.09,.075,.055,.80);frame:SetBackdropBorderColor(.59,.47,.31,.76)
  return frame
+end
+-- Keep Storm's confirmations inside Market. Never move a shared Blizzard
+-- popup. The accept button sits just above the action that opened it.
+function A.DismissOrder()
+ if A.orderPrompt then A.orderPrompt:Hide()end
+end
+function A.ConfirmOrder(anchor,text,data,submit)
+ local prompt=A.orderPrompt
+ if not prompt then
+  prompt=A.Inset(A.market,'StormUIMarketOrder')
+  A.orderPrompt=prompt
+  prompt:SetWidth(278)
+  prompt:SetBackdropColor(.06,.05,.04,.98)
+  prompt:SetFrameStrata('DIALOG')
+  prompt:SetClampedToScreen(true)
+  prompt:EnableMouse(true)
+  prompt.message=prompt:CreateFontString(nil,'OVERLAY','GameFontHighlight')
+  prompt.message:SetPoint('TOPLEFT',12,-11)
+  prompt.message:SetWidth(254)
+  prompt.message:SetJustifyH('LEFT')
+  prompt.message:SetWordWrap(true)
+  local button=E.ResourceConfigUI.Button
+  prompt.yes=button(prompt,YES or 'Yes',79,function()
+   local accept,order=prompt.accept,prompt.order
+   if not accept or not prompt:IsVisible()then return end
+   prompt:Hide()
+   accept(prompt,order)
+  end)
+  prompt.yes:SetPoint('BOTTOMRIGHT',-10,8)
+  prompt.no=button(prompt,NO or 'No',79,A.DismissOrder)
+  prompt.no:SetPoint('RIGHT',prompt.yes,'LEFT',-6,0)
+  prompt:SetScript('OnHide',function(self)self.accept,self.order,self.anchor=nil,nil,nil end)
+  if UISpecialFrames then table.insert(UISpecialFrames,'StormUIMarketOrder')end
+ end
+ prompt.order,prompt.accept,prompt.anchor=data,submit,anchor
+ prompt.message:SetText(text)
+ prompt:SetHeight(math.max(14,prompt.message:GetStringHeight()or 0)+53)
+ prompt:ClearAllPoints()
+ prompt:SetPoint('BOTTOMRIGHT',anchor,'TOP',50,5)
+ prompt:Show()
 end
 local function addUnique(list,value,limit)
  for i=#list,1,-1 do if lower(list[i])==lower(value)then table.remove(list,i)end end
@@ -158,13 +198,24 @@ local function ownerIsPlayer(owner)
  local player=UnitName('player')
  return player and lower(owner:match('^[^-]+')or owner)==lower(player)
 end
+-- The win message identifies the item but carries no listing ID. Keep timed-out
+-- items reserved while the client is running so a late win cannot credit a new bid.
+local unconfirmed={}
 local function buyable(lot,money)
- return lot and lot.itemID and lot.link and lot.owner and not ownerIsPlayer(lot.owner)and lot.price<=money
+ return lot and A.search and A.search.listings[lot] and not A.busy and not A.purchaseRefresh
+  and not A.purchasePending and not unconfirmed[lower(lot.name)]
+  and lot.itemID and lot.link and lot.owner and not ownerIsPlayer(lot.owner)and lot.price>0 and lot.price<=money
 end
-local function nextStack(money)
+local function nextStack(money,need)
+ if need==0 then return end
+ local smallest,at
  for index,lot in ipairs(A.results or {})do
-  if buyable(lot,money)then return lot,index end
+  if buyable(lot,money)then
+   if not need or lot.count<=need then return lot,index end
+   if not smallest or lot.price<smallest.price then smallest,at=lot,index end
+  end
  end
+ return smallest,at
 end
 local function enabled()return E.ModuleEnabled('auctions') and not conflict()end
 local function scanScope()return settings().scanScope==1 and 1 or 2 end
@@ -194,7 +245,8 @@ local function redraw()
    row.unit:SetText(A.UnitPriceText(lot.price,lot.count))
    row.total:SetText(amount(lot.price))
    row.owner:SetText(ownerIsPlayer(lot.owner)and 'Yours' or lot.owner or '')
-   if A.selected==lot then row.selected:Show()else row.selected:Hide()end
+   local picked=A.search and A.search.picked
+   if picked and picked[lot] or not picked and A.selected==lot then row.selected:Show()else row.selected:Hide()end
    row:Show()
   else row:Hide()end
  end
@@ -202,8 +254,7 @@ local function redraw()
  if A.scanButton then A.scanButton:SetText(A.pageScan and 'Stop scan' or 'Scan market')end
  if not A.buy then return end
  local money=GetMoney()
- if not A.purchaseRefresh and buyable(A.selected,money)then A.buy:Enable()else A.buy:Disable()end
- if not A.purchaseRefresh and nextStack(money)then A.buyNext:Enable()else A.buyNext:Disable()end
+ A.PaintCart(money)
  if (A.page or 0)>0 then A.back:Enable()else A.back:Disable()end
  if ((A.page or 0)+1)*PAGE_SIZE<(A.total or 0)then A.next:Enable()else A.next:Disable()end
  A.pageLabel:SetText(A.term and A.total and A.total>0 and
@@ -281,7 +332,8 @@ local function matchesQuery(rows,query,item)
    and not (item and item.id and row.itemID==item.id)then return false end
   if query.className and row.link and GetItemInfo then
    local _,_,_,_,_,class,subclass=GetItemInfo(row.link)
-   if class and class~=query.className or query.subclassName and subclass and subclass~=query.subclassName then
+   if class and lower(class):gsub('s$','')~=lower(query.className):gsub('s$','')
+    or query.subclassName and subclass and lower(subclass):gsub('s$','')~=lower(query.subclassName):gsub('s$','') then
     return false
    end
   end
@@ -289,6 +341,9 @@ local function matchesQuery(rows,query,item)
  return true
 end
 local function validatePage(data,pending)
+ if data and pending.job and pending.job.singlePage and data.count==0 and data.total<=pending.page*PAGE_SIZE then
+  return true
+ end
  if not data or not pageShape(data,pending.page,pending.getAll)then return false,'Incomplete auction page' end
  local scope=pending.scope
  if scope and scope.total and scope.total~=data.total then return false,'The result count changed' end
@@ -303,7 +358,24 @@ local function validatePage(data,pending)
  -- An unchanged cache is useful only if we already know which request
  -- populated it. An empty page has no item identity and gets the full grace.
  if data.count>0 and samePage(data,pending.before)and not pending.sameRequest then
-  return false,'Unchanged auction cache'
+  local query,cache=pending.query,session.cache
+  -- A broad search for "Leather" can already be the entire result for
+  -- "Medium Leather". Accept that equivalent page only after a fresh event
+  -- and the full grace period, with known sellers and an exact item match.
+  if scope and scope.item and pending.page==0 and data.known and data.count==data.total
+   and cache and cache.page==0 and samePage(data,cache.data)and not cache.query.filtered
+   and cache.query.class==0 and cache.query.subclass==0 and not cache.query.getAll
+   and query.needle:find(cache.query.needle,1,true)then
+   for _,row in ipairs(data.rows)do
+    if not itemMatches(scope.item,row)then return false,'Unchanged auction cache'end
+   end
+   return true,nil,true
+  end
+  local limit=scope and scope.marketScan and data.ready and pending.page==0 and query.subclass>0 and cache
+   and cache.query.class==query.class and cache.query.subclass==0 and samePage(data,cache.data)and pageLimit()
+  -- A subclass can start with the same capped prefix as its parent. It is
+  -- useful as a partial sample, and the cap still prevents complete coverage.
+  if not limit or data.total<limit then return false,'Unchanged auction cache' end
  end
  return true
 end
@@ -311,14 +383,14 @@ local function settled(pending,now)
  if not pending.eventAt or now<(pending.nextRead or 0)then return end
  pending.nextRead=now+(pending.getAll and SEARCH_INTERVAL or QUERY_RETRY)
  local data=readPage(pending.getAll)
- local valid,reason=validatePage(data,pending)
+ local valid,reason,waitForGrace=validatePage(data,pending)
  if not valid then pending.candidate=nil;pending.rejected=reason;return end
  local candidate=pending.candidate
  if not candidate or not samePage(data,candidate.data)then
   candidate={data=data,since=now};pending.candidate=candidate
  end
  local enriched=now-candidate.since>=ENRICH_TIME
- if (enriched or data.count>0 and data.ready)and now-math.max(pending.eventAt,candidate.since)>=SETTLE_TIME then
+ if (enriched or not waitForGrace and data.count>0 and data.ready)and now-math.max(pending.eventAt,candidate.since)>=SETTLE_TIME then
   return data
  end
 end
@@ -375,7 +447,7 @@ local function cancel(job)if job then job.cancelled=true end end
 
 local function consume(job,data)
  local scope=job.scope
- if job.singlePage then job.finish(job,true);return end
+ if job.singlePage then job.finish(job,true,nil,data);return end
  local page=scope.page
  scope.total=scope.total or data.total
  scope.retried=nil
@@ -404,8 +476,9 @@ local function consume(job,data)
  local capped=limit and data.total>=limit
  local endOffset=page*PAGE_SIZE+data.count
  local last=endOffset>=data.total or (capped or false)and endOffset>=limit
- local complete=last and not capped and not scope.unidentified and scope.exactCoverage~=false
- local problem=capped and 'Result cap reached' or scope.unidentified and 'Item or seller details unavailable' or nil
+ local complete=last and not capped and (scope.marketScan or not scope.unidentified) and scope.exactCoverage~=false
+ local problem=capped and 'Result cap reached' or not scope.marketScan and scope.unidentified
+  and 'Item or seller details unavailable' or nil
  if job.onPage then job.onPage(job,rows,data,complete,capped)end
  if job.scope~=scope or job.cancelled then return end
  if last then job.finish(job,complete,problem)
@@ -437,6 +510,7 @@ local function pollActive(now)
   session.cache={query=flight.query,page=flight.page,data=data}
   if not flight.job.cancelled then
    session.live=session.cache
+   session.live.search=flight.job.search or (flight.job==A.busy and flight.job or nil)
    consume(flight.job,data)
   end
  elseif now>=flight.deadline then
@@ -446,16 +520,22 @@ local function pollActive(now)
    local job=flight.job
    local reason=flight.rejected or 'No auction response'
    local changed=reason=='The result count changed'
-   if not flight.scope.retried and not job.singlePage and not (changed and flight.scope.restarted)then
+   if job==A.purchaseRefresh and not flight.scope.retried then
+    flight.scope.retried=true
+    label('The auction page stalled. Retrying…')
+   elseif not flight.scope.retried and not job.singlePage and not (changed and flight.scope.restarted)
+    and (not flight.scope.marketScan or changed)then
     -- Restart a moving result set from page one. Otherwise retry this cursor once.
     if changed then
      if job.restart then job.restart(job) end
      job.scope=scopeFor(flight.query,flight.scope.item)
      job.scope.exactCoverage=flight.scope.exactCoverage
+     job.scope.marketScan=flight.scope.marketScan
      job.scope.restarted=true
     end
     job.scope.retried=true
     if job==A.pageScan then job.onSend(job,'Retrying')end
+    if job==A.busy then label('Auction results stalled. Retrying…')end
    else job.finish(job,false,reason)end
   end
  end
@@ -466,6 +546,15 @@ tick=function()
  local now=GetTime()
  pollOutside(now)
  pollActive(now)
+ if A.purchasePending then return end
+ local buyJob=A.purchaseRefresh or A.busy
+ if buyJob then
+  buyJob.pageDeadline=buyJob.pageDeadline or now+SLOT_WAIT+2*(RESPONSE_WAIT+2*LATE_GRACE)
+  if now>=buyJob.pageDeadline then
+   cancel(buyJob)
+   buyJob.finish(buyJob,false,'Auction results timed out')
+  end
+ end
  if session.hold then
   if now<session.hold.untilTime then return end
   session.hold=nil
@@ -478,7 +567,7 @@ tick=function()
   or session.manualBrowse and nativeBrowseVisible())then return end
  if not enabled()or now<session.nextSend or now<(session.blockedUntil or 0)then return end
  if job.prepare and not job.prepare(job,now)then return end
- job.waitUntil=job.waitUntil or (now+SLOT_WAIT)
+ job.waitUntil=job.waitUntil or (now+(job==A.purchaseRefresh and RESPONSE_WAIT or SLOT_WAIT))
  if now<(job.retryAt or 0)then return end
  local canSend=CanSendAuctionQuery('list')
  if not canSend or canSend==0 then
@@ -490,20 +579,26 @@ tick=function()
  local query,page=scope.query,scope.page
  local before,cache=readPage(),session.cache
  session.flight={job=job,scope=scope,query=query,page=page,before=before,
-  sameRequest=not job.afterPurchase and cache and cache.page==page and sameQuery(cache.query,query)
-   and samePage(cache.data,before),
+  sameRequest=cache and cache.page==page and sameQuery(cache.query,query) and samePage(cache.data,before),
   deadline=now+RESPONSE_WAIT+LATE_GRACE}
  session.live,session.native,session.nativeContext,session.origin=nil,nil,nil,'ours'
- session.nextSend=now+(job==A.pageScan and SCAN_INTERVAL or SEARCH_INTERVAL)
+ session.nextSend=now+(job==A.pageScan and job.watched and SCAN_INTERVAL or SEARCH_INTERVAL)
  job.waitUntil,job.retryAt=nil,nil
  if job.onSend then job.onSend(job)end
  session.sending=true
- local ok=pcall(QueryAuctionItems,query.term,'','',nil,query.class,query.subclass,page,nil,nil)
+ local class,subclass=query.class,query.subclass
+ -- The stock Browse frame leaves these unset for an unrestricted search.
+ if class==0 then class=nil end
+ if subclass==0 then subclass=nil end
+ local ok=pcall(QueryAuctionItems,query.term,'','',nil,class,subclass,page,nil,nil)
  session.sending=nil
  if not ok then
   session.flight=nil
   session.blockedUntil=now+LATE_GRACE
-  job.finish(job,false,'Auction query could not be sent')
+  if (job==A.busy or job==A.purchaseRefresh)and not scope.retried then
+   scope.retried=true
+   label('Auction query could not be sent. Retrying…')
+  else job.finish(job,false,'Auction query could not be sent')end
  end
 end
 
@@ -591,6 +686,21 @@ end
 local function rememberRecipeAttempt(job)
  if job.watchSettings then job.watchSettings.recipePriceCursor=itemKey(job.items[job.index])end
 end
+-- Match tradable variants, excluding the unique instance and viewer level.
+-- Price history may combine enchantments; a listing comparison must not.
+function A.ListingKey(link)
+ local payload=type(link)=='string'and (link:match('^item:([%d:%-]+)$')or link:match('|Hitem:([%d:%-]+)|h'))
+ if not payload then return end
+ local fields={}
+ for field in (payload..':'):gmatch('(.-):')do
+  if field~=''and not field:match('^%-?%d+$')then return end
+  fields[#fields+1]=tonumber(field)or 0
+  if #fields==7 then break end
+ end
+ if not fields[1] or fields[1]<=0 then return end
+ for i=#fields+1,7 do fields[i]=0 end
+ return table.concat(fields,':')
+end
 local function finishRefreshItem(job,complete,reason)
  local scope=job.scope
  local item=scope and scope.item or job.items[job.index]
@@ -605,7 +715,20 @@ local function finishRefreshItem(job,complete,reason)
  end
  markChecked(item,status,complete)
  rememberRecipeAttempt(job)
- job.results[#job.results+1]={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
+ local result={item=item,status=status,pages=scope and scope.pages or 0,listings=listings,reason=reason}
+ if job.listings and complete then
+  local offers={}
+  for _,row in ipairs(scope.rows)do
+   if row.buyout>0 and not ownerIsPlayer(row.owner)then
+    local key=A.ListingKey(row.link)
+    if not key or not row.owner then offers=nil;break end
+    local unit=row.buyout/row.count
+    if not offers[key]or offers[key]>unit then offers[key]=unit end
+   end
+  end
+  result.competitors=offers
+ end
+ job.results[#job.results+1]=result
  job.scope=nil;job.index=job.index+1;job.nameDeadline=nil
  if complete then job.completed=job.completed+1 end
  if job.index>#job.items then finishRefresh(job)end
@@ -630,7 +753,7 @@ local function newRefresh(items,labelText,onFinish)
  return {items=items,index=1,completed=0,results={},label=labelText,
   callback=type(onFinish)=='function'and onFinish or nil,prepare=prepareRefresh,onPage=refreshPage,finish=finishRefreshItem}
 end
-function A.QueuePriceRefresh(items,labelText,onFinish)
+function A.QueuePriceRefresh(items,labelText,onFinish,listings)
  if not session.open or session.leaving or not enabled()then return false,'Market queries are unavailable' end
  if refresh then return false,'A price refresh is already queued' end
  if type(items)~='table'then return false,'Provide items to refresh' end
@@ -644,6 +767,7 @@ function A.QueuePriceRefresh(items,labelText,onFinish)
  end
  if #refs==0 then return false,'No items to refresh' end
  refresh=newRefresh(refs,labelText,onFinish)
+ refresh.listings=listings==true
  wake()
  return true
 end
@@ -741,16 +865,44 @@ local function watchNames()
  table.sort(names)
  return names
 end
+local function auctionLabels(...)
+ return {n=select('#',...),...}
+end
 local function scanRoots(watched)
  local roots={}
  if watched then
   for _,name in ipairs(watchNames())do roots[#roots+1]={name=name,query=querySpec(name)}end
- else
-  local classes=GetAuctionItemClasses and {GetAuctionItemClasses()}or {}
-  for index,name in ipairs(classes)do roots[#roots+1]={name=name,query=querySpec('',index,0,name)}end
-  if #roots==0 then roots[1]={name='All items',query=querySpec('')}end
+  return roots,#roots
  end
- return roots
+ local classes=GetAuctionItemClasses and auctionLabels(GetAuctionItemClasses())or {n=0}
+ local stock=classes.n>=12 -- Wrath's localized Browse order has Trade Goods sixth.
+ local hasTradeGoods,hasReagents
+ for index=1,classes.n do
+  local name=classes[index]
+  if type(name)=='string'and name~=''then
+   local needle=lower(name)
+   local reagents=needle=='reagent'or needle=='reagents'
+   local trade=needle=='trade goods'or needle=='tradegoods'or needle=='profession materials'
+   local equipment=needle=='weapon'or needle=='weapons'or needle=='armor'
+   if stock and index<=2 then equipment=true end
+   hasTradeGoods,hasReagents=hasTradeGoods or trade,hasReagents or reagents
+   roots[#roots+1]={name=name,query=querySpec('',index,0,name),priority=(trade or reagents)and 1 or equipment and 3 or 2}
+  end
+ end
+ if stock and not hasTradeGoods then
+  for _,root in ipairs(roots)do if root.query.class==6 then root.priority=1 end end
+ end
+ table.sort(roots,function(a,b)
+  return a.priority==b.priority and a.query.class<b.query.class or a.priority<b.priority
+ end)
+ if #roots==0 then return {{name='All items',query=querySpec('')}},1 end
+ if not stock or hasReagents then return roots,#roots end
+ -- Stock Browse has no separate Reagent filter. Give trade goods a head start,
+ -- then page the unfiltered market once so classes without a filter are visible.
+ local index=1
+ while roots[index]and roots[index].priority==1 do index=index+1 end
+ table.insert(roots,index,{name='All listings',query=querySpec(''),sweep=true})
+ return roots,index
 end
 local function checkpoint(watched,roots)
  local db=EpochModsStormscionDB
@@ -758,8 +910,8 @@ local function checkpoint(watched,roots)
  local prices=E.MarketPrices
  local realm=prices and prices.MarketKey and prices.MarketKey()or marketKey()
  local key=realm..(watched and '/watched' or '/all')
- local names={}
- for i,root in ipairs(roots)do names[i]=root.name end
+ local names=watched and {} or {'2'}
+ for _,root in ipairs(roots)do names[#names+1]=watched and root.name or root.query.class..':'..root.name end
  local signature=table.concat(names,'\31')
  local saved=db.auctionScanProgress[key]
  if not saved or saved.signature~=signature or saved.finished then
@@ -775,11 +927,17 @@ local function checkpoint(watched,roots)
  return saved
 end
 local function scanProgress(job,message)
+ local sweep=job.roots[job.index]and job.roots[job.index].sweep and job.scope
  local progress={listings=job.listings,pages=job.pages,buyouts=job.buyouts,completed=job.completed,
-  total=#job.roots,complete=job.completed==#job.roots,reason=message}
+  total=job.total,complete=job.completed==job.total,unresolved=job.unresolved,reason=message}
+ if sweep and sweep.pages>0 then
+  progress.listings,progress.pages,progress.buyouts=job.rootCount,job.rootPages,job.rootOffers
+  progress.unresolved=job.rootUnresolved
+ end
  A.ScanProgress=progress
  local summary=('%s · %d/%d searches complete · %d listings · %d buyouts'):format(
   job.watched and 'Watched' or 'All items',progress.completed,progress.total,progress.listings,progress.buyouts)
+ if progress.unresolved>0 then summary=summary..(' · %d missing details'):format(progress.unresolved)end
  label(message and (summary..' · '..message)or summary)
 end
 local function stopScan(reason)
@@ -789,56 +947,111 @@ local function stopScan(reason)
  scanProgress(job,reason or 'Stopped')
  redraw()
 end
+local function scanScopeFor(job,query)
+ local scope=scopeFor(query)
+ scope.marketScan=not job.watched or nil
+ return scope
+end
+local function addCheckpoint(job,category)
+ job.listings=job.listings+category.listings;job.pages=job.pages+category.pages;job.buyouts=job.buyouts+category.buyouts
+ job.unresolved=job.unresolved+(category.unresolved or 0);job.completed=job.completed+1
+end
 local function startRoot(job)
- while job.index<=#job.roots do
+ while job.index<=job.total do
   local root=job.roots[job.index]
   if not job.saved.categories[job.index]then
-   job.scope=scopeFor(root.query)
-   job.rootCount,job.rootPages,job.rootOffers=0,0,0
+   job.scope=scanScopeFor(job,root.query)
+   job.rootCount,job.rootPages,job.rootOffers,job.rootUnresolved=0,0,0,0
    job.parts,job.part,job.expected,job.rootPartial,job.rootReason=nil,nil,nil,nil,nil
    return true
   end
   job.index=job.index+1
  end
- job.saved.finished=job.completed==#job.roots
+ job.saved.finished=job.completed==job.total
  stopScan(job.saved.finished and 'Finished' or job.partialReason or 'Partial scan')
 end
 local function splitRoot(job,total)
  local query=job.scope.query
  if job.parts or query.class==0 or not GetAuctionItemSubClasses then return false end
- local classes={GetAuctionItemSubClasses(query.class)}
- if #classes==0 then return false end
+ local classes=auctionLabels(GetAuctionItemSubClasses(query.class))
+ local parts={}
+ for index=1,classes.n do
+  local name=classes[index]
+  if type(name)=='string'and name~=''then parts[#parts+1]=querySpec('',query.class,index,query.className,name)end
+ end
+ if #parts==0 then return false end
  job.listings=job.listings-job.rootCount;job.pages=job.pages-job.rootPages;job.buyouts=job.buyouts-job.rootOffers
- job.rootCount,job.rootPages,job.rootOffers=0,0,0
- job.parts,job.part,job.expected=classes,1,total
- job.scope=scopeFor(querySpec('',query.class,1,query.className,classes[1]))
+ job.unresolved=job.unresolved-job.rootUnresolved
+ job.rootCount,job.rootPages,job.rootOffers,job.rootUnresolved=0,0,0,0
+ job.parts,job.part,job.expected=parts,1,total
+ job.scope=scanScopeFor(job,parts[1])
  return true
+end
+local function scanMissing(row)
+ return not row.itemID or row.buyout>0 and not row.owner
+end
+local function scanObservations(rows)
+ local names,full,partial={},{},{}
+ for _,row in ipairs(rows)do if scanMissing(row)then names[lower(row.name)]=true end end
+ for _,row in ipairs(rows)do
+  local list=names[lower(row.name)]and partial or full
+  list[#list+1]=row
+ end
+ observe(full,'scan',true,true)
+ observe(partial,'scan',false,false)
 end
 local function scanPage(job,rows,data,complete,capped)
  local scope=job.scope
+ local sweep=job.roots[job.index].sweep
+ if sweep and capped then
+  observe(rows,'scan',false,false)
+  job.finish(job,false,'Unfiltered market reached the result cap')
+  return
+ end
  if capped and splitRoot(job,data.total)then return end
- local buyouts=0
- for _,row in ipairs(rows)do if row.buyout>0 and row.owner and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end end
+ local buyouts,unresolved=0,0
+ for _,row in ipairs(rows)do
+  if row.buyout>0 and row.owner and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end
+  if scanMissing(row)then unresolved=unresolved+1 end
+ end
  job.rootCount=job.rootCount+data.count;job.listings=job.listings+data.count
  job.rootOffers=job.rootOffers+buyouts;job.buyouts=job.buyouts+buyouts
  job.rootPages=job.rootPages+1;job.pages=job.pages+1
- observe(complete and scope.rows or rows,'scan',complete,complete)
+ job.rootUnresolved=job.rootUnresolved+unresolved;job.unresolved=job.unresolved+unresolved
+ if complete and scope.marketScan and scope.unidentified then scanObservations(scope.rows)
+ else observe(complete and scope.rows or rows,'scan',complete,complete)end
  scanProgress(job)
 end
 local function finishScanScope(job,complete,reason)
- local query=job.scope.query
  if reason=='The auction house stayed busy'then stopScan(reason);return end
+ if job.roots[job.index].sweep then
+  if complete then
+   job.listings,job.pages,job.buyouts,job.unresolved=job.rootCount,job.rootPages,job.rootOffers,job.rootUnresolved
+   job.completed=job.total
+   job.index=job.total+1
+   startRoot(job)
+   return
+  end
+  job.listings=job.listings-job.rootCount;job.pages=job.pages-job.rootPages;job.buyouts=job.buyouts-job.rootOffers
+  job.unresolved=job.unresolved-job.rootUnresolved
+  job.total=#job.roots
+  for index=job.index+1,job.total do
+   local category=job.saved.categories[index]
+   if category then addCheckpoint(job,category)end
+  end
+ end
  if not complete and job.scope.pages>0 and (reason=='Repeated auction page'or reason=='Incomplete auction page')
   and splitRoot(job,job.scope.total)then return end
  job.rootPartial=job.rootPartial or not complete
  job.rootReason=job.rootReason or reason
  if job.parts and job.part<#job.parts then
   job.part=job.part+1
-  job.scope=scopeFor(querySpec('',query.class,job.part,query.className,job.parts[job.part]))
+  job.scope=scanScopeFor(job,job.parts[job.part])
   return
  end
  if not job.rootPartial and (not job.expected or job.rootCount>=job.expected)then
-  job.saved.categories[job.index]={listings=job.rootCount,pages=job.rootPages,buyouts=job.rootOffers,completedAt=time()}
+  job.saved.categories[job.index]={listings=job.rootCount,pages=job.rootPages,buyouts=job.rootOffers,
+   unresolved=job.rootUnresolved,completedAt=time()}
   job.completed=job.completed+1
  else
   job.partialReason=job.rootReason or job.partialReason or 'Partial category'
@@ -853,25 +1066,27 @@ local function scanSending(job,action)
 end
 local function restartScanScope(job)
  local scope=job.scope
- local buyouts=0
+ local buyouts,unresolved=0,0
  for _,row in ipairs(scope.rows)do
   if row.buyout>0 and row.owner and not ownerIsPlayer(row.owner)then buyouts=buyouts+1 end
+  if scanMissing(row)then unresolved=unresolved+1 end
  end
  job.rootCount=job.rootCount-scope.checked;job.listings=job.listings-scope.checked
  job.rootPages=job.rootPages-scope.pages;job.pages=job.pages-scope.pages
  job.rootOffers=job.rootOffers-buyouts;job.buyouts=job.buyouts-buyouts
+ job.rootUnresolved=job.rootUnresolved-unresolved;job.unresolved=job.unresolved-unresolved
 end
 local function startScan()
  if A.pageScan then return false end
  local watched=scanScope()==1
- local roots=scanRoots(watched)
+ local roots,total=scanRoots(watched)
  if #roots==0 then label('Add or search for an item before scanning watched items.');return false end
  local saved=checkpoint(watched,roots)
- local job={watched=watched,roots=roots,saved=saved,index=1,listings=0,pages=0,buyouts=0,completed=0,
+ local job={watched=watched,roots=roots,saved=saved,index=1,total=total,listings=0,pages=0,buyouts=0,completed=0,unresolved=0,
   onPage=scanPage,onSend=scanSending,finish=finishScanScope,restart=restartScanScope}
- for _,category in pairs(saved.categories)do
-  job.listings=job.listings+category.listings;job.pages=job.pages+category.pages;job.buyouts=job.buyouts+category.buyouts
-  job.completed=job.completed+1
+ for index=1,total do
+  local category=saved.categories[index]
+  if category then addCheckpoint(job,category)end
  end
  A.pageScan=job
  startRoot(job)
@@ -892,18 +1107,28 @@ local function showPage(page)
  A.page=math.max(0,math.min(page,last));A.offset=A.page*PAGE_SIZE
  redraw()
 end
+local function shoppingNeed(item)
+ local target=item and item.targetStock
+ if not target then return end
+ local prices=E.MarketPrices
+ local stock=A.ItemsOwned and A.ItemsOwned(item)
+ if stock==nil and prices and prices.BagCount then stock=prices.BagCount(item)end
+ if stock then return math.max(0,target-stock)end
+end
 local function buyProgress(job,reason)
  local scope=job.scope
  local count=scope and scope.checked or 0
  local pages=scope and scope.pages or 0
- local target=job.item and job.item.targetStock
- local stock=target and E.MarketPrices and E.MarketPrices.BagCount and E.MarketPrices.BagCount(job.item)
- local needed=stock and (' · %d still needed'):format(math.max(0,target-stock))or ''
+ local needed=shoppingNeed(job.item)
  label(('%d buyouts · %d listings checked · %d pages%s · %s'):format(
-  A.total or 0,count,pages,needed,reason or 'Searching…'))
+  A.total or 0,count,pages,needed and (' · %d still needed'):format(needed)or '',reason or 'Searching…'))
 end
 local function finishBuy(job,complete,reason)
  A.busy=nil
+ if job.retaining and (complete or job.scope and job.scope.pages>0)then
+  A.results,A.total,A.selected=job.results,#job.results,nil
+  showPage(A.page)
+ end
  if complete and job.scope.item and job.scope.item.id and #job.scope.rows==0 then
   markChecked(job.scope.item,'empty',true,'buy')
  end
@@ -912,21 +1137,24 @@ local function finishBuy(job,complete,reason)
 end
 local function buyPage(job,rows,_,complete)
  local scope=job.scope
- job.afterPurchase=nil
+ job.pageDeadline=nil
  observe(complete and scope.rows or rows,'buy',complete,complete and scope.item~=nil)
  for _,row in ipairs(rows)do
   if row.buyout>0 and row.count>=job.minQty and row.buyout<=job.maxCopper*row.count then
-   A.results[#A.results+1]=row
+   job.listings[row]=true
+   job.results[#job.results+1]=row
   end
  end
- table.sort(A.results,buyOrder)
- A.total=#A.results
+ table.sort(job.results,buyOrder)
+ if not job.retaining then A.results,A.total=job.results,#job.results end
  buyProgress(job)
  redraw()
 end
-local function restartBuy()
- A.results,A.selected,A.total,A.page,A.offset={},nil,0,0,0
- if StaticPopup_Hide then StaticPopup_Hide('STORM_UI_MARKET_BUY')end
+local function restartBuy(job)
+ job.results,job.listings={},{}
+ job.retaining=true
+ A.selected=nil
+ A.DismissOrder()
 end
 local function prepareBuy(job,now)
  if job.scope then return true end
@@ -946,21 +1174,30 @@ local function prepareBuy(job,now)
  return true
 end
 local function startBuy(term,item,minQty,maxCopper,recent)
+ A.StopBatch()
  cancel(A.busy);cancel(A.purchaseRefresh)
- A.purchaseRefresh,session.hold=nil,nil
- A.term,A.results,A.selected,A.total,A.page,A.offset=term or item.name,{},nil,0,0,0
+ A.purchaseRefresh,session.hold,session.confirmation=nil,nil,nil
+ local previous=A.search
+ local displayTerm=term or item and item.name
  local job={term=term,item=item,minQty=math.max(1,tonumber(minQty)or 1),maxCopper=tonumber(maxCopper)or math.huge,
-  onPage=buyPage,finish=finishBuy,prepare=prepareBuy,restart=restartBuy}
+  results={},listings={},onPage=buyPage,finish=finishBuy,prepare=prepareBuy,restart=restartBuy}
+ local oldItem=previous and previous.item
+ job.retaining=previous and displayTerm==A.term and previous.minQty==job.minQty and previous.maxCopper==job.maxCopper
+  and (not oldItem and not item or oldItem and item and oldItem.id==item.id and oldItem.suffix==item.suffix)
+ if not job.retaining then A.results,A.total,A.page,A.offset=job.results,0,0,0 end
+ A.term,A.selected=displayTerm,nil
+ A.DismissOrder()
  if not item then job.scope=scopeFor(querySpec(term))end
  A.busy,A.search=job,job
  if recent and term then addUnique(settings().recent,term,16)end
- label('Waiting for auction results…')
+ label(job.retaining and 'Refreshing auction results…' or 'Waiting for auction results…')
  wake();redraw()
  return true
 end
 function A.Query(term,page,full)
  if not session.open or not A.panel or not A.panel:IsVisible()or not enabled()then return false end
  if full then return startScan()end
+ if itemID(term)then return A.ShowExact(term)end
  term=trim(term)
  if term==''then label('Enter an item name to search.');return false end
  if page and page>0 and term==A.term then showPage(page);return true end
@@ -972,62 +1209,209 @@ function A.Query(term,page,full)
  return startBuy(term,item,nil,nil,true)
 end
 
+local function listingIdentity(lot)
+ return table.concat({lot.link or '',lot.owner or '',lot.count,lot.price},'\31')
+end
+local function listingCount(data,lot)
+ local count=0
+ for _,row in ipairs(data.rows)do if same(lot,row)then count=count+1 end end
+ return count
+end
+local function trustedPage(live,fresh)
+ if not fresh then return false end
+ if fresh.total==live.data.total and fresh.identity==live.data.identity then return true end
+ if not live.removed or not fresh.known or fresh.total>live.data.total then return false end
+ -- A buyout can compact the client list without refilling the server page.
+ local remaining={}
+ for _,row in ipairs(live.data.rows)do
+  local key=listingIdentity(row)
+  remaining[key]=(remaining[key]or 0)+1
+ end
+ for _,row in ipairs(fresh.rows)do
+  local key=listingIdentity(row)
+  if not remaining[key]or remaining[key]==0 then return false end
+  remaining[key]=remaining[key]-1
+ end
+ for key,count in pairs(remaining)do if count>(live.removed[key]or 0)then return false end end
+ return true
+end
 local function liveListing(lot)
- local live,search=session.live,A.search
- if not live or not search or not search.scope or lot.page~=live.page
-  or not sameQuery(live.query,search.scope.query)then return end
+ local live=session.live
+ if not live or live.search~=A.search or lot.page~=live.page then return end
  local fresh=readPage()
- if not fresh or not pageShape(fresh,live.page)then return end
- for _,row in ipairs(fresh.rows)do if same(lot,row)then return row end end
+ if not trustedPage(live,fresh)then return end
+ local key=listingIdentity(lot)
+ local spent=session.spent and session.spent[key]
+ if spent then
+  if not fresh.known or live.page~=spent.page or not sameQuery(live.query,spent.query)
+   or listingCount(fresh,lot)>=spent.count then return end
+  session.spent[key]=nil
+ end
+ for _,row in ipairs(fresh.rows)do if same(lot,row)then return row,fresh end end
 end
-local function shoppingNeed(item)
- local target=item and item.targetStock
- local prices=E.MarketPrices
- local stock=target and prices and prices.BagCount and prices.BagCount(item)
- if stock then return math.max(0,target-stock)end
+-- Discard only this listing. Identical stacks can still be for sale.
+local function removeListing(search,lot)
+ search.listings[lot]=nil
+ if search.picked then
+  search.picked[lot]=nil
+  if not next(search.picked)then search.picked=nil end
+ end
+ search.anchor=nil
+ if A.selected==lot then A.selected=nil end
+ for index,result in ipairs(A.results or {})do
+  if result==lot then
+   table.remove(A.results,index)
+   A.total=#A.results
+   if A.page*PAGE_SIZE>=A.total and A.page>0 then showPage(A.page)
+   elseif A.offset and A.offset>A.page*PAGE_SIZE then
+    A.offset=math.min(A.offset,math.max(A.page*PAGE_SIZE,A.total-(A.visibleRows or ROWS)))
+   end
+   break
+  end
+ end
 end
-local function finishResolve(job,_,reason)
+local function finishResolve(job,_,reason,data)
  A.purchaseRefresh=nil
- if liveListing(job.lot)and A.selected==job.lot then
+ local valid=A.selected==job.lot and liveListing(job.lot)~=nil
+ if valid then
   session.hold={untilTime=GetTime()+30,lot=job.lot}
-  label('Listing found. Click Buy selected stack again to confirm.')
+  label('Listing verified. Click Buy to continue.')
  else
+  if data and data.known and listingCount(data,job.lot)==0 then removeListing(job.search,job.lot)end
   if A.selected==job.lot then A.selected=nil end
-  label(reason or 'The selected listing is no longer available on that page.')
+  label(reason or 'The selected listing could not be verified on that page.')
  end
  redraw()
+ if A.BatchPageReady then A.BatchPageReady(job.lot,valid)end
 end
-function A.Purchase(lot)
- if not session.open or not enabled()or not A.panel or not A.panel:IsVisible()or A.purchaseRefresh
-  or not lot or lot~=A.selected or not lot.itemID or not lot.link or not lot.owner or ownerIsPlayer(lot.owner)then return false end
- if GetMoney()<lot.price then label('There is not enough money for that buyout.');return false end
+local function resolveListing(lot)
  local search=A.search
- if not search or not search.scope then return false end
- if shoppingNeed(search.item)==0 then label('Your shopping target is already in your bags.');return false end
- local live=liveListing(lot)
- if not live then
-  A.purchaseRefresh={lot=lot,scope=scopeFor(search.scope.query,nil,lot.page),finish=finishResolve,singlePage=true}
-  session.hold=nil
-  label('Returning to the selected listing’s auction page…')
-  wake();redraw()
+ A.purchaseRefresh={lot=lot,search=search,scope=scopeFor(search.scope.query,nil,lot.page),
+  finish=finishResolve,singlePage=true}
+ session.hold=nil
+ label('Checking the selected listing’s auction page…')
+ wake();redraw()
+end
+function A.CanPurchase(lot)
+ return session.open and enabled()and A.panel and A.panel:IsVisible()and buyable(lot,GetMoney())
+end
+local function preparePurchase(lot)
+ if not A.CanPurchase(lot)or lot~=A.selected then return false end
+ if shoppingNeed(A.search.item)==0 then label('Your shopping target is met.');return false end
+ local row,data=liveListing(lot)
+ if not row then resolveListing(lot);return false end
+ return true,row,data
+end
+function A.PreparePurchase(lot)
+ session.confirmation=nil
+ if not preparePurchase(lot)then return end
+ session.confirmation={lot=lot,live=session.live}
+ return session.confirmation
+end
+
+local purchaseEvents=CreateFrame('Frame')
+local function finishPurchase(purchase,confirmed,reason,recheck)
+ local lot,search=purchase.lot,purchase.search
+ unconfirmed[lower(lot.name)]=nil
+ if A.purchasePending==purchase then A.purchasePending=nil end
+ if not A.purchasePending then purchaseEvents:SetScript('OnUpdate',nil)end
+ if not A.purchasePending and not next(unconfirmed)then purchaseEvents:UnregisterAllEvents()end
+ if confirmed then
+  session.spent=session.spent or {}
+  session.spent[purchase.key]={query=purchase.live.query,page=lot.page,count=purchase.count}
+  local removed=purchase.live.removed or {}
+  removed[purchase.key]=(removed[purchase.key]or 0)+1
+  purchase.live.removed=removed
+  removeListing(search,lot)
+  if A.RememberPurchase then A.RememberPurchase(lot)end
+  if A.search==search then
+   local bought=('Bought %d × %s.'):format(lot.count,lot.name)
+   label(shoppingNeed(search.item)==0 and (bought..' Shopping target met.')or bought)
+  end
+ elseif A.search==search then
+  session.live=nil
+  label(reason)
+  if recheck and A.selected==lot and A.CanPurchase(lot)then resolveListing(lot)end
+ end
+ redraw()
+ if not purchase.timedOut and A.BatchResolved then A.BatchResolved(lot,confirmed,reason)end
+end
+local function purchaseMessage(text,event)
+ text=text:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):gsub('|H.-|h%[(.-)%]|h','%1')
+ local last,now=session.purchaseReceipt,GetTime()
+ if last and last.text==text and last.event~=event and now-last.time<SETTLE_TIME then return end
+ for _,purchase in pairs(unconfirmed)do
+  if text==purchase.won then
+   session.purchaseReceipt={text=text,event=event,time=now}
+   finishPurchase(purchase,true)
+   return
+  end
+ end
+end
+purchaseEvents:SetScript('OnEvent',function(_,event,message,detail)
+ if event~='CHAT_MSG_SYSTEM'and type(detail)=='string'then message=detail end
+ if type(message)~='string'then return end
+ if event=='CHAT_MSG_SYSTEM'or event=='UI_INFO_MESSAGE'then
+  purchaseMessage(message,event)
+ elseif A.purchasePending and (message==ERR_AUCTION_DATABASE_ERROR or message==ERR_AUCTION_HIGHER_BID
+  or message==ERR_AUCTION_BID_OWN or message==ERR_AUCTION_ALREADY_BID or message==ERR_ITEM_NOT_FOUND
+  or message==ERR_AUCTION_ITEM_NOT_FOUND)then
+  finishPurchase(A.purchasePending,false,message,true)
+ end
+end)
+local function purchaseUnconfirmed(purchase,reason)
+ A.purchasePending=nil
+ purchase.timedOut=true
+ purchaseEvents:SetScript('OnUpdate',nil)
+ if A.search==purchase.search then label(reason)end
+ redraw()
+ if A.BatchResolved then A.BatchResolved(purchase.lot,false,reason)end
+end
+local function pollPurchase()
+ local purchase=A.purchasePending
+ if GetTime()>=purchase.deadline then
+  purchaseUnconfirmed(purchase,'Buyout outcome unknown. Check your mail for the item.')
+ end
+end
+function A.Purchase(lot,confirmation)
+ if confirmation and (confirmation~=session.confirmation or confirmation.lot~=lot)then return false end
+ session.confirmation=nil
+ local ready,row,data=preparePurchase(lot)
+ if not ready then return false end
+ if confirmation and confirmation.live~=session.live then
+  label('The auction page changed. Confirm the listing again.')
   return false
  end
- session.live,session.hold=nil,nil
- PlaceAuctionBid('list',live.index,lot.price)
- session.nextSend=math.max(session.nextSend,GetTime()+SEARCH_INTERVAL)
- startBuy(search.term,search.item,search.minQty,search.maxCopper)
- A.busy.afterPurchase=true
- label('Buyout requested. Refreshing results…')
- return true
+ local now=GetTime()
+ local template=ERR_AUCTION_WON_S
+ if template then template=template:gsub('%%1%$s','%%s')end
+ local purchase={lot=lot,search=A.search,live=session.live,key=listingIdentity(lot),count=listingCount(data,lot),
+  deadline=now+RESPONSE_WAIT,won=template and template:format(lot.name)}
+ A.purchasePending=purchase
+ unconfirmed[lower(lot.name)]=purchase
+ session.hold=nil
+ session.nextSend=math.max(session.nextSend,now+SEARCH_INTERVAL)
+ purchaseEvents:RegisterEvent('CHAT_MSG_SYSTEM')
+ purchaseEvents:RegisterEvent('UI_INFO_MESSAGE')
+ purchaseEvents:RegisterEvent('UI_ERROR_MESSAGE')
+ purchaseEvents:SetScript('OnUpdate',pollPurchase)
+ label('Waiting for buyout confirmation…')
+ wake();redraw()
+ local ok=pcall(PlaceAuctionBid,'list',row.index,lot.price)
+ if not ok and A.purchasePending==purchase then
+  purchaseUnconfirmed(purchase,'Buyout call failed. Check your mail for the item.')
+ end
+ return ok
 end
 
 local function release()
+ if A.StopBatch then A.StopBatch()end
  cancel(A.busy);cancel(A.purchaseRefresh)
  A.busy,A.purchaseRefresh,A.search,A.selected,A.results,A.term,A.total=nil,nil,nil,nil,nil,nil,nil
  A.offset,A.page=0,0
- session.hold=nil
+ session.hold,session.confirmation=nil,nil
  stopScan('Scan paused')
- if StaticPopup_Hide then StaticPopup_Hide('STORM_UI_MARKET_BUY')end
+ A.DismissOrder()
 end
 
 local function choice(anchor,list,onClick)
@@ -1038,9 +1422,14 @@ local function choice(anchor,list,onClick)
 end
 local function shopping(s)return A.listName and s.lists[A.listName] or s.shopping end
 local function forgetTarget(term)
- local targets=settings().shoppingTargets
+ local cfg=settings()
+ local targets=cfg.shoppingTargets
  local list=targets and targets[A.listName or '']
- if list and term then list['search:'..lower(term)]=nil end
+ if not term then return end
+ local key='search:'..lower(term)
+ if list then list[key]=nil end
+ local recipe=cfg.recipeLists and cfg.recipeLists[A.listName]
+ if recipe then recipe[key]=nil end
 end
 local function selectTab(index)
  local button=_G['AuctionFrameTab'..index]
@@ -1084,6 +1473,162 @@ function A.SetMode(mode)
   redraw()
  end
  return true
+end
+-- A batch holds only the listings explicitly marked in the current search.
+-- PlaceAuctionBid requires fresh hardware input for every stack. Receipts and
+-- page callbacks can prepare a listing, but only BuyMarked may submit it.
+do
+ local batch
+ local delay=CreateFrame('Frame')
+ local function summary(search,money)
+  local stacks,units,cost,valid=0,0,0,true
+  for lot in pairs(search.picked)do
+   stacks,units,cost=stacks+1,units+lot.count,cost+lot.price
+   if not buyable(lot,money)then valid=false end
+  end
+  return stacks,units,cost,valid and cost<=money
+ end
+ function A.PaintCart(money)
+  local search=A.search
+  local item=search and search.item
+  local need=shoppingNeed(item)
+  local text=''
+  local ready=need~=0 and buyable(A.selected,money)
+  local caption='Buy selected stack'
+  if search and search.picked then
+   local stacks,units,cost,valid=summary(search,money)
+   text=('%d stacks · %d items · %s'):format(stacks,units,amount(cost))
+   if need and units>need then text='|cffffaa66+'..(units-need)..' above target|r · '..amount(cost)end
+   if cost>money then text='|cffff8888Not enough gold|r · '..amount(cost)end
+   ready=stacks>0 and valid and (not need or units<=need)
+   caption=stacks>1 and ('Buy stack 1/'..stacks)or 'Buy selected (1)'
+  elseif need and A.ItemsOwned then
+   local _,bags,mail=A.ItemsOwned(item)
+   text=('Bags %d · Mail %d · %s'):format(bags or 0,mail or 0,need==0 and 'Target met'or 'Need '..need)
+  elseif A.selected then
+   text=A.selected.count..' items · '..amount(A.selected.price)
+  elseif A.total and A.total>0 then text='Ctrl-click or Shift-click stacks'end
+  A.cartSummary:SetText(text)
+  if batch then
+   ready=ready and batch.ready and batch.rows[batch.index]==A.selected
+   caption=A.purchasePending and 'Waiting…' or not batch.ready and 'Checking…'
+    or ('Buy stack %d/%d'):format(batch.index,#batch.rows)
+  end
+  A.buy:SetText(caption)
+  if ready then A.buy:Enable()else A.buy:Disable()end
+  A.buyNext:SetText(batch and 'Stop buying' or 'Buy next stack')
+  if batch or not (search and search.picked)and not A.purchaseRefresh and nextStack(money,need)then A.buyNext:Enable()else A.buyNext:Disable()end
+ end
+ function A.SelectResult(lot,index)
+  local search=A.search
+  if batch or not search or not lot or A.purchasePending then return end
+  A.DismissOrder()
+  local ctrl=IsControlKeyDown and IsControlKeyDown()
+  local shift=IsShiftKeyDown and IsShiftKeyDown()
+  ctrl,shift=ctrl and ctrl~=0,shift and shift~=0
+  if A.selected~=lot then session.hold=nil;wake()end
+  if not shift and not ctrl then
+   search.picked=nil;search.anchor=index;A.selected=lot
+  else
+   if not buyable(lot,math.huge)then return end
+   local picked=search.picked or {}
+   if not search.picked and buyable(A.selected,math.huge)then picked[A.selected]=true end
+   if shift then
+    if not ctrl then picked={}end
+    local anchor=search.anchor or index
+    for i=math.min(anchor,index),math.max(anchor,index)do
+     local row=A.results[i]
+     if buyable(row,math.huge)then picked[row]=true end
+    end
+    search.anchor=anchor
+   else
+    picked[lot]=not picked[lot]or nil;search.anchor=index
+   end
+   search.picked=next(picked)and picked or nil
+   A.selected=picked[lot]and lot or next(picked)
+  end
+  redraw()
+ end
+ function A.StopBatch(reason)
+  if not batch then return false end
+  delay:SetScript('OnUpdate',nil)
+  local search=batch.search
+  batch=nil
+  if reason and search==A.search then label(reason);redraw()end
+  return true
+ end
+ local function prepareNext()
+  delay:SetScript('OnUpdate',nil)
+  if not batch then return end
+  local search=batch.search
+  if search~=A.search or not A.panel:IsVisible()then A.StopBatch();return end
+  local lot=batch.rows[batch.index]
+  local needed=shoppingNeed(search.item)
+  if not lot or needed==0 then
+   search.picked,search.anchor=nil,nil
+   A.StopBatch(('Bought %d items in %d stacks for %s.'):format(batch.units,batch.index-1,amount(batch.spent)))
+   return
+  end
+  if not search.picked or not search.picked[lot]or needed and lot.count>needed or not A.CanPurchase(lot)then
+   A.StopBatch('Selection changed. Review the remaining stacks.');return
+  end
+  A.selected=lot
+  if not preparePurchase(lot)then
+   if A.purchaseRefresh then batch.waiting=lot;return end
+   A.StopBatch('Could not verify the selected stack.');return
+  end
+  batch.ready=true
+  session.hold={untilTime=GetTime()+30,lot=lot}
+  label(('Next · %d × %s for %s'):format(lot.count,lot.name,amount(lot.price)))
+  redraw()
+ end
+ function A.BatchPageReady(lot,valid)
+  if not batch or batch.waiting~=lot then return end
+  batch.waiting=nil
+  if valid then prepareNext()else A.StopBatch('Listing changed. Remaining stacks were not purchased.')end
+ end
+ function A.BatchResolved(lot,confirmed,reason)
+  if not batch or batch.rows[batch.index]~=lot then return end
+  if not confirmed then A.StopBatch(reason or 'Purchase stopped.');return end
+  batch.index=batch.index+1
+  batch.spent=batch.spent+lot.price;batch.units=batch.units+lot.count
+  if batch.index>#batch.rows then prepareNext();return end
+  label(('Bought %d of %d stacks · %s spent'):format(batch.index-1,#batch.rows,amount(batch.spent)))
+  redraw()
+  local ready=GetTime()+.25
+  delay:SetScript('OnUpdate',function()if GetTime()>=ready then prepareNext()end end)
+ end
+ function A.BuyMarked()
+  if batch and not batch.ready then return true end
+  local search=A.search
+  if not search or not search.picked then return false end
+  local stacks,units,_,valid=summary(search,GetMoney())
+  local need=shoppingNeed(search.item)
+  if not valid or need and units>need then redraw();return true end
+  if not batch then
+   local rows={}
+   for _,lot in ipairs(A.results)do if search.picked[lot]then rows[#rows+1]=lot end end
+   if #rows~=stacks or stacks==0 then return true end
+   A.DismissOrder()
+   batch={rows=rows,search=search,index=1,spent=0,units=0}
+  end
+  local lot=batch.rows[batch.index]
+  if batch.search~=search or not search.picked[lot]then
+   A.StopBatch('Selection changed. Review the remaining stacks.');return true
+  end
+  batch.ready=nil
+  A.selected=lot
+  -- Re-check the live index and exact buyout on the click, even if the page
+  -- was verified a moment ago. A changed page needs another click once ready.
+  local confirmation=A.PreparePurchase(lot)
+  if not confirmation then
+   if A.purchaseRefresh then batch.waiting=lot
+   else A.StopBatch('Could not verify the selected stack.')end
+  elseif not A.Purchase(lot,confirmation)then
+   A.StopBatch('Purchase stopped. Review the remaining stacks.')
+  end
+  return true
+ end
 end
 local function build()
  local U=E.ResourceConfigUI
@@ -1142,12 +1687,13 @@ local function build()
  A.buyHeader=buyInset
  buyInset:SetPoint('TOPLEFT',container,'TOPLEFT',9,-8)
  buyInset:SetPoint('BOTTOMRIGHT',container,'BOTTOMRIGHT',-9,4)
- local box=U.EditBox(buyInset,245,24);box:SetPoint('TOPLEFT',13,-10);box:SetMaxLetters(63)
- box:SetTextInsets(8,20,2,0)
- local search=E.UISearch.Attach(box,{placeholder='Search auctions',placeholderX=8,onSubmit=function(term)
+ local box=E.UISearch.NativeInput(buyInset,240,63);box:SetPoint('TOPLEFT',18,-12)
+ local search=E.UISearch.Attach(box,{native=true,placeholder='Search auctions',onSubmit=function(term)
   A.Query(term,0)
  end})
- local function chooseName(name)box:SetText(name);search()end
+ local function chooseName(name)
+  if itemID(name)then A.ShowExact(name)else box:SetText(name);search()end
+ end
  btn(buyInset,'Search',77,266,-10,search)
  btn(buyInset,'Saved',93,352,-10,function(self)choice(self,shopping(settings()),chooseName)end)
  btn(buyInset,'Recent',75,454,-10,function(self)choice(self,settings().recent,chooseName)end)
@@ -1192,7 +1738,7 @@ local function build()
    A.listName=name or nil;label('Shopping list   '..(name or'Favorites'))
   end)
  end)
- local listName=U.EditBox(buyInset,162,24);listName:SetPoint('TOPLEFT',97,-40);listName:SetMaxLetters(36)
+ local listName=E.UISearch.NativeInput(buyInset,157,36);listName:SetPoint('TOPLEFT',102,-42)
  local function createList()
   local name=trim(listName:GetText())
   if name==''then label('Enter a list name and click New list.');return end
@@ -1200,10 +1746,10 @@ local function build()
   lists[name]=lists[name] or {};A.listName=name
   listName:SetText('');listName:ClearFocus();label('Shopping list   '..name)
  end
- listName:SetScript('OnEnterPressed',createList)
+ E.UISearch.Attach(listName,{placeholder='List name',onSubmit=createList})
  btn(buyInset,'New list',76,267,-40,createList)
  local scopes={{value=2,label=scanScopes[2]},{value=1,label=scanScopes[1]}}
- A.scopeControl=U.Dropdown(buyInset,scanScopes[scanScope()],137,function(self)
+ A.scopeControl=E.UISearch.NativeDropdown(buyInset,'StormUIMarketScope',scanScopes[scanScope()],137,function(self)
   E.ResourceChoiceMenu(self,scopes,scanScope(),function(value)
    settings().scanScope=value;self:SetText(scanScopes[value])
   end)
@@ -1231,14 +1777,12 @@ local function build()
   row.unit=U.Text(row,'',320,-4,11,124)
   row.total=U.Text(row,'',458,-4,11,127)
   row.owner=U.Text(row,'',599,-4,11,133)
-  row:SetScript('OnClick',function(self)
-   if A.selected~=self.lot then session.hold=nil;wake()end
-   A.selected=self.lot
-   redraw()
-  end)
+  row:SetScript('OnClick',function(self)A.SelectResult(self.lot,(A.offset or 0)+i)end)
   row:SetScript('OnEnter',function(self)
    if self.lot and self.lot.link then
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.lot.link);GameTooltip:Show()
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT');GameTooltip:SetHyperlink(self.lot.link)
+    GameTooltip:AddLine('Ctrl-click to toggle · Shift-click for a range',1,.82,.35)
+    GameTooltip:Show()
    end
   end)
   row:SetScript('OnLeave',function()GameTooltip:Hide()end)
@@ -1251,35 +1795,38 @@ local function build()
  A.status=footer(U.Text(buyInset,'',0,0,10,700),14,35)
  A.back=footer(btn(buyInset,'Previous',76,0,0,function()showPage(A.page-1)end),13,8)
  A.next=footer(btn(buyInset,'Next',70,0,0,function()showPage(A.page+1)end),96,8)
- A.pageLabel=footer(U.Text(buyInset,'',0,0,11,120),180,14)
- local function confirmBuy(lot)
+ A.pageLabel=footer(U.Text(buyInset,'',0,0,11,62),175,14)
+ A.cartSummary=footer(U.Text(buyInset,'',0,0,10,216),238,14)
+ local function submitBuy(_,lot)A.Purchase(lot)end
+ local function confirmBuy(lot,anchor)
   if A.purchaseRefresh or not buyable(lot,GetMoney())then return end
   local item=A.search and A.search.item
   local needed=shoppingNeed(item)
   local description=lot.name..' ×'..lot.count
   if needed then
-   if needed==0 then label('Your shopping target is already in your bags.');return end
+   if needed==0 then label('Your shopping target is met.');return end
    if lot.count>needed then description=description..(' (%d above target)'):format(lot.count-needed)end
   end
-  StaticPopup_Show('STORM_UI_MARKET_BUY',description,amount(lot.price),lot)
+  A.ConfirmOrder(anchor,'Buy '..description..' for '..amount(lot.price)..'?',lot,submitBuy)
  end
- A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()confirmBuy(A.selected)end)
+ A.buy=btn(buyInset,'Buy selected stack',142,0,0,function()if not A.BuyMarked()then confirmBuy(A.selected,A.buy)end end)
+ U.Tip(A.buy,'Ctrl-click stacks or Shift-click a range. Click once per stack. The next stack is checked and selected for you. Stop buying keeps the remaining selection.')
  A.buy:ClearAllPoints();A.buy:SetPoint('BOTTOMRIGHT',buyInset,'BOTTOMRIGHT',-13,8)
  A.buyNext=btn(buyInset,'Buy next stack',117,0,0,function()
+  if A.StopBatch(A.purchasePending and 'Stopped. Waiting for the last buyout.' or 'Stopped. Remaining stacks are still selected.')then return end
   if A.purchaseRefresh then return end
-  local lot,index=nextStack(GetMoney())
+  local lot,index=nextStack(GetMoney(),shoppingNeed(A.search and A.search.item))
   if not lot then return end
+  A.search.picked,A.search.anchor=nil,index
   if A.selected~=lot then session.hold=nil;wake()end
   A.selected=lot
   local page=math.floor((index-1)/PAGE_SIZE)
   local first=page*PAGE_SIZE
   A.page,A.offset=page,math.max(first,index-(A.visibleRows or ROWS))
   redraw()
-  confirmBuy(lot)
+  confirmBuy(lot,A.buyNext)
  end)
  A.buyNext:ClearAllPoints();A.buyNext:SetPoint('RIGHT',A.buy,'LEFT',-9,0)
- StaticPopupDialogs.STORM_UI_MARKET_BUY={text='Buy %s for %s?',button1=YES,button2=NO,
-  OnAccept=function(_,lot)A.Purchase(lot)end,timeout=0,hideOnEscape=1,whileDead=0}
  A.box=box
  if A.BuildSell then A.sell=A.BuildSell(market,container)end
  A.buyMode=btn(market,'Buy',58,0,0,function()A.SetMode('buy')end)

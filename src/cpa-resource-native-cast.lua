@@ -109,11 +109,13 @@ L.Apply=function(...)
  if R.HorizontalTimers then R.HorizontalTimers.LoadSettings()end
  local a,b=apply(...)
  local c=L.config;local active={};for _,key in ipairs(L.keys)do active[key]=not c[key..'Deleted']end
+ if c.readouts then for _,row in ipairs(c.readouts)do if row.key then active[row.key]=true end end end
  local schema=E.CPA.schemas.resources
  if E.RemoveResourceSearchSection then for _,s in ipairs(schema.sections)do local key=s.id and s.id:match('^lane_(.+)$')
   if key and not active[key]then E.RemoveResourceSearchSection(s.id)end
  end end
  for _,key in ipairs(L.keys)do if active[key]and L.EnsureEditorSection then L.EnsureEditorSection(key)end end
+ if c.readouts and L.EnsureEditorSection then for _,row in ipairs(c.readouts)do if row.key then L.EnsureEditorSection(row.key)end end end
  L.styleActive=true;L.TickStyle();owner.Apply()
  if R.HorizontalTimers then R.HorizontalTimers.Apply()end
  return a,b

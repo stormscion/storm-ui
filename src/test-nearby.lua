@@ -26,14 +26,25 @@ function GetTime()return now end
 function IsInInstance()return inside end
 function wipe(t)for k in pairs(t)do t[k]=nil end end
 bit={band=function(a,b)return a==b and a or 0 end}
+local soundWorks=true
+local character='Player'
+EpochModsStormscionDB={}
+function GetRealmName()return 'Realm'end
 local E={CPA={RegisterModule=noop,SetPanelAppearance=noop,Font=noop},Settings=function()return cfg end,
- ModuleEnabled=function()return cfg.enabled end,ProgressBanners={Clear=noop,Show=function(_,kind,name)alerts[#alerts+1]=kind..' '..name end},
- AlertEffects={SoundOptions={},PlaySound=function(i)assert(i==1);sounds=sounds+1 end}}
+ ModuleEnabled=function()return cfg.enabled end,ProgressBanners={Warm=noop,Clear=function()
+  if StormUIProgressBanner.kind=='nearby'then StormUIProgressBanner:Hide()end
+ end,Show=function(_,label,name,kind)
+  StormUIProgressBanner.kind=kind and 'nearby';StormUIProgressBanner:Show();alerts[#alerts+1]=label..' '..name
+ end},AlertEffects={SoundOptions={},PlaySound=function(i)
+  assert(i==1);if soundWorks then sounds=sounds+1 end;return true,soundWorks
+ end}}
+function UnitName()return character end
 local pvp=true
 function UnitIsPVP()return pvp end
 function IsQuestWatched()return true end
 function api:UnregisterEvent(e)self.events[e]=nil end
 function api:IsShown()return self.visible end
+StormUIProgressBanner=frame()
 function api:SetText(s)self.text=s end
 function api:GetText()return self.text end
 EpochModsStormscion=E
@@ -62,8 +73,9 @@ log('Enemy');assert(not first.scripts.OnUpdate)
 log('Enemy',1784);log('Enemy',1784);assert(#alerts==2 and alerts[2]=='Stealth detected Enemy')
 now=3;N.Plate('Mogor');assert(alerts[3]=='Watch list Mogor')
 now=6;N.Plate('Sewer Beast',nil,'rares');assert(alerts[4]=='Rare creature Sewer Beast')
-local function objective(id,name,count,kind,units)
- return {{ref={role='A',id=id,name=name,kind=kind or 'U',units=units},line={count=count},quest={watched=true},style='objective'}}
+local function objective(id,name,count,kind,units,quest,slot)
+ return {{ref={role='A',id=id,name=name,kind=kind or 'U',units=units},line={count=count,slot=slot},
+  quest={id=quest or id,watched=true},style='objective'}}
 end
 E.QuestModel={NPCId=tonumber,units={[1]=objective(1,'Bandit',8),[2]=objective(2,'Boss',1),[3]=objective(30,'Token',1,'I','3'),[4]=objective(40,'Key',1,'I','4,5'),[5]=objective(5,'Witness',1)}}
 E.QuestModel.units[5][1].observation=true
@@ -77,8 +89,8 @@ assert(first.alpha>0 and first.alpha<1)
 now=33;driver.scripts.OnUpdate(driver,1)
 assert(N.frame.visible==true)
 now=37;driver.scripts.OnUpdate(driver,1);assert(N.frame.visible==false and not driver.scripts.OnUpdate)
-function GetNumQuestLogEntries()return 1 end
-function GetQuestLogTitle()return 'Hunt' end
+function GetNumQuestLogEntries()return 1,1 end
+function GetQuestLogTitle()return 'Hunt',nil,nil,nil,false,false,false,nil,101 end
 function GetNumQuestLeaderBoards()return 1 end
 function GetQuestLogLeaderBoard()return 'Wolf slain: 0/1','monster' end
 event('QUEST_LOG_UPDATE');N.Plate('Wolf');assert(alerts[7]=='Quest target Wolf')
@@ -115,7 +127,7 @@ local controls,panel={},nil
 E.CPA.SetArrangementPanelAppearance=noop
 E.CPA.ConfigureArrangementPanel=function(f)panel=f end
 E.CPA.ShowArrangementPanel=function(f)f:Show()end
-function UnitName()return 'Raven' end
+function UnitName(unit)return unit=='player'and character or 'Raven'end
 E.ConfigWidgets={button=function(_,text,_,click)
  local b=frame();b.click=click;controls[text]=controls[text]or b;return b end,
  text=frame,checkButton=frame,editBox=frame,tip=noop}
@@ -128,8 +140,36 @@ assert(cfg.watch==''and cfg.ignore=='Skip, Raven')
 controls.Remove.click();assert(cfg.ignore=='Skip')
 N.ToggleMenu();assert(not panel.visible)
 
+local logRows,collapsed,total={},false,nil
+function GetNumQuestLogEntries()return collapsed and 1 or #logRows,total or #logRows end
+function GetQuestLogTitle(i)
+ if collapsed then return 'Hidden',nil,nil,nil,true,true end
+ local row=logRows[i]
+ if row then return 'Hunt',nil,nil,nil,false,false,row.done,nil,row.id end
+end
+function IsQuestWatched(i)return logRows[i].watched~=false end
+function GetNumQuestLeaderBoards(i)return #logRows[i].lines end
+function GetQuestLogLeaderBoard(slot,i)
+ local row=logRows[i].lines[slot]
+ return row[1],row[2],row[3]
+end
+local function logQuest(id,...)
+ local row={id=id,lines={...}}
+ logRows[#logRows+1]=row
+ return row
+end
+local primary=logQuest(102,{'Boss slain: 0/1','monster'},{'Boss slain: 0/1','monster'})
+logQuest(106,{'Shade slain: 0/1','monster'})
+logQuest(107,{'Wraith slain: 0/1','monster'})
+logQuest(108,{'Shade slain: 0/1','monster'})
+local function model()
+ E.QuestModel.units={[2]=objective(2,'Boss',1,nil,nil,102,1),[6]=objective(6,'Shade',1,nil,nil,106,1),
+  [7]=objective(7,'Wraith',1,nil,nil,107,1),[8]=objective(8,'Shade',1,nil,nil,108,1)}
+ local rows=E.QuestModel.units[2]
+ rows[2]=objective(2,'Boss',1,nil,nil,102,2)[1]
+end
 E.QuestModel.NPCId=function(guid)return tonumber(guid:match('^(%d+):'))end
-E.QuestModel.units={[2]=objective(2,'Boss',1),[6]=objective(6,'Shade',1),[7]=objective(7,'Wraith',1)}
+model()
 N.ApplySettings()
 local function expire(at)
  now=at;driver.scripts.OnUpdate(driver,1)
@@ -141,51 +181,81 @@ local function checkAlerts(count,last)
 end
 local base=#alerts
 now=100;N.Plate('Boss','2:a');checkAlerts(base+1,'Quest target Boss')
-now=101;N.Plate('Boss','2:b');checkAlerts(base+1)
-now=102;N.Plate('Boss','2:c');checkAlerts(base+2,'Quest target Boss')
-expire(132)
-now=133;N.Plate('Boss','2:a');checkAlerts(base+2)
-assert(list.visible and first.entry.time==133)
-now=155;N.Plate('Boss');driver.scripts.OnUpdate(driver,1)
-assert(list.visible and first.entry.time==155 and first.amount.text=='now')
-expire(185)
-now=399.999;N.Plate('Boss','2:a');checkAlerts(base+2)
-now=400;N.Plate('Boss','2:a');checkAlerts(base+2)
-now=402;N.Plate('Boss','2:c');checkAlerts(base+3,'Quest target Boss')
-now=425;N.Plate('Boss','2:a');checkAlerts(base+3)
-now=450;N.Plate('Boss');checkAlerts(base+3)
-now=475;N.Plate('Boss','2:a');checkAlerts(base+3)
-expire(505)
-now=506;N.Plate('Boss','2:a');checkAlerts(base+4,'Quest target Boss')
-now=509;N.Plate('Boss','2:b');checkAlerts(base+5,'Quest target Boss')
-
-local mouseoverName,mouseoverGUID='Shade','6:a'
+local function saved()return EpochModsStormscionDB.nearbyQuestNotices[character..' - Realm']end
+assert(saved()[102][1][2] and saved()[102][2][2])
+local mouseoverName,mouseoverGUID='Boss','2:a'
 function UnitExists()return true end
 function UnitIsDeadOrGhost()return false end
 function UnitIsUnit()return false end
 function UnitIsPlayer()return false end
 function UnitClassification()return 'normal' end
-function UnitName()return mouseoverName end
+function UnitName(unit)return unit=='player'and character or mouseoverName end
 function UnitGUID()return mouseoverGUID end
 function UnitLevel()return 40 end
-now=520;N.Plate('Shade');checkAlerts(base+6,'Quest target Shade')
-expire(550)
-now=551;N.Plate('Shade','');checkAlerts(base+6)
-assert(first.entry.time==551)
-now=555;event('UPDATE_MOUSEOVER_UNIT');checkAlerts(base+6)
-assert(first.entry.time==555 and first.entry.level==40)
-now=557;N.Plate('Shade','6:b');checkAlerts(base+7,'Quest target Shade')
-expire(587)
-now=820;event('UPDATE_MOUSEOVER_UNIT');checkAlerts(base+8,'Quest target Shade')
-now=824;N.Plate('Shade');checkAlerts(base+8)
-expire(854)
-now=855;N.Plate('Shade');checkAlerts(base+8)
+now=101;event('UPDATE_MOUSEOVER_UNIT');event('PLAYER_TARGET_CHANGED')
+event('COMBAT_LOG_EVENT_UNFILTERED',now,'SWING_DAMAGE','2:a','Boss',0x800,nil,nil,0)
+checkAlerts(base+1)
+assert(first.entry.time==101 and first.entry.level==40)
+expire(131)
+now=460;N.Plate('Boss','2:b');checkAlerts(base+1)
+assert(list.visible and first.entry.time==460 and first.amount.text=='now')
+event('COMBAT_LOG_EVENT_UNFILTERED',now,'UNIT_DIED',nil,nil,0,'2:a','Boss',0x800)
+assert(list.visible)
+event('COMBAT_LOG_EVENT_UNFILTERED',now,'UNIT_DIED',nil,nil,0,'2:b','Boss',0x800)
+assert(not list.visible)
 
-now=900;N.Plate('Wraith');checkAlerts(base+9,'Quest target Wraith')
-expire(930)
-now=931;N.Plate('Wraith');checkAlerts(base+9)
-expire(961)
-now=1200;N.Plate('Wraith');checkAlerts(base+10,'Quest target Wraith')
+-- Reload the Lua module against the same saved table, with the log initially incomplete.
+collapsed=true;driver=nil;dofile('epoch-mods-nearby.lua');N=E.Nearby
+event('PLAYER_LOGIN');assert(saved()[102])
+collapsed=false;primary.watched=false;event('QUEST_LOG_UPDATE');N.Plate('Boss','2:c')
+assert(not N.frame and saved()[102])
+primary.watched=true;event('QUEST_WATCH_UPDATE');N.Plate('Boss','2:c');checkAlerts(base+1)
+local beforeZone=logRows
+logRows={};event('ZONE_CHANGED_NEW_AREA');event('PLAYER_ENTERING_WORLD');assert(saved()[102])
+logRows=beforeZone;event('QUEST_LOG_UPDATE');N.Plate('Boss','2:c');checkAlerts(base+1)
+character='Alt';now=463;event('PLAYER_ENTERING_WORLD');N.Plate('Boss','2:c');checkAlerts(base+2)
+assert(saved()[102][1][2]);character='Player';event('PLAYER_ENTERING_WORLD')
+
+-- Completion prunes just the finished objective, even while unwatched.
+primary.lines[1]={'Boss slain: 1/1','monster',true};primary.watched=false
+event('QUEST_LOG_UPDATE');driver.scripts.OnUpdate(driver,1)
+assert(not saved()[102][1]and saved()[102][2][2])
+primary.watched=true;event('QUEST_WATCH_UPDATE');N.Plate('Boss','2:c');checkAlerts(base+2)
+-- Abandon, reaccept, then turn in the same quest.
+table.remove(logRows,1);event('QUEST_LOG_UPDATE');N.Plate('Boss','2:c');assert(not saved()[102])
+primary=logQuest(102,{'Boss slain: 0/1','monster'},{'Boss slain: 0/1','monster'})
+now=470;event('QUEST_LOG_UPDATE');N.Plate('Boss','2:c');checkAlerts(base+3)
+primary.done=true;event('QUEST_LOG_UPDATE');N.Plate('Boss','2:c');assert(not saved()[102])
+
+-- Name-only matching and transfer are scoped to each objective. Known same-name IDs stay separate.
+now=472;N.Plate('Shade','6:a');checkAlerts(base+4)
+now=475;N.Plate(' shade ');checkAlerts(base+5)
+assert(saved()[106][1][6] and not saved()[106][1].shade and saved()[108][1].shade)
+now=478;N.Plate('Shade','8:b');checkAlerts(base+5)
+assert(saved()[108][1][8]and not saved()[108][1].shade)
+logQuest(109,{'Shade slain: 0/1','monster'})
+E.QuestModel.units[8][2]=objective(8,'Shade',1,nil,nil,109,1)[1]
+now=480;event('QUEST_LOG_UPDATE');N.Plate('Shade','8:c');checkAlerts(base+6)
+
+-- Retry after throttling, disabled output, and failed playback with a busy banner.
+now=481;N.Plate('Wraith','7:a');assert(not saved()[107]);checkAlerts(base+6)
+now=483;cfg.toast,cfg.sound=false,1;N.Plate('Wraith','7:a');assert(not saved()[107]);checkAlerts(base+6)
+cfg.toast,cfg.sound,soundWorks=true,2,false
+StormUIProgressBanner.kind='quest';StormUIProgressBanner:Show()
+N.Plate('Wraith','7:a');assert(not saved()[107]);checkAlerts(base+6)
+now=484;StormUIProgressBanner:Hide();driver.scripts.OnUpdate(driver,1)
+assert(saved()[107][1][7]and #alerts==base+7 and sounds==base+6)
+
+-- The native quest log keeps one name fallback per objective even when the
+-- optional model is unavailable. The first ID inherits it, the second can alert.
+cfg.sound=1;E.QuestModel=nil
+logQuest(110,{'Sentinel slain: 0/1','monster'})
+now=486;event('QUEST_LOG_UPDATE');N.Plate('Sentinel');assert(#alerts==base+8)
+now=490;N.Plate('Sentinel','0xF1300000AA000001');assert(#alerts==base+8)
+now=492;N.Plate('Sentinel','0xF1300000AB000001');assert(#alerts==base+9)
+assert(saved()[110][1][170]and saved()[110][1][171]and not saved()[110][1].sentinel)
+now=495;event('QUEST_ACCEPTED',#logRows,110);N.Plate('Sentinel','0xF1300000AA000001')
+assert(#alerts==base+10 and saved()[110][1][170]and not saved()[110][1][171])
 
 local env=setmetatable({E={ApplyClassDefaults=noop,GearRack={Available=function()return true end}}}, {__index=_G})
 setfenv(assert(loadfile('epoch-mods-setup-policy.lua')),env)()
@@ -202,4 +272,4 @@ for _,mode in ipairs({'basic','balanced','enhanced'})do
  assert(p.nearby.enabled==(mode~='basic')and p.playerframe.targetRange==(mode~='basic'))
  assert(p.nearby.showList==(mode=='enhanced')and (p.nearby.sound>1)==(mode=='enhanced'))
 end
-print('PASS: Nearby alerts, quest spawn and name cooldowns, global throttle, sighting refresh and expiry, preview, instance and module gates')
+print('PASS: Nearby alerts, persisted quest objective and NPC notices, sighting refresh and expiry, preview, instance and module gates')

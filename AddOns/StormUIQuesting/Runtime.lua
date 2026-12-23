@@ -1,3 +1,401 @@
+local createPartyQuestSharing
+do
+local prefix='StormUIQuest'
+local helloPeriod,reportPeriod,lease=4,5,12
+local packetLimit,rowsPerPacket,maxParts=230,8,4
+local retiredTokenLimit=24
+-- V1 hello advertises the session token, sequence and observed tokens.
+-- The dungeon scope is sent only after the full roster confirms those tokens.
+-- A report carries the agreed token set, a sequence and numbered chunks.
+-- Revoke carries only the withdrawn session token.
+local function integer(text,max,zero)
+ if text=='0'and zero then return 0 end
+ if not text or #text>9 or not text:match('^[1-9]%d*$')then return end
+ local value=tonumber(text)
+ if value<=max then return value end
+end
+local function token(value)return value and #value==12 and value:match('^[0-9a-f]+$')end
+local function tokenList(value)
+ if not value or #value>64 then return end
+ local last,parts=nil,{}
+ for part in value:gmatch('[^,]+')do
+  if not token(part)or last and part<=last then return end
+  parts[#parts+1]=part;last=part
+ end
+ if #parts>0 and table.concat(parts,',')==value then return value end
+end
+local function playerName(name,realm)
+ if type(name)~='string'or name==''then return end
+ local bare,suffix=name:match('^([^%-]+)%-(.+)$')
+ if bare then name,realm=bare,suffix end
+ if type(realm)=='string'then realm=realm:lower():gsub('%s','')end
+ if name:find('[%s%c|,=]')or realm and realm:find('[%c|,=]')then return end
+ return name,realm~=''and realm or nil
+end
+local function partyRoster()
+ if not (GetNumPartyMembers and GetNumRaidMembers and UnitName and UnitGUID)then return nil,'unavailable'end
+ local raid,count=GetNumRaidMembers(),GetNumPartyMembers()
+ if type(raid)~='number'or raid<0 or raid%1~=0 or type(count)~='number'or count<0 or count>4 or count%1~=0 then
+  return nil,'unavailable'
+ end
+ if raid>0 then return nil,'raid'end
+ if count==0 then return nil,'solo'end
+ local home=GetRealmName and GetRealmName()
+ home=type(home)=='string'and home:lower():gsub('%s','')or nil
+ local byName,byGUID,bareCount,keys={},{},{},{}
+ local self
+ for i=0,count do
+  local unit=i==0 and 'player'or 'party'..i
+  local guid=UnitGUID(unit)
+  local name,realm=playerName(UnitName(unit))
+  if type(guid)~='string'or #guid>80 or not guid:match('^[%w%-]+$')or byGUID[guid]or not name then return nil,'unavailable'end
+  realm=realm or home
+  local bare=name:lower()
+  local full=realm and bare..'-'..realm
+  if full and byName[full]then return nil,'unavailable'end
+  local peer={guid=guid,name=name,bare=bare,realm=realm}
+  if full then byName[full]=peer end
+  byGUID[guid]=peer
+  bareCount[bare]=(bareCount[bare]or 0)+1
+  keys[#keys+1]=guid..'='..(full or bare)
+  if i==0 then self=guid end
+ end
+ for _,peer in pairs(byGUID)do
+  if bareCount[peer.bare]==1 and peer.realm==home then byName[peer.bare]=peer end
+  if peer.realm and (bareCount[peer.bare]>1 or peer.realm~=home)then peer.name=peer.name..'-'..peer.realm end
+ end
+ table.sort(keys)
+ return {key=table.concat(keys,','),byName=byName,byGUID=byGUID,self=self,size=count}
+end
+local function readRows(text,allowed)
+ local rows,last={},0
+ for entry in text:gmatch('[^,]+')do
+  local id,state,value=entry:match('^(%d+):([ar])([%d?]*)$')
+  id=integer(id,999999999)
+  if not id or id<=last or not allowed[id]or #rows==rowsPerPacket then return end
+  local percent=state=='a'and integer(value,100,true)
+  if state=='r'and value~=''or state=='a'and value~='?'and percent==nil then return end
+  rows[#rows+1]={id=id,state=state,percent=percent or nil}
+  last=id
+ end
+ if #rows==0 and text~=''or text:sub(1,1)==','or text:sub(-1)==','or text:find(',,',1,true)then return end
+ return rows
+end
+local function encodeRows(ids,records,progress)
+ local parts,rows={},{}
+ for _,id in ipairs(ids)do
+  local record=records[id]
+  if record and not record.failed then
+   if #rows==rowsPerPacket then
+    parts[#parts+1]=table.concat(rows,',');rows={}
+    if #parts==maxParts then return end
+   end
+   rows[#rows+1]=id..':'..(record.done and 'r'or 'a'..(progress(record)or '?'))
+  end
+ end
+ parts[#parts+1]=table.concat(rows,',')
+ return parts
+end
+local function chatSucceeded(ok,result,modern)
+ if not ok then return false end
+ -- Current C_ChatInfo APIs return enums. Older clients can return a flag or nothing.
+ if modern and type(result)=='number'then return result==0 end
+ return result~=false and result~=0
+end
+
+function createPartyQuestSharing(context,questLog,progress,changed)
+ local P={}
+ local frame=CreateFrame('Frame')
+ local send,modernSend,attemptedRegistration,enabled,session,pendingStop
+ local nextSend,serial,lastState=0,0
+ local function transport()
+  if not attemptedRegistration then
+   local method,register=SendAddonMessage,RegisterAddonMessagePrefix
+   local modernMethod,modernRegister=type(method)~='function',type(register)~='function'
+   if modernMethod then method=C_ChatInfo and C_ChatInfo.SendAddonMessage end
+   if modernRegister then register=C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix end
+   if type(method)=='function'and type(GetTime)=='function'then
+    attemptedRegistration=true
+    local registered=not register
+    if register then
+     local ok,result=pcall(register,prefix)
+     registered=chatSucceeded(ok,result,modernRegister)
+    end
+    if registered then send,modernSend=method,modernMethod end
+   end
+  end
+  return send
+ end
+ local function transmit(message,now)
+  if #message>packetLimit then return end
+  nextSend=now+.25
+  local ok,result=pcall(send,prefix,message,'PARTY')
+  return chatSucceeded(ok,result,modernSend)
+ end
+ local function retire(peer,value)
+  if peer.retired[value]then return true end
+  if peer.retiredCount==retiredTokenLimit then return false end
+  peer.retiredCount=peer.retiredCount+1
+  peer.retired[value]=true
+  return true
+ end
+ local function refreshAgreement(s,now)
+  local previous,wasMatched=s.agreed,s.matched
+  local tokens={s.token}
+  for _,peer in pairs(s.peers)do
+   if peer.token then tokens[#tokens+1]=peer.token end
+  end
+  table.sort(tokens)
+  local observed=table.concat(tokens,',')
+  if s.observed~=observed then
+   s.observed=observed;s.nextHello=math.min(s.nextHello,(s.helloSent or -helloPeriod)+1)
+  end
+  -- PARTY delivers to the full roster. Every member must confirm the same
+  -- set of current sessions before anyone can publish quest data.
+  local agreed=#tokens==s.roster.size+1 and tokenList(observed)
+  for _,peer in pairs(s.peers)do
+   if not agreed or peer.ack~=agreed then agreed=nil;break end
+  end
+  s.agreed=agreed
+  if previous~=agreed then
+   s.nextHello=math.min(s.nextHello,(s.helloSent or -helloPeriod)+1)
+  end
+  local matched=agreed~=nil
+  local mismatch
+  if matched then
+   for _,peer in pairs(s.peers)do
+    if peer.scope~=s.scope then
+     matched=false
+     if peer.scope~='-'then mismatch=true end
+    end
+   end
+  end
+  s.matched,s.mismatch=matched,mismatch
+  if previous~=agreed or wasMatched~=matched then
+   s.batch=nil;s.nextReport=now
+   for _,peer in pairs(s.peers)do peer.report,peer.pending=nil,nil end
+   return true
+  end
+  local expired
+  for _,peer in pairs(s.peers)do
+   if peer.report and now-peer.report.at>=lease then peer.report=nil;expired=true end
+   if peer.pending and now-peer.pending.at>=lease then peer.pending=nil end
+  end
+  return expired
+ end
+ local function reconcile(now,reset)
+  local scope,ids,paused
+  if enabled and send then scope,ids,paused=context()end
+  local roster,problem
+  if send and (scope or pendingStop or session)then roster,problem=partyRoster()end
+  if not roster then scope=nil end
+  local state=not enabled and 'off'or not send and 'unavailable'or paused or problem or not scope and 'closed'or 'waiting'
+  local dirty
+  if session then
+   for _,peer in pairs(session.peers)do
+    if peer.helloAt and now-peer.helloAt>=lease then reset=true;break end
+   end
+  end
+  if session and ids~=session.catalogue then reset=true end
+  if session and (reset or session.scope~=scope or session.roster.key~=(roster and roster.key))then
+   if roster and roster.key==session.roster.key and session.helloSent then
+    pendingStop={token=session.token,roster=roster.key,untilTime=now+2}
+   end
+   session=nil;dirty=true
+  end
+  if pendingStop and (not roster or pendingStop.roster~=roster.key or now>=pendingStop.untilTime)then pendingStop=nil end
+  if scope and ids and not session then
+   local peers,allowed,sorted={},{},{}
+   for guid,name in pairs(roster.byGUID)do
+    if guid~=roster.self then peers[guid]={name=name.name,retired={},retiredCount=0,budget=12,budgetAt=now}end
+   end
+   for _,id in ipairs(ids)do
+    if type(id)=='number'and id>=1 and id<=999999999 and id%1==0 and not allowed[id]then
+     allowed[id]=true;sorted[#sorted+1]=id
+    end
+   end
+   table.sort(sorted)
+   if #sorted>0 then
+    serial=(serial+1)%65536
+    local nonce=('%04x%04x%04x'):format(math.random(0,65535),math.random(0,65535),serial)
+    session={scope=scope,roster=roster,peers=peers,ids=sorted,catalogue=ids,allowed=allowed,
+     token=nonce,sequence=0,nextHello=now,nextReport=now}
+    dirty=true
+   end
+  end
+  if session and refreshAgreement(session,now)then dirty=true end
+  if session then
+   if session.matched then state='sharing'
+   elseif session.mismatch then state='scope'end
+  end
+  if state~=lastState then dirty=true;lastState=state end
+  return dirty
+ end
+ local function nextSequence(s)
+  s.sequence=s.sequence+1
+  return s.sequence
+ end
+ local function tick(now)
+  local dirty=reconcile(now)
+  local s=session
+  if now>=nextSend then
+   local records=s and s.matched and s.advertised==s.agreed and s.advertisedScope==s.scope and questLog()
+   if s and s.batch and s.batch.records~=records then s.batch=nil end
+   if pendingStop then
+    transmit('1|X|'..pendingStop.token,now);pendingStop=nil
+   elseif s and now>=s.nextHello and not s.batch then
+    local scope=s.agreed and s.scope or '-'
+    local message=table.concat({'1','H',scope,s.token,nextSequence(s),s.observed},'|')
+    if transmit(message,now)then s.helloSent,s.advertised,s.advertisedScope=now,s.observed,scope end
+    s.nextHello=now+helloPeriod
+   elseif records then
+    if not s.batch and now>=s.nextReport then
+     local parts=encodeRows(s.ids,records,progress)
+     s.nextReport=now+reportPeriod
+     if parts then s.batch={parts=parts,index=1,sequence=nextSequence(s),records=records}end
+    end
+    local batch=s.batch
+    if batch then
+     local message=table.concat({'1','D',s.token,batch.sequence,s.agreed,batch.index,#batch.parts,batch.parts[batch.index]},'|')
+     if transmit(message,now)then batch.index=batch.index+1
+     else s.batch=nil end
+     if batch.index>#batch.parts then s.batch=nil end
+    end
+   end
+  end
+  return dirty
+ end
+ local function receive(s,peer,message,now)
+  local revoked=message:match('^1|X|([^|]+)$')
+  if token(revoked)then
+   -- A fresh local token invalidates old acknowledgements before the bounded history is discarded.
+   if not retire(peer,revoked)then return reconcile(now,true)end
+   if peer.token==revoked then peer.token,peer.helloAt,peer.ack=nil,nil,nil end
+   return refreshAgreement(s,now)
+  end
+  local scope,nonce,sequence,ack=message:match('^1|H|([^|]+)|([^|]+)|(%d+)|([^|]+)$')
+  if scope then
+   sequence=integer(sequence,999999999)
+   if (scope~='-'and (#scope>62 or not scope:match("^[EW]:[a-z0-9 .,'%-]+$")))
+      or not token(nonce)or nonce==s.token or not sequence or not tokenList(ack)
+      or not (','..ack..','):find(','..nonce..',',1,true)or peer.retired[nonce]then return end
+   if peer.token==nonce then
+    if sequence<=peer.helloSequence then return end
+   else
+    if peer.token then
+     -- A delayed hello from a prior handshake cannot replace a known peer for this token.
+     if not (','..ack..','):find(','..s.token..',',1,true)then return end
+     if not retire(peer,peer.token)then return reconcile(now,true)end
+    end
+    peer.token,peer.dataSequence=nonce,nil
+   end
+   peer.helloSequence,peer.helloAt,peer.ack,peer.scope=sequence,now,ack,scope
+   return refreshAgreement(s,now)
+  end
+  if not s.matched or s.advertised~=s.agreed or s.advertisedScope~=s.scope then return end
+  local group,index,total,text
+  nonce,sequence,group,index,total,text=message:match('^1|D|([^|]+)|(%d+)|([^|]+)|(%d+)|(%d+)|([^|]*)$')
+  if nonce~=peer.token or group~=s.agreed then return end
+  sequence,index,total=integer(sequence,999999999),integer(index,maxParts),integer(total,maxParts)
+  if not sequence or sequence<=peer.helloSequence or not index or not total or index>total
+     or peer.dataSequence and sequence<peer.dataSequence then return end
+  local rows=readRows(text,s.allowed)
+  if not rows or index<total and #rows~=rowsPerPacket or total>1 and #rows==0 then return end
+  if not peer.dataSequence or sequence>peer.dataSequence then
+   peer.dataSequence=sequence
+   peer.pending={at=now,total=total,parts={},count=0}
+  end
+  local pending=peer.pending
+  if not pending then return end
+  local part=pending.parts[index]
+  if pending.total~=total or part and part.text~=text then peer.pending=nil;return end
+  if part then return end
+  pending.parts[index]={rows=rows,text=text}
+  pending.count=pending.count+1
+  if pending.count~=total then return end
+  peer.pending=nil
+  local fragments={}
+  for i,fragment in ipairs(pending.parts)do fragments[i]=fragment.text end
+  local contents=table.concat(fragments,'|')
+  if peer.report and peer.report.contents==contents then
+   peer.report.at=now
+   return
+  end
+  -- Only a complete, ordered snapshot can establish that a quest is absent.
+  local report,last={},0
+  for _,fragment in ipairs(pending.parts)do
+   for _,row in ipairs(fragment.rows)do
+    if row.id<=last then return end
+    report[row.id]=row;last=row.id
+   end
+  end
+  peer.report={rows=report,at=now,contents=contents}
+  return true
+ end
+ function P.Refresh(reset)
+  if send and reconcile(GetTime(),reset)then changed()end
+ end
+ function P.Apply(wanted)
+  if enabled==wanted then return end
+  enabled=wanted
+  local available
+  if enabled and transport()then
+   local ok,result=pcall(frame.RegisterEvent,frame,'CHAT_MSG_ADDON')
+   available=ok and result~=false and result~=0
+  end
+  if enabled and not available then send=nil end
+  for _,event in ipairs({'PARTY_MEMBERS_CHANGED','RAID_ROSTER_UPDATE'})do
+   if available then pcall(frame.RegisterEvent,frame,event)
+   else frame:UnregisterEvent(event)end
+  end
+  if not available then frame:UnregisterEvent('CHAT_MSG_ADDON')end
+  P.Refresh()
+  if available or pendingStop then
+   frame:SetScript('OnUpdate',function(self,elapsed)
+    self.elapsed=(self.elapsed or 0)+elapsed
+    if self.elapsed<.25 then return end
+    self.elapsed=0
+    if tick(GetTime())then changed()end
+    if not enabled and not pendingStop then self:SetScript('OnUpdate',nil)end
+   end)
+  else frame:SetScript('OnUpdate',nil)end
+  if not send then lastState=enabled and 'unavailable'or 'off';changed()end
+ end
+ function P.Status()
+  local s=session
+  local status={state=lastState or 'off',peers={},reported=0}
+  if not s then return status end
+  for _,peer in pairs(s.peers)do
+   local rows=peer.report and peer.report.rows
+   status.peers[#status.peers+1]={name=peer.name,rows=rows}
+   if rows then status.reported=status.reported+1 end
+  end
+  table.sort(status.peers,function(a,b)return a.name<b.name end)
+  return status
+ end
+ frame:SetScript('OnEvent',function(_,event,tag,message,channel,sender)
+  if event~='CHAT_MSG_ADDON'then P.Refresh(event=='PARTY_MEMBERS_CHANGED');return end
+  if not enabled or not send or tag~=prefix or channel~='PARTY'or type(message)~='string'or #message>packetLimit
+      or type(sender)~='string'or #sender>128 then return end
+  local now=GetTime()
+  local dirty=reconcile(now)
+  if session then
+   local name,realm=playerName(sender)
+   local member=name and session.roster.byName[name:lower()..(realm and '-'..realm or '')]
+   local peer=member and session.peers[member.guid]
+   if peer then
+    peer.budget=math.min(12,peer.budget+(now-peer.budgetAt)*3);peer.budgetAt=now
+    if peer.budget>=1 then
+     peer.budget=peer.budget-1
+     if receive(session,peer,message,now)then dirty=true end
+    end
+   end
+  end
+  if dirty then changed()end
+ end)
+ return P
+end
+end
 do
 local E=EpochModsStormscion
 local L,D,M,V,T=E.QuestingLoader,E.QuestData,E.QuestModel,E.QuestViews,E.QuestTracking
@@ -25,6 +423,7 @@ local nativeOfferZone,nativeOffers,nativeOfferRequest
 local observedOffers={}
 local overviewOffers
 local dungeonSelection
+local party,partyCatalogue
 local starts,starterIDs,turnIns,turnInIDs={},{},{},{}
 local B=E.ProgressBanners
 local completionEnabled,completionBaseline
@@ -49,12 +448,13 @@ end
 local function miniOffers()return settings.minimap~=false and L.MapOffers(settings,'minimap')and openMini()end
 local function wantsBadges()return settings.nameplateIcons~=false and E.ModuleEnabled('nameplates')end
 local function activeCount()
+ if not GetNumQuestLogEntries then return 0 end
  local entries,quests=GetNumQuestLogEntries()
  return quests or entries or 0
 end
 local function wantsBackgroundSnapshot()
  -- Keep the last snapshot eligible for one final refresh when its quests leave the log.
- return (completionEnabled or wantsBadges()) and (#M.order>0 or activeCount()>0)
+ return (completionEnabled or wantsBadges()or E.Nearby and E.Nearby.UsesQuestGoals())and (#M.order>0 or activeCount()>0)
 end
 local function updateNeeded()
  return openWorld()or miniOffers()or (openMini()and (tracking()or activeCount()>0 or next(starterIDs)))or (wantsBadges()and activeCount()>0)
@@ -166,6 +566,7 @@ local function hideRemoteMini()
 end
 local function worldChanged()
  if not active or settingMiniMap then return end
+ party.Refresh()
  local scope=V.WorldScope()
  local opened=openWorld()
  local localMap=miniToken and miniToken==V.Token()
@@ -279,10 +680,44 @@ local function playerInstance()
  if GetInstanceInfo then name,kind,difficulty,_,size=GetInstanceInfo()end
  if kind=='party'or kind=='raid'then return name,kind,difficulty,size end
 end
-local function instanceContext()
+function R.DungeonContext()
  local name,kind,difficulty,size=playerInstance()
- if dungeonSelection and not D.SameInstance(name,dungeonSelection[2])then return dungeonSelection[2]end
+ local area=GetCurrentMapAreaID and GetCurrentMapAreaID()
+ local token=GetMapInfo and GetMapInfo()
+ local browsed=D.BrowsedDungeon(area,token)
+ if dungeonSelection and area and area>0 and area~=dungeonSelection[1]then dungeonSelection=nil end
+ if browsed and dungeonSelection and not D.SameInstance(browsed,dungeonSelection[2])then dungeonSelection=nil end
+ browsed=browsed or dungeonSelection and dungeonSelection[2]
+ if browsed and not D.SameInstance(name,browsed)then return browsed end
  return name,kind,difficulty,size
+end
+local function partyContext()
+ if not active or settings.worldMap==false or settings.dungeonPrepCollapsed==true or not shown(WorldMapFrame)
+    or InCombatLockdown()or not partyCatalogue or not V.DungeonPartyVisible(partyCatalogue.name)then return end
+ local name,kind=R.DungeonContext()
+ if kind=='raid'or select(2,playerInstance())=='raid'then return nil,nil,'raid'end
+ if not D.SameInstance(name,partyCatalogue.name)then return end
+ local key=D.InstanceKey(name)
+ local pack=provider=='Epoch'and 'E'or provider=='Standard'and 'W'
+ if pack and key and #key<=60 and key:match("^[a-z0-9 .,'%-]+$")then
+  return pack..':'..key,partyCatalogue.ids
+ end
+end
+party=createPartyQuestSharing(partyContext,function()
+ if not snapshotDirty and not buildingSnapshot and M.partyLogComplete then return M.active end
+end,M.PartyObjectivePercent,function()
+ if V.RefreshDungeonParty then V.RefreshDungeonParty()end
+end)
+function R.DungeonPartyStatus()
+ return party.Status()
+end
+function R.SetDungeonPartySharing(wanted)
+ if not active or InCombatLockdown()then return end
+ settings.dungeonPartySharing=wanted==true
+ party.Apply(settings.dungeonPartySharing)
+end
+function R.RefreshDungeonParty()
+ party.Refresh()
 end
 local function dungeonEndpoint(quest,role,faction,checkAvailability)
  local source,point
@@ -311,7 +746,7 @@ end
 local function dungeonQuestStatus(id)
  local progress=M.active[id]
  if progress then return progress.done and 'ready'or 'active',progress end
- if M.complete and M.complete[id]then return 'completed' end
+ if M.complete and M.complete[id]or M.inferred[id]then return 'completed' end
 end
 local function updateDungeonMarkers()
  for id in pairs(starterIDs)do
@@ -373,31 +808,44 @@ local function dungeonMatchesCharacter(quest,context)
  end
  return not foreignStarter
 end
-local function dungeonPrerequisiteStarter(requirements,context,seen,depth)
- if not requirements or depth>12 then return end
- for value in requirements:gmatch('%d+')do
-  local id=tonumber(value)
-  if not (seen[id]or context.active[id]or context.complete[id]or context.inferred[id])then
-   seen[id]=true
-   local quest=D.Quest(id)
-   if quest and dungeonMatchesCharacter(quest,context)and M.QuestVisible(quest,settings)then
-    local state=M.OfferState(quest,context,true)
-    if state=='available'or state=='trivial'then
-     local starter=dungeonOffer(quest,state,context.faction,nil,true)
-     if starter and (starter.point or starter.event)then return starter end
-    else
-     local starter=dungeonPrerequisiteStarter(M.MissingQuestPrerequisites(quest,context),context,seen,depth+1)
-     if starter then return starter end
+-- Walk the unmet branches, including outdoor and other-instance lead-ins.
+-- Prefer an actionable alternative, and never loop on a cyclic data record.
+local function dungeonPrerequisiteStarter(offer,context,checkpoint)
+ local seen,queue,at={[offer.quest.id]=true},{offer.prerequisites},1
+ local fallback
+ while queue[at]do
+  for value in queue[at]:gmatch('%d+')do
+   local id=tonumber(value)
+   if not (seen[id]or context.active[id]or context.complete[id]or context.inferred[id])then
+    seen[id]=true
+    local quest=D.Quest(id)
+    if not quest then offer.missingStep=true
+    elseif dungeonMatchesCharacter(quest,context)then
+     local prior=M.MissingQuestPrerequisites(quest,context)
+     if prior then queue[#queue+1]=prior
+     elseif M.QuestVisible(quest,settings)then
+      local state=M.OfferState(quest,context,true)
+      local starter=dungeonOffer(quest,state,context.faction,nil,true)
+      if starter and (starter.point or starter.event)then
+       if state=='available'or state=='trivial'then return starter end
+       fallback=fallback or starter
+      end
+     end
     end
+    checkpoint()
    end
   end
+  at=at+1
  end
+ return fallback
 end
-local function dungeonQuests()
- local name,kind,difficulty,size=instanceContext()
- if not name then return end
- local ids=D.InstanceQuestIDs(name,coroutine.yield)
- if not ids then return name,{},'No known quests for this dungeon' end
+function R.DungeonQuests(name,kind,difficulty,size,checkpoint)
+ local ids=D.InstanceQuestIDs(name,checkpoint)
+ local info={difficulty=difficulty,partyIDs=ids,partyOffers={}}
+ if not ids then
+  info.unavailable=not (D.selected and D.selected.categories)and 'Quest index unavailable'or 'No quest data for this dungeon'
+  return {},info
+ end
  local historyStatus
  if not M.complete then
   requestHistory()
@@ -409,6 +857,11 @@ local function dungeonQuests()
  local offers={}
  for _,id in ipairs(ids)do
   local quest=D.Quest(id)
+  if not quest then
+   info.partial=true
+   local active=context.active[id]
+   if active then quest={id=id,title=active.title,level=active.logLevel or 0,refs={},skill=0}end
+  end
   if quest and (context.active[id]or dungeonMatchesCharacter(quest,context))then
    local status,progress=dungeonQuestStatus(id)
    local state=not status and M.OfferState(quest,context,true)
@@ -424,22 +877,35 @@ local function dungeonQuests()
     offer=dungeonOffer(quest,state,context.faction,'unavailable')
     offer.prerequisites,offer.needsPrior=M.MissingQuestPrerequisites(quest,context)
     if offer.needsPrior=='missing'then
-     offer.prerequisiteStarter=dungeonPrerequisiteStarter(offer.prerequisites,context,{[id]=true},1)
+     offer.prerequisiteStarter=dungeonPrerequisiteStarter(offer,context,checkpoint)
     end
     offer.reason=(not M.QuestProfessionMatches(quest,context)and 'Profession requirement not met')or difficultyRequirement
      or (quest.level>context.level and 'Level requirement not met')
      or (quest.maximum>0 and context.level>quest.maximum and ('Maximum level %d'):format(quest.maximum))
      or (not context.complete and historyStatus)
+     or (not offer.ref and not offer.event and 'Starter data unavailable')
+    if historyStatus then
+     info.history=historyStatus
+     if offer.reason==historyStatus then offer.status='unknown'end
+    end
    end
    offer.progress=progress
+   offer.preparation=status or (offer.needsPrior=='missing'and 'missing')
+    or (offer.status=='notStarted'and 'available')or 'unavailable'
    offer.mapHidden=not M.QuestVisible(quest,settings)
    if status=='ready'then
     local ref,point=dungeonEndpoint(quest,'F',context.faction)
     if point then offer.finish={quest=offer.quest,ref=ref,point=point}end
    end
    offers[#offers+1]=offer
+  else
+   info.partyOffers[#info.partyOffers+1]={
+    quest=quest or {id=id,title=('Quest #%d'):format(id),level=0,refs={}},
+    status='unavailable',partyOnly=true,mapHidden=true,
+    reason=quest and 'Unavailable for this character'or 'Quest record unavailable',
+   }
   end
-  coroutine.yield()
+  checkpoint()
  end
  table.sort(offers,function(a,b)
   if (a.status=='unavailable')~=(b.status=='unavailable')then return b.status=='unavailable'end
@@ -447,7 +913,14 @@ local function dungeonQuests()
   if a.quest.title~=b.quest.title then return a.quest.title<b.quest.title end
   return a.quest.id<b.quest.id
  end)
- return name,offers,#offers==0 and 'No known quests for your character'or nil
+ if info.partial and #offers==0 then info.unavailable='Quest records unavailable' end
+ return offers,info
+end
+local function dungeonQuests()
+ local name,kind,difficulty,size=R.DungeonContext()
+ if not name then return end
+ local offers,info=R.DungeonQuests(name,kind,difficulty,size,coroutine.yield)
+ return name,offers,info
 end
 local function visitStarters(ids,eligibility,visit,checkpoint,seen)
  for entry in ids:gmatch('%d+')do
@@ -990,7 +1463,7 @@ local function readSnapshot(yield)
    for _,id in ipairs(M.order)do
     local before,row=previous[id],M.active[id]
     if before and not before.done and row.done and row.title then
-     B.Show('quest','Quest complete',row.title)
+     B.Show('quest','Quest complete',row.title,nil,id)
     end
    end
   end
@@ -1083,7 +1556,16 @@ local function restoreOutdoorTerrain(token)
  end
 end
 local function prepare()
- if not D.Use(provider)then tooltipRequest=nil;return end
+ if not D.Use(provider)then
+  tooltipRequest=nil
+  partyCatalogue=nil;party.Refresh()
+  if openWorld()and settings.worldMap~=false then
+   local name,_,difficulty=R.DungeonContext()
+   V.ShowDungeonMap(name,{}, {unavailable='Quest index unavailable',difficulty=difficulty},true)
+   if name then V.ShowWorldControls(nil,false,true,false,true,false)else V.HideWorld()end
+  end
+  return
+ end
  coroutine.yield()
  if snapshotDirty then
   snapshotDirty=false;buildingSnapshot=true
@@ -1139,8 +1621,12 @@ local function prepare()
  if controlsEnabled then instance,offers,instanceStatus=dungeonQuests()end
  if not openWorld()then return end
  local currentScope=V.WorldScope()
- if scope~=currentScope then redraw(false);return end
+ -- Two instances can both have a nil outdoor scope. Don't paint the old
+ -- dungeon if the map changed while the catalogue yielded between shards.
+ if scope~=currentScope or controlsEnabled and instance~=R.DungeonContext()then redraw(false);return end
  lastWorldScope=scope
+ partyCatalogue=instanceStatus and instanceStatus.partyIDs and {name=instance,ids=instanceStatus.partyIDs}or nil
+ party.Refresh()
  V.ShowDungeonMap(instance,offers,instanceStatus,controlsEnabled)
  if not scope then
   V.HideWorldPins()
@@ -1373,6 +1859,7 @@ function R.ToggleDungeonMarker(offer)
  overviewOffers=nil
  if prerequisite then
   R.focus,pendingFocus,logFocus=nil,nil,nil
+  dungeonSelection=nil
   V.ClearWorldCache()
   selectQuestZone(offer.point.token)
  end
@@ -1435,6 +1922,7 @@ local function install()
    V.HideWorld();lastWorldScope=nil
    cancelJob()
    dungeonSelection=nil
+   partyCatalogue=nil;party.Refresh()
    if logFocus then logFocus.flash=nil end
    pendingFocus=nil;positionAttempt=nil;miniElapsed=.125;redraw(false)
   end)
@@ -1487,6 +1975,7 @@ function R.ApplySettings(enabled,nextProvider)
   nativeOfferZone,nativeOffers,nativeOfferRequest=nil,nil,nil
   observedOffers={}
   dungeonSelection=nil;starts,starterIDs,turnIns,turnInIDs={},{},{},{}
+  partyCatalogue=nil;party.Apply(false)
   R.focus,logFocus=nil,nil;T.ClearSearch();T.ClearCoins();V.Release();M.Clear();D.Clear()
   return
  end
@@ -1513,6 +2002,7 @@ function R.ApplySettings(enabled,nextProvider)
   nativeOfferZone,nativeOffers,nativeOfferRequest=nil,nil,nil
   observedOffers={}
   dungeonSelection=nil;starts,turnIns={},{}
+  partyCatalogue=nil
   T.ClearSearch();T.ClearCoins();V.Release();M.Clear();D.Clear()
  end
  if not tracksCoins()then T.ClearCoins()end
@@ -1523,6 +2013,8 @@ function R.ApplySettings(enabled,nextProvider)
  combatMiniDirty,combatMiniJob,combatMiniDeferred=nil,nil,nil
  job=nil;buildingSnapshot=nil
  V.ClearWorldCache();V.Hide();miniPoints,miniToken,miniRemote={},nil,nil
+ party.Apply(settings.dungeonPartySharing==true)
+ party.Refresh()
  redraw(false)
 end
 driver:SetScript('OnEvent',function(_,event)
@@ -1543,6 +2035,7 @@ driver:SetScript('OnEvent',function(_,event)
   end
   redraw(false)
  elseif event=='PLAYER_REGEN_DISABLED'then
+  party.Refresh()
   if job then cancelJob();dirty=true end
   if openWorld()then replayCombatWorld(V.WorldScope())end
   combatSnapshotDirty,combatMiniDirty=snapshotDirty,snapshotDirty
@@ -1584,6 +2077,8 @@ driver:SetScript('OnEvent',function(_,event)
   miniElapsed=.125
  elseif event=='PLAYER_ENTERING_WORLD'or event=='ZONE_CHANGED_NEW_AREA'or event=='ZONE_CHANGED'or event=='MINIMAP_ZONE_CHANGED'then
   local entering=event=='PLAYER_ENTERING_WORLD'
+  if entering then partyCatalogue=nil end
+  party.Refresh(entering)
   if entering or not V.PlayerZoneMatches(badgeZoneToken)then badgeZoneToken=nil end
   positionAttempt,miniToken,miniRemote=nil,nil,nil;V.HideMini()
   -- Flight can change the player's zone without changing the open map.

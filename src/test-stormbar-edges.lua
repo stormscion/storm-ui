@@ -250,6 +250,24 @@ binding='TOGGLEBACKPACK'
 event('UPDATE_BINDINGS');drain();assert(not bagButton:IsShown())
 binding=nil
 event('UPDATE_BINDINGS');drain();assert(bagButton:IsShown())
+local missing=B.ReplacementState('hideBags')
+assert(missing.saved and not missing.effective and not missing.eligible and missing.destination=='bags')
+assert(B.SetReplacement('hideBags',false))
+assert(not B.SetReplacement('hideBags',true)and not db.hideBags)
+binding='TOGGLEBACKPACK';event('UPDATE_BINDINGS');drain()
+assert(bagButton:IsShown()and B.ReplacementState('hideBags').eligible)
+-- Several edits in lockdown coalesce into one native transition after regen.
+local hides=0
+bagButton:HookScript('OnHide',function()hides=hides+1 end)
+locked=true;event('PLAYER_REGEN_DISABLED')
+assert(B.SetReplacement('hideBags',true)and B.ReplacementState('hideBags').queued)
+assert(B.SetReplacement('hideBags',false)and not B.ReplacementState('hideBags').queued)
+assert(B.SetReplacement('hideBags',true)and not B.ReplacementState('hideBags').effective)
+assert(hides==0 and bagButton:IsShown())
+locked=false;event('PLAYER_REGEN_ENABLED');drain();drain()
+assert(hides==1 and B.ReplacementState('hideBags').effective and not B.ReplacementState('hideBags').queued)
+binding=nil;event('UPDATE_BINDINGS');drain()
+assert(bagButton:IsShown())
 B.RestoreEdges()
 at(player,22,-2);at(chat,10,12);at(bag1,0,60);at(bag3,-100,60);at(actionHost,380,-70)
 eq(select(4,watch:GetPoint(1)),0);eq(select(5,watch:GetPoint(2)),40)
@@ -330,6 +348,7 @@ B.ApplyEdges({},false,false,true)
 assert(not trayHost:IsShown()and menuButton:IsShown()and questButton:IsVisible())
 vehicle=true;event('UNIT_ENTERED_VEHICLE','player');drain()
 assert(trayHost:IsShown())
+assert(not B.ReplacementState('hideMenu').effective and not B.ReplacementState('hideMenu').eligible)
 vehicle=false;event('UNIT_EXITED_VEHICLE','player');drain()
 assert(not trayHost:IsShown())
 B.RestoreEdges();assert(trayHost:IsShown())
@@ -337,6 +356,14 @@ menuButton:SetParent(nativeBar);menuButton:ClearAllPoints();menuButton:SetPoint(
 menuButton.protected=true
 B.ApplyEdges(insets,false,true,true)
 assert(menuButton:IsShown()and not bagButton:IsShown())
+local blocked=B.ReplacementState('hideMenu')
+assert(not blocked.eligible and blocked.reason:find('protected')and blocked.saved)
+assert(B.SetReplacement('hideMenu',false)and not B.SetReplacement('hideMenu',true))
+menuButton.protected=false
+unowned.MainMenuMicroButton=true
+assert(not B.SetReplacement('hideMenu',true))
+unowned.MainMenuMicroButton=nil
+assert(B.ReplacementState('hideMenu').eligible and not db.hideMenu and menuButton:IsShown())
 db.enabled=false
 B.ApplyEdges({},true,true,true)
 at(player,22,-2)

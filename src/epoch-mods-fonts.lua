@@ -183,6 +183,7 @@ function E.SetReducedMotion(value)
  local player=E.PlayerFrame
  if player and player.RefreshPresentationMotion then player.RefreshPresentationMotion()end
  if player and player.PreviewUI and player.PreviewUI.RefreshMotion then player.PreviewUI.RefreshMotion()end
+ if E.Bags and E.Bags.RefreshLootMotion then E.Bags.RefreshLootMotion()end
  if E.RefreshConfigMotion then E.RefreshConfigMotion()end
  return true
 end

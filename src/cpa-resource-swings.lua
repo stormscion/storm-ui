@@ -23,7 +23,7 @@ local function speed(unit,kind)
 end
 local function start(u,kind,duration,now)
  if not positive(duration)then invalidate(u[kind]);u.mode=kind;u.reason='Attack speed unavailable';return end
- local h=u[kind];h.duration=duration;h.expires=now+duration;h.kind=kind;h.tag='swing';h.ready=nil;u.mode=kind;u.reason=nil
+ local h=u[kind];h.cycle=(h.cycle or 0)+1;h.duration=duration;h.expires=now+duration;h.kind=kind;h.tag='swing';h.ready=nil;u.mode=kind;u.reason=nil
 end
 function S.PlayerBarHidden()
  if not L.config or L.config.hideCatSwing==false or not UnitClass

@@ -1,8 +1,8 @@
 -- Original-client mocks deliberately omit modern region APIs and reject unknown calls.
 local modulePath=assert(arg[1])
-if arg[2]=='--standalone-timers'then
+if arg[2]=='--standalone-timers' or arg[2]=='--motion95-route'then
  local directory=modulePath:match('^(.*[/\\])')or''
- arg={modulePath,directory..'CPAShield.lua',arg[2]}
+ arg={modulePath,directory..'CPAShield.lua',arg[2],directory..'../StormUIShieldRuntime/Engine.lua'}
  return dofile('test-cpa-shield.lua')
 end
 local frames,fonts={},{}
@@ -13,6 +13,28 @@ local buffs={}
 local function noop()end
 local function check(v,msg)assert(v,msg)end
 local function near(a,b,msg)assert(math.abs(a-b)<1e-5,(msg or'value')..': '..tostring(a)..' ~= '..tostring(b))end
+local function ribbonCrossAt(stroke,at,edge)
+ local horizontal=stroke.bounds.horizontal
+ for _,texture in ipairs(stroke.textures)do
+  local q=texture.resourceQuad
+  local along,span=q.y1,q.dy
+  if horizontal then along,span=q.x1,q.dx end
+  if not q.empty and at>=along-1e-7 and at<=along+span+1e-7 then
+   local t=(at-along)/span
+   if horizontal then return -q.y1-q.dy*t+q.ny*edge end
+   return q.x1+q.dx*t+q.nx*edge
+  end
+ end
+ error('No ribbon geometry at '..at)
+end
+
+local function ribbonEndSlopes(stroke)
+ local g=stroke.bounds
+ local low,high=g.horizontal and g.left or g.bottom,g.horizontal and g.right or g.top
+ -- Measure a half-unit from each cap, well inside the old padded region.
+ return (ribbonCrossAt(stroke,low+.5,1)-ribbonCrossAt(stroke,low,1))/.5,
+  (ribbonCrossAt(stroke,high,-1)-ribbonCrossAt(stroke,high-.5,-1))/.5
+end
 local common={}
 function common:SetPoint(...)self.points={...}end
 function common:ClearAllPoints()self.points={}end
@@ -120,6 +142,12 @@ InCombatLockdown=function()return combat end
 UnitClass=function()return'Priest','PRIEST'end
 UnitHealth=function()return hp end;UnitHealthMax=function()return maxhp end
 UnitMana=function()return mana end;UnitManaMax=function()return maxmana end
+local tintTestPower=0
+if arg[2]=='--readout-aura-tint'then
+ UnitPowerType=function()return tintTestPower end
+ UnitPower=function(_,kind)return kind==0 and mana or 65 end
+ UnitPowerMax=function(_,kind)return kind==0 and maxmana or 100 end
+end
 local castBuffNames={[10060]='Power Infusion',[10061]='Power Infusion',[14751]='Inner Focus'}
 GetSpellInfo=function(id)
  if arg[2]=='--cast-color'and castBuffNames[id]then return castBuffNames[id],nil,'buff-icon',0,false,0 end
@@ -138,6 +166,611 @@ dofile(modulePath)
 local R=EpochModsStormscion.Resources
 check(R and not next(R.meters),'lazy meters before player login')
 R.HandleEvent('PLAYER_LOGIN')
+if arg[2]=='--hold-active-lanes'then
+ function frame:GetEffectiveScale()return self.scale*(self.parent and self.parent:GetEffectiveScale()or 1)end
+ function frame:GetScript(key)return self.scripts[key]end
+ function status:GetEffectiveScale()return frame.GetEffectiveScale(self)end
+ function status:SetOrientation(value)self.orientation=value end
+ function font:GetText()return self.text end
+ function font:GetStringWidth()return #(self.text or'')*(self.fontSize or 12)*.5 end
+ UnitExists=function()return false end
+ UnitIsDeadOrGhost=function()return false end
+ UnitAura=function(unit,index,filter)if filter=='HELPFUL'then return UnitBuff(unit,index)end end
+ local directory=modulePath:match('^(.*[/\\])')or''
+ dofile(directory..'CPAShield.lua')
+ local L=R.TimerLanes
+ local c=L.GetSettings()
+ for _,key in ipairs(L.keys)do c[key..'Source']=1;c[key..'Deleted']=false end
+ c.enabled=true;c.sharedSource=2;c.timingGuides=false
+ settings.shield.enabled=false;settings.shield.attach=1
+ settings.health.visibility=3;settings.mana.visibility=1
+ settings.health.textEnabled=true;settings.health.textMode=3;c.sharedValue=true
+ settings.parallelDistance=24
+ local h=R.meters.health
+ local function curve()
+  local anchor=h.castLayer.points
+  check(anchor[2]==h.root,'cast layer is attached to the health anchor')
+  local values={h.root.points[4],h.root.points[5],h.cast.laneOffset}
+  for _,fraction in ipairs({.1,.35,.5,.8,.95})do
+   local x,y=R.LaneAPI.EdgePoint(h.cast,fraction)
+   values[#values+1]=x+h.root.points[4]
+   values[#values+1]=y+h.root.points[5]
+  end
+  return values
+ end
+ local function checkHealCast(compact,horizontal)
+  local side=h.geometry.offset<0 and 1 or -1
+  c.compact=compact
+  settings.health.textX=2+28*side;settings.health.textY=-28*side
+  hp=4000;settings.parallelHorizontal=horizontal;R.ApplySettings()
+  now=now+.4;R.Tick(.04)
+  check(h.geometry.horizontal==horizontal and R.VisibleResourceMeter(h),'health segment starts visible in the requested orientation')
+  local started=now
+  cast={started,started+2};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal')
+  check(h.cast.active,'first cast appears immediately')
+  near(h.cast.gate:GetValue(),0,'first cast starts empty')
+  local initial=curve()
+  now=started+.2;R.Tick(.04)
+  for i,v in ipairs(curve())do near(v,initial[i],'first update keeps the cold cast position')end
+  now=started+1;hp=maxhp;R.HandleEvent('UNIT_HEALTH','player')
+  now=started+1.4;R.Tick(.04)
+  check(not R.VisibleResourceMeter(h),'full health hides the segment before the cast finishes')
+  check(h.cast.active,'cast survives the hidden health segment')
+  near(h.cast.gate:GetValue(),.7,'cast continues to progress')
+  for i,v in ipairs(curve())do near(v,initial[i],'live cast retains its anchor and curve with compaction '..tostring(compact))end
+  cast={started+.2,started+2.2};R.HandleEvent('UNIT_SPELLCAST_DELAYED','player','Heal')
+  near(h.cast.gate:GetValue(),.6,'pushback updates actual cast progress')
+  for i,v in ipairs(curve())do near(v,initial[i],'pushback retains the live cast curve')end
+  now=started+2.2;cast=nil;R.HandleEvent('UNIT_SPELLCAST_SUCCEEDED','player','Heal');R.Tick(.04)
+  check(R.CastFX.result,'result plays at the held location')
+  for i,v in ipairs(curve())do near(v,initial[i],'cast result retains the completed curve')end
+  now=started+2.9;R.Tick(.04)
+  check(not R.CastFX.result,'cast result has finished')
+  check(math.abs(h.root.points[4]-initial[1])+math.abs(h.root.points[5]-initial[2])>1e-5,'health bank reflows after the cast result')
+  cast={now,now+2};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal');R.Tick(.04)
+  check(h.cast.active and not R.VisibleResourceMeter(h),'next cast takes the current layout')
+  local nextCurve=curve()
+  check(math.abs(nextCurve[1]-initial[1])+math.abs(nextCurve[2]-initial[2])+math.abs(nextCurve[3]-initial[3])>1e-5,
+   ('next cast does not inherit the previous position (%s vs %s)'):format(table.concat(nextCurve,',',1,3),table.concat(initial,',',1,3)))
+  cast=nil;R.HandleEvent('UNIT_SPELLCAST_INTERRUPTED','player','Heal');now=now+.7;R.Tick(.04)
+ end
+ for _,compact in ipairs({false,true})do
+  for _,horizontal in ipairs({false,true})do checkHealCast(compact,horizontal)end
+ end
+ UnitGUID=function(unit)if unit=='player'then return 'Player'end end
+ local swingSpeed=2
+ UnitAttackSpeed=function()return swingSpeed end
+ local function hit()
+  R.Swings.HandleEvent(nil,'COMBAT_LOG_EVENT_UNFILTERED',now,'SWING_MISSED','Player',nil,0,'Target',nil,0,'MISS')
+ end
+ local side=h.geometry.offset<0 and 1 or -1
+ settings.parallelDistance=320;settings.health.textEnabled=false;c.sharedValue=false;c.extraBarAValue=false
+ c.compact=false;c.sharedSource=9;c.extraBarASource=2
+ c.extraLanes={{key='extraBarA',segment='health',edge=side,rank=1}}
+ for _,horizontal in ipairs({false,true})do
+  settings.parallelHorizontal=horizontal;R.ApplySettings()
+  local swing,castLane=L.slots.shared,L.slots.extraBarA
+  check(swing.compactGroup==castLane.compactGroup,'swing and cast share a fixed lane group')
+  local started=now
+  hit()
+  cast={started,started+2};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal')
+  check(h.cast.active and swing.host:IsShown(),'first cast starts alongside a live swing')
+  local initial=curve()
+  near(h.cast.laneOffset,castLane.baseOffset,'first cast starts outside the active swing')
+  now=started+1;R.Swings.HandleEvent(nil,'PLAYER_LEAVE_COMBAT');R.Tick(.04)
+  check(not swing.host:IsShown(),'swing disappears halfway through the cast')
+  local closed=castLane.baseOffset-side*(swing.compactWidth+c.gap)
+  near(castLane.wantedOffset,closed,'fixed layout offers the empty swing slot')
+  for i,v in ipairs(curve())do near(v,initial[i],'live cast holds when the swing gap closes')end
+  now=started+2;cast=nil;R.HandleEvent('UNIT_SPELLCAST_SUCCEEDED','player','Heal')
+  now=started+2.7;R.Tick(.04)
+  near(castLane.offset,closed,'the empty swing gap closes after the cast result')
+  cast={now,now+2};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal')
+  check(h.cast.active,'next cast starts immediately in the closed gap')
+  near(h.cast.laneOffset,closed,'next cast uses the closed gap')
+  local nextCurve=curve()
+  hit()
+  for i,v in ipairs(curve())do near(v,nextCurve[i],'a new swing cannot move the cast out of the closed gap')end
+  check(math.abs(swing.offset-castLane.offset)>=(swing.activeWidth+castLane.activeWidth)/2+c.gap-1e-5,'the arriving swing clears the held cast')
+  cast=nil;R.HandleEvent('UNIT_SPELLCAST_INTERRUPTED','player','Heal')
+  R.Swings.HandleEvent(nil,'PLAYER_LEAVE_COMBAT');now=now+.7;R.Tick(.04)
+ end
+ c.compact=true;c.sharedSource=7;c.sharedIds='139';c.extraBarASource=9;c.extraBarBSource=7;c.extraBarBIds='15271'
+ c.extraLanes[2]={key='extraBarB',segment='health',edge=side,rank=2}
+ R.ApplySettings()
+ local first,swing,arrival=L.slots.shared,L.slots.extraBarA,L.slots.extraBarB
+ check(first.compactGroup==swing.compactGroup and swing.compactGroup==arrival.compactGroup,'timers share a compact lane group')
+ local began=now
+ buffs={{id=139,duration=1,expires=began+1}};R.HandleEvent('UNIT_AURA','player')
+ local inner=first.offset-first.activeWidth*side/2
+ hit()
+ local outer=swing.offset
+ now=began+.6;swingSpeed=3;R.Swings.HandleEvent(nil,'UNIT_ATTACK_SPEED','player')
+ near(swing.offset,outer,'respeed preserves the ongoing swing slot')
+ now=began+1.2;buffs={{id=15271,duration=1,expires=began+2.2}};R.HandleEvent('UNIT_AURA','player')
+ check(not first.host:IsShown() and arrival.host:IsShown(),'an aura leaves and another arrives during the swing')
+ near(arrival.offset-arrival.activeWidth*side/2,inner,'new timer takes the inner hole')
+ near(swing.offset,outer,'new arrival leaves the swing in place')
+ check(side*(swing.offset-arrival.offset)>=(swing.activeWidth+arrival.activeWidth)/2+c.gap-1e-5,'new arrival clears the live swing')
+ now=began+2.3;buffs={};R.HandleEvent('UNIT_AURA','player')
+ near(swing.offset,outer,'swing stays put after both auras disappear')
+ now=began+2.71;R.Tick(.04)
+ check(swing.selected.ready,'main hand reaches its persistent ready state')
+ near(swing.offset-swing.activeWidth*side/2,inner,'ready swing reflows inward')
+ hit();near(swing.offset-swing.activeWidth*side/2,inner,'the next swing starts in the new slot')
+ now=began+2.9;buffs={{id=139,duration=0,expires=0}};R.HandleEvent('UNIT_AURA','player')
+ check(first.host:IsShown()and side*(first.offset-swing.offset)>0,'a permanent aura starts outside the held swing')
+ now=began+3.1;R.Swings.HandleEvent(nil,'PLAYER_LEAVE_COMBAT');R.Tick(.04)
+ near(first.offset-first.activeWidth*side/2,inner,'a permanent aura compacts when the swing disappears')
+ c.sharedSource=2;c.extraBarASource=1;c.otherInsideSource=7;c.otherInsideIds='17'
+ settings.parallelDistance=24;settings.mana.textEnabled=false
+ local function checkFacingTimers(compact)
+  c.compact=compact
+  buffs={};R.ApplySettings()
+  local opposite=L.slots.otherInside
+  local function center(slot)
+   local meter=slot.meter
+   return side*(meter.geometry.offset+(meter.readoutBankShift or 0)+slot.offset)
+  end
+  cast={now,now+2};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal')
+  buffs={{id=17,duration=5,expires=now+5}};R.HandleEvent('UNIT_AURA','player')
+  local healthCenter,manaCenter=center(first),center(opposite)
+  now=now+.2;R.Tick(.04)
+  local beforeArrival=curve()
+  local bankShift=h.readoutBankShift
+  buffs[2]={id=15271,duration=4,expires=now+4};R.HandleEvent('UNIT_AURA','player')
+  check(h.readoutBankShift~=bankShift,'new arrival requires extra room between the banks')
+  near(center(first),healthCenter,'facing arrival preserves the health cast center')
+  near(center(opposite),manaCenter,'facing arrival preserves the mana aura center')
+  local afterArrival=curve()
+  for i=4,#afterArrival do near(afterArrival[i],beforeArrival[i],'bank expansion preserves the cast curve in screen coordinates')end
+  check(math.abs(center(arrival)-manaCenter)>=(arrival.activeWidth+opposite.activeWidth)/2,'new lane clears the opposite bank')
+  check(math.abs(center(arrival)-healthCenter)>=(arrival.activeWidth+first.activeWidth)/2,'new lane clears its held neighbor')
+  local settled,thirdCenter=h.readoutBankShift,center(arrival)
+  for step=1,24 do now=now+.01;R.Tick(.01)end
+  near(h.readoutBankShift,settled,'bank spacing stabilizes after the arrival')
+  near(center(arrival),thirdCenter,'new timer keeps its assigned position')
+  near(center(first),healthCenter,'next frame retains the health cast center')
+  near(center(opposite),manaCenter,'next frame retains the mana aura center')
+  now=now+2;cast=nil;R.HandleEvent('UNIT_SPELLCAST_SUCCEEDED','player','Heal')
+  now=now+.7;R.Tick(.04)
+  near(center(opposite),manaCenter,'timed aura retains its position when the cast disappears')
+  now=now+3;buffs={};R.HandleEvent('UNIT_AURA','player');R.Tick(.04)
+ end
+ checkFacingTimers(true)
+ checkFacingTimers(false)
+ print('PASS: cast holds in both layouts and orientations, empty swing gaps, ready swings, and facing arrivals')
+ os.exit(0)
+end
+if arg[2]=='--combo-spacing'then
+ local directory=modulePath:match('^(.*[/\\])')or''
+ function frame:GetEffectiveScale()return self.scale*(self.parent and self.parent:GetEffectiveScale()or 1)end
+ function frame:GetScript(key)return self.scripts[key]end
+ function status:GetEffectiveScale()return frame.GetEffectiveScale(self)end
+ function status:SetOrientation(value)self.orientation=value end
+ UnitClass=function()return 'Rogue','ROGUE'end
+ UnitExists=function()return false end
+ UnitIsDeadOrGhost=function()return false end
+ dofile(directory..'CPAShield.lua')
+ local L=R.TimerLanes
+ local c=L.GetSettings()
+ for _,key in ipairs(L.keys)do c[key..'Source']=1;c[key..'Deleted']=false end
+ c.enabled=true;c.anchorFreeSource=11;c.otherOutsideSource=11
+ settings.shield.attach=1;settings.shield.enabled=false
+ check(R.Preview(true),'resource preview supplies all five combo cells')
+ near(R.Get('lanes.comboSpacing'),0,'legacy layout defaults to its prior spacing')
+ local function coordinates(slot,cell)
+  local x,y=cell.points[4],cell.points[5]
+  if slot.meter.geometry.horizontal then return x,-y end
+  return y,x
+ end
+ local function measure(slot)
+  local meter=slot.meter
+  local g=meter.geometry
+  local span=(R.SegmentCount(settings.segmentCount)-1)*g.spacing
+  local crosses,positions={},{}
+  local center=g.offset+slot.fill.laneOffset
+  local amplitude=g.curvature*g.mirror*16
+  local cells=assert(slot.comboHost).cells
+  local meshStep=0
+  if meter.continuous then
+   for _,texture in ipairs(meter.ribbons.back.textures)do
+    local quad=texture.resourceQuad
+    meshStep=math.max(meshStep,g.horizontal and quad.dx or quad.dy)
+   end
+  end
+  for i,cell in ipairs(cells)do
+   local along,cross=coordinates(slot,cell)
+   positions[i],crosses[i]=along,cross
+   if i>1 then check(along-positions[i-1]+1e-5>=cell:GetWidth(),'adjacent points clear the circle diameter')end
+   local fraction=.5+along/span
+   local expected
+   if fraction>=0 and fraction<=1 then
+    expected=math.sin(math.pi*fraction)*amplitude
+    if meter.continuous then
+     local fromRibbon=ribbonCrossAt(meter.ribbons.back,along,0)-g.offset
+     local meshTolerance=math.abs(amplitude)*(math.pi*meshStep/span)^2/8+1e-5
+     check(math.abs(fromRibbon-expected)<=meshTolerance,'continuous mesh agrees within its linear interpolation error')
+    end
+   else
+    local extra=fraction<0 and fraction or 1-fraction
+    expected=extra*math.pi*amplitude
+   end
+   near(cross-center,expected,'point follows the adjacent resource curve at its actual position')
+  end
+  for i=1,2 do
+   near(positions[i]+positions[6-i],0,'centers are symmetric along the lane')
+   near(crosses[i],crosses[6-i],'bend is symmetric across the lane')
+   check((crosses[i+1]-crosses[i])*g.mirror>0,'bend is strictly monotone toward the midpoint')
+  end
+  near(positions[3],0,'middle point anchors the row')
+  return positions[4],cells[3]:GetWidth(),positions[5],span
+ end
+ local health,mana=L.slots.anchorFree,L.slots.otherOutside
+ for _,horizontal in ipairs({false,true})do
+  for _,segments in ipairs({21,20,0})do
+   for _,compact in ipairs({false,true})do
+    assert(R.Set('parallelHorizontal',horizontal,true))
+    assert(R.Set('parallelCurvature',2,true))
+    assert(R.Set('segmentCount',segments,true))
+    assert(R.Set('lanes.comboCompact',compact,true))
+    assert(R.Set('lanes.comboNative',false,true))
+    assert(R.Set('lanes.comboSpacing',0))
+    local pitch,size,_,span=measure(health)
+    near(size,compact and 15.4 or 14,'normal configurations keep the configured size')
+    local footprint=(span+2*health.meter.segmentEndPadding-1.4*size)/4
+    near(pitch,compact and math.min(footprint,size*1.25)or footprint,'zero keeps the original auto-fit pitch')
+    assert(R.Set('lanes.comboSpacing',8))
+    local spaced,_,outer,curveSpan=measure(health)
+    near(spaced-pitch,8,'extra spacing adds to each of the four gaps')
+    measure(mana)
+    if not compact then check(outer>curveSpan/2,'full spacing can carry a point beyond the last segment center')end
+    if segments==21 then
+     local g=health.meter.geometry
+     local alignedPitch=math.ceil(pitch/g.spacing)*g.spacing
+     assert(R.Set('lanes.comboSpacing',alignedPitch-pitch))
+     near(measure(health),alignedPitch,'spacing can align a point with a segment center')
+     local rowIndex=11+math.floor(alignedPitch/g.spacing+.5)
+     local pill=health.meter.segments[rowIndex].bar
+     local cell=health.comboHost.cells[4]
+     local along,cross=coordinates(health,cell)
+     if horizontal then
+      near(along,pill.points[4],'horizontal pill center matches the combo center')
+      near(-cross,pill.points[5]-health.fill.laneOffset,'horizontal combo matches the real pill bend')
+     else
+      near(along,pill.points[5],'vertical pill center matches the combo center')
+      near(cross,pill.points[4]+health.fill.laneOffset,'vertical combo matches the real pill bend')
+     end
+    end
+   end
+  end
+  for _,native in ipairs({false,true})do
+   assert(R.Set('parallelSpacing',4,true))
+   assert(R.Set('lanes.comboSize',32,true))
+   assert(R.Set('lanes.comboNative',native,true))
+   assert(R.Set('lanes.comboCompact',true,true))
+   assert(R.Set('lanes.comboSpacing',0))
+   local _,size=measure(health)
+   check(size<32,'oversized points shrink to clear each other on a short meter')
+   assert(R.Set('lanes.comboSpacing',20))
+   measure(health)
+   assert(R.Set('parallelSpacing',9,true))
+   assert(R.Set('lanes.comboSize',14,true))
+  end
+ end
+ print('PASS: combo spacing and true curve geometry in both orientations, compact/full and native/circle modes')
+ return
+end
+if arg[2]=='--readout-aura-tint'then
+ local E=EpochModsStormscion
+ local h,m=R.meters.health,R.meters.mana
+ local hpText,powerText=h.text,m.text
+ local harmful,scans={},0
+ UnitAura=function(unit,index,filter)
+  scans=scans+1
+  if filter=='HELPFUL'then return UnitBuff(unit,index)end
+  local aura=harmful[index]
+  if aura then return tostring(aura.id),nil,'icon',1,aura.kind,aura.duration,aura.expires,'player',nil,nil,aura.id end
+ end
+ local function assertColor(actual,expected,message,alpha)
+  for i=1,3 do near(actual[i],expected[i],message)end
+  if alpha then near(actual[4],alpha,message..' alpha')end
+ end
+ local function advance(dt)now=now+dt;R.Tick(dt)end
+ local function aura(id,kind)
+  return {id=id,kind=kind,duration=5,expires=now+5}
+ end
+ local function update()
+  R.HandleEvent('UNIT_AURA','player');advance(.24)
+ end
+ local red,blue,green={.9,.12,.2},{.15,.4,.9},{.1,.82,.32}
+ local hRule=setTint('hpReadout',1,10060,1,red)
+ local mRule=setTint('powerReadout',2,10061,2,blue)
+ E.ConditionalColors.ApplySettings()
+ buffs={aura(10060)};harmful={aura(10061,'Magic')};update()
+ check(R.Get('statusTextAuraTint')==false,'legacy and fresh resource settings default off')
+ assertColor(h.segments[1].bar.barColor,red,'helpful aura paints the health bar')
+ assertColor(m.segments[1].bar.barColor,blue,'harmful aura paints the power bar')
+ assertColor(h.text.color,settings.health.color,'health readout keeps default meter color')
+ assertColor(m.text.color,settings.mana.color,'power readout keeps default meter color')
+ assertColor(h.alertText.color,settings.health.lowColor,'warning color stays independent when off')
+
+ local custom={.8,.65,.2,.64}
+ R.Set('statusTextInherit',false,true);R.Set('health.textColor',custom)
+ assertColor(h.text.color,custom,'custom color persists while tint is off',.64)
+ R.Set('statusTextAuraTint',true)
+ assertColor(h.text.color,red,'active tint overrides custom health RGB',.64)
+ assertColor(m.text.color,blue,'active tint also reaches the power readout')
+ assertColor(h.alertText.color,red,'low-health readout uses the effective tint',settings.health.lowColor[4])
+ hRule.color=green
+ E.ConditionalColors.ApplySettings();advance(.11)
+ assertColor(h.text.color,h.segments[1].bar.barColor,'text samples the same mid-fade color',.64)
+ advance(.13);assertColor(h.text.color,green,'edited aura color reaches the existing readout',.64)
+
+ colorSettings.debuff={enabled=true,strength=25,Magic={.4,.2,.9}}
+ E.ConditionalColors.ApplySettings();advance(.24)
+ local mixed={green[1]*.75+.4*.25,green[2]*.75+.2*.25,green[3]*.75+.9*.25}
+ assertColor(h.text.color,mixed,'health values use the combined spell tint and debuff palette',.64)
+ R.Set('segmentCount',0)
+ assertColor(h.ribbons.fill.textures[1].color,mixed,'continuous fill uses the same resolved color')
+ R.Preview(true);assertColor(h.text.color,mixed,'in-world preview uses the current resolved color',.64)
+ R.Preview(false)
+ R.Set('statusTextAuraTint',false)
+ assertColor(h.text.color,custom,'turning off during an aura restores the custom color immediately',.64)
+ assertColor(h.ribbons.fill.textures[1].color,mixed,'text toggle leaves the bar tint running')
+ R.Set('statusTextAuraTint',true)
+ now=now+6;update()
+ assertColor(h.text.color,custom,'expired effects restore the custom color',.64)
+ assertColor(h.alertText.color,settings.health.lowColor,'expired effects restore the warning color')
+ local before=scans
+ for _=1,3 do advance(.3)end
+ check(scans==before,'readout colors add no aura polling')
+
+ buffs={aura(15271)};harmful={aura(10061,'Magic')};update()
+ check(m.spiritTextActive,'the Spirit Tap pulse remains active')
+ assertColor(m.text.color,blue,'enabled spell tint takes precedence during the pulse')
+ harmful={};update()
+ assertColor(m.text.color,{1,.3,.85},'expiry restores the Spirit Tap color during the pulse')
+ buffs={};update()
+
+ UnitClass=function()return 'Druid','DRUID'end
+ mRule.enabled=false
+ local stored=setTint('storedReadout',2,10062,1,blue,2)
+ setTint('energyReadout',2,10063,1,green,5)
+ tintTestPower=3;R.HandleEvent('UNIT_DISPLAYPOWER','player')
+ buffs={aura(10062),aura(10063)};harmful={}
+ E.ConditionalColors.ApplySettings();update()
+ assertColor(m.text.color,green,'active-form readout follows its own bar tint')
+ check(m.text.text:find('|cff2666e6',1,true),'stored mana follows its own mana rule')
+ R.Set('statusTextAuraTint',false);R.Set('statusTextInherit',true)
+ assertColor(m.text.color,{1,.85,.12},'active-form readout restores the untinted form color')
+ check(not m.text.text:find('|cff2666e6',1,true),'stored mana restores the base mana color as well')
+ R.Set('statusTextAuraTint',true)
+ stored.enabled=false;E.ConditionalColors.ApplySettings();advance(.24)
+ check(not m.text.text:find('|cff2666e6',1,true),'removing the stored mana rule clears the inline tint')
+ assertColor(m.text.color,green,'clearing stored mana leaves the active power tint intact')
+ R.Set('segmentCount',20)
+ check(h.text==hpText and m.text==powerText,'mode and color changes reuse the existing readouts')
+ print('PASS: opt-in meter readout tints, custom and warning colors, preview, expiry, form recycling and idle behavior')
+ return
+end
+if arg[2]=='--curve-endpoints'then
+ local h,m=R.meters.health,R.meters.mana
+ function frame:GetEffectiveScale()return self.scale*(self.parent and self.parent:GetEffectiveScale()or 1)end
+ local function apply(key,value)check(R.Set(key,value,true),key)end
+ apply('health.style',3);apply('mana.style',2)
+ apply('health.visibility',1);apply('mana.visibility',1)
+ apply('parallelScale',1);apply('parallelCurvature',1.4)
+ apply('segmentEndGlimmer',true);apply('segmentAnimation',false)
+ local function point(t,index)return t.points[index]end
+ local function verifyPills(meter,horizontal,reverse,editing)
+  local first,last=meter.segments[1],meter.segments[20]
+  local a,b=horizontal and 4 or 5,horizontal and 5 or 4
+  local sign=horizontal and -1 or 1
+  local tangent=16*meter.geometry.curvature*meter.geometry.mirror*math.pi/(19*meter.geometry.spacing)
+  local derivative=math.tan(.75*math.atan(tangent))
+  for i,seg in ipairs({first,last})do
+   local expected=i==1 and derivative or -derivative
+   near(-math.tan(seg.back.resourceAngle),expected,'backdrop keeps its styled endpoint tangent')
+   local fill=seg.bar.resourceTexture
+   near(-math.tan(fill.resourceAngle),expected,'fill rotates with its backdrop')
+   if fill:IsShown()then
+    local uv=fill.coords
+    local turn=horizontal and uv[2]-uv[6] or uv[3]-uv[1]
+    check(turn*expected>0,'inverse UV across the filled side retains the tilt')
+   end
+   near(point(seg.bar,b)*sign,meter.geometry.offset,'endpoint anchors stay at the same cross coordinate')
+  end
+  near(point(last.bar,a)-point(first.bar,a),19*meter.geometry.spacing,'both pill caps keep their spacing')
+  local filledEnd=reverse and last or first
+  check(filledEnd.bar.resourceTexture:IsShown(),'the leading endpoint pill is filled')
+  if not editing then check(first.bar.resourceTexture:IsShown()and last.bar.resourceTexture:IsShown(),'full live meter renders both ends')end
+  check(meter.endGlimmer:IsShown()and meter.endGlimmer.parts[1].points[2]==last.bar,'end glimmer stays anchored to the outer pill')
+  check(meter.text.points[2]==first.bar and meter.text.points[1]==(horizontal and 'TOPRIGHT'or 'TOP'),'readout still uses the first pill anchor')
+  return derivative,-derivative
+ end
+ local function verifyRibbon(meter,horizontal,reverse,editing)
+  local slope=16*meter.geometry.curvature*meter.geometry.mirror*math.pi/(19*meter.geometry.spacing)
+  local span=19*meter.geometry.spacing/2
+  local pad=meter.continuousPadding
+  local offset=meter.geometry.offset
+  local low,high=-span-pad,span+pad
+  local first,last=ribbonEndSlopes(meter.ribbons.back)
+  local fillFirst,fillLast=ribbonEndSlopes(meter.ribbons.fill)
+  if meter==h and not horizontal and not editing and not reverse then
+   print(('Continuous end samples (cross/along): lower %+.6f, upper %+.6f'):format(first,last))
+  end
+  for _,stroke in ipairs({meter.ribbons.back,meter.ribbons.fill})do
+   local g=stroke.bounds
+   near(horizontal and g.left or g.bottom,low,'lower cap stays at its axial limit')
+   near(horizontal and g.right or g.top,high,'upper cap stays at its axial limit')
+   local half=stroke.width/2
+   for _,edge in ipairs({-1,1})do
+    near(ribbonCrossAt(stroke,low,edge),offset-pad*slope+half*edge,'lower cap crosses the extended curve')
+    near(ribbonCrossAt(stroke,high,edge),offset-pad*slope+half*edge,'upper cap crosses the extended curve')
+    local before,after
+    for _,joint in ipairs({-span,span})do
+     local middle=ribbonCrossAt(stroke,joint,edge)
+     before=(middle-ribbonCrossAt(stroke,joint-.5,edge))/.5
+     after=(ribbonCrossAt(stroke,joint+.5,edge)-middle)/.5
+     check(math.abs(before-after)<.005,'both sides follow a continuous tangent at the old clamp point')
+    end
+   end
+   local lastX,lastY
+   for _,tex in ipairs(stroke.textures)do
+    local q=tex.resourceQuad
+    if lastX then near(q.x1,lastX,'consecutive mesh x');near(q.y1,lastY,'consecutive mesh y')end
+    lastX,lastY=q.x1+q.dx,q.y1+q.dy
+   end
+  end
+  check(math.abs(first-slope)<.005 and math.abs(last+slope)<.005,'backdrop end slopes follow the analytic tangent')
+  check(math.abs(fillFirst-slope)<.005 and math.abs(fillLast+slope)<.005,'fill and backdrop share the same endpoint path')
+  local stroke=meter.ribbons.fill
+  check(stroke.gate.resourceReverse==reverse,'continuous fill direction is preserved')
+  local cap=reverse and stroke.textures[#stroke.textures]or stroke.textures[1]
+  check(cap:IsShown(),'the leading cap remains drawn even in partial preview')
+  local capAt=horizontal and (reverse and cap.resourceDrawRight or cap.resourceDrawLeft)
+   or (reverse and cap.resourceDrawTop or cap.resourceDrawBottom)
+  near(capAt,reverse and high or low,'rendered fill retains the exact cap position')
+  check(not meter.endGlimmer:IsShown(),'continuous mode hides the segmented glimmer')
+  check(meter.text.points[2]==meter.segments[1].bar,'continuous readout retains its pill anchor')
+ end
+ hp,mana=maxhp,maxmana
+ for _,horizontal in ipairs({false,true})do
+  for _,reverse in ipairs({false,true})do
+   apply('parallelHorizontal',horizontal);apply('health.reverse',reverse);apply('mana.reverse',reverse)
+   R.Set('segmentCount',20)
+   local lower,upper=verifyPills(h,horizontal,reverse,false)
+   verifyPills(m,horizontal,reverse,false)
+   if not horizontal and not reverse then
+    print(('Segmented end samples (cross/along): lower %+.6f, upper %+.6f'):format(lower,upper))
+   end
+   R.Preview(true);verifyPills(h,horizontal,reverse,true);verifyPills(m,horizontal,reverse,true);R.Preview(false)
+   R.Set('segmentCount',0)
+   verifyRibbon(h,horizontal,reverse,false);verifyRibbon(m,horizontal,reverse,false)
+   R.Preview(true);verifyRibbon(h,horizontal,reverse,true);verifyRibbon(m,horizontal,reverse,true);R.Preview(false)
+  end
+ end
+ local pooled=#frames
+ for _=1,3 do
+  R.Set('segmentCount',20);R.Set('segmentCount',0)
+  R.Preview(true);R.Preview(false)
+ end
+ check(#frames==pooled,'mode and preview switches reuse existing frames')
+ print('PASS: both endpoints of segmented and continuous health and power in live and preview layouts')
+ return
+end
+if arg[2]=='--motion95'then
+ local E=EpochModsStormscion
+ check(not E.CountSample,'resources do not install sampling counters')
+ local h=R.meters.health
+ local reduced=false
+ E.ReducedMotion=function()return reduced end
+ R.Set('healPrediction',false)
+ R.Set('mana.enabled',false)
+ R.Set('segmentCount',0)
+ local function frameTick(dt)
+  now=now+dt
+  for _,f in ipairs(frames)do local tick=f.scripts.OnUpdate;if tick then tick(f,dt)end end
+ end
+ local function moving()for _,f in ipairs(frames)do if f.resourceTickInstalled then return true end end end
+ local function health(fraction)hp=maxhp*fraction;R.HandleEvent('UNIT_HEALTH','player')end
+ for _,hz in ipairs({60,120,144})do
+  health(.5);frameTick(.25)
+  local gate=h.ribbons.fill.gate
+  local allocated=#frames
+  local counts={}
+  E.CountSample=function(key)counts[key]=(counts[key]or 0)+1 end
+  health(.6)
+  local dt=1/hz
+  for i=1,math.ceil(.2*hz)do
+   local last=gate:GetValue()
+   frameTick(dt)
+   check(gate:GetValue()>last,'fill advances once per rendered frame at '..hz..' Hz')
+   if i<math.ceil(.2*hz)then check(gate:GetValue()<.6,'fill lasts for its 200 ms duration')end
+  end
+  check(h.continuousValue==h.continuousTarget,'settling uses the exact current target')
+  near(gate:GetValue(),.6,'endpoint at '..hz..' Hz')
+  check((counts.resourceBands or 0)>0 and counts.resourceBands<4*math.ceil(.2*hz),'only changing bands get texture updates')
+  check(not counts.resourceGeometry and not counts.resourceAuraScans and not counts.resourcePrediction and not counts.resourceLayouts,'movement skips geometry, scans, predictions and layout')
+  check(counts.resourceTextWrites==2,'readout layers only write on the health change')
+  local bands=counts.resourceBands
+  frameTick(.05);frameTick(.05)
+  check(not moving()and #frames==allocated and counts.resourceBands==bands,'settled meters stay idle with pooled frames')
+ end
+ E.CountSample=nil
+ health(.7);frameTick(.06)
+ local displayed=h.continuousValue
+ health(.8);health(.75)
+ check(h.continuousValue==displayed and h.continuousFrom==displayed,'rapid heals retarget from the displayed fill')
+ frameTick(.1);near(h.continuousValue,(displayed+.75)/2,'retargeted fill uses elapsed time')
+ frameTick(.1);check(h.continuousValue==h.continuousTarget,'retargeted fill reaches latest value')
+ health(.65);frameTick(.04);reduced=true;frameTick(1/144)
+ near(h.continuousValue,.65,'reduced motion settles in-flight fill on the next frame')
+ health(.7);near(h.continuousValue,.7,'reduced motion snaps further changes')
+ reduced=false
+ R.Set('segmentAnimation',false)
+ health(.75);near(h.continuousValue,.75,'disabled animation snaps')
+ R.Set('segmentAnimation',true)
+ R.Set('health.reverse',true)
+ R.Set('parallelHorizontal',true)
+ local stroke=h.ribbons.fill
+ for _,goal in ipairs({.85,.35,.7,0,.55})do
+  health(goal)
+  for _=1,7 do
+   frameTick(.032)
+   local rects={}
+   for i,t in ipairs(stroke.textures)do
+    rects[i]=t:IsShown()and table.concat({t.resourceDrawLeft,t.resourceDrawBottom,t.resourceDrawRight,t.resourceDrawTop},',')or false
+   end
+   stroke.lastBounds=nil;R.LaneAPI.Draw(stroke)
+   for i,t in ipairs(stroke.textures)do
+    local full=t:IsShown()and table.concat({t.resourceDrawLeft,t.resourceDrawBottom,t.resourceDrawRight,t.resourceDrawTop},',')or false
+    check(full==rects[i],'moving edge matches a full crop on reversed horizontal art')
+   end
+  end
+ end
+
+ local amount,queries,callbacks=900,0,{}
+ local lib={ALL_HEALS=15,GetHealAmount=function()queries=queries+1;return amount end,GetHealModifier=function()return 1 end,
+  RegisterCallback=function(_,event,fn)callbacks[event]=fn end,UnregisterAllCallbacks=function()wipe(callbacks)end}
+ LibStub={GetLibrary=function()return lib end}
+ UnitGUID=function()return'player-guid'end
+ health(.5);frameTick(.3)
+ R.Set('healPrediction',true);frameTick(.3)
+ local ribbon=h.ribbons.prediction.gate
+ check(ribbon:IsShown()and not moving(),'static forecast does not keep OnUpdate active')
+ local before=queries
+ R.HandleEvent('UNIT_HEALTH','player');frameTick(.05)
+ check(queries==before,'unchanged health skips prediction query')
+ callbacks.HealComm_ModifierChanged(R,'HealComm_ModifierChanged','another-guid')
+ check(queries==before,'another unit does not invalidate the forecast')
+ amount=0;callbacks.HealComm_HealStopped()
+ health(.65)
+ before=queries
+ check(ribbon:IsShown(),'health event preserves the just-landed forecast')
+ for _=1,24 do
+  frameTick(1/120)
+  -- The forecast's lower edge moves in the opposite direction from a
+  -- conventional fill. A partial update must match a fresh full draw.
+  if ribbon:IsShown()then
+   local predicted=h.ribbons.prediction
+   local function crop(t)
+    return t:IsShown()and table.concat({t.resourceDrawLeft,t.resourceDrawBottom,t.resourceDrawRight,t.resourceDrawTop},',')or false
+   end
+   local beforeDraw={}
+   for i,t in ipairs(predicted.textures)do beforeDraw[i]=crop(t)end
+   predicted.lastBounds=nil;R.LaneAPI.Draw(predicted)
+   for i,t in ipairs(predicted.textures)do check(crop(t)==beforeDraw[i],'forecast edge matches full crop')end
+  end
+ end
+ check(not ribbon:IsShown()and queries==before,'handoff tracks the fill without querying HealComm and clears at its target')
+ R.Set('healPrediction',false)
+ frameTick(.1)
+ check(not next(callbacks)and not moving(),'disabled prediction unsubscribes and the update handler sleeps')
+ print('PASS: continuous motion at 60, 120 and 144 Hz, reduced motion, idle work and prediction handoff')
+ return
+end
 if arg[2]=='--low-segment-warning'then
  local h,m=R.meters.health,R.meters.mana
  local function advance(dt)now=now+dt;R.Tick(dt)end
@@ -204,7 +837,7 @@ if arg[2]=='--status-text'then
   if s.id=='status_text'then section=s end
   if s.id=='health'or s.id=='mana'then for _,f in ipairs(s.fields)do check(not f.key:find('textColor'),'retired duplicate controls')end end
  end
- check(section and #section.fields==4,'one mode plus three color pickers')
+ check(section and #section.fields==5,'one mode, a spell-tint toggle and three color pickers')
  print('Unified status text: inherited defaults, per-meter custom colors, live updates, persistence and unchanged geometry');os.exit(0)
 end
 if arg[2]=='--comet-width'then

@@ -1,4 +1,5 @@
 do
+(function()
 local E=EpochModsStormscion
 local I=E.Interface
 local N={};E.NativeLayout=N
@@ -89,6 +90,57 @@ end
 local function validOffset(value)
  return type(value)=='number'and math.abs(value)<=100000
 end
+local comboAnchors={
+ {value='portrait',label='Portrait arc'}, {value='above',label='Above'}, {value='below',label='Below'},
+ {value='left',label='Left'}, {value='right',label='Right'}, {value='legacy',label='Saved position'},
+}
+local comboEdges={above={'TOP',0,11},below={'BOTTOM',0,-11},left={'LEFT',-10,0},right={'RIGHT',10,0}}
+N.ComboOffsetLimit=50
+N.LegacyComboOffsetLimit=2048
+function N.ComboAnchorChoices(anchor)
+ local choices={}
+ for _,choice in ipairs(comboAnchors)do
+  if choice.value~='legacy'or anchor=='legacy'then choices[#choices+1]=choice end
+ end
+ return choices
+end
+local function comboOffset(value,limit)
+ return validOffset(value)and math.abs(value)<=limit
+end
+function N.NormalizeComboPoints(value,legacy)
+ local anchor,x,y,hidden
+ if value==nil and type(legacy)=='table'then
+  local limit=N.LegacyComboOffsetLimit
+  x,y=legacy.parentOffsetX,legacy.parentOffsetY
+  if not(comboOffset(x,limit)and comboOffset(y,limit))then x,y=legacy.targetOffsetX,legacy.targetOffsetY end
+  if comboOffset(x,limit)and comboOffset(y,limit)then anchor='legacy'else x,y=nil,nil end
+  hidden=flag(legacy.hidden)
+ elseif type(value)=='table'then
+  anchor=value.anchor
+  if anchor~='legacy'and not comboEdges[anchor]then anchor='portrait'end
+  local limit=anchor=='legacy'and N.LegacyComboOffsetLimit or N.ComboOffsetLimit
+  x,y=comboOffset(value.x,limit)and value.x,comboOffset(value.y,limit)and value.y
+  hidden=flag(value.hidden)
+ end
+ x,y=x or 0,y or 0
+ if not hidden and (not anchor or anchor=='portrait')and x==0 and y==0 then return end
+ return {anchor=anchor or 'portrait',x=x,y=y,hidden=hidden or nil}
+end
+function N.TargetComboPoints(layouts)
+ if type(layouts)~='table'then return end
+ local target=layouts.TargetFrame
+ return N.NormalizeComboPoints(type(target)=='table'and target.comboPoints or nil,layouts.ComboFrame)
+end
+local function migrateComboPoints(layouts)
+ if not layouts or layouts.ComboFrame==nil then return end
+ local target=layouts.TargetFrame
+ local value=N.TargetComboPoints(layouts)
+ if value then
+  if type(target)~='table'then target={};layouts.TargetFrame=target end
+  if target.comboPoints==nil then target.comboPoints=value end
+ end
+ layouts.ComboFrame=nil
+end
 local function attachmentTarget(name,value)
  local link=type(value)=='table'and value.attachment
  if type(link)=='table'and type(link.target)=='string'and validOffset(link.x)and validOffset(link.y)
@@ -139,6 +191,7 @@ function N.CanAttach(name,target)
  return not dependsOn(parent,child,edges,{})
 end
 function N.AttachPosition(name,value)
+ if name=='ComboFrame'then return end
  local parent=attached[name]and _G[attached[name]]
  if parent and value and value.x and value.y then
   local x,y=parent:GetCenter()
@@ -343,6 +396,109 @@ local function sameAnchor(frame,index,point,x,y,anchor)
  local p,parent,relative,xx,yy=frame:GetPoint(index)
  return p==point and parent==(anchor or UIParent)and relative=='CENTER'and xx==x and yy==y
 end
+local comboHost,comboState,comboEditing
+local function comboPoint(frame,point,owner,relative,x,y)
+ local p,parent,r,xx,yy=frame:GetPoint(1)
+ if frame:GetNumPoints()==1 and p==point and parent==owner and r==relative and (xx or 0)==x and (yy or 0)==y then return end
+ frame:ClearAllPoints();frame:SetPoint(point,owner,relative,x,y)
+end
+local function positionCombo(state,owner,value)
+ local anchor=value and value.anchor or 'portrait'
+ local x,y=value and value.x or 0,value and value.y or 0
+ local edge=comboEdges[anchor]
+ if edge then
+  comboPoint(state.frame,'CENTER',owner,edge[1],edge[2]+x,edge[3]+y)
+ elseif anchor=='legacy'then
+  comboPoint(state.frame,'CENTER',owner,'CENTER',x,y)
+ else
+  comboPoint(state.frame,'TOPRIGHT',owner,'TOPRIGHT',x-44,y-9)
+ end
+ local vertical=anchor=='left'or anchor=='right'
+ local arrangement=edge and (vertical and 'vertical'or 'horizontal')or 'arc'
+ if state.arrangement==arrangement then return end
+ for i,point in ipairs(state.points)do
+  local along=(i-3)*14
+  if arrangement=='arc'then
+   if state.stock then restorePoints(point,state.stock[i])end
+  else
+   comboPoint(point,'TOPLEFT',state.frame,'CENTER',vertical and -6 or along-6,vertical and 8-along or 8)
+  end
+ end
+ state.arrangement=arrangement
+end
+local function maskCombo(value)
+ if not comboState or not comboHost or InCombatLockdown()and protected(comboHost)then return end
+ local alpha=(comboEditing or value and value.hidden)and 0 or 1
+ if comboHost:GetAlpha()~=alpha then comboHost:SetAlpha(alpha)end
+end
+function N.SetComboSampleEditing(editing)
+ if comboEditing==editing then return end
+ comboEditing=editing
+ local preview=not InCombatLockdown()and previews.TargetFrame
+ if preview then maskCombo(N.NormalizeComboPoints(preview.comboPoints))
+ else maskCombo(N.TargetComboPoints(settings()))end
+end
+local function applyCombo(value)
+ local frame,owner=ComboFrame,TargetFrame
+ if comboState and (comboState.frame~=frame or not owner or N.LegacyOwns('ComboFrame'))then
+  local old=comboState
+  if old.frame:GetParent()==comboHost then
+   old.frame:SetParent(old.parent)
+   if not N.LegacyOwns('ComboFrame')then
+    old.frame:SetScale(old.scale);restorePoints(old.frame,old.rootPoints)
+   end
+   if old.arrangement~='arc'then
+    for i,point in ipairs(old.points)do restorePoints(point,old.stock[i])end
+   end
+  end
+  comboState=nil
+ end
+ if not(frame and owner)or N.LegacyOwns('ComboFrame')then return end
+ if not comboState then
+  if dependsOn(owner,frame,nil,{})then return end
+  comboState={frame=frame,parent=frame:GetParent(),scale=frame:GetScale(),rootPoints={},points={},stock={},arrangement='arc'}
+  for i=1,frame:GetNumPoints()do comboState.rootPoints[i]={frame:GetPoint(i)}end
+  for i=1,5 do
+   local point=_G['ComboPoint'..i]
+   if not point then break end
+   comboState.points[i]=point;comboState.stock[i]={}
+   for j=1,point:GetNumPoints()do comboState.stock[i][j]={point:GetPoint(j)}end
+  end
+ end
+ -- The wrapper inherits target opacity and visibility. Blizzard still owns the
+ -- combo frame's Show/Hide, point highlights and fade alpha.
+ if not comboHost then comboHost=CreateFrame('Frame',nil,owner)end
+ if comboHost:GetParent()~=owner then comboHost:SetParent(owner)end
+ if frame:GetParent()~=comboHost then frame:SetParent(comboHost)end
+ if frame:GetScale()~=1 then frame:SetScale(1)end
+ positionCombo(comboState,owner,value)
+ maskCombo(value)
+end
+function N.UpdateComboSample(guide,owner,value)
+ local sample=guide.comboSample
+ if not sample then
+  local host=CreateFrame('Frame',nil,guide)
+  host:SetPoint('CENTER',guide,'CENTER')
+  local frame=CreateFrame('Frame',nil,host)
+  frame:SetSize(ComboFrame:GetWidth(),ComboFrame:GetHeight())
+  sample={host=host,frame=frame,points={},stock={}};guide.comboSample=sample
+  local art=[[Interface\ComboFrame\ComboPoint]]
+  for i,offset in ipairs({{0,0},{7,-8},{12,-18},{14,-29},{12.5,-40}})do
+   local point=CreateFrame('Frame',nil,frame);point:SetSize(i==5 and 15 or 12,i==5 and 18 or 12)
+   sample.points[i]=point
+   sample.stock[i]={{'TOPRIGHT',frame,'TOPRIGHT',unpack(offset)}}
+   local background=point:CreateTexture(nil,'BACKGROUND');background:SetTexture(art)
+   background:SetSize(12,16);background:SetPoint('TOPLEFT',point,'TOPLEFT');background:SetTexCoord(0,.375,0,1)
+   local fill=point:CreateTexture(nil,'ARTWORK');fill:SetTexture(art)
+   fill:SetSize(8,16);fill:SetPoint('TOPLEFT',point,'TOPLEFT',2,0);fill:SetTexCoord(.375,.5625,0,1)
+  end
+ end
+ sample.host:SetSize(owner:GetWidth(),owner:GetHeight())
+ sample.host:SetScale(owner:GetEffectiveScale()/guide:GetEffectiveScale())
+ positionCombo(sample,sample.host,value)
+ sample.frame:SetAlpha(value and value.hidden and .35 or 1)
+ sample.host:Show()
+end
 local function applyMinimapArt(header,frame,moved,hidden)
  if not header then return end
  local art=header.art
@@ -379,7 +535,7 @@ local function positionFrame(name,state,value)
  if parent and not dragging then
   local x=value.parentOffsetX or value.targetOffsetX
   local y=value.parentOffsetY or value.targetOffsetY
-  if not (x and y)and name~='ComboFrame'and N.AttachPosition(name,value)then
+  if not (x and y)and N.AttachPosition(name,value)then
    x,y=value.parentOffsetX,value.parentOffsetY
   end
   if x and y then
@@ -392,9 +548,7 @@ local function positionFrame(name,state,value)
    return
   end
  end
- -- Old saved ComboFrame positions can point at an unrelated screen location.
- -- With no relative offset, its Blizzard anchor is the reliable default.
- if validOffset(value.x)and validOffset(value.y)and (dragging or name~='ComboFrame'and not parent)then
+ if validOffset(value.x)and validOffset(value.y)and (dragging or not parent)then
   local relative=frame:GetEffectiveScale()/UIParent:GetEffectiveScale()
   if name=='WatchFrame'then positionWatchFrame(frame,state,value,relative)
   else
@@ -506,7 +660,7 @@ local function applyLayouts(layouts)
  -- Set all scales before computing absolute anchors for nested unit frames.
  for name,value in pairs(layouts)do
   local frame=_G[name]
-  if type(value)=='table'and frame and frame.GetNumPoints and frame.SetScale and not N.LegacyOwns(name)
+  if name~='ComboFrame'and type(value)=='table'and frame and frame.GetNumPoints and frame.SetScale and not N.LegacyOwns(name)
    and (name~='WorldMapFrame'or not fullMap)then
    local state=original[name]
    if not state then
@@ -575,6 +729,7 @@ local function applyLayouts(layouts)
    end
    applyMinimapArt(state.minimapArt,frame,state.moved,state.inputHidden)
  end
+ applyCombo(N.TargetComboPoints(layouts))
  refreshInput()
 end
 local empty={}
@@ -608,6 +763,7 @@ function N.Apply()
  if applying then return end
  if InCombatLockdown()then pending=true;refreshRules();return end
  local layouts=settings()
+ migrateComboPoints(layouts)
  if next(previews)or layouts and layouts[vehicleExit]then
   for name in pairs(resolved)do resolved[name]=nil end
   for name,value in pairs(layouts or empty)do resolved[name]=value end
@@ -615,7 +771,7 @@ function N.Apply()
   resolved[standaloneExit]=resolved[vehicleExit]
   layouts=resolved
  end
- if not layouts and not next(original)then return end
+ if not layouts and not next(original)and not (ComboFrame and TargetFrame or comboState)then return end
  pending=nil
  applying=true
  local storm=E.StormBar
@@ -688,6 +844,7 @@ driver:SetScript('OnEvent',function(_,event)
  elseif event=='PLAYER_REGEN_DISABLED'or event=='PLAYER_TARGET_CHANGED'or event=='PARTY_MEMBERS_CHANGED'or event=='RAID_ROSTER_UPDATE'then
   refreshRules()
  elseif event=='PLAYER_ENTERING_WORLD'then driver:RegisterEvent('ADDON_LOADED');N.Apply()
- elseif settings()or next(previews)then N.Apply()end
+ elseif settings()or next(previews)or ComboFrame and TargetFrame then N.Apply()end
 end)
+end)()
 end

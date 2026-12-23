@@ -55,9 +55,10 @@ function B.JunkMarks()
  end
  return marks
 end
-function B.IsMarkedVendorJunk(id)return B.JunkMarks()[id]=='vendor'end
+function B.IsSaleMark(mark)return mark=='vendor'or mark=='saleOnly'end
+function B.IsMarkedVendorJunk(id)return B.IsSaleMark(B.JunkMarks()[id])end
 local function hasSaleMarks()
- for _,mark in pairs(B.JunkMarks())do if mark=='vendor'then return true end end
+ for _,mark in pairs(B.JunkMarks())do if B.IsSaleMark(mark)then return true end end
 end
 
 local function questFlag(value)
@@ -76,7 +77,7 @@ function B.IsVendorQuestClass(class,classID,questClass)
  return classID==12 or class and (class=='Quest'or class==questClass or class==ITEM_CLASS_QUESTITEM or class==ITEM_CLASS_QUEST)
 end
 
-local function markedStack(bag,slot)
+local function markedStack(bag,slot,marking)
  if not GetContainerItemQuestInfo then return end
  local texture,count,locked,_,readable,lootable,link=GetContainerItemInfo(bag,slot)
  if not texture or type(count)~='number'or count<1 or questFlag(readable)or questFlag(lootable)then return end
@@ -89,8 +90,12 @@ local function markedStack(bag,slot)
  if (quality~=0 and quality~=1)or equip~=''or price<=0 then return end
  local questClass=not classID and select(6,GetItemInfo(2794))
  if B.IsVendorQuestClass(class,classID,questClass)then return end
- if (GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0)then return end
- return {bag=bag,slot=slot,id=id,name=name,link=link,count=count,value=price*count,material=classID==7 or class=='Trade Goods'}
+ -- Food has a use spell. Herbs, ore and other materials may fit specialty
+ -- bags. Authorize these only by explicit choice and never for destruction.
+ local saleOnly=(GetItemSpell and GetItemSpell(link))or (GetItemFamily and (GetItemFamily(link)or 0)~=0)
+ if saleOnly and (quality~=1 or not marking and B.JunkMarks()[id]~='saleOnly')then return end
+ return {bag=bag,slot=slot,id=id,name=name,link=link,count=count,value=price*count,
+  saleOnly=saleOnly,material=classID==7 or class=='Trade Goods'}
 end
 
 function B.MarkedVendorPrice(bag,slot,link,count)
@@ -133,17 +138,17 @@ local function markClick(item,mouse)
   marks[id]=nil
   E.Print(link..' removed from marked junk.')
  else
-  local stack,reason=markedStack(bag,slot)
+  local stack,reason=markedStack(bag,slot,true)
   if stack then
-   marks[id]='vendor'
-   E.Print(link..' marked as junk for sale or manual destruction.'..(stack.material and ' Crafting material.'or''))
+   marks[id]=stack.saleOnly and 'saleOnly'or 'vendor'
+   E.Print(link..(stack.saleOnly and ' marked for sale only.'or ' marked as junk for sale or manual destruction.')..(stack.material and ' Crafting material.'or''))
   elseif reason=='pending'then
    E.Print('Item information is unavailable or the slot is locked. Try again shortly.');return
   elseif B.DestroyItems and B.DestroyItems.CanMarkUnsellable(bag,slot)then
    marks[id]='destroyOnly'
    E.Print(link..' marked for destruction review. No vendor value.')
   else
-   E.Print('Choose eligible gray or white junk or a non-sellable conjured consumable.');return
+   E.Print('Choose a sellable gray or white non-equipment item, or a conjured consumable. Quest items are protected.');return
   end
  end
  updateMerchantButton()
@@ -186,7 +191,7 @@ local function reviewMarked()
   for slot=1,GetContainerNumSlots(bag)do
    local link=GetContainerItemLink(bag,slot)
    local id=link and tonumber(link:match('item:(%d+)'))
-   local stack=marked[id]=='vendor'and markedStack(bag,slot)
+   local stack=B.IsSaleMark(marked[id])and markedStack(bag,slot)
    if stack then
     total=total+stack.value;stacks[#stacks+1]=stack
     if #lines<6 then
@@ -212,7 +217,7 @@ if ContainerFrameItemButton_OnEnter and hooksecurefunc then
   local link=bag and GetContainerItemLink(bag,slot)
   local mark=link and B.JunkMarks()[tonumber(link:match('item:(%d+)'))]
   if mark then
-   local hint=mark=='destroyOnly'and 'Marked for destruction.'or 'Marked as junk for sale or manual destruction.'
+   local hint=mark=='destroyOnly'and 'Marked for destruction.'or mark=='saleOnly'and 'Marked for sale only.'or 'Marked as junk for sale or manual destruction.'
    GameTooltip:AddLine(hint..' Alt-right-click to remove.',1,.82,.28,true)
    GameTooltip:Show()
   end

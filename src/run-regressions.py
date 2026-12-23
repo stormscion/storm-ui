@@ -16,7 +16,7 @@ def cases(test, stage):
         modes = set(re.findall(r"arg\[2\]=='(--[\w-]+)'", test.read_text(encoding="utf-8")))
         for mode in sorted(modes - {"--export"}):
             yield [resource, mode]
-    elif test.stem == "test-storm-shield":
+    elif test.stem in {"test-storm-shield", "test-resource-editor"}:
         yield [resource, host / "CPAShield.lua", stage / "StormUIShieldRuntime/Engine.lua"]
     else:
         yield []

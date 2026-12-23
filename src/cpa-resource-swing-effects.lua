@@ -33,13 +33,15 @@ local function place(t,stroke,f,cross,along,r,g,b,alpha,center)
 end
 local function update(slot)
  local source=slot.playingSource or slot.source;local stroke=slot.fill
- local wanted=L.enabled and L.db and L.db.enabled and L.db.castSpark~=false and(source==9 or source==10)
+ local spark,strength=L.db and L.db.castSpark~=false,1
+ if L.db and R.HorizontalTimers and R.HorizontalTimers.ResourceSpark then spark,strength=R.HorizontalTimers.ResourceSpark(L.db)end
+ local wanted=L.enabled and L.db and L.db.enabled and spark and(source==9 or source==10)
   and stroke and stroke.bounds and slot.host:IsShown()and(slot.selected and not slot.selected.ready or API.Preview())
  if not wanted then hide(slot);return end
  local fx=pool(slot);local f=math.max(0,math.min(1,stroke.gate:GetValue()))
  local scale=fx.host.GetEffectiveScale and fx.host:GetEffectiveScale()or 1;scale=math.max(.01,scale)
  local px=1/scale;local width=stroke.width or L.config.width
- local alpha=L.FillOpacity(slot.key)
+ local alpha=L.FillOpacity(slot.key)*strength
  if fx.alpha~=alpha then fx.host:SetAlpha(alpha);fx.alpha=alpha end
  local r,g,b=stroke.laneColorR or 1,stroke.laneColorG or .15,stroke.laneColorB or .15
  place(fx.halo,stroke,f,width*1.8,7*px,r,g,b,.16,true)

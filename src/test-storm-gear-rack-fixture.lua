@@ -152,6 +152,10 @@ function T.tick(n)
  local root=T.E.GearRackRuntime.driver
  for _=1,n or 1 do T.clock=T.clock+.05;root:Fire('OnUpdate',.05)end
 end
+function T.advanceFrames(elapsed)
+ T.clock=T.clock+elapsed
+ for _,frame in ipairs(T.frames)do frame:Fire('OnUpdate',elapsed)end
+end
 function T.loadGearRack(file,stage)
  local sources={Runtime='gear-rack-owned-runtime.lua',Flyout='gear-rack-owned-flyout.lua',Editor='gear-rack-owned-editor.lua'}
  local package=file=='Editor'and 'StormUIGearRackOptions' or 'StormUIGearRack'

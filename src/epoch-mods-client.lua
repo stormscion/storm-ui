@@ -15,6 +15,13 @@ local client = { kind = legacyBuild and "legacy" or eraBuild and "era" or "unkno
     interface = interface, capabilities = capabilities }
 addon.Client = client
 
+-- Wrath spell events share an acting spell followed by the affected spell.
+-- Keep the meter independent of the optional scrolling text module.
+function client.AffectedSpell(_, _, _, id, name, school, auraType)
+    if type(id) ~= "number" or id <= 0 then id = nil end
+    return id, name, school, auraType
+end
+
 local function selectQuery(legacy, modern)
     if type(modern) == "function" and (not legacyBuild or type(legacy) ~= "function") then
         return modern, "modern"

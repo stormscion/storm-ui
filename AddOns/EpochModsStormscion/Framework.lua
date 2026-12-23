@@ -1,5 +1,5 @@
 -- General enhancement host. Modules must not depend on one another's providers.
-EpochModsStormscion = {version='9.0.0'}
+EpochModsStormscion = {version='9.9.1'}
 ;(function(...)
 local _, addon = ...
 local version, build, interface
@@ -17,6 +17,13 @@ local capabilities = {}
 local client = { kind = legacyBuild and "legacy" or eraBuild and "era" or "unknown",
     interface = interface, capabilities = capabilities }
 addon.Client = client
+
+-- Wrath spell events share an acting spell followed by the affected spell.
+-- Keep the meter independent of the optional scrolling text module.
+function client.AffectedSpell(_, _, _, id, name, school, auraType)
+    if type(id) ~= "number" or id <= 0 then id = nil end
+    return id, name, school, auraType
+end
 
 local function selectQuery(legacy, modern)
     if type(modern) == "function" and (not legacyBuild or type(legacy) ~= "function") then
@@ -882,8 +889,8 @@ SlashCmdList.EPOCHMODSSTORMSCION=function(message)
     elseif (message=='bar'or message=='stormbar')and E.StormBar then E.StormBar.OpenSettings()
     elseif message=='savedefaults' then E.SaveDefaults()
     elseif E.ConfigSearch and E.ConfigSearch.Open and
-        (message=='favorites'or message=='find'or message:match('^find%s'))then
-        E.ConfigSearch.Open(message=='favorites'and message or message:sub(5):match('^%s*(.*)'))
+        (message=='favorites'or message=='recent'or message=='find'or message:match('^find%s'))then
+        E.ConfigSearch.Open((message=='favorites'or message=='recent')and message or message:sub(5):match('^%s*(.*)'))
     elseif message=='sample'and E.Diagnostics then
         if E.Diagnostics.sampling then
             E.Diagnostics.StopSampling()
@@ -1724,6 +1731,7 @@ function E.SetReducedMotion(value)
  local player=E.PlayerFrame
  if player and player.RefreshPresentationMotion then player.RefreshPresentationMotion()end
  if player and player.PreviewUI and player.PreviewUI.RefreshMotion then player.PreviewUI.RefreshMotion()end
+ if E.Bags and E.Bags.RefreshLootMotion then E.Bags.RefreshLootMotion()end
  if E.RefreshConfigMotion then E.RefreshConfigMotion()end
  return true
 end
@@ -1738,6 +1746,11 @@ local E = EpochModsStormscion
 -- its own normal, hover, pressed, and disabled backdrop art.
 local glyphs = {
     categories = {{1,1,4,4},{7,1,4,4},{1,7,4,4},{7,7,4,4}},
+    materials = {
+        {4,1,4,1},{3,2,6,3},
+        {1,6,3,1},{0,7,5,3},{8,6,3,1},{7,7,5,3},
+    },
+    profit = {{1,8,2,3},{5,5,2,6},{9,1,2,10}},
     sort = {
         {2,2,1,7}, {0,7,1,1}, {1,8,1,1}, {2,9,1,1}, {3,8,1,1}, {4,7,1,1},
         {6,2,2,2}, {6,5,4,2}, {6,8,6,2},
@@ -1799,20 +1812,58 @@ local E=addonName=='StormUIClassic' and addon or EpochModsStormscion
 local Search={}
 E.UISearch=Search
 
+-- The native input border extends five units to the left of its edit region.
+-- Keep the supplied width and anchors in the host's existing coordinate system.
+local inputID=0
+function Search.NativeInput(parent,width,limit)
+ -- The 3.3.5 template anchors $parentMiddle to $parentLeft and $parentRight
+ -- by global name. Anonymous fields can pull the middle onto a different row.
+ inputID=inputID+1
+ local box=CreateFrame('EditBox','StormUINativeInput'..inputID,parent,'InputBoxTemplate')
+ box:SetSize(width,20);box:SetAutoFocus(false);box:SetMaxLetters(limit)
+ box:SetTextInsets(5,5,0,0);box:SetJustifyV('MIDDLE')
+ return box
+end
+
+-- Keep the full label clickable and preserve the host's scrollable chooser.
+function Search.NativeDropdown(parent,name,label,width,handler)
+ local button=CreateFrame('Button',nil,parent)
+ button:SetSize(width,24)
+ local face=CreateFrame('Frame',name,button,'UIDropDownMenuTemplate')
+ UIDropDownMenu_SetWidth(face,width-20)
+ face:SetPoint('CENTER',button,'CENTER',0,-1)
+ local arrow=_G[name..'Button']
+ arrow:SetScript('OnClick',function()handler(button)end)
+ button:SetScript('OnClick',handler)
+ button.SetText=function(_,value)UIDropDownMenu_SetText(face,value)end
+ button.GetText=function()return UIDropDownMenu_GetText(face)end
+ button:SetText(label)
+ return button
+end
+
 -- onChange and onSubmit receive the raw text. Only Enter or the returned
 -- submit callback invokes onSubmit. The host keeps its own matching rules.
 -- onClear also lets a host reset a filter set independently of the edit box.
 function Search.Attach(box,options)
+ if options.native then
+  local icon=box.searchIcon or box:CreateTexture(nil,'ARTWORK')
+  icon:SetTexture([[Interface\Common\UI-Searchbox-Icon]])
+  icon:SetSize(14,14);icon:SetPoint('LEFT',box,'LEFT',-2,0)
+  icon:SetVertexColor(.65,.65,.65)
+  box.searchIcon=icon
+  box:SetTextInsets(14,19,0,0)
+ end
  local hint=options.hint
  if not hint then
   hint=box:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
-  hint:SetPoint('LEFT',box,'LEFT',options.placeholderX or 6,0)
+  hint:SetPoint('LEFT',box,'LEFT',options.native and 14 or options.placeholderX or 6,0)
  end
  hint:SetText(options.placeholder)
  local clear=options.clear
  if not clear then
   clear=CreateFrame('Button',nil,box,'UIPanelCloseButton')
-  clear:SetSize(18,18);clear:SetPoint('RIGHT',box,'RIGHT',0,0)
+  local size=options.native and 20 or 18
+  clear:SetSize(size,size);clear:SetPoint('RIGHT',box,'RIGHT',options.native and 2 or 0,0)
  end
  box.placeholder,box.clearButton=hint,clear
 

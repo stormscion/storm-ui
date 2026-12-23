@@ -66,6 +66,9 @@ local function recycle(index)
  row.view=nil;row.sample=nil
  pool[#pool+1]=row;rows[index]=rows[#rows];rows[#rows]=nil
 end
+function M.ClearCue(id)
+ for i=#rows,1,-1 do if rows[i].cue==id then recycle(i)end end
+end
 function M.ClearRows(previewOnly,areaID)
  for i=#rows,1,-1 do
   local row=rows[i]
@@ -264,6 +267,7 @@ function M.Display(message,areaID,appearance,crit,icon,sample,sampleDelay)
   if oldest then recycle(oldest)end
  end
  local row=table.remove(pool)or buildRow()
+ row.cue=not sample and appearance.cue or nil
  local slot=1;while view.busy[slot]do slot=slot+1 end
  view.busy[slot]=true;view.count=view.count+1
  nextSerial=nextSerial+1

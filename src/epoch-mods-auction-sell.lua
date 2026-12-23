@@ -38,8 +38,7 @@ function A.BuildSell(parent,buyPanel)
  end
  local bagInset=A.Inset(panel)
  bagInset:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8);bagInset:SetPoint('BOTTOMRIGHT',panel,'BOTTOMLEFT',262,LIST_BOTTOM)
- local search=U.EditBox(panel,230,23);search:SetPoint('TOPLEFT',20,-33);search:SetMaxLetters(60)
- search:SetTextInsets(8,20,2,0)
+ local search=E.UISearch.NativeInput(panel,225,60);search:SetPoint('TOPLEFT',25,-34)
  local heading=U.Text(panel,'Items in your bags',20,-15,11,230);heading:SetTextColor(.98,.84,.55)
  local prompt=U.Text(panel,'Select an item from your bags to sell.',287,-21,12,340)
  local portrait=form:CreateTexture(nil,'ARTWORK');portrait:SetSize(34,34);portrait:SetPoint('TOPLEFT',14,-12)
@@ -73,8 +72,8 @@ function A.BuildSell(parent,buyPanel)
  status:ClearAllPoints();status:SetPoint('BOTTOMLEFT',offerInset,'BOTTOMLEFT',14,4)
 
  local function numberField()
-  local box=U.EditBox(form,68,23)
-  box:SetNumeric(true);box:SetMaxLetters(4)
+  local box=E.UISearch.NativeInput(form,68,4)
+  box:SetNumeric(true)
   return box
  end
  local function input(label,x,y)
@@ -384,7 +383,7 @@ function A.BuildSell(parent,buyPanel)
   row:SetScript('OnLeave',GameTooltip_Hide)
   rows[i]=row
  end
- E.UISearch.Attach(search,{placeholder='Filter bag items',placeholderX=8,onChange=function()filter(true)end})
+ E.UISearch.Attach(search,{native=true,placeholder='Filter bag items',onChange=function()filter(true)end})
  local function scroll(_,delta)
   offset=offset-delta*3;showRows()
  end
@@ -409,7 +408,6 @@ function A.BuildSell(parent,buyPanel)
   end)
  end
  durations[duration]:Disable()
- local confirmation='STORM_UI_MARKET_SELL'
  local function remember(order)
   local book=preferences()
   local key=P and P.Key(order.stage.link) or order.stage.key
@@ -448,15 +446,13 @@ function A.BuildSell(parent,buyPanel)
   status:SetText(('Posting %d stacks…'):format(order.stacks));details()
   StartAuction(order.bid,order.buyout,order.duration,order.size,order.stacks)
  end
- StaticPopupDialogs[confirmation]={text='Post %s?\n%s',button1=YES,button2=NO,
-  OnAccept=submit,timeout=0,hideOnEscape=1,whileDead=0}
  post=button('Post auctions',135,0,0,function()
   local order=validate()
   if order and order.fee<=GetMoney()then
    local summary=('Bid per stack  %s\nBuyout per stack  %s\nDeposit  %s'):format(
     coin(order.bid),order.buyout>0 and coin(order.buyout)or 'None',coin(order.fee))
    if order.belowVendor then summary=summary..'\n|cffff804dBelow vendor value per stack  '..coin(order.vendor)..'|r'end
-   StaticPopup_Show(confirmation,('%d × %d %s'):format(order.stacks,order.size,stage.name),summary,order)
+   A.ConfirmOrder(post,('Post %d × %d %s?\n%s'):format(order.stacks,order.size,stage.name,summary),order,submit)
   end
  end)
  post:ClearAllPoints();post:SetPoint('BOTTOMRIGHT',form,'BOTTOMRIGHT',-14,12)
@@ -507,7 +503,7 @@ function A.BuildSell(parent,buyPanel)
   if not posting then rebuild();syncSellSlot();filter()end
  end)
  panel:SetScript('OnHide',function()
-  if StaticPopup_Hide then StaticPopup_Hide(confirmation)end
+  A.DismissOrder()
   if not posting then
    scanning=nil;watcher:SetScript('OnUpdate',nil);watcher:UnregisterAllEvents()
    clearStage()

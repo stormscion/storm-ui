@@ -158,7 +158,10 @@ s=s.replace("'UNIT_DISPLAYPOWER'", "'UNIT_DISPLAYPOWER','UNIT_ENERGY','UNIT_MAXE
 s=s.replace("local hasMana=class~='WARRIOR' and class~='ROGUE' and class~='DEATHKNIGHT'",'local hasMana=resourcePowerMax()>0')
 s=s.replace("    local _,class=UnitClass('player')\n    local hasMana=resourcePowerMax()>0","    local hasMana=kind=='health'or resourcePowerMax()>0")
 s=s.replace('seg.bar:SetStatusBarColor(unpack(s.color))','seg.bar:SetStatusBarColor(unpack(HUD.ResourceColor(kind,s)))')
-s=s.replace("elseif s.textInherit then m.text:SetTextColor(s.color[1],s.color[2],s.color[3],s.textColor[4])", "elseif s.textInherit then local c=HUD.ResourceColor(kind,s);m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])")
+s=s.replace("m.alertText:SetJustifyH('CENTER');m.alertText:SetTextColor(unpack(s.lowColor))", "m.alertText:SetJustifyH('CENTER')")
+start=s.index('        if s.textColorMode==3 then',s.index('function HUD.Apply()'))
+end=s.index('        m.text:ClearAllPoints()',start)
+s=s[:start]+"        HUD.PaintMeterReadout(m,s)\n"+s[end:]
 s=s.replace("    local m=meters[kind];if not m then return end\n    if not db.enabled", "    local m=meters[kind];if not m then return end\n    if kind=='mana'then HUD.ApplyPowerColor()end\n    if not db.enabled")
 s=s.replace('not db.timerLines or not db.mana.enabled', '(not laneMode and (not db.timerLines or not db.mana.enabled))')
 s=s.replace('    fiveSecondExpires=GetTime()+5', '    fiveSecondExpires=GetTime()+5\n    if laneMode then wakeRuntime();return end')

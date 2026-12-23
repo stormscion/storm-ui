@@ -10,11 +10,50 @@ function HUD.ReadoutMode(settings,kind)
 end
 function HUD.FormatMeterValue(settings,current,percent,kind)
  local mode=HUD.ReadoutMode(settings,kind)
- if mode==3 then return string.format('%d%%',percent)end
  local short=settings.abbreviatedOnly~=false or (not db.readoutFormat and mode==5)
- local value=short and AbbreviateNumbers(current)or string.format('%d',current)
- if mode==4 or mode==5 then return string.format('%s\n%d%%',value,percent)end
+ local m=meters[kind]
+ local count=mode~=3 and current or nil
+ local pct=(mode==3 or mode==4 or mode==5)and math.floor(percent)or nil
+ if m and m.formatMode==mode and m.formatShort==short and m.formatCurrent==count and m.formatPercent==pct then return m.formattedValue end
+ local value
+ if mode==3 then value=string.format('%d%%',pct)
+ else
+  value=short and AbbreviateNumbers(current)or string.format('%d',current)
+  if pct then value=string.format('%s\n%d%%',value,pct)end
+ end
+ if m then
+  m.formatMode,m.formatShort,m.formatCurrent,m.formatPercent=mode,short,count,pct
+  m.formattedValue=value
+ end
  return value
+end
+do
+ local function cacheReadout(text)
+  local setText=text.SetText
+  text.SetText=function(self,value)
+   if self.resourceTextValue==value then return end
+   self.resourceTextValue=value
+   if E.CountSample then E.CountSample('resourceTextWrites')end
+   setText(self,value)
+  end
+ end
+ local createMeter=CreateMeter
+ CreateMeter=function(kind)
+  createMeter(kind)
+  local m=meters[kind]
+  cacheReadout(m.text);cacheReadout(m.alertText)
+ end
+ local layoutRibbon=LayoutRibbon
+ LayoutRibbon=function(m,...)
+  if m.geometry and E.CountSample then E.CountSample('resourceGeometry')end
+  return layoutRibbon(m,...)
+ end
+end
+local function scanSpiritText()
+ local s=db.mana
+ if not db.enabled or not s.enabled or not s.textEnabled or s.spiritTapText==false or HUD.ReadoutMode(s,'mana')==1 then return end
+ if E.CountSample then E.CountSample('resourceAuraScans')end
+ HUD.ScanSpiritText()
 end
 local sourceInit=Init
 local function compactLayout()
@@ -73,6 +112,7 @@ Init=function()
  end
  -- One shared mode; retain every custom picker value for later use.
  if db.statusTextInherit==nil then db.statusTextInherit=true end
+ if db.statusTextAuraTint==nil then db.statusTextAuraTint=false end
  for _,kind in ipairs({'health','mana'})do
   db[kind].textColorMode=db.statusTextInherit and 1 or 2
   db[kind].textInherit=not not db.statusTextInherit
@@ -114,13 +154,47 @@ local syncDeathVisibility
 local deathRefresh={}
 local castEvents={generation=0}
 local lastMana,lastSuccess=casterMana()or 0,-100
+local function blocksResourceCast()
+ local h=HUD.HorizontalTimers
+ return h and (h.BlocksResources and h.BlocksResources(2)or h.Replaces(2))
+end
+local function cancelCastCompletion()
+ local task=castEvents.completion
+ if not task then return end
+ castEvents.completion=nil
+ for i=#queue,1,-1 do
+  if queue[i]==task then table.remove(queue,i);return end
+ end
+end
+do
+ local refreshCast=RefreshCast
+ local scheduleCastCompletion=ScheduleCastCompletion
+ ScheduleCastCompletion=function()
+  cancelCastCompletion()
+  -- The source scheduler appends one completion to the shared queue.
+  local index=#queue+1
+  scheduleCastCompletion()
+  castEvents.completion=queue[index]
+ end
+ RefreshCast=function(forceStop)
+  if blocksResourceCast() and (castPending or HUD.CastFX.result)then
+   castPending=false;castScheduleSerial=castScheduleSerial+1;HUD.CastFX.expectedEnd=nil
+   castEvents.active=nil;castEvents.generation=castEvents.generation+1
+   cancelCastCompletion()
+   ClearCastFlash()
+  end
+  refreshCast(forceStop)
+ end
+end
 local function stopRuntime()
  if not runtime.resourceTickInstalled then return end
  runtime.resourceTickInstalled=nil
+ runtime.resourceServicePending,runtime.resourceServiceActive=nil,nil
  runtime:SetScript('OnUpdate',nil)
 end
 local function resetDisplayWork()
  castEvents.active=nil;castEvents.deferred=nil;castEvents.generation=castEvents.generation+1
+ castEvents.completion=nil
  castPending=false;castScheduleSerial=castScheduleSerial+1;HUD.CastFX.expectedEnd=nil
  ClearCastFlash();StopTimers();HUD.ClearSegmentAnimations()
  for i=#queue,1,-1 do queue[i]=nil end
@@ -194,8 +268,9 @@ function HUD.ApplySettings(reason)
   return true
  end
  HUD.ClearSegmentAnimations()
- HUD.ScanSpiritText()
+ scanSpiritText()
  HUD.AuraColors.Configure()
+ if E.CountSample then E.CountSample('resourceLayouts')end
  applySource()
  if wasLayoutSuspended then
   lastMana,lastSuccess=casterMana()or 0,-100
@@ -205,7 +280,7 @@ function HUD.ApplySettings(reason)
    castPending=true;RefreshCast();ScheduleCastCompletion()
   end
  end
- HUD.AuraColors.Paint()
+ HUD.AuraColors.Paint(true)
  HUD.UpdateStatusIcons(true)
  HUD.UpdateHealPrediction()
  HUD.TickSpiritText(GetTime())
@@ -255,6 +330,9 @@ field(list,'healPrediction','Incoming healing on health pills','toggle')
 field(list,'healPredictionOpacity','Incoming-heal opacity (%)','range',5,80,5)
 list=section('Status text colors','status_text')
 field(list,'statusTextInherit','Inherit each segment color','toggle')
+local auraTint=field(list,'statusTextAuraTint','Apply spell tints to meter values','toggle')
+auraTint.default=false
+auraTint.tooltip='Health, power and shield values use their meter color while a configured buff or debuff tint is active. Your normal text colors return when the tint ends.'
 for _,kind in ipairs({'health','mana','shield'})do
  local f=field(list,kind..'.textColor',kind:gsub('^%l',string.upper)..' custom text color','color')
  f.visibleWhen={key='statusTextInherit',equals=false}
@@ -319,15 +397,31 @@ for i,v in ipairs(schema.sections)do if v.id=='layout'then table.remove(schema.s
 schema.note='Linked opposite-facing meters. Shared controls move, scale and curve both meters; appearance and timers remain individually configurable.'
 E.CPA.schemas.resources=schema;HUD.schema=schema
 local elapsed=0
-local function tick(_,dt)
+local function tick(_,dt,manual)
  if HUD.IsDisplaySuspended()or not db or not db.enabled then stopRuntime();return end
+ local now
+ local continuous,predictionTicked=false,false
+ if HUD.ContinuousSegmentsMoving()then
+  now=GetTime()
+  continuous=HUD.TickContinuousSegments(now)
+  if meters.health.continuous then
+   predictionTicked=true
+   continuous=HUD.TickHealPrediction(now)or continuous
+  end
+ end
+ if not (manual or runtime.resourceServicePending or runtime.resourceServiceActive)then
+  if not continuous then stopRuntime()end
+  return
+ end
  -- Cast motion/result effects follow every rendered frame; idle work sleeps.
  local casting=castPending or HUD.CastFX.result or(HUD.TimerLanes and HUD.TimerLanes.swingAnimating)
  for _,m in pairs(meters)do if m.cast.active then casting=true;break end end
  local cadence=casting and 0 or((next(HUD.segmentAnimations)or HUD.AuraColors.Animating()or(HUD.MergedShield and HUD.MergedShield.animating)or(meters.health and meters.health.visibilityFade)or(meters.mana and meters.mana.visibilityFade)or(meters.mana and meters.mana.spiritTextPulseStarted))and .016 or .03)
  elapsed=elapsed+dt;if elapsed<cadence then return end;elapsed=0
- local now=GetTime()
- for n=#queue,1,-1 do local task=queue[n];if task[1]<=now then table.remove(queue,n);task[2]()end end
+ now=now or GetTime()
+ runtime.resourceServicePending=nil
+ for n=#queue,1,-1 do local task=queue[n];if task and task[1]<=now then table.remove(queue,n);task[2]()end end
+ if not castPending then cancelCastCompletion()end
  local alive=#queue>0
  if db and db.enabled then
   for gate in pairs(activeGates)do
@@ -338,9 +432,9 @@ local function tick(_,dt)
     if progress>=1 then activeGates[gate]=nil else alive=true end
    else activeGates[gate]=nil end
   end
-  if fiveSecondExpires>now then alive=true end
   for frame,pulse in pairs(pulses)do
-   if frame:IsVisible()and frame:GetParent():GetAlpha()>0 then
+   if E.ReducedMotion and E.ReducedMotion()then pulse:Stop();frame:SetAlpha(1)
+   elseif frame:IsVisible()and frame:GetParent():GetAlpha()>0 then
     local t=((now-pulse.started)/1.05)%2;if t>1 then t=2-t end
     t=t*t*(3-2*t);frame:SetAlpha(1-(1-pulse.minimum)*t);alive=true
    end
@@ -352,19 +446,23 @@ local function tick(_,dt)
  if db and HUD.AuraColors.Tick(now)then alive=true end
  if db and HUD.TickSegments(now)then alive=true end
  if db and HUD.TickLowSegmentWarnings(now)then alive=true end
- if db and HUD.UpdateHealPrediction()then alive=true end
+ if db and not predictionTicked and HUD.TickHealPrediction(now)then alive=true end
  if HUD.MergedShield and HUD.MergedShield.Tick(now)then alive=true end
  if db and HUD.TickSpiritText(now)then alive=true end
  if HUD.TimerLanes and HUD.TimerLanes.Tick(now)then alive=true end
  if HUD.Shield and HUD.Shield.TickWarning and HUD.Shield.TickWarning(now)then alive=true end
- if not alive then stopRuntime()end
+ runtime.resourceServiceActive=alive
+ if not (alive or continuous or runtime.resourceServicePending)then stopRuntime()end
 end
-wakeRuntime=function()
- if runtime.resourceTickInstalled or HUD.IsDisplaySuspended()or not db or not db.enabled then return end
+wakeRuntime=function(continuousOnly)
+ if HUD.IsDisplaySuspended()or not db or not db.enabled then return end
+ if not continuousOnly then runtime.resourceServicePending=true end
+ if runtime.resourceTickInstalled then return end
+ elapsed=0
  runtime.resourceTickInstalled=true
  runtime:SetScript('OnUpdate',tick)
 end
-HUD.Tick=function(dt)tick(runtime,dt or .03)end
+HUD.Tick=function(dt)tick(runtime,dt or .03,true)end
 runtime:SetScript('OnEvent',function()if pendingApply then HUD.ApplySettings()end end)
 events=CreateFrame('Frame');HUD.events=events
 events:RegisterEvent('PLAYER_LOGIN')
@@ -443,6 +541,9 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
  end
  if HUD.IsDisplaySuspended()then return end
  if event=='PLAYER_REGEN_ENABLED'and HUD.Shield and HUD.Shield.pendingLoad then HUD.Shield.Apply()end
+ if (event=='PLAYER_REGEN_ENABLED'or event=='PLAYER_REGEN_DISABLED')and HUD.TimerLanes and HUD.TimerLanes.enabled and HUD.TimerLanes.SyncPowerTickers then
+  HUD.TimerLanes.SyncPowerTickers(true)
+ end
  if unit=='target'and(event=='UNIT_FACTION'or event=='UNIT_FLAGS'or event=='UNIT_HEALTH')then
   if event~='UNIT_HEALTH'or(HUD.enemyTarget and UnitIsDeadOrGhost and UnitIsDeadOrGhost('target'))then
    if HUD.RefreshEnemyTarget()then Update('mana');wakeRuntime()end
@@ -458,6 +559,10 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
   if powerChanged and powerEvent then HUD.AuraColors.EndScan(true)end
   HUD.ApplyPowerColor()
   if E.RefreshResourceEditor and E.configWindow and E.configWindow:IsShown()then E.RefreshResourceEditor()end
+ end
+ if event:sub(1,15)=='UNIT_SPELLCAST_' and blocksResourceCast()then
+  if event=='UNIT_SPELLCAST_SUCCEEDED'then lastSuccess=GetTime();StartFiveSecond(spellName,rank,spellID)end
+  return
  end
  if event=='UNIT_SPELLCAST_START'or event=='UNIT_SPELLCAST_CHANNEL_START'then castEvents.Begin(event,spellName,lineID)end
  if not castEvents.Accept(event,unit,spellName,rank,lineID)then return end
@@ -479,11 +584,17 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
  elseif event=='UNIT_SPELLCAST_DELAYED'or event=='UNIT_SPELLCAST_CHANNEL_UPDATE'then RefreshCast();ScheduleCastCompletion()
  elseif event:sub(1,15)=='UNIT_SPELLCAST_'then RefreshCast()
  elseif event=='UNIT_AURA'then
-  if not (HUD.TimerLanes and HUD.TimerLanes.RefreshAuras())then HUD.AuraColors.Scan()end
+  if not (HUD.TimerLanes and HUD.TimerLanes.RefreshAuras())then
+   if E.CountSample and E.ConditionalColors.HasRules()then E.CountSample('resourceAuraScans')end
+   HUD.AuraColors.Scan()
+  end
   HUD.UpdateStatusIcons(true)
-  HUD.ScanSpiritText()
+  scanSpiritText()
   for c in pairs(containers)do scanContainer(c)end
   Update('health');Update('mana')
+ elseif event=='UNIT_HEALTH'or event=='UNIT_MAXHEALTH'then
+  if not db.health.enabled then return end
+  Update('health');HUD.UpdateHealPrediction(true)
  else
   if event=='UNIT_MANA'then
    local value=casterMana()or 0
@@ -495,7 +606,7 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
    unlocked=false
    if db.layoutHidden then HUD.ApplySettings(deathRefresh)else applySource()end
   else Update('health');Update('mana');if event=='PLAYER_ENTERING_WORLD'then
-   RefreshCast();if HUD.TimerLanes then HUD.TimerLanes.RefreshAuras()end
+   HUD.UpdateHealPrediction();RefreshCast();if HUD.TimerLanes then HUD.TimerLanes.RefreshAuras()end
   end end
  end
  wakeRuntime()

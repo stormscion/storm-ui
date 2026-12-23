@@ -88,6 +88,23 @@ local function available(id)
     return widget.available~=false
 end
 
+local reasons={
+    gear='Needs Gear Rack and a profile',guild='Needs guild membership and the social panel',
+    dungeonfinder='Needs the Dungeon Finder UI',durability='Needs the character window',
+    zone='Needs the world map',coords='Needs the world map',bags='Needs the bag UI',
+    menu='Needs the game menu',quests='Needs the quest log',questlog='Needs the quest log',
+}
+local function unavailable(id)
+    return reasons[id] or 'Needs the native '..widgetName(id)..' shortcut'
+end
+
+local related={
+    bags={'bags'},gear={'itemrack'},zone={'minimapControls','minimapLayout'},coords={'minimapControls'},
+    durability={'automation','repair','vendorRepair.enabled','bags'},character={'interface','characterSheet'},
+    xp={'interface','experience'},quests={'questing'},questlog={'questing'},storm={'general'},
+    menu={'actionBars','action_layout'},settings={'interface'},
+}
+
 local function single(id)
     local widget=B.widgets[id]
     if not widget then return false end
@@ -103,6 +120,7 @@ local function widgetLocation(id,preferredBar,preferredRow)
                 if w.id==id then
                     local here=bar==preferredBar and row==preferredRow
                     if here and w.hidden then return bar,row,w end
+                    if not preferredBar and not w.hidden and bar.enabled~=false then return bar,row,w end
                     if not foundWidget or here then foundBar,foundRow,foundWidget=bar,row,w end
                 end
             end
@@ -281,6 +299,19 @@ local function setWidget(bar,row,w,key)
     return guardedWidget(bar,row,w,function(value) w[key]=value end)
 end
 
+local function iconOptions(bar,row,w,widget)
+    local apply=setWidget(bar,row,w,'icon')
+    local label=optionLabel(widget.icons,w.icon)
+    local default=widget.defaultIconLabel or 'Default'
+    local options={mutate(default,function() return apply(nil) end,nil,
+        w.icon==nil or widget.defaultIconLabel and not label,not widget.iconStyle and widget.icon)}
+    for _,entry in ipairs(widget.icons) do
+        local key,caption=entry[1],entry[2]
+        options[#options+1]=mutate(caption,function() return apply(key) end,nil,w.icon==key,not widget.iconStyle and key)
+    end
+    return options,label or default
+end
+
 local function openArrangement(bar,row)
     if not canEdit() then return end
     if B.Editing() then B.OpenSettings(bar,row);return end
@@ -294,30 +325,43 @@ local function openArrangement(bar,row)
     end
 end
 
-local function insertOptions(bar,row,at,anchor)
-    local options={columns=2}
+local function insertOptions(bar,row,at,anchor,query)
+    local options={columns=2,query=query}
     for _,id in ipairs(B.order) do
-        if available(id) then
-            local owner,ownerRow,w=widgetLocation(id,bar,row)
-            local here=owner==bar and ownerRow==row
-            local widget=B.widgets[id]
-            local label=widget.name
-            if here and w.hidden then
-                label='Show '..label
-            elseif owner and not here then
-                local suffix=' · '..EDGE[owner.edge]
-                label=single(id) and 'Move '..label..suffix or label
-            end
-            options[#options+1]=mutate(label,guardedBar(bar,function()
-                if available(id) then return addWidget(bar,row,id,at,anchor) end
-                return false
-            end),here and single(id) and not w.hidden,here and not w.hidden,widget.icon)
-        end
+        local owner,ownerRow,w=widgetLocation(id,bar,row)
+        local here=owner and owner==bar and ownerRow==row
+        local widget=B.widgets[id]
+        local missing=not available(id)
+        local label='Add '..widget.name
+        if missing then label=widget.name..' · '..unavailable(id)
+        elseif here and w.hidden then label='Show '..widget.name
+        elseif owner and not here and single(id) then label='Move '..widget.name..' from '..EDGE[owner.edge]
+        elseif here and single(id) then label=widget.name..' · Already here' end
+        local option=mutate(label,guardedBar(bar,function()
+            if not available(id) then return false end
+            return addWidget(bar,row,id,at,anchor)
+        end),not bar or missing or here and single(id) and not w.hidden,here and not w.hidden,widget.icon)
+        option.searchOnly=missing
+        option.search=widget.name..' '..id..(id=='durability' and ' repair' or id=='dungeonfinder' and ' lfg queue dungeon finder' or '')
+        options[#options+1]=option
     end
     table.sort(options,function(a,b)
         if (not not a.disabled)~=(not not b.disabled) then return not a.disabled end
         return a.label<b.label
     end)
+    options.filter=function(value)
+        local results={}
+        local query=value:lower():match('^%s*(.-)%s*$')
+        for _,option in ipairs(options)do
+            local text=option.search or option.label
+            if query=='' and not option.searchOnly or query~='' and
+               (text:lower():find(query,1,true) or E.ConfigSearch and E.ConfigSearch.Match(query,text))then
+                results[#results+1]=option
+            end
+        end
+        if #results==0 then results[1]=item('No matching widgets.') end
+        return results
+    end
     return options
 end
 
@@ -400,9 +444,30 @@ local function widgetCommands(bar,row,w,open,back)
     end
     options[#options+1]=item('Move to bar',function() open(moveWidgetOptions(bar,row,w),back) end)
     if w.id~='space' and w.id~='divider' then
-        options[#options+1]=item('Display',function() B.OpenSettings(bar,row,w) end)
+        options[#options+1]=item('Display',guardedWidget(bar,row,w,function()
+            B.OpenDestination('widget:'..w.id,bar,row,w)
+        end))
+        local widget=B.widgets[w.id]
+        if widget and widget.iconStyle then
+            options[#options+1]=item('Icon',guardedWidget(bar,row,w,function()
+                local choices=iconOptions(bar,row,w,widget)
+                open(choices,back)
+            end))
+        end
+        local route=related[w.id]
+        if route and E.ConfigSearch and E.GetConfigDestination(route[1]) and
+            (route[1]=='general' or E.CPA.schemas[route[1]]) then
+            options[#options+1]=item('Open related settings',function()
+                if E.Setup and E.Setup.globalLayout then say('Lock or cancel Arrange frames first.');return end
+                B.CloseEditor()
+                if E.OpenConfig()==false then return end
+                E.ConfigSearch.OpenDestination(unpack(route))
+            end)
+        end
     end
-    options[#options+1]=item('Widget options',function() B.OpenSettings(bar,row,w) end)
+    if w.id=='space' or w.id=='divider' then
+        options[#options+1]=item('Widget options',function() B.OpenSettings(bar,row,w) end)
+    end
     options[#options+1]=mutate(w.hidden and 'Show' or 'Hide',guardedWidget(bar,row,w,function() w.hidden=not w.hidden end))
     if w.id=='space' or w.id=='divider' then
         options[#options+1]=mutate('Remove '..widgetName(w.id):lower(),guardedWidget(bar,row,w,function()
@@ -463,7 +528,10 @@ function B.Context(frame,bar,row,w,insertionIndex)
     local root,showBar
     local function open(options,back)
         if not indexOf(B.DB().bars,bar) then return end
-        if back then table.insert(options,1,item('Back',back)) end
+        if back then
+            local previous=item('Back',back);previous.back=true
+            table.insert(options,1,previous)
+        end
         return choose(menuAnchor,options,true,position)
     end
     showBar=function()
@@ -494,6 +562,11 @@ end
 
 local function actionRow(label,caption,action,disabled)
     return {label=label,caption=caption,action=action,disabled=disabled}
+end
+
+local function destinationRow(id,entry)
+    entry.destination=id
+    return entry
 end
 
 local function numberRow(label,value,low,high,unit,apply,options)
@@ -537,7 +610,6 @@ local function addBar(edge)
     local db=B.DB()
     local bar=seedBar(B.NewBar(edge,'compact'))
     db.bars[#db.bars+1]=bar
-    db.enabled=true
     selectBar(bar,1,nil,'Bar')
 end
 
@@ -603,7 +675,6 @@ local function presets(edge,anchor)
                     if #bar.rows[1]==0 then return false end
                     for i=#bars,1,-1 do if bars[i].edge==edge then table.remove(bars,i) end end
                     bars[#bars+1]=bar
-                    B.DB().enabled=true
                     selectBar(bar,1,nil,'Bar')
                 end,#names==0),
                 item('Cancel',function() end)}
@@ -626,13 +697,13 @@ local function barRows(bar)
     local modes={{true,'Hide'},{'dim','Dim to 20%'},{false,'Stay visible'}}
     local mode=bar.combat
     if mode==nil then mode=true end
-    rows[#rows+1]=menuValue('In combat',optionLabel(modes,mode),enumOptions(modes,mode,setBar(bar,'combat')))
+    rows[#rows+1]=destinationRow('combat',menuValue('In combat',optionLabel(modes,mode),enumOptions(modes,mode,setBar(bar,'combat'))))
     rows[#rows+1]=checkValue('Reveal on hover',bar.hover,function()
         change(guardedBar(bar,function() setHover(bar,not bar.hover) end))
     end)
     rows[#rows+1]=checkValue('Reserve space',bar.reserve,function() change(guardedBar(bar,function() bar.reserve=not bar.reserve end)) end)
     rows[#rows+1]=actionRow('Arrange frames','Arrange',function() openArrangement(bar,view.row) end)
-    rows[#rows+1]=actionRow('Move to edge','Choose',function(anchor) choose(anchor,edgeOptions(bar,anchor)) end)
+    rows[#rows+1]=destinationRow('edge',actionRow('Move to edge','Choose',function(anchor) choose(anchor,edgeOptions(bar,anchor)) end))
     rows[#rows+1]=actionRow('Reset appearance and contents','Reset',function(anchor)
         choose(anchor,{
             item('Restore defaults for '..barName(bar)..'?'),
@@ -645,42 +716,71 @@ end
 
 local function appearanceRows(db)
     local style=db.bars[1] or db.lastStyle or B.NewBar()
+    local defaults={opacity=.95,intensity=1,art='none',theme='storm'}
+    local labels={opacity='Opacity',intensity='Art intensity',art='End artwork',theme='Theme'}
+    local function read(key)
+        local current=B.DB()
+        local first=current.bars[1] or current.lastStyle or defaults
+        local value=first[key] or defaults[key]
+        for _,bar in ipairs(current.bars) do
+            if (bar[key] or defaults[key])~=value then return end
+        end
+        return value
+    end
+    local function apply(current,key,value)
+        current.lastStyle=B.CopyStyle({},current.bars[1] or current.lastStyle or defaults)
+        current.lastStyle[key]=value
+        for _,bar in ipairs(current.bars) do bar[key]=value end
+    end
     local function setter(key,scale)
         return function(value)
             if scale then value=value/scale end
-            db.lastStyle=B.CopyStyle({},style)
-            db.lastStyle[key]=value
-            for _,bar in ipairs(db.bars) do bar[key]=value end
+            local before=read(key)
+            apply(db,key,value)
+            if E.SessionReview then
+                E.SessionReview.Edit('stormbar.'..key,'StormBar · '..labels[key],before,value,
+                    function()return read(key)end,function(old)
+                        apply(B.DB(),key,old)
+                        if key=='opacity' then B.RefreshOpacity() else B.Refresh() end
+                        B.UpdateEditor()
+                    end)
+            end
             if key=='opacity' then return 'opacity' end
         end
     end
     return {
         {label='Applies to all bars',heading=true},
         menuValue('Theme',optionLabel(THEMES,style.theme),enumOptions(THEMES,style.theme,setter('theme'))),
-        numberRow('Opacity (%)',math.floor((style.opacity or .95)*100+.5),0,100,'%',setter('opacity',100)),
+        destinationRow('opacity',numberRow('Opacity (%)',math.floor((style.opacity or .95)*100+.5),0,100,'%',setter('opacity',100))),
         menuValue('End artwork',optionLabel(ART,style.art),enumOptions(ART,style.art,setter('art'))),
         numberRow('Art intensity (%)',math.floor((style.intensity or 1)*100+.5),0,100,'%',setter('intensity',100)),
     }
 end
 
+local TRACKS={{'line','Widget line'},{'fill','Widget fill'},{'barLine','Bar line'},{'barFill','Bar fill'}}
+local progressLabels={xp='XP and rested bonus',reputation='Watched faction',bags='Bag space used',
+    durability='Lowest durability',quests='Quests ready'}
 local function displayRow(bar,row,w,rows)
     local widget=B.widgets[w.id]
     local fontSize=bar.size=='compact' and 11 or 12
     local defaultLabel=widget and widget.defaultDisplay and 'Default icon' or 'Use bar default'
     rows[#rows+1]=menuValue('Display',w.display and optionLabel(DISPLAY,w.display) or defaultLabel,
         enumOptions(DISPLAY,w.display,setWidget(bar,row,w,'display'),defaultLabel))
-    if vertical(bar.edge) then rows[#rows+1]={label='Side bars show icons. Text and values stay in the hover card.'} end
+    if widget and widget.progress then
+        local apply=guardedWidget(bar,row,w,function(style) B.SetTrack(bar.rows[row],w,style) end)
+        rows[#rows+1]=menuValue('Progress',optionLabel(TRACKS,w.track) or 'Off',enumOptions(TRACKS,w.track,apply,'Off'))
+        if w.track then
+            rows[#rows+1]={label=progressLabels[w.id]..(B.BarTrack(w.track) and ' · spans this bar' or ' · widget only')}
+        end
+    end
+    if vertical(bar.edge) then rows[#rows+1]={label='Side bars keep icons and progress. Hover for values.'} end
     if widget and widget.values and #widget.values>0 then
         rows[#rows+1]=menuValue('Value',optionLabel(widget.values,w.value) or 'Default',
             enumOptions(widget.values,w.value,setWidget(bar,row,w,'value'),'Default'))
     end
     if widget and widget.icons and #widget.icons>0 then
-        local options={mutate('Default',function() return setWidget(bar,row,w,'icon')(nil) end,nil,w.icon==nil,widget.icon)}
-        for _,entry in ipairs(widget.icons) do
-            local texture,iconLabel=entry[1],entry[2]
-            options[#options+1]=mutate(iconLabel,function() return setWidget(bar,row,w,'icon')(texture) end,nil,w.icon==texture,texture)
-        end
-        rows[#rows+1]=menuValue('Icon',optionLabel(widget.icons,w.icon) or 'Default',options)
+        local options,caption=iconOptions(bar,row,w,widget)
+        rows[#rows+1]=menuValue('Icon',caption,options)
     end
     rows[#rows+1]={label='Custom label',value=w.label or '',maxLength=32,measure=true,caption='Reset',
         fallback=widgetName(w.id),fontSize=fontSize,input=function(input)
@@ -723,14 +823,19 @@ local function contentsRows(bar,row,w)
             local function open(options) choose(anchor,options) end
             open(widgetCommands(bar,row,w,open))
         end)
-        if B.widgets[w.id] and not available(w.id) then rows[#rows+1]={label='This widget is unavailable on the current client.'} end
+        if w.hidden then
+            rows[#rows+1]=actionRow('Hidden on this bar','Show '..widgetName(w.id),function()
+                change(guardedWidget(bar,row,w,function() w.hidden=false end))
+            end,not available(w.id))
+        end
+        if B.widgets[w.id] and not available(w.id) then rows[#rows+1]={label=unavailable(w.id)} end
         return rows
     end
     for _,anchor in ipairs(ANCHORS) do
         rows[#rows+1]=actionRow(anchorName(bar,anchor),'Add widget',function(button)
             local options=insertOptions(bar,row,#list+1,anchor)
             for _,id in ipairs({'divider','space'}) do
-                options[#options+1]=mutate(id=='divider' and 'Divider' or 'Space',guardedBar(bar,function()
+                options[#options+1]=mutate(id=='divider' and 'Add divider' or 'Add space',guardedBar(bar,function()
                     addWidget(bar,row,id,#list+1,anchor)
                 end))
             end
@@ -751,42 +856,21 @@ local function contentsRows(bar,row,w)
     return rows
 end
 
-local function shortcut(id,needsText)
-    for _,bar in ipairs(B.DB().bars) do
-        if bar.enabled~=false and (not bar.hover or needsText) and (not needsText or not vertical(bar.edge)) then
-            for row,list in ipairs(bar.rows) do
-                if row==1 then
-                    for _,w in ipairs(list) do
-                        local display=w.display or bar.display
-                        if w.id==id and not w.hidden and (not needsText or (display~='icon' and display~='label')) then return true end
-                    end
-                end
-            end
-        end
-    end
-end
-
 local function generalRows(db)
     local rows={
         {label='Native controls',heading=true},
     }
-    for _,entry in ipairs({
-        {'replaceZone','Replace minimap zone title','zone','Needs a horizontal Zone widget with text.'},
-        {'hideBags','Hide native backpack button','bags','Bind a bag hotkey or add a persistent Bags widget.'},
-        {'hideMenu','Replace native utility menu','menu','Needs a persistent Menu widget.'},
-    }) do
-        local key,label,id,requirement=entry[1],entry[2],entry[3],entry[4]
-        local function canReplace()
-            return (id=='bags' and B.HasBagBinding()) or (available(id) and shortcut(id,id=='zone'))
-        end
-        local usable=canReplace()
-        rows[#rows+1]=checkValue(label,db[key],function()
-            change(function()
-                if not db[key] and not canReplace() then return false end
-                db[key]=not db[key]
+    for _,entry in ipairs(B.Replacements) do
+        local key=entry.key
+        local state=B.ReplacementState(key)
+        rows[#rows+1]=actionRow(entry.label,state.reason and state.saved and 'Clear preference' or state.saved and 'On' or 'Off',function()
+            B.SetReplacement(key,not state.saved)
+        end,not state.saved and not state.eligible)
+        if state.reason then
+            rows[#rows+1]=actionRow(state.reason,state.destination and 'Customize',function()
+                B.OpenDestination(state.destination)
             end)
-        end,not db[key] and not usable)
-        if not usable then rows[#rows+1]={label=requirement} end
+        end
     end
     rows[#rows+1]={label='Bars hidden in combat also hide their shortcuts. Bindings, Esc and /sui remain available.'}
     rows[#rows+1]={label='Ignore StormBar',heading=true}
@@ -856,6 +940,7 @@ local function renderRows(panel,entries)
     for i,entry in ipairs(entries) do
         local line=panel.lines[i] or buildLine(panel,i)
         line.entry=entry
+        line.offset=y
         line:ClearAllPoints()
         line:SetPoint('TOPLEFT',panel.body,'TOPLEFT',0,-y)
         line.label:SetText(entry.label)
@@ -915,6 +1000,13 @@ local function buildEditor()
             local db=B.DB()
             db.enabled=not db.enabled
         end)
+        local window=E.configWindow
+        if window then
+            local page=window.pages[window.selectedTab]
+            if page and page.module=='stormbar' and page.refresh then page.refresh() end
+            if window.RefreshSidebar then window.RefreshSidebar(window.selectedTab) end
+            if E.RefreshConfigFooter then E.RefreshConfigFooter() end
+        end
     end)
     panel.master:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-32,-5)
     panel:HookScript('OnHide',function()
@@ -1027,6 +1119,18 @@ function B.UpdateEditor()
     renderRows(panel,entries)
 end
 
+function B.RefreshReplacementControls()
+    if editor and editor:IsShown() and view.page=='General' then B.UpdateEditor() end
+    if E.ConfigSearch and E.ConfigSearch.RefreshReplacements then E.ConfigSearch.RefreshReplacements() end
+    local window=E.configWindow
+    local page=window and window.pages[window.selectedTab]
+    if page and page.module=='stormbar' and window:IsShown() then
+        for _,row in ipairs(page.controls) do
+            if row.field and row.field.replacement then row.refresh() end
+        end
+    end
+end
+
 function B.OpenSettings(bar,row,w)
     if not canEdit() then say('Change StormBar settings outside combat.');return end
     if not E.ResourceConfigUI or not E.CPA then return end
@@ -1045,6 +1149,53 @@ function B.OpenSettings(bar,row,w)
     if B.SetCustomizing then B.SetCustomizing(true) end
     B.UpdateEditor()
     return editor
+end
+
+-- Resolve by widget type at activation time. No row numbers, frame references
+-- or profile-specific indices are stored in favorites.
+function B.OpenDestination(id,bar,row,w)
+    if not canEdit() then say('Change StormBar settings outside combat.');return end
+    if id=='customize' then return B.OpenSettings() end
+    local db=B.DB()
+    local widget=id:match('^widget:(.+)$') or B.widgets[id] and id
+    if widget and not w then bar,row,w=widgetLocation(widget) end
+    -- A prerequisite link can lead to the bar itself when the display
+    -- preferences cannot make this particular shortcut accessible.
+    if bar and id==widget and not w.hidden then
+        if widget=='zone' and vertical(bar.edge) then return B.OpenDestination('edge',bar) end
+        if widget~='zone' and bar.hover then return B.OpenSettings(bar) end
+    end
+    if not bar then
+        bar=indexOf(db.bars,view.bar) and view.bar or nil
+        for _,candidate in ipairs(db.bars) do
+            if candidate.enabled~=false and (not bar or bar.enabled==false or
+                widget=='zone' and vertical(bar.edge) and not vertical(candidate.edge)) then bar=candidate end
+        end
+        bar=bar or db.bars[1]
+    end
+    local panel=B.OpenSettings(bar,widget and (row or 1),w)
+    if not panel then return end
+    if widget then
+        if not w then
+            setPage('Contents')
+            local options=insertOptions(bar,1,nil,'left',widgetName(widget))
+            local anchor=bar and panel.lines[1].action or panel.add
+            panel.status:SetText(bar and 'Widget missing. Choose Add to place it on '..EDGE[bar.edge]..'.' or 'Add a bar before adding widgets.')
+            choose(anchor,options)
+        end
+        return panel
+    end
+    setPage(id=='opacity' and 'Appearance' or 'Bar')
+    for _,line in ipairs(panel.lines)do
+        if line:IsShown() and line.entry.destination==id then
+            scrollTo(panel,line.offset)
+            if line.entry.input then line.input:SetFocus();line.input:HighlightText()
+            elseif line.entry.options then choose(line.action,line.entry.options)
+            else line.entry.action(line.action) end
+            break
+        end
+    end
+    return panel
 end
 
 function B.CloseEditor()

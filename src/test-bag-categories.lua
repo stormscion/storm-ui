@@ -26,7 +26,8 @@ for columns=4,18 do
   assert(top==(columns>=10 and 43 or 69)or columns==9)
  end
 end
-E.GearRack={BagSetIndex=function()return {['item:3']='Tank',['item:4']='Healing'},function(link)return link end end}
+local saved={['item:3']='Tank',['item:4']='Healing'}
+E.GearRack={BagSetName=function(link)return saved[link]end}
 local data={
  {'Boots',2,'Armor','Leather','INVTYPE_FEET'},{'Hat',2,'Armor','Leather','INVTYPE_HEAD'},
  {'Axe',3,'Weapon'},{'Ring',2,'Armor'},{'Ore',1,'Trade Goods','Metal'},
@@ -92,6 +93,25 @@ do
  cfg.junkMarks=nil;cfg.vendorSell=nil;cfg.unified.combineGear=nil
 end
 do
+ local spell,family=GetItemSpell,GetItemFamily
+ GetItemSpell=function(link)if link=='item:9'then return 'Drink'end end
+ GetItemFamily=function(link)return link=='item:5'and 32 or 0 end
+ local function categories()
+  local _,groups=U.CategoryLayout(cfg.unified,10,{0})
+  local names={}
+  for _,group in ipairs(groups)do for _,item in ipairs(group)do names[item.id]=group.label end end
+  return names
+ end
+ local original=categories()
+ cfg.junkMarks={[5]='saleOnly',[9]='saleOnly'}
+ local marked=categories()
+ assert(marked[5]=='Junk for sale'and marked[9]=='Junk for sale'and marked[10]==original[10])
+ cfg.junkMarks=nil
+ local restored=categories()
+ assert(restored[5]==original[5]and restored[9]==original[9]and restored[9]~='Junk for sale')
+ GetItemSpell,GetItemFamily=spell,family
+end
+do
  local info,quest,spell,family,slotInfo=GetItemInfo,GetContainerItemQuestInfo,GetItemSpell,GetItemFamily,GetContainerItemInfo
  local function check(mark,expected)
   cfg.junkMarks={[8]=mark}
@@ -122,6 +142,26 @@ do
  end
  check('vendor','Other');check('destroyOnly','Destroy only')
  GetItemInfo=info;cfg.junkMarks=nil
+end
+do
+ local settings=cfg.unified
+ settings.itemCategories={['3']='consumables',['5']='equipment',['6']='equipment',['7']='misc',['8']='equipment'}
+ cfg.junkMarks={[6]='vendor'}
+ cfg.destroy={cap=0}
+ local _,groups=U.CategoryLayout(settings,10,{0})
+ local names={}
+ for _,group in ipairs(groups)do
+  for _,item in ipairs(group)do names[item.id]=group.label end
+ end
+ assert(names[3]=='Tank'and names[5]=='Equipment'and names[6]=='Junk for sale'
+  and names[7]=='Quests'and names[8]=='Equipment')
+ assert(cfg.junkMarks[6]=='vendor' and not cfg.junkMarks[8])
+ assert(E.Bags.Classify(5,'Trade Goods',false,cfg,nil,1)=='profession',
+  'Visual assignments do not change the physical organizer')
+ assert(U.AssignedCategory(settings,0,5,5,'item:5','Ore','Trade Goods',false,1)=='equipment')
+ assert(not U.AssignedCategory(settings,0,6,6,'item:6','Cloth','Trade Goods',false,1))
+ assert(not U.AssignedCategory(settings,0,7,7,'item:7','Scale','Quest',false,1))
+ cfg.junkMarks=nil;cfg.destroy=nil;settings.itemCategories=nil
 end
 -- Native slot coordinates survive sales, loot and incidental layout requests.
 do
@@ -156,6 +196,30 @@ do
  U.sizes[0]=13
  assert(U.DisplayCategories(settings,8,{0})~=larger)
  U.sizes[0]=12;settings.alignedRows=nil
+end
+-- A modifier change must never rebuild the frozen layout or borrow a native
+-- click handler. This client also returns numeric zero for released keys.
+do
+ local function unexpected()error('ordinary modifiers must leave native slots alone')end
+ local button={stormCategoryBag=0,GetScript=unexpected,SetScript=unexpected,GetID=unexpected}
+ local oldHook=hooksecurefunc
+ hooksecurefunc=noop
+ U.Apply();U.open=true
+ hooksecurefunc=oldHook
+ U.driver:SetScript('OnUpdate',nil)
+ local oldFocus,oldCtrl,oldAlt,oldShift=GetMouseFocus,IsControlKeyDown,IsAltKeyDown,IsShiftKeyDown
+ local ctrl,alt,shift
+ function GetMouseFocus()return button end
+ function IsControlKeyDown()return ctrl end
+ function IsAltKeyDown()return alt end
+ function IsShiftKeyDown()return shift end
+ for _,keys in ipairs({{0,0,0},{0,1,0},{0,0,1},{1,1,0},{1,0,1}})do
+  ctrl,alt,shift=unpack(keys)
+  U.driver:OnEvent('MODIFIER_STATE_CHANGED')
+  assert(not U.driver.OnUpdate,'modifier changes must not schedule a bag layout')
+ end
+ GetMouseFocus,IsControlKeyDown,IsAltKeyDown,IsShiftKeyDown=oldFocus,oldCtrl,oldAlt,oldShift
+ U.open=false
 end
 -- The 66-slot backpack from the live screenshot. Every section must have
 -- its own header, and widening the window must never add rows.

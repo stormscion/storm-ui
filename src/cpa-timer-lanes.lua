@@ -84,6 +84,7 @@ local function settings()
  if c.comboStyle==nil then c.comboStyle=1 end
  if c.comboSize==nil then c.comboSize=14 end
  if c.comboCompact==nil then c.comboCompact=false end
+ c.comboSpacing=math.max(0,math.min(20,tonumber(c.comboSpacing)or 0))
  if c.hideCatSwing==nil then c.hideCatSwing=true end
  if c.comboColor==nil then c.comboColor={1,.75,.1}end
  if c.comboEmptyColor==nil then c.comboEmptyColor={.15,.15,.15}end
@@ -178,16 +179,21 @@ end
 function L.Scan()
  if R.IsDisplaySuspended()then return end
  local now=GetTime()
+ if L.ResetReadoutAuras then L.ResetReadoutAuras()end
  for _,slot in pairs(L.slots)do slot.selected=nil;if slot.source==8 then slot.candidates=slot.candidates or{};for i in pairs(slot.candidates)do slot.candidates[i]=nil end end end
  if not L.enabled then return end
  local palettes=R.AuraColors;if not (palettes and palettes.BeginScan())then palettes=nil end
+ if not palettes and not L.readoutAuras and not L.scanLaneAuras then return end
+ if E.CountSample then E.CountSample('resourceAuraScans')end
  for _,filter in ipairs(auraFilters)do
   for i=1,40 do
    local name,_,icon,_,kind,duration,expires,caster,_,_,id=UnitAura('player',i,filter)
    if not name then break end
    if palettes then palettes.Observe(name,id,filter,expires,now,kind)end
    local aura=auraScratch;aura.name=name;aura.icon=icon;aura.duration=duration or 0;aura.expires=expires or 0;aura.own=caster=='player'or(caster and UnitIsUnit and UnitIsUnit(caster,'player'))
-   if aura.duration<=0 or aura.expires>now then for _,slot in pairs(L.slots)do
+   if aura.duration<=0 or aura.expires>now then
+    if L.readoutAuras then L.ScanReadoutAura(aura,id,filter=='HARMFUL')end
+    for _,slot in pairs(L.slots)do
     if slot.source==8 then L.ScanListAura(slot,aura,id,filter=='HARMFUL')
     elseif slot.source==7 then choose(slot,aura,id,filter=='HARMFUL')
     elseif(slot.source==4 and(id==15271 or name==GetSpellInfo(15271)))or(slot.source==6 and(id==6788 or name==GetSpellInfo(6788)))then
@@ -234,7 +240,10 @@ end
 function L.Tick(now)
  L.swingAnimating=false
  L.hasIconRing=false
- if not L.enabled or not L.db or not L.db.enabled or R.IsDisplaySuspended()then return false end
+ if not L.enabled or not L.db or not L.db.enabled or R.IsDisplaySuspended()then
+  if L.HideReadouts then L.HideReadouts()end
+  return false
+ end
  -- Swing states are borrowed pooled records, invalidated in place on reset.
  -- They are refreshed below and must never trigger a rescan of player auras.
  for _,slot in pairs(L.slots)do local a=slot.selected
@@ -295,14 +304,17 @@ function L.Tick(now)
    local iconRing=L.DurationRingArt and L.DurationRingArt(slot,source,f)
    slot.iconRing=iconRing
    if iconRing then L.hasIconRing=true end
-   show(slot.host,true);if slot.fill.gate:GetValue()~=f then slot.fill.gate:SetValue(f)end;show(slot.fill.gate,not iconRing and source~=11 and f>0)
-   if slot.back.gate:GetValue()~=1 then slot.back.gate:SetValue(1)end;show(slot.back.gate,not iconRing and source~=11)
+   local bar=L.config[slot.key..'ShowBar']
+   if bar==nil then bar=not iconRing end
+   show(slot.host,true);if slot.fill.gate:GetValue()~=f then slot.fill.gate:SetValue(f)end;show(slot.fill.gate,bar and source~=11 and f>0)
+   if slot.back.gate:GetValue()~=1 then slot.back.gate:SetValue(1)end;show(slot.back.gate,bar and source~=11)
    recolor(slot.fill,color(slot),L.FillOpacity(slot.key))
    flash(slot,steadyPreview and 0 or f,now)
    if not steadyPreview and (ticker or f>0 and(source==3 or(slot.selected and slot.selected.duration>0 and not slot.selected.ready)))then alive=true end
   else hide(slot)end
  end end
  if playlist and not heldSlot then L.RouteListCast(castSlot)end
+ if L.readoutCount and L.readoutCount>0 then alive=L.TickReadouts(now,preview,steadyPreview)or alive end
  return alive
 end
 local function restoreCast(c,db)
@@ -373,6 +385,7 @@ end
 function L.Apply()
  local c,db=settings();L.config=c;L.db=db;L.flashEntries=L.ParseFlash(c.flashIds)or{};L.routeDirty=true
  local was=L.enabled;L.enabled=c.enabled and db.enabled
+ if L.ConfigureReadouts then L.ConfigureReadouts(c,L.enabled)end
  if not L.enabled then
   if L.SyncPowerTickers then L.SyncPowerTickers(false)end
   for _,slot in pairs(L.slots)do hide(slot)end
@@ -394,6 +407,7 @@ function L.Apply()
  local active={};for _,key in ipairs(names)do active[key]=true end
  for key,slot in pairs(L.slots)do if not active[key]then hide(slot);slot.source=1;slot.available=false;slot.selected=nil end end
  db.castWidth=c.castWidth;db.castBackgroundOpacity=c.backdropOpacity
+ L.scanLaneAuras=false
  local castSlot
  for _,key in ipairs(names)do
   local slot=L.slots[key]or{key=key};L.slots[key]=slot
@@ -401,6 +415,14 @@ function L.Apply()
   slot.items=slot.source==8 and L.GetItems(key)or nil;slot.playingSource=nil
   slot.reservedWidth=slot.source==8 and L.WidthFor(slot.source,slot.items,c)or nil
   local p=placements[key];slot.available=p[3];slot.meter=p[1];slot.offset=p[2];slot.owner=p[4];slot.ownerEdge=p[5];slot.ownerCenter=p[6];slot.physicalOwner=p[7];slot.independentAnchor=p[8]
+  if slot.available then
+   if slot.source>=4 and slot.source<=7 then L.scanLaneAuras=true
+   elseif slot.items then
+    for _,item in ipairs(slot.items)do
+     if item.type=='spell'or item.source and item.source>=4 and item.source<=6 then L.scanLaneAuras=true;break end
+    end
+   end
+  end
   if slot.source==2 and slot.available and not castSlot and(not L.BarAllowed or L.BarAllowed(2,nil,nil,key))then castSlot=slot
   elseif slot.source~=1 and slot.source~=2 and slot.available and(slot.source~=8 or L.ListNeedsFill(slot.items))then
    make(slot,p[1]);local host,proxy=slot.host,slot.proxy
@@ -428,6 +450,7 @@ function L.Apply()
   end
   recolor(m.cast.track,back,opacity)
  end
+ if L.PlaceReadouts then L.PlaceReadouts()end
  if L.SyncPowerTickers then L.SyncPowerTickers(true)end
  L.Scan();L.Tick(GetTime());API.RefreshCast();API.Wake()
  if E.RefreshResourceEditor then E.RefreshResourceEditor()end
@@ -546,6 +569,7 @@ function L.GetLayout(useSettings)
  if not p then return model end
  model.shieldPlacement={position=info.center,curve=anchor.geometry.curvature*anchor.geometry.mirror,side=anchor.geometry.offset<0 and'left'or'right',merged=info.merged}
  local count=R.SegmentCount(db.segmentCount)
+ local cfg,shieldColor=db.shield,R.Shield.Color()
  model.span=(count-1)*anchor.geometry.spacing
  model.segmentSteps=db.segmentCount==0 and 0 or count-1
  model.padding=math.max(anchor.segmentEndPadding or 0,other.segmentEndPadding or 0,info.merged and 0 or db.shield.height*.75/2)
@@ -568,9 +592,8 @@ function L.GetLayout(useSettings)
   local label=kind=='health'and(info.merged and'Health + Shield'or'Health')or(R.PowerLabel and R.PowerLabel()or'Mana')
   meter(kind,label,m,width,height,R.ResourceColor and R.ResourceColor(kind,s)or s.color,s.enabled,m.geometry.offset,texture)
   local item=group(m).items[#group(m).items]
-  if kind=='health'and info.merged then item.mergeMode=db.shield.displayMode;item.shieldColor=db.shield.meterColor;item.shieldOpacity=db.shield.opacity/100;item.shellThickness=db.shield.shellThickness end
+  if kind=='health'and info.merged then item.mergeMode=cfg.displayMode;item.shieldColor=shieldColor;item.shieldOpacity=cfg.opacity/100;item.shellThickness=cfg.shellThickness end
  end
- local cfg=db.shield
  if cfg.enabled and not info.merged then
   local ns=R.Shield.engine;local texture=ns and ns.TestState and ns.TestState().segments[1]:GetTexture()
   if useSettings then
@@ -579,7 +602,7 @@ function L.GetLayout(useSettings)
    local file=style..suffix==''and'Segment.tga'or'Textures\\Segment'..style..suffix..'.tga'
    texture=[[Interface\AddOns\EpochModsStormscion\Media\Shield\]]..file
   end
-  meter('shield','Shield',anchor,cfg.width,cfg.height,cfg.meterColor,useSettings or R.Shield.IsActive(),info.center,
+  meter('shield','Shield',anchor,cfg.width,cfg.height,shieldColor,useSettings or R.Shield.IsActive(),info.center,
    texture or [[Interface\AddOns\EpochModsStormscion\Media\Shield\Segment.tga]],cfg.opacity/100)
  end
  for i,key in ipairs(names)do if p[key][3]and not c[key..'Deleted']then
@@ -605,7 +628,7 @@ function L.GetLayout(useSettings)
   end
   local combo=source==11 or(source==8 and items and items[1]and items[1].type=='timer'and items[1].source==11)
   add({kind='lane',key=key,label=label,role=titles[i]or'Timer bar',enabled=source~=1 and c.enabled,segment=p[key][4]or p[key][1].kind,
-   combo=combo,comboStyle=c.comboStyle,comboSize=L.CurrentWidth(11,c),comboCompact=c.comboCompact,
+   combo=combo,comboStyle=c.comboStyle,comboSize=L.CurrentWidth(11,c),comboCompact=c.comboCompact,comboSpacing=c.comboSpacing,
    comboSpan=model.span+2*(p[key][1].segmentEndPadding or model.padding),comboColor=c.comboColor,comboEmptyColor=c.comboEmptyColor,
    source=source,position=p[key][1].geometry.offset+p[key][2],width=L.WidthFor(source,items,c),
    curve=p[key][1].geometry.curvature*p[key][1].geometry.mirror,color=col},p[key][1])
@@ -630,7 +653,7 @@ end
 function L.SwapAssignments(a,b)
  if not valid(a)or not valid(b)then return false,'Unknown lane.'end
  local c=settings()
- for _,suffix in ipairs({'Source','Ids','Custom','Color','DisabledSource','Items','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','IconRing'})do
+ for _,suffix in ipairs({'Source','Ids','Custom','Color','DisabledSource','Items','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','IconRing','TickerStyle'})do
   local old=c[a..suffix];c[a..suffix]=c[b..suffix];c[b..suffix]=old
  end
  return R.ApplySettings()

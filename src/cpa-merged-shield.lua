@@ -172,7 +172,7 @@ function M.Apply()
 end
 function M.RefreshColor()
  if not M.enabled then return end
- local cfg=M.db.shield;local col=cfg.textInherit and S.Color()or cfg.textColor
+ local col=R.MeterReadoutColor('shield',M.db.shield)
  if M.textR~=col[1]or M.textG~=col[2]or M.textB~=col[3]then
   M.textR,M.textG,M.textB=col[1],col[2],col[3]
   M.textColor=string.format('|cff%02x%02x%02x',math.floor(clamp(col[1])*255+.5),math.floor(clamp(col[2])*255+.5),math.floor(clamp(col[3])*255+.5))

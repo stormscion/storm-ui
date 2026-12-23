@@ -96,7 +96,10 @@ local function bindPet(owner,unit)
  local previous=owner.petGUID
  local guid=UnitGUID(unit)
  if guid==owner.guid then guid=nil end
- if previous and previous~=guid and M.pets[previous]==owner.guid then M.pets[previous]=nil end
+ if previous and previous~=guid then
+  if M.pets[previous]==owner.guid then M.pets[previous]=nil end
+  M.ForgetInterruptCaster(owner,previous)
+ end
  if guid then M.pets[guid]=owner.guid end
  owner.petGUID=guid
 end
@@ -161,6 +164,7 @@ local function rebuildRoster()
   end
  end
  if raid==0 and party==0 then M.readyCheck,M.readyRequestedUntil=nil,nil end
+ M.SetInterruptTracking(M.cfg.trackInterruptUses==true and raid==0 and party>0)
  M.DefensivesChanged()
  raidChanged()
  M.Changed()
@@ -208,7 +212,7 @@ local function tick(_,elapsed)
  end
  if canShow()and M.view then
   local tools=M.tools and M.tools:IsShown()and M.tools
-  if tools and now>=nextTools then
+  if tools and now>=nextTools and (M.ToolsDirty(tools)or tools.timed and tools.second~=math.floor(now))then
    nextTools=now+.25
    M.PaintTools(now)
   end
@@ -219,8 +223,7 @@ local function tick(_,elapsed)
    nextPaint=now+.25
    M.Paint(now,second)
   end
-  if tools and (tools.timed or tools.raidRevision~=M.raidRevision
-   or tools.tab=='defensive'and tools.defensiveRevision~=M.defensiveRevision)then return end
+  if tools and (tools.timed or M.ToolsDirty(tools))then return end
   if fading or M.view.hasAnimation or M.view.revision~=M.revision or M.view.second~=second then return end
  end
  if not M.fighting and not M.readyRequestedUntil and not (check and not check.finished)then stop()end
@@ -254,6 +257,7 @@ function M.SaveHistory()
  M.session,M.pull,M.instance,M.outdoor,M.instanceKey=nil,nil,nil,nil,nil
  M.instanceName=nil
  M.aggregate=nil
+ M.SetInterruptTracking(false)
  M.readyCheck,M.readyRequestedUntil=nil,nil
 end
 
@@ -275,6 +279,7 @@ function M.ApplySettings(eligible,cfg,event)
   if starting or not event or event=='RAID_ROSTER_UPDATE'or event=='PARTY_MEMBERS_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
    if event=='PLAYER_ENTERING_WORLD'then
     M.readyCheck,M.readyRequestedUntil=nil,nil
+    M.SetInterruptTracking(false)
     for _,owner in pairs(M.roster)do owner.defensives=nil end
    end
    rebuildRoster()
@@ -287,6 +292,7 @@ function M.ApplySettings(eligible,cfg,event)
    active=false
    M.EndPull(GetTime())
    M.readyCheck,M.readyRequestedUntil=nil,nil
+   M.SetInterruptTracking(false)
    wipe(M.roster);wipe(M.pets);wipe(M.guardians);wipe(M.units)
    driver:UnregisterAllEvents()
    stop()
@@ -308,7 +314,10 @@ driver:SetScript('OnEvent',function(_,event,...)
  elseif event=='UNIT_PET'then
   local unit=...
   local owner=unit and M.roster[UnitGUID(unit)]
-  if owner and (owner.unit==unit or unit=='player')then bindPet(owner,unit=='player'and 'pet'or owner.petUnit)end
+  if owner and (owner.unit==unit or unit=='player')then
+   bindPet(owner,unit=='player'and 'pet'or owner.petUnit)
+   if M.interruptTracking then M.InterruptsChanged()end
+  end
  elseif event=='PLAYER_ROLES_ASSIGNED'or event=='ROLE_CHANGED_INFORM'then rebuildRoster()
  elseif event=='READY_CHECK'or event=='READY_CHECK_CONFIRM'or event=='READY_CHECK_FINISHED'then readyEvent(event,...)
  elseif event=='PLAYER_TARGET_CHANGED'or event=='RAID_TARGET_UPDATE'or event=='PARTY_LEADER_CHANGED'then raidChanged()

@@ -172,6 +172,10 @@ function M.CastBudgetName(entry)
  return spell and GetSpellInfo and GetSpellInfo(spell)or ('Spell '..tostring(entry.spell))
 end
 local execute=add('NOTIFICATION_EXECUTE','notices','Execute range','notices',true)
+local focus=add('NOTIFICATION_FOCUS_CAST','notices','Interrupt cue for focus','notices',false)
+focus.message,focus.sticky,focus.color='Focus · %s',true,{1,.79,.39}
+local zf=add('NOTIFICATION_ZF_CAST','notices','Zul’Farrak cast warnings','notices',false)
+zf.message,zf.sticky,zf.color='Gahz’rilla · %s',true,{1,.69,.35}
 execute.message,execute.sticky,execute.color='Execute!',true,{1,.72,.42}
 execute.pow={duration=.34,amplitude=1/3}
 execute.sizeScale=2/3

@@ -4,6 +4,17 @@ local driver=CreateFrame('Frame')
 local active,overlays,changes={},{},{}
 local editing,dirty,layout,ready,running,combat
 local nextSample,nextReveal=0,0
+local interests={BAG_UPDATE={'bags'},PLAYER_MONEY={'gold'},UPDATE_INVENTORY_DURABILITY={'durability'},
+ PLAYER_EQUIPMENT_CHANGED={'gear','durability'},PLAYER_XP_UPDATE={'xp'},PLAYER_LEVEL_UP={'xp'},
+ UPDATE_FACTION={'reputation','xp'},FRIENDLIST_UPDATE={'friends'},GUILD_ROSTER_UPDATE={'guild'},
+ PLAYER_GUILD_UPDATE={'guild'},UPDATE_PENDING_MAIL={'mail'},MAIL_INBOX_UPDATE={'mail'},MAIL_SHOW={'mail'},MAIL_CLOSED={'mail'},
+ QUEST_LOG_UPDATE={'quests'},UPDATE_EXHAUSTION={'xp'},PLAYER_UPDATE_RESTING={'xp'},
+ ZONE_CHANGED={'zone','coords'},ZONE_CHANGED_NEW_AREA={'zone','coords'},ZONE_CHANGED_INDOORS={'zone','coords'},
+ UNIT_PORTRAIT_UPDATE={'portrait'},UNIT_MODEL_CHANGED={'portrait'},UPDATE_SHAPESHIFT_FORM={'portrait'}}
+local portraitUnitEvents={UNIT_PORTRAIT_UPDATE=true,UNIT_MODEL_CHANGED=true}
+local function interested(ids,set)
+ for _,id in ipairs(ids)do if set[id]then return true end end
+end
 function B.PositionToolbar()
  local toolbar=E.Setup and E.Setup.previewBack
  if not toolbar or not toolbar.GetPoint then return end
@@ -61,30 +72,35 @@ local function transition(p,target,instant,combatChange)
  return changed
 end
 local function visibleIDs()
- wipe(active)
+ local visible={}
  for _,p in ipairs(B.panels)do
   if p.bar and p.visible then
-   if p.showDurability~=nil then active.durability=true end
-   for i=1,p.used do
-    local e=p.pool[i].e
-    if e.mode then active[e.w.id]=true end
-   end
+   for id in pairs(p.ids)do visible[id]=true end
   end
  end
- B.Sample(active,GetTime());dirty=true
+ for event,ids in pairs(interests)do
+  local was,want=interested(ids,active),interested(ids,visible)
+  if was~=want then
+   if want then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
+  end
+ end
+ if active.mail and not visible.mail then B.MailChanged()end
+ active=visible
 end
 local function syncReplacements()
  local zone,bags,menu=false,false,false
  for _,p in ipairs(B.panels)do
   if p.bar and p.visible then
    for i=1,p.used do
-    local e=p.pool[i].e
-    if e.mode then
+    local tile=p.pool[i]
+    local e=tile.e
+    if e.mode and tile:IsShown()then
      local id=e.w.id
-     if id=='zone'and e.mode~='label'and not e.collapsed and e.text~=''then zone=true end
-     if not p.bar.hover then
-      if id=='bags'and B.widgets.bags.available()then bags=true end
-      if id=='menu'and B.widgets.menu.available()then menu=true end
+     if id=='zone'and not B.Vertical(p.bar)and e.mode~='icon'and e.mode~='label'
+      and not e.collapsed and e.text and e.text~=''and e.text~=(e.w.label or B.widgets.zone.name)then zone=true end
+     if not p.bar.hover and (not tile.IsMouseEnabled or tile:IsMouseEnabled())then
+      if id=='bags'then bags=true end
+      if id=='menu'then menu=true end
      end
     end
    end
@@ -97,13 +113,22 @@ local function syncReplacements()
 end
 local function visibility(instant,combatChange)
  local changed=instant
+ local refresh
+ if instant then dirty=nil;wipe(changes)end
  for _,p in ipairs(B.panels)do
   local b=p.bar
   if b then
    local alpha=1
    if combat and b.combat~=false then alpha=b.combat=='dim' and .2 or 0 end
    if not editing and not B.customizing and b.hover and not overlays[b.edge].shown then alpha=0 end
-   if transition(p,alpha,instant,combatChange)then changed=true end
+   if transition(p,alpha,instant,combatChange)then
+    changed=true
+    if p.visible then
+     refresh=refresh or {active=active,data={}}
+     p.entries=nil
+     B.Draw(p,refresh)
+    end
+   end
   end
  end
  if changed then
@@ -134,27 +159,34 @@ local function reveal(now)
   elseif not o.due then o.due=now+(want and .10 or .30)end
  end
 end
+local refresh={data={}}
 local function tick(self,elapsed)
  if layout and not InCombatLockdown()then B.Refresh();return end
  local now=GetTime()
  B.InteractTick(now)
  if next(fading)then for p in pairs(fading)do paintFade(p,now)end end
- if not editing and next(overlays)and now>=nextReveal then nextReveal=now+.04;reveal(now)end
  if now>=nextSample and (active.coords or active.performance or active.clock or active.dungeonfinder)then
   nextSample=now+(active.coords and .25 or 1)
   B.Sample(active,now)
  end
  if dirty or next(changes)then
-  local redraw=false
+  local redraw,subscribed=false,false
+  wipe(refresh.data)
+  refresh.active,refresh.portrait=active,changes.portrait
   for _,p in ipairs(B.panels)do
-   if p.bar and p.visible and B.UpdateValues(p,not dirty and changes or nil)then redraw=true end
+   if p.bar and p.visible then
+    local placed,updated=B.UpdateValues(p,not dirty and changes or nil,refresh)
+    redraw=redraw or placed
+    subscribed=subscribed or updated
+   end
   end
+  if changes.portrait then B.RefreshTrayPortrait()end
   local check=dirty or redraw or changes.zone
   dirty=nil;wipe(changes)
-  -- Overflow can change the visible widget set after a value grows.
-  if redraw then visibleIDs()end
+  if subscribed then visibleIDs()end
   if check then syncReplacements()end
  end
+ if not editing and next(overlays)and now>=nextReveal then nextReveal=now+.04;reveal(now)end
 end
 function B.Refresh()
  if not ready then return end
@@ -205,19 +237,11 @@ function B.Unlock()
  if not B.DB().enabled then E.Print('Enable StormBar before arranging it.');return end
  E.Setup.StartArrangement('stormbar')
 end
-function B.Customize()B.OpenSettings()end
+function B.Customize()return B.OpenDestination('customize')end
 local events={'PLAYER_LOGIN','PLAYER_ENTERING_WORLD','PLAYER_REGEN_DISABLED','PLAYER_REGEN_ENABLED',
- 'DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED','ZONE_CHANGED','ZONE_CHANGED_NEW_AREA','ZONE_CHANGED_INDOORS',
- 'BAG_UPDATE','PLAYER_MONEY','UPDATE_INVENTORY_DURABILITY','PLAYER_EQUIPMENT_CHANGED','PLAYER_XP_UPDATE',
- 'PLAYER_LEVEL_UP','UPDATE_FACTION','FRIENDLIST_UPDATE','GUILD_ROSTER_UPDATE','UPDATE_PENDING_MAIL','MAIL_INBOX_UPDATE',
- 'QUEST_LOG_UPDATE','UPDATE_EXHAUSTION','PLAYER_GUILD_UPDATE','PLAYER_UPDATE_RESTING'}
-local interests={BAG_UPDATE='bags',PLAYER_MONEY='gold',UPDATE_INVENTORY_DURABILITY='durability',
- PLAYER_EQUIPMENT_CHANGED='gear',PLAYER_XP_UPDATE='xp',PLAYER_LEVEL_UP='xp',UPDATE_FACTION='reputation',
- FRIENDLIST_UPDATE='friends',GUILD_ROSTER_UPDATE='guild',PLAYER_GUILD_UPDATE='guild',UPDATE_PENDING_MAIL='mail',MAIL_INBOX_UPDATE='mail',
- QUEST_LOG_UPDATE='quests',UPDATE_EXHAUSTION='xp',PLAYER_UPDATE_RESTING='xp'}
+ 'DISPLAY_SIZE_CHANGED','UI_SCALE_CHANGED'}
 for _,event in ipairs(events)do driver:RegisterEvent(event)end
-driver:SetScript('OnEvent',function(_,event)
- if interests[event]=='mail' then B.MailChanged(active.mail and event or nil)end
+driver:SetScript('OnEvent',function(_,event,unit)
  if event=='PLAYER_LOGIN'or event=='PLAYER_ENTERING_WORLD'then ready=true;B.Refresh()
  elseif event=='PLAYER_REGEN_ENABLED'then
   combat=false
@@ -227,18 +251,40 @@ driver:SetScript('OnEvent',function(_,event)
    combat=true;B.EndDrag(true);B.ClosePopups();B.CloseEditor();visibility(false,true)
   elseif event=='UI_SCALE_CHANGED'or event=='DISPLAY_SIZE_CHANGED'then layout=true
   elseif interests[event]then
-   local id=interests[event]
-   if active[id]then changes[id]=true end
-   if event=='PLAYER_EQUIPMENT_CHANGED'then changes.durability=true end
+   if portraitUnitEvents[event]and unit and unit~='player'then return end
+   for _,id in ipairs(interests[event])do
+    if active[id]then
+     if id=='mail'then B.MailChanged(event)end
+     changes[id]=true
+    end
+   end
   else dirty=true end
  end
 end)
+local tools={{type='action',method='Customize',label='Customize StormBar',destination='customize',
+ tooltip='Set edges, size, themes, widgets and visibility. You can also use /sui bar.'}}
+for _,entry in ipairs(B.Replacements)do
+ tools[#tools+1]={key=entry.key,type='toggle',default=entry.key=='replaceZone',label=entry.label,
+  replacement=true,tooltip=entry.tooltip,aliases='native replacement controls'}
+end
+local destinations={}
+local function destination(id,label,aliases)
+ destinations[#destinations+1]={type='action',label=label,settingID='stormbar:'..id,destination=id,aliases=aliases}
+end
+destination('opacity','Opacity (%)','appearance background transparency')
+destination('edge','Move to edge','top bottom left right position')
+destination('combat','In combat','combat visibility dim hide stay visible')
+for _,id in ipairs(B.order)do
+ local widget=B.widgets[id]
+ local aliases=id=='durability'and 'repair damaged equipment below 20%'or id=='dungeonfinder'and 'dungeon finder lfg queue role'or id
+ if widget.progress then
+  aliases=aliases..' progress meter line bar fill'
+  if id=='xp' then aliases=aliases..' rested level' end
+ end
+ destination('widget:'..id,widget.name..' display',aliases)
+end
 E.CPA.RegisterModule('stormbar',B,{title='StormBar',description='Right-click a widget to change its display. Right-click empty space to add shortcuts. Drag in Arrange frames.',
  actions={{method='Unlock',label='Arrange frames'}},sections={
- {id='stormbar_tools',title='Bars and widgets',fields={
-  {type='action',method='Customize',label='Customize StormBar',tooltip='Set edges, size, themes, widgets and visibility. You can also use /sui bar.'},
-  {key='replaceZone',type='toggle',default=true,label='Replace minimap zone title',tooltip='Only when a horizontal Zone widget shows the location.'},
-  {key='hideBags',type='toggle',default=false,label='Hide native backpack button',tooltip='Keep access through a bag hotkey or a visible StormBar Bags widget.'},
-  {key='hideMenu',type='toggle',default=false,label='Replace game menu shortcut',tooltip='Requires a visible Menu widget.'},
- }},
+ {id='stormbar_tools',title='Bars and widgets',showWhenDisabled=true,fields=tools},
+ {id='stormbar_editor',title='Customize StormBar',editorOnly=true,fields=destinations},
 }})

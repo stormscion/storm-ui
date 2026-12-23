@@ -72,4 +72,21 @@ settings.money=false
 M.LootEvent('CHAT_MSG_MONEY','You loot 1 Gold')
 now=now+.25
 assert(not M.LootTick(now) and loot.rows[3].started==nil)
-print('PASS: loot gradients, subtle quality rims, compact progress and aggregated money')
+LOOT_ITEM_SELF='You receive loot: %s.'
+function GetItemInfo()return 'Ring',nil,1,1,1,'Armor',nil,nil,nil,'ring',3 end
+dofile('epoch-mods-session-review.lua')
+local R=EpochModsStormscion.SessionReview
+local a,b='|Hitem:123:0:0:0:0:0:1|h[Ring]|h','|Hitem:123:0:0:0:0:0:2|h[Ring]|h'
+settings.items=true;M.ApplyLoot(settings)
+M.LootEvent('CHAT_MSG_LOOT',LOOT_ITEM_SELF:format(a));now=now+.25;M.LootTick(now)
+assert(#R.loot==0)
+settings.history=true;M.ApplyLoot(settings)
+for i=1,10 do M.LootEvent('CHAT_MSG_LOOT',LOOT_ITEM_SELF:format(a))end
+M.LootEvent('CHAT_MSG_LOOT',LOOT_ITEM_SELF:format(b))
+now=now+.25;M.LootTick(now)
+assert(#R.loot==2 and R.loot[1].count=='x10'and R.loot[1].link==a and R.loot[2].link==b)
+M.PreviewLoot();assert(#R.loot==2)
+for i=1,40 do R.Loot(tostring(i))end
+assert(#R.loot==30 and R.loot[1].label=='11')
+settings.history=false;M.ApplyLoot(settings);assert(#R.loot==0)
+print('PASS: loot gradients, progress, aggregated exact variants, opt-in session history and money')

@@ -295,6 +295,7 @@ end
 local function syncEvents(enabled,triggerEvents)
  wipe(watched)
  wipe(powerSamples)
+ if M.ConfigureCues then M.ConfigureCues(enabled,watched)end
  powerWork=nil
  catEnergy=nil
  if enabled then
@@ -432,6 +433,7 @@ function M.Wake()
 end
 tick=function()
  local now=GetTime()
+ if M.FocusCheckAt and now>=M.FocusCheckAt then M.CheckFocusCast()end
  if next(pending)and nextReadyScan and now>=nextReadyScan then M.ScanCooldowns(true)end
  if due and now>=due then M.ScanCooldowns(false)end
  settleCatEnergy(now)
@@ -448,7 +450,7 @@ tick=function()
   local rows=M.DrawPending(now)
   renderWork=renderWork or batches or rows or preview
  end
- if not(renderWork or powerWork or due or (catEnergy and catEnergy.due)or next(pending))then driver:SetScript('OnUpdate',nil)end
+ if not(renderWork or powerWork or due or M.FocusCheckAt or (catEnergy and catEnergy.due)or next(pending))then driver:SetScript('OnUpdate',nil)end
 end
 local function updateComboPoints(notify)
  if not GetComboPoints then return end
@@ -467,6 +469,7 @@ driver:SetScript('OnEvent',function(_,event,...)
   return
  end
  local unit,spell,_,_,spellID=...
+ if M.CueEvent then M.CueEvent(event,unit)end
  if next(budgets)then handleBudgetEvent(event,unit)end
  local catGain=observeCatEnergy(event,unit,spell,spellID)
  if catGain then observePower('UNIT_ENERGY','player',catGain)

@@ -19,7 +19,10 @@ local timers={
 }
 L.BuiltinTimers=timers
 L.BuiltinTimerOrder={2,3,4,5,6,9,10,11,12,13}
-local function valid(key)for _,k in ipairs(keys)do if k==key then return true end end end
+local function valid(key)
+ if L.IsReadout and L.IsReadout(key)then return true end
+ for _,k in ipairs(keys)do if k==key then return true end end
+end
 function L.ItemName(item)
  if item.type=='timer'then return timers[item.source]and timers[item.source].name or'Timer'end
  return item.name or GetSpellInfo(item.id)or('Spell '..tostring(item.id))
@@ -120,6 +123,7 @@ function L.AddSpell(key,id,tag)
 end
 function L.AddTimer(key,source)
  if not timers[source]then return false,'Unknown built-in timer.'end
+ if L.IsReadout and L.IsReadout(key)and (source==2 or source==9 or source==10 or source==11)then return false,'Use a timer bar for this source.'end
  local items,message=L.GetItems(key);if not items then return false,message end
  if #items>=40 then return false,'Use at most40 entries per bar.'end
  for _,item in ipairs(items)do
@@ -178,16 +182,23 @@ function L.ScanListAura(slot,aura,id,harmful)
   end
  end
 end
+local function allowsItem(slot,source,item,aura,preview)
+ if slot.bottom==true then return true end
+ if L.BarAllowed then return L.BarAllowed(source,item,aura,slot.key,preview)end
+ local horizontal=R.HorizontalTimers
+ return not (horizontal and (horizontal.BlocksResources and horizontal.BlocksResources(source)or horizontal.Replaces(source)))
+end
 function L.SelectListItem(slot,now,preview)
  local fallback,readyItem,readySwing
  for i,item in ipairs(slot.items or{})do
-  if item.type=='timer'and item.source==2 then
-   if not(R.HorizontalTimers and R.HorizontalTimers.Replaces(2))then
+  local source=item.type=='timer'and item.source or 7
+  if source==2 then
+   if allowsItem(slot,source,item,nil,preview)then
     fallback=fallback or item
     if preview or API.CastRunning()then return item end
    end
-  elseif item.type=='timer'and(item.source==9 or item.source==10)then
-   if not(R.HorizontalTimers and R.HorizontalTimers.Replaces(item.source))then
+  elseif source==9 or source==10 then
+   if allowsItem(slot,source,item,nil,preview)then
     if preview then slot.swingPreview=slot.swingPreview or{duration=0,expires=0,tag='swing'};return item,slot.swingPreview end
     local swing=R.Swings and R.Swings.Get(item.source==9 and'player'or'target',now)
     if swing then
@@ -195,21 +206,28 @@ function L.SelectListItem(slot,now,preview)
      if not readyItem then readyItem,readySwing=item,swing end
     end
    end
-  elseif item.type=='timer'and item.source==3 then
-   local expiry=API.FiveSecondExpiry()
-   if preview or expiry>now then
-    slot.fsrState=slot.fsrState or{duration=5,tag='fiveSecond'};slot.fsrState.expires=expiry;return item,slot.fsrState
+  elseif source==3 then
+   if allowsItem(slot,source,item,nil,preview)then
+    local expiry=API.FiveSecondExpiry()
+    if preview or expiry>now then
+     slot.fsrState=slot.fsrState or{duration=5,tag='fiveSecond'};slot.fsrState.expires=expiry;return item,slot.fsrState
+    end
    end
-  elseif item.type=='timer'and item.source==11 then
-   local combo=R.ComboPoints and R.ComboPoints.Get(now,preview)
-   if combo then return item,combo end
-  elseif item.type=='timer'and(item.source==12 or item.source==13)then
-   local ticker=L.GetPowerTicker(item.source,now,preview)
-   if ticker then return item,ticker end
+  elseif source==11 then
+   if allowsItem(slot,source,item,nil,preview)then
+    local combo=R.ComboPoints and R.ComboPoints.Get(now,preview)
+    if combo then return item,combo end
+   end
+  elseif source==12 or source==13 then
+   if allowsItem(slot,source,item,nil,preview)then
+    local ticker=L.GetPowerTicker(source,now,preview)
+    if ticker then return item,ticker end
+   end
   else
    local a=slot.candidates and slot.candidates[i]
-   local source=item.type=='timer'and item.source
-   local allowed=(source~=5 or(R.Shield.IsActive()and L.db.shield.shieldDurationVisual))and(source~=6 or(R.Shield.IsActive()and L.db.shield.weakenedSoulVisual))
+   local allowed=slot.bottom==true or (source~=5 or(R.Shield.IsActive()and L.db.shield.shieldDurationVisual))
+    and(source~=6 or(R.Shield.IsActive()and L.db.shield.weakenedSoulVisual))
+   allowed=allowed and allowsItem(slot,source,item,a,preview)
    if allowed and preview then slot.previewState=slot.previewState or{duration=0,expires=0};slot.previewState.tag=item.tag or(source==5 and'shield'or(source==6 and'debuff'or'buff'));return item,slot.previewState end
    if allowed and a and(a.duration<=0 or a.expires>now)then return item,a end
   end

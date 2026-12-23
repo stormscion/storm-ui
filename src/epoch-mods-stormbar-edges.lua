@@ -46,7 +46,7 @@ local mutating,queued,bagDrag,needsRegen
 local driver=CreateFrame('Frame')
 local function flag(value)return value==true or value==1 end
 local function combat()return InCombatLockdown and flag(InCombatLockdown())end
-local function protected(frame)return frame.IsProtected and flag(frame:IsProtected())end
+local function protected(frame)return frame and frame.IsProtected and flag(frame:IsProtected())end
 local function legacyOwns(name)
  local native=E.NativeLayout
  if not (native and native.LegacyOwns)then return end
@@ -310,19 +310,78 @@ local function setShortcut(frame,hidden)
  end
 end
 function B.HasBagBinding()
- return GetBindingKey and (GetBindingKey('OPENALLBAGS') or GetBindingKey('TOGGLEBACKPACK'))
+ if not GetBindingKey then return end
+ local all,allAlt=GetBindingKey('OPENALLBAGS')
+ local pack,packAlt=GetBindingKey('TOGGLEBACKPACK')
+ return all and all~='' or allAlt and allAlt~='' or pack and pack~='' or packAlt and packAlt~=''
+end
+local pending={}
+local function settings()return E.Settings and E.Settings('stormbar')or B.DB()end
+-- Use the last rendered tiles, not the saved rows. Overflow, collapse and
+-- hover visibility can all change without a settings edit.
+function B.ReplacementState(key)
+ local db=settings()
+ local zone=key=='replaceZone'
+ local bags=key=='hideBags'
+ local saved=zone and db[key]~=false or db[key]==true
+ local destination=zone and 'zone'or bags and 'bags'or 'menu'
+ local reason,target
+ if not db.enabled then
+  reason,destination='Enable StormBar first.','customize'
+ elseif zone then
+  local map=E.Interface and E.Interface.Minimap
+  if not zoneReadable then reason='Needs readable Zone text on a top or bottom bar.'
+  elseif not (map and map.SetStormBarZoneReplacement and MinimapZoneText and MinimapBorderTop)
+   or protected(MinimapZoneText)or protected(MinimapBorderTop)
+   or protected(MinimapZoneText:GetParent())or protected(MinimapBorderTop:GetParent())then
+   reason,destination='Minimap title unavailable or protected.',nil
+  end
+ else
+  local launcher=bags and bagLauncher or not bags and menuLauncher
+  local widget=B.widgets and B.widgets[destination]
+  if widget and widget.available and not widget.available()then launcher=false end
+  local name=bags and 'MainMenuBarBackpackButton'or 'MainMenuMicroButton'
+  target=_G[name]
+  if not bags then
+   local host,tray=actionHost(target)
+   if tray then target=host end
+  end
+  if not launcher and not (bags and B.HasBagBinding())then
+   reason=bags and 'Bind a bag key or show Bags on a persistent bar.'or 'Needs a visible, usable Menu on a persistent bar.'
+  elseif legacyOwns(bags and 'MABagButtonsMover'or 'MAMicroButtonsMover')or legacyOwns(name)then
+   reason,destination='Another layout owns this control.',nil
+  elseif not hooksecurefunc or not canHide(target)then
+   reason,destination='Native control unavailable or protected.',nil
+  elseif UnitHasVehicleUI and flag(UnitHasVehicleUI('player'))then
+   reason,destination='Paused in a vehicle.',nil
+  elseif editing()then
+   reason,destination='Paused while arranging frames.',nil
+  end
+ end
+ local eligible=not reason and breathingRoom~=nil
+ if not reason and not eligible then reason='Waiting for StormBar layout.' end
+ local queued=pending[key]~=nil and combat()
+ local applied=saved
+ if queued then applied=pending[key]end
+ local paused=not zone and combat() and 'Applies after combat.'
+ local effective=eligible and applied and not paused
+ local status=queued and 'Applies after combat.'or reason or paused or nil
+ return {saved=saved,eligible=eligible,effective=effective,queued=queued,target=target,
+  reason=status,destination=reason and destination,
+  status=status or (effective and 'On'or 'Off')}
+end
+local function notify()
+ if B.RefreshReplacementControls then B.RefreshReplacementControls()end
 end
 local function applyReplacements(db)
  local bag,menu
- if db and not combat()and not (UnitHasVehicleUI and flag(UnitHasVehicleUI('player')))then
-  if db.hideBags and (bagLauncher or B.HasBagBinding()) and not legacyOwns('MABagButtonsMover')and not legacyOwns('MainMenuBarBackpackButton')then
-   bag=MainMenuBarBackpackButton
-  end
-  if db.hideMenu and menuLauncher and not legacyOwns('MAMicroButtonsMover')and not legacyOwns('MainMenuMicroButton')then
-   observe(MainMenuMicroButton)
-   local host,tray=actionHost(MainMenuMicroButton)
-   menu=tray and host or MainMenuMicroButton
-  end
+ if db and db.hideBags then
+  local state=B.ReplacementState('hideBags')
+  if state.effective then bag=state.target end
+ end
+ if db and db.hideMenu then
+  local state=B.ReplacementState('hideMenu')
+  if state.effective then observe(MainMenuMicroButton);menu=state.target end
  end
  for frame in pairs(shortcuts)do if frame~=bag and frame~=menu then setShortcut(frame,false)end end
  if bag then setShortcut(bag,true)end
@@ -336,10 +395,11 @@ local function apply()
  -- Arrange mode releases frame positions, but a visible location still
  -- replaces the native title. Keep the minimap launcher independent.
  local map=E.Interface and E.Interface.Minimap
- if map and map.SetStormBarZoneReplacement then map.SetStormBarZoneReplacement(db and db.replaceZone~=false and zoneReadable)end
+ if map and map.SetStormBarZoneReplacement then map.SetStormBarZoneReplacement(db and B.ReplacementState('replaceZone').effective)end
  if editing()then db=nil end
  applyReplacements(db)
  mutating=nil
+ notify()
  if combat()then needsRegen=true;return end
  needsRegen=nil
  B.ReleaseEdgePositions()
@@ -357,6 +417,18 @@ local function flush()
  driver:SetScript('OnUpdate',nil)
  queued=nil
  apply()
+end
+function B.SetReplacement(key,value)
+ local state=B.ReplacementState(key)
+ if value and not state.eligible then notify();return false,state.reason end
+ if value==state.saved then return true end
+ settings()[key]=value
+ if combat()then
+  if pending[key]==nil then pending[key]=state.saved else pending[key]=nil end
+  needsRegen=true
+  notify()
+ else flush()end
+ return true
 end
 function B.QueueEdges()
  if not breathingRoom or queued or mutating then return end
@@ -386,12 +458,14 @@ for _,event in ipairs({
 })do driver:RegisterEvent(event)end
 driver:SetScript('OnEvent',function(_,event,unit)
  if event=='PLAYER_REGEN_ENABLED'then
+  for key in pairs(pending)do pending[key]=nil end
   if needsRegen then
    if breathingRoom then B.QueueEdges()else apply()end
   elseif breathingRoom then
    mutating=true
    applyReplacements(not editing() and B.DB())
    mutating=nil
+   notify()
   end
  elseif event=='PLAYER_REGEN_DISABLED'then
   -- Shortcut availability changes in combat, but opacity never changes geometry.
@@ -400,6 +474,15 @@ driver:SetScript('OnEvent',function(_,event,unit)
    applyReplacements(nil)
    mutating=nil
   end
+  notify()
+ elseif event=='UPDATE_BINDINGS'or (event=='UNIT_ENTERED_VEHICLE'or event=='UNIT_EXITED_VEHICLE')and unit=='player'then
+  if breathingRoom and not combat()then
+   mutating=true
+   applyReplacements(not editing() and B.DB())
+   mutating=nil
+  end
+  notify()
+  if event~='UPDATE_BINDINGS'then B.QueueEdges()end
  elseif (event~='UNIT_ENTERED_VEHICLE'and event~='UNIT_EXITED_VEHICLE')or unit=='player'then
   B.QueueEdges()
  end

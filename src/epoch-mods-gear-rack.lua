@@ -12,7 +12,8 @@ local fallback=[[Interface\PaperDoll\UI-PaperDoll-Slot-Trinket]]
 local actionSize,actionRimSize=36,66
 local actionRim=[[Interface\Buttons\UI-Quickslot2]]
 local defaults={enabled=false,bagDowngrades=true,trinkets=false,fadeNearReady=false,readySeconds=10,showText=true,
- readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105}
+ readyGlow=true,vertical=false,size=actionSize,spacing=5,scale=1,swapSpacing=4,x=263,y=-105,
+ comparisonEnabled=false,comparisonSet='',comparisonRole='general'}
 local tooltipDriver
 local itemTooltip={}
 function M.IsItemComparisonModified()
@@ -73,8 +74,209 @@ end
 local function canListSet(r,name,set,includeHidden)
  return equipmentSet(name,set)and (includeHidden or not r.Data().options.AllowHidden or not set.hidden)
 end
+local comparisonCache,comparisonSize,comparisonContext={},0
+local function invalidateComparison()
+ comparisonCache,comparisonSize,comparisonContext={},0,nil
+end
+local comparisonLabels={
+ clear_upgrade='Clear stat upgrade',mixed='Tradeoffs',downgrade='Lower role stats',
+ sidegrade='No clear role gain',unknown='Uncertain',ineligible='Cannot equip',
+}
+local roleOrder={'general','healing','tank','physical','ranged','spell'}
+local function comparisonEnabled()
+ return M.config and M.config.enabled and M.config.comparisonEnabled
+end
+local function comparisonReference()
+ local name=M.config.comparisonSet
+ return type(name)=='string'and name or ''
+end
+local function comparisonKey(identity,worn)
+ return (worn and 'w:'or 's:')..identity
+end
+function M.ComparisonOptions(key)
+ local r=provider()
+ if key=='comparisonRole'then
+  local choices={}
+  local roles=r and r.ComparisonRoles and r.ComparisonRoles()
+  for _,value in ipairs(roleOrder)do
+   if roles then choices[#choices+1]={value=value,label=roles[value].label}end
+  end
+  return choices
+ end
+ local choices={{value='',label='Currently worn'}}
+ if r then
+  local names={}
+  for name,set in pairs(r.Data().sets)do
+   if equipmentSet(name,set)then names[#names+1]=name end
+  end
+  table.sort(names,function(a,b)
+   local lowerA,lowerB=a:lower(),b:lower()
+   if lowerA==lowerB then return a<b end
+   return lowerA<lowerB
+  end)
+  for _,name in ipairs(names)do choices[#choices+1]={value=name,label=name}end
+ end
+ return choices
+end
+
+local function compareItem(link,worn)
+ if not comparisonEnabled()then return end
+ local r=activeProvider()
+ if not r or not r.CompareEquipment then return end
+ local identity=r.ItemID(link)
+ if type(identity)~='string'then return end
+ local name=comparisonReference()
+ local roles=r.ComparisonRoles()
+ local role=M.config.comparisonRole
+ if not roles[role]then role='general'end
+ local selected=name~=''and r.Data().sets[name]
+ local equipment=selected and selected.equip
+ local context=comparisonContext
+ if not context or context.provider~=r or context.name~=name or context.role~=role or context.equipment~=equipment then
+  invalidateComparison()
+  context={provider=r,name=name,role=role,equipment=equipment};comparisonContext=context
+ end
+ local useWorn=worn or name==''
+ local ref=useWorn and 'Currently worn'or name
+ local key=comparisonKey(identity,useWorn)
+ local now=GetTime()
+ local cached=comparisonCache[key]
+ if cached and now<cached.expires then return cached.result end
+ local result
+ local waiting={}
+ if useWorn then
+  if not context.worn then context.worn=r.WornComparisonGear()end
+  result=r.CompareEquipment(link,context.worn,role,waiting)
+ elseif equipmentSet(name,selected)then
+  result=r.CompareEquipment(link,equipment,role,waiting)
+ else
+  -- Check the item through the same classifier before showing a missing set
+  -- message, so consumable and other irrelevant tooltips stay clean.
+  if r.CompareEquipment(link,{},role,waiting)then
+   result={status='unknown',reason='This saved set is unavailable. Choose a reference in Gear Rack.'}
+  end
+ end
+ if result then result.reference,result.role=ref,roles[role].label end
+ if comparisonSize>=384 then comparisonCache,comparisonSize={},0 end
+ if not comparisonCache[key]then comparisonSize=comparisonSize+1 end
+ comparisonCache[key]={result=result,expires=now+(result and result.status=='unknown'and 2 or 30),
+  identity=identity,waiting=next(waiting)and waiting or nil}
+ return result
+end
+
+-- link -> status, read-only details. A nil status means comparison is off
+-- or the link has no comparable equipment slot. Only clear_upgrade warrants
+-- a visual upgrade mark. The result describes the primary reference only.
+function M.ItemComparisonStatus(link)
+ local result=compareItem(link)
+ if result then return result.status,result end
+end
+
+local tooltipComparisons=setmetatable({},{__mode='k'})
+local function watchTooltip(tooltip)
+ local state=tooltipComparisons[tooltip]
+ if state then return state end
+ state={};tooltipComparisons[tooltip]=state
+ if tooltip.HookScript then
+  local function clear()state.appended=nil end
+  tooltip:HookScript('OnTooltipCleared',clear)
+  tooltip:HookScript('OnHide',clear)
+ end
+ return state
+end
+local function appendComparisonResult(tooltip,result,compact)
+ local label=comparisonLabels[result.status]
+ local color=result.status=='clear_upgrade'and {.43,1,.57}or {.83,.86,.95}
+ tooltip:AddLine(result.reference..' · '..result.role..' · '..label,color[1],color[2],color[3],true)
+ if result.reason then tooltip:AddLine(result.reason,.86,.8,.65,true)end
+ for _,path in ipairs(result.paths or {})do
+  if not compact or path.status~='sidegrade'or path.stats and #path.stats>0 then
+   local text=path.label..(path.against and ' vs. '..path.against or '')
+   if #result.paths>1 or path.status~=result.status then text=text..' · '..comparisonLabels[path.status]end
+   tooltip:AddLine(text,.92,.92,.92,true)
+   for _,relevant in ipairs({true,false})do
+    local stats={}
+    for _,stat in ipairs(path.stats or {})do
+     if stat.relevant==relevant then stats[#stats+1]=('%+.2f %s'):format(stat.value,stat.label):gsub('%.?0+ ',' ')end
+    end
+    if #stats>0 then
+     local prefix=relevant and ''or 'Other stats: '
+     tooltip:AddLine(prefix..table.concat(stats,' · '),relevant and .92 or .76,.9,.82,true)
+    end
+   end
+   for _,note in ipairs(path.notes)do tooltip:AddLine(note,.86,.8,.65,true)end
+  end
+ end
+end
+
+-- Call after the tooltip's native item setter. Returns true when it
+-- appended lines. It shares the tooltip's clear/hide lifecycle with the
+-- automatic GameTooltip and ItemRefTooltip hooks.
+function M.AppendItemComparison(tooltip,link)
+ if not comparisonEnabled()or not tooltip or not tooltip.AddLine then return false end
+ local state=watchTooltip(tooltip)
+ if state.appended then return false end
+ local status,result=M.ItemComparisonStatus(link)
+ if not status then return false end
+ state.appended=true
+ appendComparisonResult(tooltip,result)
+ if comparisonReference()~=''then
+  local worn=compareItem(link,true)
+  if worn then appendComparisonResult(tooltip,worn,true)end
+ end
+ return true
+end
+
+local function comparisonFromTooltip(tooltip,link)
+ if not comparisonEnabled()then return end
+ if not link and tooltip.GetItem then
+  local _,tooltipLink=tooltip:GetItem()
+  link=tooltipLink
+ end
+ M.AppendItemComparison(tooltip,link)
+end
+local function hookComparisonTooltip(tooltip)
+ if not tooltip or not tooltip.HookScript then return end
+ local state=watchTooltip(tooltip)
+ if state.watching then return end
+ state.watching=true
+ pcall(tooltip.HookScript,tooltip,'OnTooltipSetItem',comparisonFromTooltip)
+ if not hooksecurefunc then return end
+ if tooltip.SetHyperlink then hooksecurefunc(tooltip,'SetHyperlink',comparisonFromTooltip)end
+ if tooltip.SetBagItem then
+  hooksecurefunc(tooltip,'SetBagItem',function(tip,bag,slot)
+   comparisonFromTooltip(tip,GetContainerItemLink and GetContainerItemLink(bag,slot))
+  end)
+ end
+ if tooltip.SetInventoryItem then
+  hooksecurefunc(tooltip,'SetInventoryItem',function(tip,unit,slot)
+   local link=GetInventoryItemLink and GetInventoryItemLink(unit,slot)
+   if unit=='player'and not link and BankButtonIDToInvSlotID and GetContainerItemLink then
+    local owner=tip:GetOwner()
+    local name=owner and owner.GetName and owner:GetName()
+    local bankSlot=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+    if bankSlot and BankButtonIDToInvSlotID(bankSlot)==slot then
+     link=GetContainerItemLink(BANK_CONTAINER or -1,bankSlot)
+    end
+   end
+   comparisonFromTooltip(tip,link)
+  end)
+ end
+ local legacySources={
+  SetQuestItem=GetQuestItemLink,SetQuestLogItem=GetQuestLogItemLink,SetLootItem=GetLootSlotLink,
+  SetMerchantItem=GetMerchantItemLink,SetAuctionItem=GetAuctionItemLink,
+ }
+ for method,getLink in pairs(legacySources)do
+  if tooltip[method]then
+   local lookup=getLink
+   hooksecurefunc(tooltip,method,function(tip,...)comparisonFromTooltip(tip,lookup(...))end)
+  end
+ end
+end
 -- A visual comparison only. Never feed these hints to selling or destruction.
 local bagHints,bagHooks,bagIndex={},false,nil
+local paintedBagItems=setmetatable({},{__mode='k'})
+local refreshBagTooltip
 local fishingPole=6256
 local tools={[2901]=true,[5956]=true,[6219]=true,[fishingPole]=true,[7005]=true,[40772]=true,[40892]=true,[40893]=true}
 local twoHandedWeapons={Staff=true,Staves=true,Polearms=true,
@@ -99,31 +301,65 @@ local function bagKey(item)
  return item
 end
 local function indexGear(r)
- local saved={}
+ local saved,matching,exact={},{},{}
  for name,set in pairs(r.Data().sets)do
   if equipmentSet(name,set)then
+   local seen,seenExact={},{}
    for _,item in pairs(set.equip)do
-    local key=bagKey(r.ItemID(item))
-    if key and (not saved[key]or name<saved[key])then saved[key]=name end
+    local identity=r.ItemID(item)
+    local key=bagKey(identity)
+    if key and not seen[key]then
+     seen[key]=true
+     if not saved[key]or name<saved[key]then saved[key]=name end
+     local names=matching[key]or {};matching[key]=names;names[#names+1]=name
+    end
+    -- An exact payload with a client instance ID can identify a copy. A base
+    -- ID, or identical payloads without that ID, only establish a possible match.
+    local instance=key and tonumber(identity:match(':([%-0-9]+)$'))
+    if instance and instance~=0 and not seenExact[identity]then
+     seenExact[identity]=true
+     local names=exact[identity]or {};exact[identity]=names;names[#names+1]=name
+    end
    end
   end
  end
- return saved
+ for _,names in pairs(matching)do table.sort(names)end
+ for _,names in pairs(exact)do table.sort(names)end
+ return {provider=r,saved=saved,matching=matching,exact=exact,waiting={}}
 end
-local function bagGearStatus(r,bag,slot)
- if not r or not M.config or M.config.bagDowngrades==false then return end
- local link=GetContainerItemLink(bag,slot)
+local function index(r)
+ if not bagIndex or bagIndex.provider~=r then bagIndex=indexGear(r)end
+ return bagIndex
+end
+local function membership(r,link)
+ local gear=index(r)
+ local identity=r.ItemID(link)
+ local names=gear.matching[bagKey(identity)]
+ if names then return names,gear.exact[identity]end
+end
+function M.BagSetName(link)
+ local r=activeProvider()
+ if not r then return end
+ local names,exact=membership(r,link)
+ local preferred=exact or names
+ return preferred and preferred[1]
+end
+local function bagGearStatus(r,bag,slot,link)
+ if not r then return end
+ link=link or GetContainerItemLink(bag,slot)
  if not link then return end
- if not bagIndex then bagIndex={saved=indexGear(r),waiting={}}end
- if not next(bagIndex.saved)or bagIndex.saved[bagKey(r.ItemID(link))]then return end
+ local gear=index(r)
+ if not next(gear.saved)then return end
+ local names,exact=membership(r,link)
+ if names then return exact and 'used'or 'possible',names,exact end
  local base=r.BaseID(link)
- if base==0 then return end
+ if base==0 then return 'checking' end
  if tools[base]then return 'tool'end
- local _,_,quality,_,_,_,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(link)
+ local _,_,quality,_,_,class,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(link)
  if not loc or not quality or not price then
-  _,_,quality,_,_,_,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(base)
+  _,_,quality,_,_,class,subclass,_,loc,_,price,classID,subclassID=GetItemInfo(base)
  end
- if not loc or not quality or not price then bagIndex.waiting[base]=true;return end
+ if not loc or not quality or not price then gear.waiting[base]=true;return 'checking',nil,nil,base end
  if loc==''or loc=='INVTYPE_BAG'or loc=='INVTYPE_QUIVER'or loc=='INVTYPE_AMMO'then return end
  local unknownWeapon
  if loc=='INVTYPE_2HWEAPON'then
@@ -133,49 +369,80 @@ local function bagGearStatus(r,bag,slot)
  end
  if price<=0 then return 'noPrice'end
  if quality>=5 then return 'quality'end
- if GetContainerItemQuestInfo then
-  local quest,questID=GetContainerItemQuestInfo(bag,slot)
-  if quest==1 or quest==true or (tonumber(questID)or 0)>0 then return 'quest'end
+ local bags=E.Bags
+ if bags and bags.IsVendorQuestSlot and not GetContainerItemQuestInfo then return 'checking'end
+ if classID==12 or class=='Quest'or bags and bags.IsVendorQuestClass and bags.IsVendorQuestClass(class,classID)
+  or bags and bags.IsVendorQuestSlot and bags.IsVendorQuestSlot(bag,slot,base)then return 'quest'end
+ if GetContainerItemQuestInfo and not (bags and bags.IsVendorQuestSlot)then
+  local quest,questID,active=GetContainerItemQuestInfo(bag,slot)
+  if C.IsClientFlag(quest)or (tonumber(questID)or 0)>0 or C.IsClientFlag(active)then return 'quest'end
  end
+ local _,_,locked=GetContainerItemInfo(bag,slot)
+ if C.IsClientFlag(locked)then return 'checking'end
  if unknownWeapon then
-  bagIndex.waiting[subclass and subclass~=''and fishingPole or base]=true
-  return
+  local waiting=subclass and subclass~=''and fishingPole or base
+  gear.waiting[waiting]=true
+  return 'checking',nil,nil,waiting
  end
  return 'outside'
+end
+function M.BagItemStatus(bag,slot,link)
+ return bagGearStatus(activeProvider(),bag,slot,link)
+end
+local function paintBagButton(frame,button,bag,r,gold,upgrade)
+ local slot=button:GetID()
+ local link=(gold or upgrade)and button:IsShown()and GetContainerItemLink(bag,slot)or nil
+ local status,waiting
+ if gold and link then
+  local state,_,_,dependency=bagGearStatus(r,bag,slot,link)
+  status,waiting=state,dependency
+ end
+ local hint=bagHints[button]
+ if status=='outside'then
+  if not hint then
+   hint=CreateFrame('Frame',nil,button)
+   hint:EnableMouse(false);hint:SetSize(13,13)
+   hint:SetPoint('TOPRIGHT',button,'TOPRIGHT',-2,-2)
+   local coin=hint:CreateTexture(nil,'ARTWORK');coin:SetAllPoints(hint)
+   local art=[[Interface\Icons\INV_Misc_Coin_01]]
+   if SetPortraitToTexture then SetPortraitToTexture(coin,art)
+   else coin:SetTexture([[Interface\MoneyFrame\UI-GoldIcon]])end
+   local rim=hint:CreateTexture(nil,'OVERLAY')
+   rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]])
+   rim:SetTexCoord(0,40/64,0,40/64);rim:SetSize(18,18)
+   rim:SetPoint('CENTER',hint,'CENTER',0,0)
+   bagHints[button]=hint
+  end
+  hint:SetFrameLevel(button:GetFrameLevel()+1)
+  hint:Show()
+ elseif hint then hint:Hide()end
+ if E.PaintGearUpgrade then E.PaintGearUpgrade(button,upgrade and link or nil)end
+ local identity=upgrade and link and r.ItemID(link)
+ if waiting or identity then
+  local watched=paintedBagItems[button]or {}
+  watched.frame,watched.bag,watched.slot,watched.identity,watched.waiting=frame,bag,slot,identity,waiting
+  local cached=identity and comparisonCache[comparisonKey(identity,comparisonReference()=='')]
+  watched.comparisonWaiting=cached and cached.waiting
+  paintedBagItems[button]=watched
+ else paintedBagItems[button]=nil end
 end
 local function paintBag(frame)
  if not frame or not frame:IsShown()or not frame:GetName()then return end
  local bag=frame:GetID()
  local r=bag and bag>=0 and bag<=(NUM_BAG_SLOTS or 4)and activeProvider()
+ local gold=r and M.config and M.config.bagDowngrades~=false
+ local upgrade=r and comparisonEnabled()
  for i=1,frame.size or 0 do
   local button=_G[frame:GetName()..'Item'..i]
-  if button then
-   local hint=bagHints[button]
-   if r and button:IsShown()and bagGearStatus(r,bag,button:GetID())=='outside'then
-    if not hint then
-     hint=CreateFrame('Frame',nil,button)
-     hint:EnableMouse(false);hint:SetSize(13,13)
-     hint:SetPoint('TOPRIGHT',button,'TOPRIGHT',-2,-2)
-     local coin=hint:CreateTexture(nil,'ARTWORK');coin:SetAllPoints(hint)
-     local art=[[Interface\Icons\INV_Misc_Coin_01]]
-     if SetPortraitToTexture then SetPortraitToTexture(coin,art)
-     else coin:SetTexture([[Interface\MoneyFrame\UI-GoldIcon]])end
-     local rim=hint:CreateTexture(nil,'OVERLAY')
-     rim:SetTexture([[Interface\Minimap\MiniMap-TrackingBorder]])
-     rim:SetTexCoord(0,40/64,0,40/64);rim:SetSize(18,18)
-     rim:SetPoint('CENTER',hint,'CENTER',0,0)
-     bagHints[button]=hint
-    end
-    hint:SetFrameLevel(button:GetFrameLevel()+1)
-    hint:Show()
-   elseif hint then hint:Hide()end
-  end
+  if button then paintBagButton(frame,button,bag,r,gold,upgrade)end
  end
 end
 function M.BagSetIndex()
  local r=activeProvider()
  if not r then return end
- return indexGear(r),function(link)return bagKey(r.ItemID(link))end
+ local saved={}
+ for key,name in pairs(index(r).saved)do saved[key]=name end
+ return saved,function(link)return bagKey(r.ItemID(link))end
 end
 local function paintOpenBags(changedBag)
  for i=1,NUM_CONTAINER_FRAMES or 13 do
@@ -185,90 +452,155 @@ local function paintOpenBags(changedBag)
 end
 local function refreshBagHints()
  bagIndex=nil
- if M.config and M.config.enabled and M.config.bagDowngrades~=false then paintOpenBags()
- else for _,hint in pairs(bagHints)do hint:Hide()end end
+ paintOpenBags()
+ if not(M.config and M.config.enabled and M.config.bagDowngrades~=false)then
+  for _,hint in pairs(bagHints)do hint:Hide()end
+ end
+ if refreshBagTooltip then refreshBagTooltip()end
+ if E.RefreshGearAdvice then E.RefreshGearAdvice()end
 end
 local function refreshBagSets()
+ invalidateComparison()
  refreshBagHints()
  local unified=E.Bags and E.Bags.Unified
  if unified and unified.RefreshCategories then unified.RefreshCategories()end
+ local search=E.Bags and E.Bags.QoL
+ if search and search.RefreshStorageSearch then search.RefreshStorageSearch()end
 end
-local function hasPendingBagItems()
- return bagIndex and next(bagIndex.waiting)
+local readyItems,itemInfoFrame
+local function itemInfoAffects(waiting,ready)
+ if not waiting then return false end
+ for id in pairs(waiting)do if ready[id]then return true end end
+ return false
+end
+local function flushItemInfo()
+ local ready=readyItems
+ readyItems=nil
+ local r=activeProvider()
+ if not r then return end
+ if r.InvalidateComparisonItems then r.InvalidateComparisonItems(ready)end
+ local affected={}
+ for key,entry in pairs(comparisonCache)do
+  if itemInfoAffects(entry.waiting,ready)then
+   affected[entry.identity]=true
+   comparisonCache[key]=nil
+   comparisonSize=comparisonSize-1
+  end
+ end
+ local gold=M.config.bagDowngrades~=false
+ local upgrade=comparisonEnabled()
+ local refreshTooltip=next(affected)~=nil
+ if bagIndex then
+  for id in pairs(ready)do
+   if bagIndex.waiting[id]then refreshTooltip=true;bagIndex.waiting[id]=nil end
+  end
+ end
+ for button,watched in pairs(paintedBagItems)do
+  if ready[watched.waiting]or affected[watched.identity]or itemInfoAffects(watched.comparisonWaiting,ready)then
+   local frame,bag=watched.frame,watched.bag
+   if frame:IsShown()and button:IsShown()and frame:GetID()==bag and button:GetID()==watched.slot then
+    paintBagButton(frame,button,bag,r,gold,upgrade)
+   end
+  end
+ end
+ if refreshTooltip and refreshBagTooltip then refreshBagTooltip()end
+ -- Other surfaces may be waiting for their very first usable link and have
+ -- no cached comparison yet. Let them retry once for the entire batch.
+ if upgrade and E.RefreshGearAdvice then E.RefreshGearAdvice()end
+end
+local function queueItemInfo(id)
+ if readyItems then readyItems[id]=true;return end
+ readyItems={[id]=true}
+ if not itemInfoFrame then itemInfoFrame=CreateFrame('Frame')end
+ local elapsed=0
+ itemInfoFrame:SetScript('OnUpdate',function(self,delta)
+  elapsed=elapsed+delta
+  if elapsed<.1 then return end
+  self:SetScript('OnUpdate',nil)
+  flushItemInfo()
+ end)
 end
 local function setupBagHints(r)
  if r and not bagHooks and hooksecurefunc then
   bagHooks=true
   if ContainerFrame_Update then hooksecurefunc('ContainerFrame_Update',paintBag)end
-  if ContainerFrame_OnShow then
-   hooksecurefunc('ContainerFrame_OnShow',function(frame)
-    if hasPendingBagItems()then refreshBagHints()else paintBag(frame)end
-   end)
-  end
+  if ContainerFrame_OnShow then hooksecurefunc('ContainerFrame_OnShow',paintBag)end
   hooksecurefunc(r,'SaveSet',refreshBagSets)
   hooksecurefunc(r,'DeleteSet',refreshBagSets)
  end
  for _,event in ipairs({'GET_ITEM_INFO_RECEIVED','BAG_UPDATE'})do
-  if r and M.config.bagDowngrades~=false then driver:RegisterEvent(event)
-  else driver:UnregisterEvent(event)end
+  if r and (M.config.bagDowngrades~=false or comparisonEnabled())then pcall(driver.RegisterEvent,driver,event)
+  else pcall(driver.UnregisterEvent,driver,event)end
  end
  refreshBagSets()
 end
-local bagTooltipHooked,bagSetLine
+local bagTooltipHooked,bagSetLine,bagTooltip
 local bagGearDetails={
+ checking='Checking equipment',
  tool='Protected profession tool',
  noPrice='This item has no vendor value.',
  quality='High-rarity gear is protected.',
  quest='Protected quest item',
 }
-local function appendBagSetLine(tooltip,bag,slot)
- if bagSetLine or type(bag)~='number'or bag<0 or bag>(NUM_BAG_SLOTS or 4)then return end
- local owner=tooltip:GetOwner()
- local name=owner and owner.GetName and owner:GetName()
- if not name or not name:match('^ContainerFrame%d+Item%d+$')then return end
- if owner:GetID()~=slot or owner:GetParent():GetID()~=bag then return end
- local r=activeProvider()
- local sets=r and r.Data().sets
- if not sets then return end
- local item=r.GetID(bag,slot)
- if not item or item==0 then return end
- local key=bagKey(r.ItemID(item))
- if not key then return end
- local matching
- for setName,set in pairs(sets)do
-  if equipmentSet(setName,set)then
-   for _,saved in pairs(set.equip)do
-    if bagKey(r.ItemID(saved))==key then
-     matching=matching or {}
-     matching[#matching+1]=setName
-     break
-    end
-   end
+local function bagSetDetail(tooltip,bag,slot)
+ if bagSetLine then return end
+ local status,names,exact=M.BagItemStatus(bag,slot)
+ local text=bagGearDetails[status]
+ if status=='outside'then text='Outside saved sets · Review before selling'
+ elseif status=='used'then
+  text='Used by '..table.concat(exact,' and ')
+  if #names>#exact then
+   local confirmed,possible={},{}
+   for _,name in ipairs(exact)do confirmed[name]=true end
+   for _,name in ipairs(names)do if not confirmed[name]then possible[#possible+1]=name end end
+   text=text..' · Also matches '..table.concat(possible,' and ')
   end
- end
- local text,marked
- if matching then
-  table.sort(matching)
-  text=(#matching==1 and 'Gear set: 'or 'Gear sets: ')..table.concat(matching,', ')
- else
-  local status=bagGearStatus(r,bag,slot)
-  marked=status=='outside'
-  if marked then text='Outside your saved sets · Review before selling'
-  else text=bagGearDetails[status] end
+ elseif status=='possible'then
+  text='Matches gear saved in '..table.concat(names,' and ')..' · Copy unverified'
  end
  if not text then return end
  bagSetLine=true
- if marked then tooltip:AddLine(text,1,.82,.35,true)
+ if status=='outside'then tooltip:AddLine(text,1,.82,.35,true)
  else tooltip:AddLine(text,.86,.77,.53,true)end
  tooltip:Show()
+end
+local function appendBagSetLine(tooltip,bag,slot)
+ if type(bag)~='number'or bag>(NUM_BAG_SLOTS or 4)+(NUM_BANKBAGSLOTS or 7)then return end
+ local owner=tooltip:GetOwner()
+ local name=owner and owner.GetName and owner:GetName()
+ if not name or owner:GetID()~=slot then return end
+ if bag==(BANK_CONTAINER or -1)then
+  if tonumber(name:match('^BankFrameItem(%d+)$'))~=slot then return end
+ elseif bag<0 or not name:match('^ContainerFrame%d+Item%d+$')or owner:GetParent():GetID()~=bag then return end
+ bagTooltip={owner=owner,slot=slot,method='SetBagItem',first=bag,second=slot}
+ bagSetDetail(tooltip,bag,slot)
+end
+refreshBagTooltip=function()
+ local detail=bagTooltip
+ if not detail or not GameTooltip:IsShown()or GameTooltip:GetOwner()~=detail.owner
+  or not detail.owner:IsVisible()or detail.owner:GetID()~=detail.slot then return end
+ if detail.method=='SetBagItem'and detail.first>=0 and detail.owner:GetParent():GetID()~=detail.first then return end
+ if detail.owner.UpdateTooltip then detail.owner:UpdateTooltip()
+ else GameTooltip[detail.method](GameTooltip,detail.first,detail.second)end
 end
 local function hookBagSetTooltip()
  if bagTooltipHooked or not GameTooltip or not GameTooltip.SetBagItem or not hooksecurefunc then return end
  bagTooltipHooked=true
- local function clear()bagSetLine=nil end
+ local function clear()bagSetLine=nil;bagTooltip=nil end
  GameTooltip:HookScript('OnTooltipCleared',clear)
  GameTooltip:HookScript('OnHide',clear)
  hooksecurefunc(GameTooltip,'SetBagItem',appendBagSetLine)
+ if GameTooltip.SetInventoryItem then
+  hooksecurefunc(GameTooltip,'SetInventoryItem',function(tooltip,unit,inventorySlot)
+   local owner=tooltip:GetOwner()
+   local name=owner and owner.GetName and owner:GetName()
+   local slot=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+   if unit=='player'and slot and BankButtonIDToInvSlotID and BankButtonIDToInvSlotID(slot)==inventorySlot then
+    bagTooltip={owner=owner,slot=slot,method='SetInventoryItem',first=unit,second=inventorySlot}
+    bagSetDetail(tooltip,BANK_CONTAINER or -1,slot)
+   end
+  end)
+ end
 end
 function M.GetEquippedSet(includeHidden)
  local r=activeProvider()
@@ -506,12 +838,20 @@ local interval,deadline
 local function tick(self)
  if GetTime()>=deadline then M.Refresh()end
 end
-local events={'UNIT_INVENTORY_CHANGED','BAG_UPDATE_COOLDOWN','ACTIONBAR_UPDATE_COOLDOWN'}
+local events={'BAG_UPDATE_COOLDOWN','ACTIONBAR_UPDATE_COOLDOWN'}
 local setEvents={'PLAYER_EQUIPMENT_CHANGED','PLAYER_ENTERING_WORLD'}
+local comparisonEvents={'PLAYER_LEVEL_UP','PLAYER_TALENT_UPDATE','ACTIVE_TALENT_GROUP_CHANGED',
+ 'SKILL_LINES_CHANGED','SPELLS_CHANGED','UPDATE_FACTION'}
 driver=CreateFrame('Frame')
 function M.Refresh(gearChanged)
  local frame,s=M.live,M.config
  local visible=not not(frame and frame:IsShown() and s and s.enabled and s.trinkets and not s.trinketsHidden and not M.previewing)
+ local inventory=visible or not not(comparisonEnabled()and activeProvider())
+ if M.listeningForInventory~=inventory then
+  if inventory then driver:RegisterEvent('UNIT_INVENTORY_CHANGED')
+  else driver:UnregisterEvent('UNIT_INVENTORY_CHANGED')end
+  M.listeningForInventory=inventory
+ end
  if M.listening~=visible then
   for _,event in ipairs(events)do if visible then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
   M.listening=visible
@@ -540,11 +880,12 @@ function M.Refresh(gearChanged)
 end
 function M.ApplySettings()
  local s=settings();M.config=s
+ invalidateComparison()
  local profile,profileName=M.GetSwapProfile()
  if M.queuedSet and (M.queuedSet.profile~=profile or M.queuedSet.profileName~=profileName)then M.CancelMinimapSet()end
  if InCombatLockdown()then
   if not s.enabled then M.RefreshMinimapSet()end
-  if not s.enabled or s.bagDowngrades==false then refreshBagHints()end
+  refreshBagHints()
   if not s.enabled or not s.trinkets or s.trinketsHidden then M.Refresh()end
   M.pending=true;driver:RegisterEvent('PLAYER_REGEN_ENABLED');return true
  end
@@ -552,7 +893,11 @@ function M.ApplySettings()
  local r,message
  if s.enabled then
   r,message=ensureRuntime()
-  if r then hookBagSetTooltip()end
+  if r then
+   hookBagSetTooltip()
+   hookComparisonTooltip(GameTooltip)
+   hookComparisonTooltip(ItemRefTooltip)
+  end
  end
  M.runtimeMessage=message
  setupBagHints(r)
@@ -566,6 +911,14 @@ function M.ApplySettings()
  if M.listeningForSets~=not not r then
   for _,event in ipairs(setEvents)do if r then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end end
   M.listeningForSets=not not r
+ end
+ local watchComparison=not not(r and comparisonEnabled())
+ if M.listeningForComparison~=watchComparison then
+  for _,event in ipairs(comparisonEvents)do
+   if watchComparison then pcall(driver.RegisterEvent,driver,event)
+   else pcall(driver.UnregisterEvent,driver,event)end
+  end
+  M.listeningForComparison=watchComparison
  end
  M.RefreshMinimapSet()
  M.Refresh(true)
@@ -640,22 +993,42 @@ function M.ResetPositions()
  return M.ApplySettings()
 end
 driver:RegisterEvent('PLAYER_LOGIN')
-driver:SetScript('OnEvent',function(self,event,unit)
+driver:SetScript('OnEvent',function(self,event,unit,success)
  if event=='GET_ITEM_INFO_RECEIVED'then
-  if bagIndex and bagIndex.waiting[tonumber(unit)]then refreshBagHints()end
+  local item=tonumber(unit)
+  if item and success~=false and success~=0 and (comparisonEnabled()or bagIndex and bagIndex.waiting[item])then
+   queueItemInfo(item)
+  end
  elseif event=='BAG_UPDATE'then
   if type(unit)=='number'and unit>=0 and unit<=(NUM_BAG_SLOTS or 4)then
    -- Retry missing item data on clients that skip the item-info event.
-   if hasPendingBagItems()then refreshBagHints()else paintOpenBags(unit)end
+   paintOpenBags(unit)
   end
  elseif event=='PLAYER_LOGIN'then self:UnregisterEvent(event);M.ApplySettings()
  elseif event=='PLAYER_REGEN_ENABLED'then M.ApplySettings()
  elseif event=='PLAYER_EQUIPMENT_CHANGED'or event=='PLAYER_ENTERING_WORLD'then
   local r=activeProvider()
+  invalidateComparison()
+  if r and r.InvalidateComparisonItems and event=='PLAYER_ENTERING_WORLD'then r.InvalidateComparisonItems()end
   if not(r and r.transaction)then M.RefreshMinimapSet()end
-  if M.config and M.config.bagDowngrades~=false then refreshBagHints()end
+  refreshBagHints()
   M.Refresh(true)
+ elseif event=='PLAYER_LEVEL_UP'or event=='PLAYER_TALENT_UPDATE'or event=='ACTIVE_TALENT_GROUP_CHANGED'or
+  event=='SKILL_LINES_CHANGED'or event=='SPELLS_CHANGED'or event=='UPDATE_FACTION'then
+  local r=activeProvider()
+  if r and r.InvalidateComparisonItems then r.InvalidateComparisonItems()end
+  invalidateComparison()
+  refreshBagHints()
  elseif event~='UNIT_INVENTORY_CHANGED'or unit=='player'then
+  if event=='UNIT_INVENTORY_CHANGED'and comparisonContext and comparisonContext.worn then
+   local r=activeProvider()
+   local worn=r and r.WornComparisonGear and r.WornComparisonGear()
+   for slot,item in pairs(worn or {})do
+    if item~=comparisonContext.worn[slot]then
+     invalidateComparison();refreshBagHints();break
+    end
+   end
+  end
   M.Refresh(event=='UNIT_INVENTORY_CHANGED')
  end
 end)
@@ -666,6 +1039,7 @@ local numeric={
  SetMenuWrapValue={min=1,max=30,step=1},
 }
 function M.GetOption(path)
+ if defaults[path]~=nil and path:find('^comparison')then return settings()[path]end
  if path=='trinketScale'then return M.Scale()*100 end
  local r=provider()
  if path=='swapScale'then return settings().swapScale or (r and r.Data().options.MenuScale or .85)*100 end
@@ -673,6 +1047,17 @@ function M.GetOption(path)
  if key and r then return r.Data().options[key]end
 end
 function M.SetOption(path,value)
+ if path=='comparisonEnabled'or path=='comparisonSet'or path=='comparisonRole'then
+  if path=='comparisonEnabled'then value=not not value
+  else
+   local found
+   for _,entry in ipairs(M.ComparisonOptions(path))do if entry.value==value then found=true;break end end
+   if not found then return false,'Choose a Gear Rack comparison option.'end
+  end
+  settings()[path]=value
+  M.ApplySettings()
+  return true
+ end
  if path=='trinketScale'or path=='swapScale'then
   if InCombatLockdown()then return false,'Change trinket settings outside combat.'end
   if path=='trinketScale'then M.SetScale(value)else settings().swapScale=value end
@@ -746,6 +1131,9 @@ local schema={title='Gear Rack',description='Manage equipment sets, swaps, and q
  }},
  {id='rack_options',title='Character sheet',fields={
   editor('Equipment sets',2),editor('Equipment slots',5),editor('Item queues',4),editor('Automatic swaps',3),editor('Gear Rack options',1),
+ }},
+ {id='rack_comparison',title='Item comparison',fields={
+  editor('Comparison options',6),
  }},
 }}
 schema.sections[1].fields[5].visibleWhen={key='fadeNearReady',equals=true}

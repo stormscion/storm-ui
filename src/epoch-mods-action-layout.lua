@@ -813,7 +813,7 @@ local fields={
 for i=2,#fields do fields[i].visible=function()return get('enabled',false)end end
 if I.StartQuickBind then
  fields[#fields+1]={type='action',label='Bind Mode',method='StartQuickBind',
-  tooltip='Hover a bar slot or a slot in the hidden-action list. Press a key, mouse button or wheel direction to bind it.'}
+  tooltip='Hover an action slot, trinket or auto-buff. Press a key, mouse button or wheel direction to bind it.'}
 end
 local function hasCustomSelection()
  local group=selected()

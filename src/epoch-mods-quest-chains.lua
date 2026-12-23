@@ -229,7 +229,18 @@ local function paintItem(row)
  row.itemName=name or label or (id and ('Item #%d'):format(id))or'Quest reward'
  row.text:SetText(quantity>1 and ('%s x %d'):format(row.itemName,quantity)or row.itemName)
  row.icon:SetTexture(icon or texture or (id and GetItemIcon and GetItemIcon(id))or[[Interface\Icons\INV_Misc_QuestionMark]])
+ -- The comparison cache accepts a base ID and watches for its item info.
+ -- A cold reward may have no link until well after the quest text arrives.
+ if E.PaintGearUpgrade then E.PaintGearUpgrade(row,row.isReward and (link or cached or id),row.icon)end
  return link or cached
+end
+
+function C.RefreshGearAdvice()
+ if not panel or not panel:IsVisible()then return end
+ for i=1,panel.lineCount or 0 do
+  local row=panel.lines[i]
+  if row.item and row.isReward then paintItem(row)end
+ end
 end
 
 local function paintItemTip(row,link)
@@ -416,7 +427,7 @@ local function resetRows(title,color,reading)
  panel.lineCount,panel.rowsHeight=0,4
 end
 
-local function addRow(text,color,spacing,font,questID,item,state)
+local function addRow(text,color,spacing,font,questID,item,state,isReward)
  local index=panel.lineCount+1
  panel.lineCount=index
  local row=panel.lines[index]
@@ -429,7 +440,8 @@ local function addRow(text,color,spacing,font,questID,item,state)
   row:SetScript('OnEnter',enterItem);row:SetScript('OnLeave',hideItemTip);row:SetScript('OnHide',hideItemTip)
  end
  hideItemTip(row)
- row.questID,row.item=questID,item
+ row.questID,row.item,row.isReward=questID,item,isReward
+ if not item and row.stormGearUpgrade then E.PaintGearUpgrade(row)end
  row:EnableMouse(not not (questID or item))
  local inset=7
  local width=panel.scroll:GetWidth()-inset-7
@@ -521,7 +533,7 @@ paintQuest=function(id,offset)
  if not objective or objective==''then objective=D.OfferText(id)end
  local function section(label,spacing)addRow(label,heading,spacing,'QuestTitleFont')end
  local function body(text,spacing)addRow(text,ink,spacing,'QuestFont')end
- local function itemRow(item)addRow(nil,ink,nil,'QuestFont',nil,item)end
+ local function itemRow(item,reward)addRow(nil,ink,nil,'QuestFont',nil,item,nil,reward)end
  local state=status(id,chain.id)
  if state then addRow(state,stateInk[state]or ink,nil,'QuestFont')end
  local active=M.active[id]
@@ -545,13 +557,13 @@ paintQuest=function(id,offset)
  if type(spell)=='number'then spell=spell>0 and GetSpellInfo and GetSpellInfo(spell)end
  if (fixed and #fixed>0)or (choices and #choices>0)or (money and money>0)or (xp and xp>0)or spell then
   section(QUEST_REWARDS or'Rewards',7)
-  if fixed then for _,item in ipairs(fixed)do itemRow(item)end end
+  if fixed then for _,item in ipairs(fixed)do itemRow(item,true)end end
   if money and money>0 then body(GetCoinTextureString and GetCoinTextureString(money)or money..' copper')end
   if xp and xp>0 then body(('%d XP'):format(xp))end
   if spell then body(spell)end
   if choices and #choices>0 then
    body('Choose one',4)
-   for _,item in ipairs(choices)do itemRow(item)end
+   for _,item in ipairs(choices)do itemRow(item,true)end
   end
  end
  if panel.lineCount==(state and 1 or 0)then

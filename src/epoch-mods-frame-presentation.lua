@@ -124,10 +124,12 @@ local function transition(event,unit)
  return true
 end
 local function concealModel(record)
- if not record.model:IsShown()then return end
- if record.fx then finishEffect(record.fx)end
- record.model:Hide()
- record.backing:Hide()
+ record.model:SetScript('OnUpdate',nil)
+ if record.model:IsShown()then
+  if record.fx then finishEffect(record.fx)end
+  record.model:Hide()
+ end
+ if record.backing:IsShown()then record.backing:Hide()end
 end
 local function hideModel(record)
  if not record or not record.texture then return end
@@ -211,12 +213,12 @@ local function sizeModel(record,texture,unit)
  local diameter=math.min(texture:GetWidth(),texture:GetHeight())
  if diameter<=0 then return false end
  if record.diameter==diameter and record.layoutUnit==unit and record.anchor==texture then return true end
- local aperture=diameter*(unit=='target'and 54 or 56)/64
+ local aperture=diameter*(unit=='npc'and 52 or unit=='target'and 54 or 56)/64
  local side=math.floor(aperture/squareDiagonal)
  if side<1 then return false end
  record.diameter,record.layoutUnit,record.anchor=diameter,unit,texture
- record.offsetX=diameter*(unit=='target'and -2 or 2)/64
- record.offsetY=-diameter/64
+ record.offsetX=diameter*(unit=='npc'and 0 or unit=='target'and -2 or 2)/64
+ record.offsetY=unit=='npc'and 0 or -diameter/64
  record.aperture,record.side=aperture,side
  record.backing:ClearAllPoints()
  record.backing:SetAllPoints(texture)
@@ -231,13 +233,17 @@ end
 local function targetPlayer(unit)
  return unit=='target'and yes(UnitIsPlayer(unit))
 end
+local function hasModelFile(model)
+ local file=model.GetModel and model:GetModel()
+ return file and file~=''and file~=0
+end
 local function hasTargetModel(model)
  if not model.GetModel then return yes(UnitIsVisible('target'))end
- local file=model:GetModel()
- return file and file~=''and file~=0
+ return hasModelFile(model)
 end
 local function showModel(key,parent,texture,unit,force)
  local record=models[key]
+ local auction=key=='auction'
  local guid=UnitGUID(unit)
  local visible=guid and yes(UnitIsVisible(unit))
  local playerTarget=guid and targetPlayer(unit)
@@ -253,11 +259,12 @@ local function showModel(key,parent,texture,unit,force)
   model:SetFrameLevel(parent:GetFrameLevel()+1)
   -- The edge texture fades to the same black as the opaque part of the disk.
   -- Give the viewport its own backing so the native texture stays untouched.
-  local backing=parent:CreateTexture(nil,'OVERLAY')
+  -- AuctionPortraitTexture is in BACKGROUND and its metal rim is in ARTWORK.
+  local backing=parent:CreateTexture(nil,auction and 'BORDER'or 'OVERLAY')
   backing:SetTexture(C.media..'Circle.tga');backing:SetVertexColor(0,0,0,1);backing:Hide()
   local edge=CreateFrame('Frame',nil,model)
   edge:SetAllPoints(model);edge:EnableMouse(false)
-  if edge.SetFrameLevel then edge:SetFrameLevel(model:GetFrameLevel()+3)end
+  if edge.SetFrameLevel then edge:SetFrameLevel(model:GetFrameLevel()+(auction and 1 or 3))end
   local shade=edge:CreateTexture(nil,'OVERLAY')
   shade:SetAllPoints(edge);shade:SetTexture(C.media..'PortraitEdge.tga')
   record={model=model,backing=backing,window=window,parent=parent};models[key]=record
@@ -308,7 +315,7 @@ local function showModel(key,parent,texture,unit,force)
   model:Show()
   local loaded=model:SetUnit(unit)
   -- Wrath's SetUnit can return nil even when it populated the viewport.
-  if loaded==false or loaded==0 or playerTarget and not hasTargetModel(model)then
+  if loaded==false or loaded==0 or playerTarget and not hasTargetModel(model)or auction and not hasModelFile(model)then
    concealModel(record);return false
   end
   if not restoreCamera(model)then concealModel(record);return false end
@@ -420,12 +427,47 @@ function Class.Update(unit,force)
   record.cell=cell
  end
 end
+local auctionFrame,auctionOpen,auctionGUID,auctionLoaderHooked
+local function closeAuctionPortrait()
+ auctionOpen,auctionGUID=nil,nil
+ hideModel(models.auction)
+end
+local function updateAuctionPortrait(force)
+ if not auctionGUID or not animated(Class.mode,'target')or not auctionFrame:IsVisible()
+  or UnitGUID('npc')~=auctionGUID or yes(UnitIsPlayer('npc'))then
+  hideModel(models.auction);return
+ end
+ local record=models.auction
+ if record and record.loaded and not hasModelFile(record.model)then hideModel(record)end
+ showModel('auction',auctionFrame,AuctionPortraitTexture,'npc',force)
+end
+local function hookAuctionPortrait()
+ if auctionFrame or not AuctionFrame or not AuctionPortraitTexture or not AuctionFrame_Show then return end
+ auctionFrame=AuctionFrame
+ auctionFrame:HookScript('OnHide',closeAuctionPortrait)
+ -- UIParent calls this for AUCTION_HOUSE_SHOW after loading Blizzard_AuctionUI.
+ -- Capture the same interaction token Blizzard uses to paint the portrait.
+ hooksecurefunc('AuctionFrame_Show',function()
+  if not auctionOpen and auctionFrame:IsVisible()then
+   auctionOpen=true
+   if not yes(UnitIsPlayer('npc'))then auctionGUID=UnitGUID('npc')end
+  end
+  updateAuctionPortrait()
+ end)
+end
 function Class.Apply()
  local enabled=E.ModuleEnabled('playerframe')
  local settings=E.Settings('playerframe')
  Class.player=enabled and settings.playerClassPortrait==true
  Class.target=enabled and settings.targetClassPortrait==true
  Class.mode=enabled and settings.animatedPortraits or 1
+ if hooksecurefunc then
+  hookAuctionPortrait()
+  if not auctionFrame and AuctionFrame_LoadUI and not auctionLoaderHooked then
+   hooksecurefunc('AuctionFrame_LoadUI',hookAuctionPortrait)
+   auctionLoaderHooked=true
+  end
+ end
  Class.effects=animated(Class.mode,'player')and settings.portraitEffects~=false
  if not Class.effects and models.player and models.player.fx then finishEffect(models.player.fx)end
  local active=animated(Class.mode,'player')or animated(Class.mode,'target')
@@ -433,14 +475,22 @@ function Class.Apply()
   modelEvents=CreateFrame('Frame')
   modelEvents:SetScript('OnEvent',function(_,event,unit)
    if event=='PLAYER_ENTERING_WORLD'then
+    closeAuctionPortrait()
     if Class.effects then seedState()end
     Class.Update('player',true);Class.Update('target',true)
-   elseif event=='PLAYER_TARGET_CHANGED'then Class.Update('target')
+   elseif event=='PLAYER_TARGET_CHANGED'then
+    Class.Update('target');updateAuctionPortrait()
+   elseif event=='AUCTION_HOUSE_CLOSED'then closeAuctionPortrait()
+   elseif event=='GOSSIP_SHOW'then updateAuctionPortrait()
    elseif event=='UNIT_ENTERED_VEHICLE'or event=='UNIT_EXITED_VEHICLE'or event=='UNIT_CONNECTION'then
     if unit=='player'or unit=='target'then Class.Update(unit)end
+    if unit=='npc'then updateAuctionPortrait()end
    elseif Class.effects and transition(event,unit)then return
    elseif event=='UPDATE_SHAPESHIFT_FORM'then Class.Update('player',true)
-   elseif (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
+   else
+    if (unit=='player'or unit=='target')and animated(Class.mode,unit)then Class.Update(unit,true)end
+    if auctionGUID and unit and (unit=='npc'or UnitGUID(unit)==auctionGUID)then updateAuctionPortrait(true)end
+   end
   end)
  end
  if modelEvents then
@@ -459,7 +509,10 @@ function Class.Apply()
     modelEvents:RegisterEvent('UPDATE_STEALTH');modelEvents:RegisterEvent('PLAYER_REGEN_DISABLED')
     modelEvents:RegisterEvent('UNIT_HEALTH');modelEvents:RegisterEvent('UNIT_MANA')
    end
-   if animated(Class.mode,'target')then modelEvents:RegisterEvent('PLAYER_TARGET_CHANGED')end
+   if animated(Class.mode,'target')then
+    modelEvents:RegisterEvent('PLAYER_TARGET_CHANGED')
+    modelEvents:RegisterEvent('AUCTION_HOUSE_CLOSED');modelEvents:RegisterEvent('GOSSIP_SHOW')
+   end
   end
  end
  if (active or Class.player or Class.target)and not classHooked and UnitFramePortrait_Update then
@@ -473,6 +526,7 @@ function Class.Apply()
   classHooked=true
  end
  Class.Update('player');Class.Update('target')
+ updateAuctionPortrait()
 end
 
 local Range={};P.TargetRange=Range

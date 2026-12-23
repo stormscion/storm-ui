@@ -7,7 +7,7 @@ local C=E.CPA
 local PANE='StormUIGearRackCharacterPane'
 local pane,content,characterTab,watched
 local buttons={}
-local views={{2,'Sets',50},{5,'Slots',50},{4,'Queues',58},{3,'Events',55},{1,'Options',61}}
+local views={{2,'Sets',40},{5,'Slots',42},{4,'Queues',49},{3,'Events',46},{1,'Options',52},{6,'Compare',58}}
 
 local function hideFloatingEditor()
  local runtime=E.GearRackRuntime
@@ -91,7 +91,7 @@ local function createPane(editor)
   buttons[id]=button
   button:SetSize(width,20);button:SetText(label);C.StyleActionButton(button,10)
   button:SetFrameLevel(frame:GetFrameLevel()+5)
-  if index==1 then button:SetPoint('TOPLEFT',frame,'TOPLEFT',55,-51)
+  if index==1 then button:SetPoint('TOPLEFT',frame,'TOPLEFT',32,-51)
   else button:SetPoint('LEFT',buttons[views[index-1][1]],'RIGHT',4,0)end
   button:SetScript('OnClick',function()open(id)end)
  end

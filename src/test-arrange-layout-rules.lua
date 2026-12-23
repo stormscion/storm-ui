@@ -25,6 +25,7 @@ function F:ClearAllPoints()allowed(self);self.point=nil end
 function F:SetSize(w,h)allowed(self);self.width,self.height=w,h end
 function F:SetScale(scale)allowed(self);self.scale=scale end
 function F:SetAlpha(alpha)allowed(self);self.alpha=alpha end
+function F:SetParent(parent)allowed(self);self.parent=parent end
 function F:EnableMouse(value)allowed(self);self.mouse=value end
 function F:EnableMouseWheel(value)allowed(self);self.wheel=value end
 function F:IsProtected()return self.protected and 1 or 0 end
@@ -40,6 +41,11 @@ function F:GetChildren()
  end
  return unpack(children)
 end
+local function anchorOffset(frame,point)
+ local x=point:find('LEFT')and -.5 or point:find('RIGHT')and .5 or 0
+ local y=point:find('BOTTOM')and -.5 or point:find('TOP')and .5 or 0
+ return frame:GetWidth()*x,frame:GetHeight()*y
+end
 function F:GetCenter()
  if self.allPoints then
   local x,y=self.allPoints:GetCenter()
@@ -54,7 +60,9 @@ function F:GetCenter()
  local px,py=parent:GetCenter()
  if not px then return end
  local scale=parent:GetEffectiveScale()/self:GetEffectiveScale()
- return px*scale+(x or 0),py*scale+(y or 0)
+ local ax,ay=anchorOffset(parent,relative or point)
+ local ox,oy=anchorOffset(self,point)
+ return (px+ax)*scale+(x or 0)-ox,(py+ay)*scale+(y or 0)-oy
 end
 function E.FrameRectInUI(frame)
  if frame.allPoints then return E.FrameRectInUI(frame.allPoints)end
@@ -97,6 +105,10 @@ local interface={}
 local profile={interface=interface}
 E.Settings=function(module)return profile[module]end
 E.ConfigWidgets.tip=function(frame,tip)frame.tip=tip end
+local checkbox=E.ConfigWidgets.checkbox
+function E.ConfigWidgets.checkbox(parent,caption,y,checked,callback)
+ return checkbox(parent,caption,y,checked,function(self)callback(self:GetChecked())end)
+end
 E.GetConfigScale=function()return 1 end
 E.OpenConfig=function()end
 E.ModuleEnabled=function()return false end
@@ -278,5 +290,116 @@ player:ClearAllPoints();player:SetPoint('CENTER',focus,'CENTER',5,0)
 link('PlayerFrame','UIErrorsFrame');N.Apply();assert(anchor(player)==errors)
 focus:ClearAllPoints();focus:SetPoint('CENTER',player,'CENTER',0,0)
 N.Set('PlayerFrame',nil);N.Apply();assert(anchor(player)==UIParent and anchor(focus)==player)
+
+local combo=native('ComboFrame',UIParent,0,0,.6,true)
+combo:SetSize(256,32);combo:EnableMouse(false);combo:SetAlpha(.6)
+combo:ClearAllPoints();combo:SetPoint('TOPRIGHT',target,'TOPRIGHT',-44,-9)
+local points={}
+for i,offset in ipairs({{0,0},{7,4},{5,2},{2,1},{0,1}})do
+ local point=native('ComboPoint'..i,combo,0,0)
+ point:SetSize(i==5 and 15 or 12,i==5 and 18 or 12)
+ point:ClearAllPoints();points[i]=point
+ if i==1 then point:SetPoint('TOPRIGHT',combo,'TOPRIGHT',0,0)
+ else point:SetPoint('TOP',points[i-1],'BOTTOM',unpack(offset))end
+end
+local function effectiveAlpha(frame)
+ local parent=frame:GetParent()
+ return frame:GetAlpha()*(parent and effectiveAlpha(parent)or 1)
+end
+local function centerDistance(frame,owner)
+ local x,y=frame:GetCenter();local px,py=owner:GetCenter()
+ local relative=frame:GetEffectiveScale()/owner:GetEffectiveScale()
+ return x*relative-px,y*relative-py
+end
+N.Set('TargetFrame',{x=-170,y=45,scale=1.25,alpha=.65})
+N.Set('ComboFrame',{x=420,y=-290,scale=1.9,alpha=.2})
+N.Apply()
+local host=combo:GetParent()
+assert(host:GetParent()==target and not N.Get('ComboFrame')and not N.Get('TargetFrame').comboPoints)
+assert(anchor(combo)==target and combo:GetPoint(1)=='TOPRIGHT'and anchor(points[5])==points[4])
+closeEnough(combo:GetEffectiveScale(),target:GetEffectiveScale());closeEnough(effectiveAlpha(combo),.65*.6)
+
+-- Preserve complete local offsets and explicit Hide, including legacy aliases.
+N.Set('ComboFrame',{x=440,y=300,scale=.25,parentOffsetX=12,parentOffsetY=0/0,targetOffsetX=31,targetOffsetY=-26,hidden=true})
+N.Apply()
+local saved=N.Get('TargetFrame').comboPoints
+assert(not N.Get('ComboFrame')and saved.anchor=='legacy'and saved.x==31 and saved.y==-26 and saved.hidden)
+assert(combo:GetPoint(1)=='CENTER'and effectiveAlpha(combo)==0 and combo:IsShown())
+for _,scale in ipairs({.75,1,1.25})do
+ local layout=N.Get('TargetFrame');layout.scale=scale;layout.x=-140+280*(scale-.75)/.5
+ N.Apply()
+ local x,y=centerDistance(combo,target)
+ closeEnough(x,31);closeEnough(y,-26);closeEnough(combo:GetEffectiveScale(),scale*.8)
+end
+
+start();local comboMover=selectMover('TargetFrame')
+for _,h in pairs(S.handles)do assert(h.nativeName~='ComboFrame')end
+local controls=assert(options.combo)
+local sample=assert(comboMover.target.comboSample)
+assert(controls:IsVisible()and controls.anchor:GetText()=='Saved position'and controls.hidden:GetChecked())
+assert(sample.host:IsShown()and #sample.points==5 and sample.frame:GetAlpha()==.35)
+for _,side in ipairs({'above','below','left','right'})do
+ choose(controls.anchor,side)
+ local axis=({above='TOP',below='BOTTOM',left='LEFT',right='RIGHT'})[side]
+ assert(select(3,combo:GetPoint(1))==axis and select(3,sample.frame:GetPoint(1))==axis)
+ assert(anchor(points[5])==combo and anchor(sample.points[5])==sample.frame)
+ for i,point in ipairs(points)do
+  local x,y=centerDistance(point,target)
+  local sx,sy=centerDistance(sample.points[i],sample.host)
+  closeEnough(x,sx);closeEnough(y,sy)
+ end
+end
+controls.x:SetText('500');controls.x:Fire('OnEnterPressed')
+controls.y:SetText('-17.5');controls.y:Fire('OnEnterPressed')
+assert(S.MoverComboPoints().x==N.ComboOffsetLimit and S.MoverComboPoints().y==-17.5)
+controls.hidden:SetChecked(false);controls.hidden:Fire('OnClick')
+assert(sample.frame:GetAlpha()==1 and effectiveAlpha(combo)==0 and N.Get('TargetFrame').comboPoints==saved)
+selectMover('PlayerFrame');assert(not sample.host:IsShown()and not controls:IsVisible())
+closeEnough(effectiveAlpha(combo),.65*.6)
+assert(S.SetArrangementFilter('storm'));assert(S.SetArrangementFilter('native'));selectMover('TargetFrame')
+assert(sample.host:IsShown()and controls.anchor:GetText()=='Right'and controls.y:GetText()=='-17.5')
+assert(S.Cancel(false)and N.Get('TargetFrame').comboPoints==saved and not sample.host:IsShown())
+assert(effectiveAlpha(combo)==0 and combo:GetPoint(1)=='CENTER'and anchor(points[5])==points[4])
+
+start();selectMover('TargetFrame');choose(controls.anchor,'below')
+controls.x:SetText('12');controls.x:Fire('OnEnterPressed')
+controls.hidden:SetChecked(false);controls.hidden:Fire('OnClick')
+assert(S.Finish()and N.Get('TargetFrame').comboPoints.anchor=='below'and N.Get('TargetFrame').comboPoints.x==12)
+assert(select(3,combo:GetPoint(1))=='BOTTOM');closeEnough(effectiveAlpha(combo),.65*.6)
+start();selectMover('TargetFrame');controls.reset:Fire('OnClick')
+assert(controls.anchor:GetText()=='Portrait arc'and controls.x:GetText()=='0'and not controls.hidden:GetChecked())
+assert(combo:GetPoint(1)=='TOPRIGHT'and anchor(points[5])==points[4])
+assert(S.Cancel(false)and select(3,combo:GetPoint(1))=='BOTTOM')
+start();selectMover('TargetFrame');controls.reset:Fire('OnClick')
+assert(S.Finish()and N.Get('TargetFrame').comboPoints==nil and N.Get('TargetFrame').alpha==.65)
+assert(not N.Get('ComboFrame')and combo:GetPoint(1)=='TOPRIGHT')
+
+-- Native updates still own visibility, highlights and fade alpha.
+for _,state in ipairs({{'ROGUE',false,true,0},{'ROGUE',false,true,1},{'DRUID',true,true,5},
+ {'DRUID',false,true,5},{'DRUID',true,false,5}})do
+ local class,cat,hasTarget,pointsCount=unpack(state)
+ local available=class=='ROGUE'or cat
+ local visible=available and hasTarget and pointsCount>0
+ if hasTarget then target:Show()else target:Hide()end
+ if visible then combo:Show()else combo:Hide()end
+ for i,point in ipairs(points)do point:SetAlpha(visible and i<=pointsCount and 1 or 0)end
+ combo:SetAlpha(.4)
+ event('PLAYER_TARGET_CHANGED');N.Apply()
+ assert(combo:IsShown()==visible and combo:IsVisible()==visible and combo:GetAlpha()==.4)
+ for i,point in ipairs(points)do assert(point:GetAlpha()==(visible and i<=pointsCount and 1 or 0))end
+end
+target:Show();combo:Show();target:Hide();assert(combo:IsShown()and not combo:IsVisible());target:Show()
+T.combat=true;event('PLAYER_REGEN_DISABLED')
+N.Get('TargetFrame').comboPoints={anchor='above',x=4,y=7};N.Apply()
+N.Get('TargetFrame').comboPoints={anchor='right',x=9,y=-1,hidden=true};N.Apply()
+assert(combo:GetPoint(1)=='TOPRIGHT');closeEnough(effectiveAlpha(combo),.65*.4)
+T.combat=false;event('PLAYER_REGEN_ENABLED')
+assert(select(3,combo:GetPoint(1))=='RIGHT'and effectiveAlpha(combo)==0)
+
+start();selectMover('TargetFrame');controls.reset:Fire('OnClick')
+T.combat=true;event('PLAYER_REGEN_DISABLED');S.driver:Fire('OnEvent','PLAYER_REGEN_DISABLED')
+assert(not S.active and not sample.host:IsShown())
+T.combat=false;event('PLAYER_REGEN_ENABLED');S.driver:Fire('OnEvent','PLAYER_REGEN_ENABLED')
+assert(N.Get('TargetFrame').comboPoints.hidden and select(3,combo:GetPoint(1))=='RIGHT'and effectiveAlpha(combo)==0)
 assert(#T.messages==0,table.concat(T.messages,'\n'))
-print('PASS: Arrange alignment, persistent attachments and visibility, cycle prevention, cancel, and protected combat transitions')
+print('PASS: Arrange alignment, attachments, visibility, cycle prevention, target combo layout, migration, sample, Reset, Cancel and protected combat transitions')

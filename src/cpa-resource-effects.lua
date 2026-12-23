@@ -195,6 +195,7 @@ local function comet(m,p,f,alpha)
  local scale=m.root.GetEffectiveScale and m.root:GetEffectiveScale()or 1
  local px=1/math.max(.01,scale)
  local strength=(db.castSparkOpacity or 90)/100*alpha
+ if HUD.HorizontalTimers and HUD.HorizontalTimers.ResourceSpark then strength=select(2,HUD.HorizontalTimers.ResourceSpark(db))*alpha end
  local length=(db.castTrailLength or 18)/100
  for i,t in ipairs(p.tail)do
   local lag=i/#p.tail;local at=f-lag*length
@@ -215,6 +216,15 @@ local function readoutWidth(text,geometry,height)
 end
 local function readoutSize(s)return s.fontSize*s.textScale/100 end
 local readoutFlags={'','OUTLINE','THICKOUTLINE'}
+local function timerStyle(s)
+ local h=HUD.HorizontalTimers
+ if h and h.TimerText then return h.TimerText(db,readoutSize(s),readoutFlags[s.outline])end
+ return readoutSize(s),readoutFlags[s.outline]
+end
+local function snap(m,x)
+ local h=HUD.HorizontalTimers
+ return h and h.Snap and h.Snap(m.root,x)or x
+end
 function HUD.VisibleMeterReadout(m)
  local s=db[m.kind]
  return s.textEnabled and m.readoutValue and m.readoutValue~='' and HUD.VisibleResourceMeter(m)
@@ -231,12 +241,14 @@ function HUD.ReadoutCrossSize(m,timer)
   if m.geometry.horizontal then return HUD.ReadoutHeight(m,s)end
   return readoutWidth(m.text,m.geometry,m.spiritTextHeight)
  end
+ local timerFlags
+ size,timerFlags=timerStyle(s)
  if m.geometry.horizontal then return size end
  local sample=m.timerWidthSample
  if not sample then
   sample=m.root:CreateFontString();sample:Hide();m.timerWidthSample=sample
  end
- local path,flags=ReadoutFont(s),readoutFlags[s.outline]
+ local path,flags=ReadoutFont(s),timerFlags
  if sample.size~=size or sample.path~=path or sample.flags~=flags then
   sample:SetFont(path,size,flags);sample:SetText('8.8')
   sample.width=sample.GetStringWidth and sample:GetStringWidth()or size*1.7
@@ -266,9 +278,9 @@ function HUD.PlaceMeterReadout(m,s)
  m.measuredReadout=nil
  m.text:ClearAllPoints()
  if m.geometry.horizontal then
-  m.text:SetPoint('TOPRIGHT',anchor,'LEFT',-8+s.textX,s.textY+readoutSize(s)/2)
+  m.text:SetPoint('TOPRIGHT',anchor,'LEFT',snap(m,-8+s.textX),snap(m,s.textY+readoutSize(s)/2))
  else
-  m.text:SetPoint('TOP',anchor,'BOTTOM',-2+s.textX,-2+s.textY)
+  m.text:SetPoint('TOP',anchor,'BOTTOM',snap(m,-2+s.textX),snap(m,-2+s.textY))
  end
  if m.text.SetJustifyV then m.text:SetJustifyV('TOP');m.alertText:SetJustifyV('TOP')end
 end
@@ -281,15 +293,15 @@ end
 function HUD.PlaceTimerReadout(text,m,parent,x,y,remaining,spaced)
  local geometry=m.geometry
  local s=db[m.kind]
- local size=readoutSize(s)
- local path,flags=ReadoutFont(s),readoutFlags[s.outline]
+ local size,flags,precision=timerStyle(s)
+ local path=ReadoutFont(s)
  if text.resourceTimerFont~=path or text.resourceTimerSize~=size or text.resourceTimerFlags~=flags then
   text:SetFont(path,size,flags)
   text.resourceTimerFont,text.resourceTimerSize,text.resourceTimerFlags=path,size,flags
   text.resourceWidthValue,text.decimalMeasureGeometry=nil,nil
  end
  local whole=math.max(1,math.ceil(remaining-1e-6))
- local tenths=remaining<.95 and math.max(1,math.floor(remaining*10+.5))
+ local tenths=precision~=2 and (precision==3 or remaining<.95)and math.max(1,math.floor(remaining*10+.5))
  local span=(COUNT-1)*geometry.spacing/2+(m.segmentEndPadding or 0)
  local meterText=not spaced and HUD.VisibleMeterReadout(m)
  local point='TOP'
@@ -317,7 +329,7 @@ function HUD.PlaceTimerReadout(text,m,parent,x,y,remaining,spaced)
       text.decimalMeasure=readoutWidth(text,geometry,size)
       text.decimalMeasureValue,text.decimalMeasureGeometry,text.decimalMeasureSize=tenths,geometry,size
      end
-     if text.decimalMeasure>math.max(0,room)then tenths=nil end
+    if precision~=3 and text.decimalMeasure>math.max(0,room)then tenths=nil end
     end
     timerValue(text,not not tenths,tenths or whole)
     local timerWidth=readoutWidth(text,geometry,size)
@@ -329,6 +341,7 @@ function HUD.PlaceTimerReadout(text,m,parent,x,y,remaining,spaced)
   else timerValue(text,not not tenths,tenths or whole)
   end
  end
+ x,y=snap(m,x),snap(m,y)
  if text.resourceAnchor==point and text.resourceAnchorX==x and text.resourceAnchorY==y then return end
  text.resourceAnchor,text.resourceAnchorX,text.resourceAnchorY=point,x,y
  text:ClearAllPoints();text:SetPoint(point,parent,'CENTER',x,y)
@@ -336,7 +349,9 @@ end
 end
 local function castReadout(m,now)
  local s=db[m.kind];local cast=m.cast;local text=cast.timeText
- local shown=db.enabled and db.castEnabled and s.textEnabled and cast.gate:IsShown()and not FX.result
+ local values=s.textEnabled
+ if cast.timerKey and HUD.TimerLanes and HUD.TimerLanes.ValueWanted then values=HUD.TimerLanes.ValueWanted(cast.timerKey,values)end
+ local shown=db.enabled and db.castEnabled and values and cast.gate:IsShown()and not FX.result
  local remaining
  if shown then
   if preview or unlocked then remaining=1.5
@@ -379,6 +394,11 @@ LayoutCast=function(m)
  m.cast.endMarker:Hide()
 end
 RefreshCast=function(forceStop)
+ -- Refresh the spell identity on cast events, never on every fill tick.
+ if HUD.HorizontalTimers and HUD.ReadActiveCast then
+  local name,_,_,channel=HUD.ReadActiveCast()
+  HUD.castSpellName,HUD.castIsChannel=name,channel
+ end
  originalRefreshCast(forceStop)
  for _,m in pairs(meters)do
   m.cast.auraR=nil
@@ -435,7 +455,9 @@ function FX.Tick(now)
  for _,m in pairs(meters)do
   castReadout(m,now)
   local visible=db.enabled and db.castEnabled and m.cast.gate:IsShown()
-  local moving=visible and (m.cast.active or preview or unlocked)and db.castSpark
+  local spark=db.castSpark
+  if HUD.HorizontalTimers and HUD.HorizontalTimers.ResourceSpark then spark=HUD.HorizontalTimers.ResourceSpark(db)end
+  local moving=visible and (m.cast.active or preview or unlocked)and spark
   if result and visible or moving then
    local p=pool(m);p.host:Show()
    for _,t in ipairs(p.burst)do if t:IsShown()then t:Hide()end end

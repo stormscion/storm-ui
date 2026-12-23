@@ -57,7 +57,7 @@ local function switch(value)
 end
 local function retained(selection)
  local history=selection.encounter and M.encounters or M.history
- for _,entry in ipairs(history)do if entry==selection then return true end end
+ for _,entry in ipairs(history or {})do if entry==selection then return true end end
 end
 local function segmentFor(selection)
  if type(selection)=='table'then return retained(selection)and selection or nil end
@@ -91,6 +91,9 @@ local function segmentName(data)
  if data.encounter and not data.encounterID then return 'Pull  •  '..data.name end
  return data.name..(data.result and '  •  '..data.result or '')
 end
+local function encounterCaption(data)
+ return segmentName(data)..(data.date and '  '..data.date:sub(6)or '')
+end
 local function scopeEntries(includeRecap)
  local name=M.session and M.session.name
  local entries={{value='pull',label='Pull',icon=L.icons.pull},
@@ -106,7 +109,7 @@ local function scopeEntries(includeRecap)
  end
  if #M.encounters>0 then entries[#entries+1]={label='Recent encounters and pulls',heading=true,separator=true}end
  for _,encounter in ipairs(M.encounters)do
-  entries[#entries+1]={value=encounter,label=segmentName(encounter)..'  '..encounter.date:sub(6),icon=L.icons.encounter}
+  entries[#entries+1]={value=encounter,label=encounterCaption(encounter),icon=L.icons.encounter}
  end
  if #M.history>0 then entries[#entries+1]={label='Recent sessions',heading=true,separator=true}end
  for _,session in ipairs(M.history)do
@@ -235,7 +238,7 @@ local function createView()
  tip(frame.scope,frame,function()
   local caption=historySelection and segmentName(historySelection)
    or scope=='pull'and 'Pull'or scope=='session'and 'Session'or 'Total'
-  return caption..' • Views and raid tools'
+  return caption..' • Views, encounter review and raid tools'
  end)
  tip(frame.reset,frame,'Start a new session')
  tip(frame.options,frame,'Combat Meter options')
@@ -577,7 +580,7 @@ end
 
 local noDeaths={}
 local function deathCaption(death)
- return death.name..'  •  '..date('%H:%M:%S',death.when)
+ return death.name..(death.when and '  •  '..date('%H:%M:%S',death.when)or '')
 end
 
 local function createRecap()
@@ -589,13 +592,17 @@ local function createRecap()
  local close=CreateFrame('Button',nil,panel,'UIPanelCloseButton')
  close:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-2,-2)
  close:SetScript('OnClick',function()panel:Hide()end)
+ panel.back=button(panel,'Back to review',106,function()
+  openReview(panel.pinnedPull,panel.reviewTab,panel.reviewFilter)
+ end)
+ panel.back:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-38,-5)
  panel.picker=button(panel,'Deaths',220,function(self)
   local entries={}
   for _,death in ipairs(panel.deaths)do entries[#entries+1]={value=death,label=deathCaption(death)}end
   panel.menu=E.ResourceChoiceMenu(self,entries,panel.selected,function(death)
    if not panel:IsShown()then return end
    panel.selected,panel.offset,panel.revision,panel.paintedOffset=death,0,nil,nil
-   paintRecap(currentSegment())
+   paintRecap(panel.pinnedPull or currentSegment())
   end)
  end)
  panel.picker:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
@@ -620,15 +627,16 @@ local function createRecap()
   panel.rows[i]=row
  end
  panel:SetScript('OnMouseWheel',function(self,delta)
-  local count=self.selected and #self.selected.events or 0
+  local count=self.selected and #(self.selected.events or noDeaths)or 0
   local offset=max(0,min(count-#self.rows,self.offset-delta))
   if offset==self.offset then return end
   self.offset,self.revision=offset,nil
-  paintRecap(currentSegment())
+  paintRecap(self.pinnedPull or currentSegment())
  end)
  panel:SetScript('OnHide',function(self)
   if self.menu and self.menu.anchor==self.picker then E.HideChoiceMenu()end
-  self.menu,self.data,self.deaths,self.selected,self.revision=nil,nil,nil,nil,nil
+  self.menu,self.data,self.deaths,self.selected,self.revision,self.pinnedPull=nil,nil,nil,nil,nil,nil
+  self.reviewTab,self.reviewFilter,self.requestedDeath=nil,nil,nil
   self.paintedOffset=nil
  end)
  panel:Hide()
@@ -638,6 +646,13 @@ end
 
 local function fit(label,text,width)
  label:SetText(E.FitUnitName and E.FitUnitName(label,text,width)or text)
+end
+local function placePanel(panel)
+ local scale=E.GetConfigScale and E.GetConfigScale()or 1
+ local width,height=UIParent:GetWidth(),UIParent:GetHeight()
+ if width>16 and height>16 then scale=min(scale,(width-16)/panel:GetWidth(),(height-16)/panel:GetHeight())end
+ panel:SetScale(scale)
+ L.PlaceBeside(panel,M.view,nil,8)
 end
 local function paintRecapRow(row,event)
  local icon,name=spellText(event)
@@ -663,7 +678,9 @@ end
 
 paintRecap=function(data)
  local panel=M.recap
- if not panel or not panel:IsShown()or panel.revision==M.revision and panel.data==data then return end
+ if not panel or not panel:IsShown()then return end
+ data=panel.pinnedPull or data
+ if panel.revision==M.revision and panel.data==data then return end
  local changedData=panel.data~=data
  local deaths=data and data.deaths or noDeaths
  local selected
@@ -681,9 +698,10 @@ paintRecap=function(data)
  fit(panel.picker.text,selected and deathCaption(selected)..'  ▾'or 'No deaths recorded',206)
  if selected then panel.picker:Enable()else panel.picker:Disable()end
  local events=selected and selected.events or noDeaths
- local elapsed=selected and math.floor(selected.elapsed)or 0
+ local elapsed=selected and selected.elapsed and math.floor(selected.elapsed)
  panel.summary:SetText(not selected and ''or #events==0 and 'No recent damage or healing was logged.'
-  or ('%d:%02d into pull  •  Recent damage and healing'):format(math.floor(elapsed/60),elapsed%60))
+  or elapsed and ('%d:%02d into pull  •  Recent damage and healing'):format(math.floor(elapsed/60),elapsed%60)
+  or 'Recent damage and healing')
  for i,row in ipairs(panel.rows)do
   local event=events[i+panel.offset]
   if event then paintRecapRow(row,event)else row:Hide()end
@@ -691,18 +709,19 @@ paintRecap=function(data)
  panel.page:SetText(#events>#panel.rows and ('%d–%d of %d  •  Scroll'):format(panel.offset+1,panel.offset+#panel.rows,#events)or '')
 end
 
-openRecap=function(death)
+openRecap=function(death,pull,reviewTab,reviewFilter)
  closeDetails()
  clearTooltip(M.view)
  L.CloseAppearance(M.view)
  if M.review then M.review:Hide()end
  if M.tools then M.tools:Hide()end
  local panel=M.recap or createRecap();M.recap=panel
- panel.offset,panel.revision,panel.requestedDeath,panel.selected=0,nil,death,nil
- panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
- L.PlaceBeside(panel,M.view,nil,8)
+ panel.offset,panel.revision,panel.requestedDeath,panel.selected,panel.pinnedPull=0,nil,death,nil,pull
+ panel.reviewTab,panel.reviewFilter=reviewTab,reviewFilter
+ if reviewTab then panel.back:Show()else panel.back:Hide()end
+ placePanel(panel)
  panel:Show()
- paintRecap(currentSegment())
+ paintRecap(pull or currentSegment())
 end
 
 local function clockText(seconds)
@@ -762,7 +781,7 @@ local function listPanel(name,title,rowTop,height,repaint)
    if GameTooltip:IsOwned(control)then GameTooltip:Hide();break end
   end
   self.menu,self.menuAnchor,self.timed=nil,nil,nil
-  self.revision,self.raidRevision,self.defensiveRevision,self.second=nil,nil,nil,nil
+  self.revision,self.raidRevision,self.defensiveRevision,self.interruptRevision,self.second=nil,nil,nil,nil,nil
   wipe(self.items)
  end)
  panel:Hide()
@@ -783,13 +802,12 @@ local function showPanel(panel)
  if panel~=M.review and M.review then M.review:Hide()end
  if panel~=M.tools and M.tools then M.tools:Hide()end
  panel.offset=0
- panel:SetScale(E.GetConfigScale and E.GetConfigScale()or 1)
- L.PlaceBeside(panel,M.view,nil,8)
+ placePanel(panel)
  panel:Show()
 end
 
 local filters={{value='all',label='All events'},{value='defensive',label='Defensives'},
- {value='interrupt',label='Interrupts'},{value='death',label='Deaths'}}
+ {value='interrupt',label='Interrupts'},{value='dispel',label='Dispels & steals'},{value='death',label='Deaths'}}
 local defensiveFilters={{value='all',label='All observed'},{value='support',label='Group & external'},
  {value='personal',label='Personal'}}
 local function filterLabel(choices,value)
@@ -801,16 +819,29 @@ local function choosePanelTab(panel,tab,repaint)
  repaint()
 end
 
+local function reviewData(panel)
+ local selection=panel.selection
+ if type(selection)=='table'then
+  if selection==M.pull then return selection end
+  local saved=selection.encounter and selection or M.GetPullSnapshot(selection)
+  if saved and retained(saved)then panel.selection=saved;return saved end
+  panel.selection=nil
+ elseif selection=='pull'and M.pull then return M.pull end
+ if historySelection and historySelection.encounter and retained(historySelection)then return historySelection end
+ return M.pull or M.encounters[1]
+end
+
 local function openReviewReport(panel,anchor)
  local raid,party=L.GroupSize()
+ local data=panel.data
+ local incoming=data and data.analysis and data.analysis.incoming
+ if not incoming or not data.deathCount or not data.interrupts then return end
  panelMenu(panel,anchor,{{value='PARTY',label='Party',disabled=party==0},
   {value='RAID',label='Raid',disabled=raid==0}},raid>0 and 'RAID'or 'PARTY',function(channel)
-  local data=panel.data
   local currentRaid,currentParty=L.GroupSize()
-  if not panel:IsShown()or not data or data~=currentSegment()or not data.analysis or not SendChatMessage
+  if not panel:IsShown()or not data or data~=reviewData(panel)or not SendChatMessage
    or channel=='RAID'and currentRaid==0 or channel=='PARTY'and currentParty==0 then return end
   local title=E.FitUnitName and E.FitUnitName(panel.context,segmentName(data),210)or segmentName(data):sub(1,70)
-  local incoming=data.analysis.incoming
   local deaths,interrupts=data.deathCount,data.interrupts
   SendChatMessage(('Storm UI • %s (%s) • %s damage taken, %d %s, %d %s'):format(
    title,clockText(segmentSeconds(data,GetTime())),L.FullNumber(incoming.total),deaths,deaths==1 and 'death'or 'deaths',
@@ -819,29 +850,74 @@ local function openReviewReport(panel,anchor)
 end
 
 local function createReview()
- local function repaint()paintReview(currentSegment())end
- local panel=listPanel('StormUICombatMeterReview','Encounter review',106,375,repaint)
- panel.tab,panel.filter='incoming','all'
- panel.context=label(panel,10);panel.context:SetJustifyH('RIGHT')
- panel.context:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-32,-14)
- panel.incoming=button(panel,'By ability',83,function()choosePanelTab(panel,'incoming',repaint)end)
- panel.incoming:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
- panel.players=button(panel,'By player',82,function()choosePanelTab(panel,'players',repaint)end)
+ local function repaint()paintReview(GetTime())end
+ local panel=listPanel('StormUICombatMeterReview','Encounter review',132,402,repaint)
+ panel.summary:ClearAllPoints();panel.summary:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-89)
+ panel.summary:SetWidth(422)
+ panel.hint:ClearAllPoints();panel.hint:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-109)
+ panel.hint:SetWidth(422)
+ panel.picker=button(panel,'Choose pull',422,function(self)
+  local entries={{value='meter',label='Follow meter selection',icon=L.icons.pull}}
+  if M.pull then entries[#entries+1]={value='pull',label='Current pull  •  '..segmentName(M.pull),icon=L.icons.pull}end
+  for _,pull in ipairs(M.encounters)do
+   entries[#entries+1]={value=pull,label=encounterCaption(pull),icon=L.icons.encounter}
+  end
+  panelMenu(panel,self,entries,panel.selection or 'meter',function(choice)
+   if not panel:IsShown()then return end
+   panel.selection=choice~='meter'and choice or nil
+   choosePanelTab(panel,'summary',repaint)
+  end)
+ end)
+ panel.context=panel.picker.text
+ panel.picker:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
+ panel.overview=button(panel,'Summary',76,function()choosePanelTab(panel,'summary',repaint)end)
+ panel.overview:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-61)
+ panel.incoming=button(panel,'By ability',82,function()choosePanelTab(panel,'incoming',repaint)end)
+ panel.incoming:SetPoint('LEFT',panel.overview,'RIGHT',4,0)
+ panel.players=button(panel,'By player',81,function()choosePanelTab(panel,'players',repaint)end)
  panel.players:SetPoint('LEFT',panel.incoming,'RIGHT',4,0)
  panel.timeline=button(panel,'Timeline',70,function()choosePanelTab(panel,'timeline',repaint)end)
  panel.timeline:SetPoint('LEFT',panel.players,'RIGHT',4,0)
- panel.filterButton=button(panel,'All events',88,function(self)
+ panel.healing=button(panel,'Healing',74,function()choosePanelTab(panel,'healing',repaint)end)
+ panel.healing:SetPoint('LEFT',panel.timeline,'RIGHT',4,0)
+ panel.filterButton=button(panel,'All events',125,function(self)
   panelMenu(panel,self,filters,panel.filter,function(choice)
    panel.filter=choice
    choosePanelTab(panel,'timeline',repaint)
   end)
  end)
- panel.filterButton:SetPoint('LEFT',panel.timeline,'RIGHT',8,0)
+ panel.filterButton:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-101)
  panel.report=button(panel,'Report pull',76,function(self)openReviewReport(panel,self)end)
- panel.report:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-12,-35)
+ panel.report:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-38,-6)
+ panel:HookScript('OnHide',function(self)
+  self.data,self.selection,self.reviewSummary=nil,nil,nil
+  for _,row in ipairs(self.rows)do
+   if GameTooltip:IsOwned(row)then GameTooltip:Hide()end
+   row.death,row.action,row.filter,row.fullTitle,row.fullNote=nil,nil,nil,nil,nil
+  end
+ end)
+ local function hideTip(row)if GameTooltip:IsOwned(row)then GameTooltip:Hide()end end
  for _,row in ipairs(panel.rows)do
+  row.name:SetWidth(285);row.note:SetWidth(382)
+  row:SetScript('OnEnter',function(self)
+   if not self.fullTitle then return end
+   GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
+   GameTooltip:SetText(self.fullTitle,1,.82,.45,1,true)
+   if self.fullNote~=''then GameTooltip:AddLine(self.fullNote,.82,.87,.92,true)end
+   GameTooltip:Show()
+  end)
+  row:SetScript('OnLeave',hideTip)
+  row:SetScript('OnHide',function(self)
+   hideTip(self)
+   self.death,self.action,self.filter,self.fullTitle,self.fullNote=nil,nil,nil,nil,nil
+  end)
   row:SetScript('OnMouseUp',function(self,key)
-   if key=='LeftButton'and self.death and panel.data==currentSegment()then openRecap(self.death)end
+   if key~='LeftButton'or not self:IsShown()or not panel:IsShown()or panel.data~=reviewData(panel)then return end
+   if self.death or self.action=='recap'then openRecap(self.death,panel.data,panel.tab,panel.filter)
+   elseif self.action then
+    if self.filter then panel.filter=self.filter end
+    choosePanelTab(panel,self.action,repaint)
+   end
   end)
  end
  return panel
@@ -883,11 +959,18 @@ local function paintTimeline(row,entry,data)
  local note=entry.source or ''
  if entry.kind=='death'then
   icon,name=L.icons.recap,'Death'
-  for _,death in ipairs(data.deaths)do if death.number==entry.deathNumber then row.death=death;break end end
-  if row.death then note=note..'  •  Click for recap' end
+  if entry.deathNumber then
+   for _,death in ipairs(data.deaths or noDeaths)do if death.number==entry.deathNumber then row.death=death;break end end
+  end
+  note=note..(row.death and '  •  Click for recap'or '  •  Recap outside retained history')
  elseif entry.kind=='interrupt'then
   if entry.pet then note=note..' ('..entry.pet..')' end
   if entry.target then note=note..'  •  '..entry.target end
+ elseif entry.kind=='dispel'then
+  local removedIcon,removed=spellText({id=entry.removedID,name=entry.removedName})
+  icon,name=removedIcon,(entry.stolen and 'Stole 'or 'Dispelled ')..removed
+  if entry.pet then note=note..' ('..entry.pet..')'end
+  note=note..' → '..(entry.target or UNKNOWN or 'Unknown')
  elseif entry.target and entry.target~=entry.source then note=note..' → '..entry.target end
  row.icon:SetTexture(icon)
  row.icon:SetTexCoord(.075,.925,.075,.925)
@@ -896,73 +979,249 @@ local function paintTimeline(row,entry,data)
  row.status:SetText(clockText(entry.elapsed));row.status:SetTextColor(.76,.84,.95)
 end
 
-paintReview=function(data)
+local function breakdownText(healing)
+ if healing.unknown==healing.events then return 'Healing breakdown unknown' end
+ local total=healing.effective+healing.overheal
+ local percent=total>0 and (' (%.0f%%%s)'):format(100*healing.overheal/total,
+  healing.unknown>0 and ' of known healing'or '')or ''
+ return ('%s effective  •  %s overheal%s'):format(L.FullNumber(healing.effective),L.FullNumber(healing.overheal),percent)
+end
+
+local function missingHealing(count)
+ return ('%d %s without a breakdown'):format(count,count==1 and 'heal'or 'heals')
+end
+
+local function paintHealing(row,actor)
+ local coords,icon=L.Icon(2,actor.class)
+ row.icon:SetTexture(icon or UNKNOWN_ICON)
+ if coords then row.icon:SetTexCoord(unpack(coords))else row.icon:SetTexCoord(.075,.925,.075,.925)end
+ fit(row.name,actor.name,320)
+ local review=actor.healingReview
+ local note=review.unknown>0 and '  •  '..missingHealing(review.unknown)or ''
+ fit(row.note,breakdownText(review)..note,382)
+ row.status:SetText('')
+end
+
+local function summaryRow(row,icon,title,note,status,action,filter,death)
+ row.action,row.filter,row.death=action,filter,death
+ row.fullTitle,row.fullNote=title,note
+ row.icon:SetTexture(icon);row.icon:SetTexCoord(.075,.925,.075,.925)
+ fit(row.name,title,268)
+ fit(row.note,note,382)
+ row.status:SetText((status or '')..((action or death)and '  ›'or ''))
+ row.status:SetTextColor(.93,.83,.61)
+ row:EnableMouse(true)
+ row:Show()
+end
+
+local function observedCount(count)
+ return count and count..' observed'or 'Unavailable'
+end
+
+local function momentSource(entry)
+ local source=entry.source or 'Unknown source'
+ if entry.pet then source=source..' ('..entry.pet..')'end
+ if entry.target and entry.target~=entry.source then source=source..' → '..entry.target end
+ return source
+end
+
+local function momentRow(row,kind,icon,title,count,entry)
+ local note='No matching events observed.'
+ if not count then note='This pull lacks recorded '..title:lower()..'.'
+ elseif entry then
+  local spell
+  if kind=='dispel'then
+   icon,spell=spellText({id=entry.removedID,name=entry.removedName})
+   spell=(entry.stolen and 'Stole 'or 'Dispelled ')..spell
+  else icon,spell=detailSpell(entry)end
+  note='Latest at '..clockText(entry.elapsed)..'  •  '..spell..'  •  '..momentSource(entry)
+ elseif count>0 then note='Individual events unavailable.'end
+ summaryRow(row,icon,title,note,observedCount(count),entry and 'timeline',kind)
+end
+
+local function paintReviewSummary(panel,summary)
+ local rows=panel.rows
+ if not summary then
+  for _,row in ipairs(rows)do row:Hide()end
+  return
+ end
+ local incoming,healing=summary.incoming,summary.healing
+ local note='Damage taken breakdown unavailable.'
+ local icon=L.icons.damage
+ if incoming then
+  local peak=incoming.peak
+  if peak then
+   local spell
+   icon,spell=spellText(peak)
+   note=('%s peak effective hit at %s  •  %s  •  %s'):format(
+    L.FullNumber(peak.total),clockText(peak.elapsed),spell,momentSource(peak))
+  else note=incoming.total>0 and 'Open the ability breakdown.'or 'No damage taken observed.'end
+  if incoming.absorbed>0 then note=note..'  •  '..L.FullNumber(incoming.absorbed)..' absorbed'end
+ end
+ summaryRow(rows[1],icon,'Damage taken',note,incoming and L.FullNumber(incoming.total)or 'Unavailable',incoming and 'incoming')
+
+ note='Healing effectiveness unavailable.'
+ local status='Unavailable'
+ if healing then
+  if healing.events==0 then note,status='No group healing observed.','0 heals'
+  elseif healing.unknown==healing.events then note=missingHealing(healing.unknown);status='Unknown'
+  else
+   local known=healing.effective+healing.overheal
+   note=breakdownText(healing)
+   if healing.unknown>0 then note=note..'  •  '..missingHealing(healing.unknown)end
+   status=known>0 and ('%.0f%%%s'):format(100*healing.effective/known,
+    healing.unknown>0 and ' of known'or ' effective')or 'Unknown'
+  end
+ end
+ summaryRow(rows[2],L.icons.healing,'Healing',note,status,healing and 'healing')
+ momentRow(rows[3],'interrupt',L.icons.interrupts,'Successful interrupts',summary.interruptCount,summary.interrupt)
+ local title='Dispels & steals'
+ if summary.stealCount and summary.stealCount>0 then
+  title=title..('  (%d stolen)'):format(summary.stealCount)
+ end
+ momentRow(rows[4],'dispel',L.icons.healing,title,summary.dispelCount,summary.dispel)
+ momentRow(rows[5],'defensive',L.icons.settings,'Tracked defensives',summary.defensiveCount,summary.defensive)
+
+ local deaths=summary.deaths or noDeaths
+ local count=summary.deathCount
+ for i=1,2 do
+  local death=deaths[i]
+  local row=rows[i+5]
+  if death then
+   local at=death.elapsed and clockText(death.elapsed)or ''
+   local events=death.events or noDeaths
+   summaryRow(row,L.icons.recap,death.name,#events>0 and 'Open death recap'or 'Recap has no recent events',at,nil,nil,death)
+  elseif i==1 then
+   note=count==0 and 'No deaths observed.'or count and 'No individual recaps were retained.'or 'Death observations unavailable.'
+   summaryRow(row,L.icons.recap,'Death recaps',note)
+  else row:Hide()end
+ end
+ if #deaths>2 or count and count>#deaths and #deaths>0 then
+  summaryRow(rows[8],L.icons.recap,'Browse death recaps',('%d retained from this pull'):format(#deaths),nil,'recap')
+ else rows[8]:Hide()end
+end
+
+local function paintReviewClock(panel,summary,now)
+ if not summary then
+  panel.summary:SetText('No pull available yet.')
+  return
+ end
+ local duration=summary.active and M.FightTime(now)or summary.duration
+ local elapsed=duration and ((summary.active and 'Elapsed 'or 'Duration ')..clockText(duration))or 'Duration unavailable'
+ local outcome=summary.active and 'In progress'or summary.result or 'Outcome unknown'
+ local count=summary.deathCount
+ local deaths=count and (count..(count==1 and ' observed death'or ' observed deaths'))or 'Death count unavailable'
+ local caption=outcome..'  •  '..elapsed..'  •  '..deaths
+ if panel.reviewClock~=caption then panel.reviewClock=caption;fit(panel.summary,caption,422)end
+end
+
+paintReview=function(now)
  local panel=M.review
  if not panel or not panel:IsShown()then return end
+ local data=reviewData(panel)
  if data~=panel.data then panel.offset=0 end
  local analysis=data and data.analysis
  local incoming=analysis and analysis.incoming
- if data~=panel.data or panel.revision~=M.revision then
+ local healing=analysis and analysis.healing
+ local timeline=analysis and analysis.timeline or noDeaths
+ local timelineTab=panel.tab=='timeline'
+ local healingTab=panel.tab=='healing'
+ local summaryTab=panel.tab=='summary'
+ local live=not not (data and data==M.pull and M.fighting)
+ local dirty=data~=panel.data or panel.revision==nil or live and panel.revision~=M.revision or panel.live~=live
+ if dirty then
   panel.data,panel.revision=data,M.revision
+  panel.live=live
+  panel.reviewSummary=summaryTab and M.GetPullReview(data,now)or nil
+  panel.reviewClock=nil
   wipe(panel.items)
-  if panel.tab~='timeline'and incoming then
+  if summaryTab then paintReviewSummary(panel,panel.reviewSummary)
+  elseif healingTab and healing then
+   for _,actor in pairs(data.actors)do
+    if actor.healingReview then panel.items[#panel.items+1]=actor end
+   end
+   table.sort(panel.items,function(a,b)return a.name<b.name or a.name==b.name and a.guid<b.guid end)
+  elseif not timelineTab and not healingTab and incoming then
    local entries=panel.tab=='players'and (incoming.players or noDeaths)or incoming.spells
    for _,entry in pairs(entries)do panel.items[#panel.items+1]=entry end
    table.sort(panel.items,incomingOrder)
-  elseif analysis then
-   for kind,ring in pairs(analysis.timeline)do
+  elseif timelineTab and analysis then
+   for kind,ring in pairs(timeline)do
     if panel.filter=='all'or kind==panel.filter then
      for _,entry in ipairs(ring)do panel.items[#panel.items+1]=entry end
     end
    end
    table.sort(panel.items,timelineOrder)
   end
- elseif panel.paintedOffset==panel.offset then return end
+ elseif panel.paintedOffset==panel.offset then
+  if summaryTab and panel.live then paintReviewClock(panel,panel.reviewSummary,now)end
+  return
+ end
  pageRows(panel)
  panel.paintedOffset=panel.offset
- tabState(panel.incoming,panel.tab=='incoming');tabState(panel.players,panel.tab=='players')
- tabState(panel.timeline,panel.tab=='timeline')
- if panel.tab=='timeline'then panel.filterButton:Show()else panel.filterButton:Hide()end
+ tabState(panel.overview,summaryTab);tabState(panel.incoming,panel.tab=='incoming');tabState(panel.players,panel.tab=='players')
+ tabState(panel.timeline,timelineTab);tabState(panel.healing,healingTab)
+ if timelineTab then panel.filterButton:Show()else panel.filterButton:Hide()end
  panel.filterButton.text:SetText(filterLabel(filters,panel.filter))
- fit(panel.context,data and segmentName(data)or '',234)
- if incoming then
-  panel.summary:SetText(('%s damage taken   •   %d deaths   •   %d interrupts'):format(
-   L.FullNumber(incoming.total),data.deathCount,data.interrupts))
-  panel.report:Enable()
-  if panel.tab~='timeline'then
-   local hint=#panel.items==0 and 'No incoming damage or absorbs observed.'or L.FullNumber(incoming.absorbed)..' absorbed (known amounts)'
-   if incoming.unknownAbsorbs>0 then hint=hint..('  •  %d absorbs without amounts'):format(incoming.unknownAbsorbs)end
-   panel.hint:SetText(hint)
-  else
-   local omitted=0
-   for kind,ring in pairs(analysis.timeline)do
-    if panel.filter=='all'or kind==panel.filter then omitted=omitted+ring.count-#ring end
-   end
-   panel.hint:SetText(#panel.items==0 and 'No matching events observed.'or omitted>0
-    and ('Newest first  •  %d older events omitted'):format(omitted)or 'Newest first')
+ fit(panel.context,(data and encounterCaption(data)or 'Choose pull')..'  ▾',406)
+ if incoming and data.deathCount and data.interrupts then panel.report:Enable()else panel.report:Disable()end
+ if summaryTab then
+  local summary=panel.reviewSummary
+  paintReviewClock(panel,summary,now)
+  local location=summary and summary.instance and summary.instance~=summary.name and '  •  '..summary.instance or ''
+  fit(panel.hint,summary and 'Local combat log  •  Observations may be incomplete'..location or '',422)
+  return
+ end
+ if healingTab then
+  fit(panel.summary,not healing and 'Healing breakdown unavailable for this pull.'or healing.events==0
+   and 'No group healing observed.'or breakdownText(healing),422)
+  panel.hint:SetText(healing and (healing.unknown>0 and 'Local log  •  '..missingHealing(healing.unknown)
+   or 'Local log  •  Some healing may be unobserved')or '')
+ elseif timelineTab then
+  panel.summary:SetText('Observed events')
+  local omitted=0
+  for kind,ring in pairs(timeline)do
+   if panel.filter=='all'or kind==panel.filter then omitted=omitted+(ring.count or #ring)-#ring end
   end
+  local hint=omitted>0 and ('%d older events omitted'):format(omitted)or 'Local log  •  Observations may be incomplete'
+  if not (analysis and analysis.timeline)then hint='Timeline data unavailable for this pull.'
+  elseif panel.filter=='dispel'and not timeline.dispel then hint='Dispel and steal data unavailable for this pull.'
+  elseif #panel.items==0 then hint='No matching events observed in the local log.'end
+  fit(panel.hint,hint,285)
+ elseif incoming then
+  fit(panel.summary,('%s damage taken   •   %s deaths   •   %s interrupts'):format(
+   L.FullNumber(incoming.total),data.deathCount or '—',data.interrupts or '—'),422)
+  local hint=#panel.items==0 and 'No incoming damage or absorbs observed.'or L.FullNumber(incoming.absorbed)..' absorbed (known amounts)'
+  if incoming.unknownAbsorbs>0 then hint=hint..('  •  %d absorbs without amounts'):format(incoming.unknownAbsorbs)end
+  fit(panel.hint,hint,422)
  else
-  panel.report:Disable()
   panel.summary:SetText(data and data.encounter and 'This pull predates encounter review.'or 'Select Pull or a recent encounter in the meter.')
   panel.hint:SetText('')
  end
  for i,row in ipairs(panel.rows)do
   local entry=panel.items[i+panel.offset]
-  row.death=nil
+  if GameTooltip:IsOwned(row)then GameTooltip:Hide()end
+  row.death,row.action,row.filter,row.fullTitle,row.fullNote=nil,nil,nil,nil,nil
   if entry then
-   if panel.tab=='timeline'then paintTimeline(row,entry,data)else paintIncoming(row,entry,panel.tab=='players')end
+   if timelineTab then paintTimeline(row,entry,data)
+   elseif healingTab then paintHealing(row,entry)
+   else paintIncoming(row,entry,panel.tab=='players')end
    row:EnableMouse(row.death~=nil)
    row:Show()
   else row:Hide()end
  end
 end
 
-openReview=function()
+openReview=function(pull,tab,filter)
+ if not M.view or not M.view:IsShown()then return end
  local panel=M.review or createReview();M.review=panel
  showPanel(panel)
+ panel.selection,panel.tab,panel.filter=pull,tab or 'summary',filter or 'all'
  panel.revision=nil
- paintReview(currentSegment())
+ paintReview(GetTime())
+ return panel
 end
+function M.OpenPullReview(pull)return openReview(pull)end
 
 local markerNames={'Star','Circle','Diamond','Triangle','Moon','Square','Cross','Skull'}
 local markerShort={'★','●','♦','▲','☽','■','✕','Skull'}
@@ -979,6 +1238,8 @@ local function createTools()
  panel.defensive:SetPoint('TOPLEFT',panel,'TOPLEFT',12,-35)
  panel.readiness=button(panel,'Readiness',88,function()choosePanelTab(panel,'readiness',repaint)end)
  panel.readiness:SetPoint('LEFT',panel.defensive,'RIGHT',4,0)
+ panel.interrupts=button(panel,'Interrupts',88,function()choosePanelTab(panel,'interrupts',repaint)end)
+ panel.interrupts:SetPoint('LEFT',panel.readiness,'RIGHT',4,0)
  panel.filterButton=button(panel,'All observed',125,function(self)
   panelMenu(panel,self,defensiveFilters,panel.filter,function(choice)
    panel.filter=choice
@@ -1047,6 +1308,53 @@ local function paintReady(row,member,finished)
  row.status:SetText(status[1]);row.status:SetTextColor(status[2],status[3],status[4])
 end
 
+local function interruptRows(items)
+ for _,owner in pairs(M.roster)do
+  local seen,found={},false
+  local uses=owner.interruptUses or noDeaths
+  for i=1,#uses do
+   local use=uses[(uses.next-i-1)%#uses+1]
+   local key=use.caster..':'..use.family
+   if not seen[key]and M.Resolve(use.caster)==owner then
+    items[#items+1]={owner=owner,use=use}
+    seen[key],found=true,true
+   end
+  end
+  if not found then items[#items+1]={owner=owner}end
+ end
+ table.sort(items,function(a,b)
+  if (a.use~=nil)~=(b.use~=nil)then return a.use~=nil end
+  if a.use and a.use.at~=b.use.at then return a.use.at>b.use.at end
+  if a.owner.name~=b.owner.name then return a.owner.name<b.owner.name end
+  if a.owner.guid~=b.owner.guid then return a.owner.guid<b.owner.guid end
+  if not a.use then return false end
+  if a.use.caster~=b.use.caster then return a.use.caster<b.use.caster end
+  return a.use.family<b.use.family
+ end)
+end
+
+local function paintInterrupt(row,entry,now)
+ local use=entry.use
+ local icon,name=UNKNOWN_ICON,entry.owner.name
+ local note='No use observed'
+ if use then
+  icon,name=spellText(use)
+  local source=entry.owner.name
+  if use.caster~=entry.owner.guid then source=source..' ('..(use.pet or PET or 'Pet')..')'end
+  local outcome=use.success and (use.cast and 'Use and interrupt observed'or 'Interrupt observed · Use unseen')
+   or use.miss and ('Miss observed ('..use.miss:lower()..')')or 'Use observed · Outcome unknown'
+  note=source..'  •  '..outcome
+ end
+ row.icon:SetTexture(icon)
+ fit(row.name,name,275)
+ fit(row.note,note,383)
+ local seconds=use and use.expires and math.ceil(use.expires-now)
+ local status=seconds and (seconds>0 and ('Est. %ds'):format(seconds)or 'Estimate elapsed')or 'Unknown'
+ row.status:SetText(status)
+ row.status:SetTextColor(.91,.83,.63)
+ return seconds and seconds>0
+end
+
 local function paintMarkers(panel)
  local guid=UnitGUID('target')
  panel.targetGUID=guid
@@ -1065,21 +1373,29 @@ local function paintMarkers(panel)
  panel.clearMarker:SetAlpha(canClear and 1 or .48)
 end
 
+function M.ToolsDirty(panel)
+ return panel.revision~=panel.tab or panel.raidRevision~=M.raidRevision
+  or panel.tab=='defensive'and panel.defensiveRevision~=M.defensiveRevision
+  or panel.tab=='interrupts'and panel.interruptRevision~=M.interruptRevision
+end
+
 function M.PaintTools(now)
  local panel=M.tools
  if not panel or not panel:IsShown()then return end
  local second=math.floor(now)
- local dirty=panel.revision~=panel.tab or panel.raidRevision~=M.raidRevision or
-  panel.tab=='defensive'and panel.defensiveRevision~=M.defensiveRevision
- if not dirty and panel.second==second and panel.paintedOffset==panel.offset then return end
+ local dirty=M.ToolsDirty(panel)
+ if not dirty and (not panel.timed or panel.second==second)and panel.paintedOffset==panel.offset then return end
+ local isDefensive=panel.tab=='defensive'
+ local isInterrupt=panel.tab=='interrupts'
+ local isReady=panel.tab=='readiness'
  panel.second=second
  panel.timed=nil
  local raid,party=L.GroupSize()
  local grouped=raid>0 or party>0
  local check=M.readyCheck
- local isDefensive=panel.tab=='defensive'
  if dirty then
   panel.revision,panel.raidRevision,panel.defensiveRevision=panel.tab,M.raidRevision,M.defensiveRevision
+  panel.interruptRevision=M.interruptRevision
   wipe(panel.items)
   if isDefensive and grouped then
    for _,owner in pairs(M.roster)do
@@ -1091,13 +1407,14 @@ function M.PaintTools(now)
     end
    end
    table.sort(panel.items,defensiveOrder)
-  elseif not isDefensive and check then
+  elseif isInterrupt and M.interruptTracking then interruptRows(panel.items)
+  elseif isReady and check then
    for _,member in pairs(check.members)do panel.items[#panel.items+1]=member end
    table.sort(panel.items,readinessOrder)
   end
-  tabState(panel.defensive,isDefensive);tabState(panel.readiness,not isDefensive)
-  if isDefensive then panel.filterButton:Show();panel.readyButton:Hide()
-  else panel.filterButton:Hide();panel.readyButton:Show()end
+  tabState(panel.defensive,isDefensive);tabState(panel.readiness,isReady);tabState(panel.interrupts,isInterrupt)
+  if isDefensive then panel.filterButton:Show()else panel.filterButton:Hide()end
+  if isReady then panel.readyButton:Show()else panel.readyButton:Hide()end
   panel.filterButton.text:SetText(filterLabel(defensiveFilters,panel.filter))
   paintMarkers(panel)
  end
@@ -1107,6 +1424,12 @@ function M.PaintTools(now)
   panel.summary:SetText(not grouped and 'Join a party or raid to track group defensives.'or #panel.items==0
    and 'No matching defensive uses observed.'or ('%d observed player–spell pairs'):format(#panel.items))
   panel.hint:SetText(grouped and 'Base cooldown estimates  •  Unseen spells and resets are unknown' or '')
+ elseif isInterrupt then
+  local eligible=raid==0 and party>0
+  panel.summary:SetText(not eligible and 'Join a party to track interrupt uses.'or M.interruptTracking
+   and 'Observed interrupt uses and outcomes'or 'Interrupt tracking is off.')
+  panel.hint:SetText(not eligible and ''or M.interruptTracking and 'Local log  •  Unseen uses, talents and resets are unknown'
+   or 'Enable observed interrupt uses in Combat Meter settings.')
  elseif check then
   local ready,declined,waiting=0,0,0
   for _,member in ipairs(panel.items)do
@@ -1129,6 +1452,7 @@ function M.PaintTools(now)
   local entry=panel.items[i+panel.offset]
   if entry then
    if isDefensive then panel.timed=paintDefense(row,entry,now)or panel.timed
+   elseif isInterrupt then panel.timed=paintInterrupt(row,entry,now)or panel.timed
    else paintReady(row,entry,check.finished)end
    row:Show()
   else row:Hide()end
@@ -1148,13 +1472,17 @@ function M.Paint(now,second)
  local data=currentSegment()
  local seconds=segmentSeconds(data,now)
  local dirty=frame.revision~=M.revision
+ local secondsChanged=math.floor(frame.seconds or -1)~=math.floor(seconds)
+ local live=M.fighting and (data==M.pull or data==M.session or data==M.aggregate)
+ local elapsedRate=secondsChanged and metric~='interrupts'and cfg.readout~=2
  frame.seconds=seconds
  frame.revision,frame.second=M.revision,second
- L.PaintHeader(frame,metric,scope,seconds,M.fighting and (data==M.pull or data==M.session or data==M.aggregate))
+ if dirty or secondsChanged or live~=frame.live then L.PaintHeader(frame,metric,scope,seconds,live)end
+ frame.live=live
  paintDetails(now)
  paintRecap(data)
- paintReview(data)
- if cfg.collapsed then return end
+ paintReview(now)
+ if cfg.collapsed or not (dirty or elapsedRate)then return end
  local _,_,limit=L.Geometry(cfg)
  local total=value(data,metric)
  local largest=frame.largest or 0

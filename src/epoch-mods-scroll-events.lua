@@ -73,6 +73,7 @@ local function applyEvent(row,override)
  out.color=source.color or row.color
  out.message=custom and source.message and source.message~=''and source.message or row.message
  out.kind=row.kind
+ if row.id=='NOTIFICATION_FOCUS_CAST'or row.id=='NOTIFICATION_ZF_CAST'then out.cue=row.id end
  out.icon=row.icon
  out.hideIcon=row.hideIcon or out.hideIcon
  out.iconOnly=source.iconOnly==true and not row.hideIcon
@@ -148,7 +149,7 @@ local function format(a,r,sample)
   if cfg.spellNames and long~=''then text=text..' %s'end
   if cfg.names and name~=''then text=text..' %n'end
  end
- if cfg.hideSkills and r.icon and M.CanShowIcon(cfg,cfg.areas[a.area],a,sample)then short,long='',''end
+ if cfg.hideSkills and not a.cue and r.icon and M.CanShowIcon(cfg,cfg.areas[a.area],a,sample)then short,long='',''end
  text=text:gsub('%%sl',function()return long end)
  text=text:gsub('%%([a-z%%])',function(key)
   if key=='a'then return number
@@ -313,6 +314,9 @@ function M.ShowCatEnergyGain(gain)
  return emit(powerGainID,{amount=gain,powerType=3,skillID=id,skillName=GetSpellInfo and GetSpellInfo(id)},'powerThrottle')
 end
 local function subevent(event,source,sourceName,sourceFlags,dest,destName,destFlags,...)
+ if event=='SPELL_CAST_START'and M.WatchDungeonCast and band(sourceFlags or 0,0x40)~=0 then
+  M.WatchDungeonCast(source,sourceName,...)
+ end
  local def=definitions[event]
  local triggers=M.HasTrigger and M.HasTrigger(event)
  if not def and not triggers then return end
@@ -348,8 +352,7 @@ local function subevent(event,source,sourceName,sourceFlags,dest,destName,destFl
   if offset==0 then r.icon=melee end
   code=group and type(a)=='string'and group..'_'..(code or'')..a
  elseif kind=='interrupt'or kind=='dispel'then
-  r.extraSkillID,r.extraSkillName,r.extraSkillSchool=a,b,c
-  r.auraType=kind=='dispel'and d or nil
+  r.extraSkillID,r.extraSkillName,r.extraSkillSchool,r.auraType=E.Client.AffectedSpell(...)
   code=group and group..'_'..code
  elseif kind=='aura'then
   r.auraType,r.amount=a,b

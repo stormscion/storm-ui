@@ -1,7 +1,11 @@
 -- Bounded, data-only layout records. No functions, paths or arbitrary keys from chat.
 local B=EpochModsStormscion.StormBar
 local barFields={'edge','size','enabled','dual','theme','art','opacity','gap','combat','hover','reserve','display','intensity'}
-local tileFields={'id','anchor','display','value','secondary','label','icon','width','bagTray'}
+local tileFields={
+ ['1']={'id','anchor','display','value','secondary','label','icon','width','bagTray'},
+ ['2']={'id','anchor','display','value','secondary','label','icon','width','bagTray','hidden','lowOnly'},
+ ['3']={'id','anchor','display','value','secondary','label','icon','width','bagTray','hidden','lowOnly','track'},
+}
 local function allowed(s)
  local t={}
  for v in s:gmatch('%S+')do t[v]=true end
@@ -9,7 +13,7 @@ local function allowed(s)
 end
 local enums={edge=allowed('TOP BOTTOM LEFT RIGHT'),size=allowed('compact normal full'),theme=allowed('storm native glass clear laurel atlas rock parchment marble tooltip'),
  art=allowed('none gryphon stone steel wood silver dwarf lion'),display=allowed('icon iconValue iconText value text label'),
- anchor=allowed('left center right')}
+ track=allowed('line fill barLine barFill'),anchor=allowed('left center right')}
 local numbers={opacity=1,intensity=1,gap=128,width=128}
 local function encode(t,fields)
  local parts={}
@@ -22,11 +26,17 @@ local function encode(t,fields)
  return table.concat(parts,',')
 end
 function B.ExportBars(bars)
- local out={'1'}
+ local version='2'
+ for _,bar in ipairs(bars)do
+  for _,row in ipairs(bar.rows)do
+   for _,w in ipairs(row)do if w.track then version='3';break end end
+  end
+ end
+ local out={version}
  for _,bar in ipairs(bars)do
   out[#out+1]='b'..encode(bar,barFields)
   for ri=1,2 do
-   for _,w in ipairs(bar.rows[ri]or{})do out[#out+1]=ri..encode(w,tileFields)end
+   for _,w in ipairs(bar.rows[ri]or{})do out[#out+1]=ri..encode(w,tileFields[version])end
   end
  end
  return table.concat(out,':')
@@ -64,20 +74,27 @@ local function decode(body,fields)
  if i==#fields then return t end
 end
 function B.ImportBars(token)
- if token=='1'then return {}end
- if token:sub(1,2)~='1:'or token:find('::',1,true)or token:sub(-1)==':'then return end
- local bars,bar={},nil
+ if type(token)~='string'or #token>65536 then return end
+ local fields=tileFields[token:sub(1,1)]
+ if not fields then return end
+ if #token==1 then return {}end
+ if token:sub(2,2)~=':'or token:find('::',1,true)or token:sub(-1)==':'then return end
+ local bars,bar,wide={},nil,nil
  for item in token:sub(3):gmatch('[^:]+')do
   local first=item:sub(1,1)
   if first=='b'then
    bar=decode(item:sub(2),barFields)
    if not bar or not bar.edge or not bar.size or #bars>=32 then return end
    if not B.CanPlace(bar,bar.edge,bar.size,nil,bars)then return end
-   bar.rows={{},{}};bars[#bars+1]=bar
+   wide=nil;bar.rows={{},{}};bars[#bars+1]=bar
   elseif bar and (first=='1'or first=='2')then
    local row=bar.rows[tonumber(first)]
-   local w=decode(item:sub(2),tileFields)
+   local w=decode(item:sub(2),fields)
    if not w or not w.id or not w.anchor or #row>=64 then return end
+   if w.track then
+    if not B.widgets[w.id]or not B.widgets[w.id].progress then return end
+    if B.BarTrack(w.track)then if wide then return end;wide=true end
+   end
    row[#row+1]=w
   else return end
  end

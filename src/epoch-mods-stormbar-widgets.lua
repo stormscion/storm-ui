@@ -486,9 +486,15 @@ local function questData(ready,tracked)
     return count or observed,completed,count and observed<count
 end
 
-local xp=widget('xp','Experience',icon('INV_Misc_Book_11'),'combined','remaining',{
+local xp=widget('xp','Experience',icon('Spell_Arcane_StarFire'),'combined','remaining',{
     {'combined','Level and progress'},{'level','Level'},{'progress','Progress'},{'remaining','Remaining XP'},
 })
+xp.defaultIconLabel='Character portrait'
+xp.icons={{'lettering','XP lettering'},{'sparkle','Sparkle'}}
+xp.iconStyle=function(choice)
+    if choice=='lettering' or choice=='sparkle' then return choice end
+    return 'portrait'
+end
 local xpSession={}
 local function experience()
     local level=UnitLevel and UnitLevel('player')
@@ -504,7 +510,7 @@ local function experience()
         elseif current>s.current then s.gained=s.gained+current-s.current end
         s.level,s.current,s.maximum=level,current,maximum
     end
-    return level,current,maximum,capped
+    return level,current,maximum,capped,not capped and GetXPExhaustion and GetXPExhaustion() or 0
 end
 xp.data=experience
 xp.read=function(key,level,current,maximum,capped)
@@ -520,7 +526,7 @@ xp.read=function(key,level,current,maximum,capped)
 end
 xp.pin=true
 xp.tooltip=function(tooltip)
-    local level,current,maximum,capped=experience()
+    local level,current,maximum,capped,rested=experience()
     if level then tooltip:AddDoubleLine('Level',tostring(level)) end
     if capped then
         tooltip:AddLine('Level cap reached')
@@ -530,7 +536,7 @@ xp.tooltip=function(tooltip)
     elseif current and maximum and maximum>0 then
         tooltip:AddDoubleLine('Progress',fraction(current,maximum)..' XP')
         tooltip:AddDoubleLine('Remaining',math.max(0,maximum-current)..' XP')
-        if GetXPExhaustion then tooltip:AddDoubleLine('Rested',(GetXPExhaustion() or 0)..' XP') end
+        if GetXPExhaustion then tooltip:AddDoubleLine('Rested',rested..' XP') end
         local _,completed,partial=questData()
         local ready=readyCount(completed,partial)
         if ready then tooltip:AddDoubleLine('Quests ready to hand in',ready) end
@@ -618,20 +624,61 @@ socialWidget('guild','Guild',icon('INV_Misc_TabardPVP_04'),true)
 local mail=widget('mail','Mail',icon('INV_Letter_15'),'unread',nil,{{'unread','Unread indicator'}})
 mail.defaultDisplay='icon'
 local emptyMail=icon('INV_Letter_09')
-local mailCount
-function B.MailChanged(event)
-    mailCount=nil
-    if event~='MAIL_INBOX_UPDATE' or not GetInboxNumItems or not GetInboxHeaderInfo then return end
+-- Headers only, in memory for this character's current session. No body
+-- reads, retrieval requests, or saved mail. Keep both groups represented.
+local mailCount,inbox,mailOpen,mailChanged
+local maxMessages=8
+local function mailText(value,limit,fallback)
+    if type(value)~='string' then return fallback end
+    value=value:gsub('[%c|]',' '):gsub('%s+',' '):match('^%s*(.-)%s*$')
+    if value=='' then return fallback end
+    local at=1
+    for i=1,limit do
+        if at>#value then return value end
+        at=at+1
+        while at<=#value and value:byte(at)>=128 and value:byte(at)<192 do at=at+1 end
+    end
+    return value:sub(1,at-1)
+end
+local function readHeaders(opening)
+    if not GetInboxNumItems or not GetInboxHeaderInfo then return end
     local loaded,total=GetInboxNumItems()
-    if not loaded then return end
+    if type(loaded)~='number' or opening and loaded==0 then return end
+    local snapshot={unread={},read={},loaded=loaded,total=math.max(loaded,tonumber(total)or 0)}
     local count=0
     for i=1,loaded do
-        local _,_,sender,subject,_,_,_,_,wasRead=GetInboxHeaderInfo(i)
+        local _,_,sender,subject,money,cod,days,items,wasRead=GetInboxHeaderInfo(i)
         if not sender and not subject then return end
-        if not flag(wasRead) then count=count+1 end
+        local read=flag(wasRead)
+        if not read then count=count+1 end
+        local rows=read and snapshot.read or snapshot.unread
+        if #rows<maxMessages then
+            local name=mailText(sender,18,'Unknown sender')
+            local title=mailText(subject,25,'No subject')
+            local contents
+            items=tonumber(items)or (items==true and 1 or 0)
+            if items>0 then contents='|T'..equippedBag..':13:13|t '..items end
+            if money and money>0 then contents=join(contents,'|cffffd568'..coins(money,true)..'|r') end
+            if cod and cod>0 then contents=join(contents,'|cffff9977COD '..coins(cod,true)..'|r') end
+            if days and days<1 then contents=join(contents,'|cffffaa77<1d|r') end
+            rows[#rows+1]={name..'  |cffacb5c2'..title..'|r',contents or ''}
+        end
     end
-    if not total or loaded>=total then mailCount=count
-    elseif count>0 then mailCount=count..'+' end
+    snapshot.unreadCount=count
+    inbox,mailChanged=snapshot,nil
+    mailCount=nil
+    if loaded>=snapshot.total then mailCount=count elseif count>0 then mailCount=count..'+' end
+end
+function B.MailChanged(event)
+    if event=='MAIL_CLOSED' then mailOpen=false;return end
+    if event=='MAIL_SHOW' then mailOpen=true;readHeaders(true);return end
+    if event=='MAIL_INBOX_UPDATE' then
+        if mailOpen~=false then readHeaders() end
+        return
+    end
+    mailCount=nil
+    mailChanged=true
+    if not event then mailOpen=nil end
 end
 mail.data=function()
     if mailCount~=nil then return mailCount~=0,mailCount end
@@ -647,8 +694,28 @@ mail.read=function(_,unread)
     if unread~=nil then return unread and 'Unread' or 'No new mail',nil,unread and 'Unread mail' or 'No new mail' end
 end
 mail.pin=true
+local function mailGroup(tooltip,rows,limit,label,count,unread)
+    if limit==0 then return end
+    local texture=unread and mail.icon or emptyMail
+    tooltip:AddLine('|T'..texture..':13:13|t '..label..' · '..count,unread and 1 or .65,unread and .82 or .73,unread and .36 or .83)
+    for i=1,limit do
+        local row=rows[i]
+        tooltip:AddDoubleLine(row[1],row[2],unread and 1 or .78,unread and .96 or .84,unread and .82 or .90,.87,.90,.95)
+    end
+end
 mail.tooltip=function(tooltip)
+    if mailOpen or MailFrame and MailFrame:IsVisible() then readHeaders(true) end
     local unread,count=mail.data()
+    if inbox and inbox.loaded>0 then
+        tooltip:AddDoubleLine(mailOpen and not mailChanged and 'Inbox' or 'Last mailbox visit',
+            inbox.loaded<inbox.total and fraction(inbox.loaded,inbox.total)..' loaded' or tostring(inbox.total))
+        local u=math.min(#inbox.unread,maxMessages-math.min(2,#inbox.read))
+        local r=math.min(#inbox.read,maxMessages-u)
+        mailGroup(tooltip,inbox.unread,u,'Unread',inbox.unreadCount,true)
+        mailGroup(tooltip,inbox.read,r,'Read',inbox.loaded-inbox.unreadCount,false)
+        if inbox.total>u+r then tooltip:AddLine((inbox.total-u-r)..' more at the mailbox',.68,.73,.80) end
+        if not mailChanged then return end
+    end
     if unread==nil then tooltip:AddLine('Mail status unavailable')
     elseif unread then
         tooltip:AddLine('Unread mail · '..count)
@@ -656,11 +723,11 @@ mail.tooltip=function(tooltip)
             local seen,senders={},{GetLatestThreeSenders()}
             for i=1,3 do
                 local name=senders[i]
-                if nonempty(name) and not seen[name] then tooltip:AddLine(name);seen[name]=true end
+                if nonempty(name) and not seen[name] then tooltip:AddLine(mailText(name,24,'Unknown sender'));seen[name]=true end
             end
         end
     else tooltip:AddLine('No new mail') end
-    tooltip:AddLine('Open a mailbox to read mail.')
+    if not inbox or unread then tooltip:AddLine('Visit a mailbox for message details.',.70,.75,.82) end
 end
 
 local quests=widget('quests','Quests',icon('INV_Misc_Book_09'),'combined','ready',{
@@ -757,12 +824,11 @@ do
         local summary=names[1] and (names[1]..(#names>1 and ' +'..(#names-1)or ''))
         if queue.active~=active or queue.role~=role or queue.summary~=summary then
             queue.active,queue.role,queue.summary=active,role,summary
-            if B.Dirty then B.Dirty('dungeonfinder')end
+            return true
         end
     end
     dungeon.sample=sample
     dungeon.read=function(key)
-        sample(now())
         if not queue.active then return nil end
         if key=='role'then return queue.role or 'Queued'end
         if key=='dungeon'then return queue.summary or 'Queued'end
@@ -771,7 +837,7 @@ do
         return queue.summary or queue.role or 'Queued'
     end
     dungeon.tooltip=function(tip)
-        sample(now())
+        if sample(now()) and B.Dirty then B.Dirty('dungeonfinder')end
         if not queue.active then
             if epochFinder()then tip:AddLine('Not queued')end
             return
@@ -897,16 +963,66 @@ local function hasLine(value,second)
     local lines=' · '..value..' · '
     return lines:find(' · '..second..' · ',1,true) or value:find(', '..second,1,true)
 end
-function B.Read(w,bar)
+function B.ReadData(id,cache)
+    local data=widgets[id].data
+    if not data then return end
+    local values=cache and cache[id]
+    if not values then
+        if E.CountSample then E.CountSample('barRead') end
+        if not cache then return data() end
+        values={data()}
+        cache[id]=values
+    end
+    return unpack(values,1,5)
+end
+-- All meters use the widget snapshot already read for the label. No timers or
+-- repeated inventory scans. The second fraction is the end of the rested band.
+local function ratio(value,maximum)
+    if type(value)=='number' and type(maximum)=='number' and maximum>0 then
+        return math.min(1,math.max(0,value/maximum))
+    end
+end
+reputation.progress=function(name,standing,low,high,current)
+    if not name or not current or not low or not high then return end
+    local amount=ratio(current-low,high-low)
+    if standing==8 then amount=1 end
+    return amount,nil,standing and standing<4 and 'hostile' or 'reputation'
+end
+xp.progress=function(_,current,maximum,capped,rested,cache)
+    if capped then return reputation.progress(B.ReadData('reputation',cache)) end
+    local amount=ratio(current,maximum)
+    if not amount then return end
+    return amount,rested and rested>0 and ratio(current+rested,maximum) or nil,'xp'
+end
+bags.progress=function(free,total)
+    local amount=free and total and ratio(total-free,total)
+    return amount,nil,amount and amount>=.9 and 'warning' or 'bags'
+end
+durability.progress=function(lowest)
+    return ratio(lowest,1),nil,lowest and lowest<.2 and 'warning' or 'durability'
+end
+quests.progress=function(total,completed,partial)
+    if not partial then return ratio(completed,total),nil,'quests' end
+end
+function B.ReadProgress(w,cache)
+    local widget=widgets[w.id]
+    if not widget or not widget.progress then return end
+    local a,b,c,d,e=B.ReadData(w.id,cache)
+    return widget.progress(a,b,c,d,e,cache)
+end
+function B.Read(w,bar,cache)
     local entry=widgets[w.id]
     if not entry then return end
+    if w.id=='dungeonfinder' and not cache and dungeon.sample(now()) and B.Dirty then B.Dirty(w.id)end
     local full=isFull(bar)
     local key=valueKey(entry,w.value,entry.defaultValue)
     local a,b,c,d,e
-    if entry.data then a,b,c,d,e=entry.data() end
+    if entry.data then a,b,c,d,e=B.ReadData(w.id,cache)
+    elseif entry.read and E.CountSample then E.CountSample('barRead') end
     local value,descriptor,description
     if entry.read then value,descriptor,description=entry.read(key,a,b,c,d,e,key) end
-    local texture=nonempty(w.icon)
+    local style=entry.iconStyle and entry.iconStyle(w.icon)
+    local texture=not style and nonempty(w.icon)
     if texture and entry.resolveIcon then texture=entry.resolveIcon(texture) end
     if not texture and entry.dynamicIcon then texture=entry.dynamicIcon(a,b,c,d,e) end
     local label=nonempty(w.label)
@@ -920,7 +1036,7 @@ function B.Read(w,bar)
         if secondary and secondary~=key then second=entry.read(secondary,a,b,c,d,e,key) end
         if hasLine(value,second) then second=nil end
     end
-    return texture or entry.icon,value,second,description or label or entry.name,entry.badge and entry.badge(a,b)
+    return texture or entry.icon,value,second,description or label or entry.name,entry.badge and entry.badge(a,b),style
 end
 
 function B.Click(w,anchor)
@@ -954,37 +1070,48 @@ function B.Tooltip(w,tooltip)
     elseif entry.click and combat() and not canClick(entry) then tooltip:AddLine('Available after combat') end
 end
 
-function B.Sample(activeIds, time)
-    time=time or now()
-    if activeIds.dungeonfinder then dungeon.sample(time)end
+local samplers={dungeonfinder=dungeon.sample}
+function samplers.performance(time)
     local changed=false
-    if activeIds.performance then
-        if not perf.active or not perf.fpsAt or time-perf.fpsAt>=1 then
-            local fps=GetFramerate and GetFramerate()
-            fps=fps and math.floor(fps+.5)
-            changed=fps~=perf.fps
-            perf.fps,perf.fpsAt=fps,time
-        end
-        if GetNetStats and (not perf.active or not perf.netAt or time-perf.netAt>=5) then
-            local download,upload,home,world=GetNetStats()
-            changed=changed or home~=perf.home or world~=perf.world
-            perf.download,perf.upload,perf.home,perf.world,perf.netAt=download,upload,home,world,time
-        end
-        if perf.memoryOnBar and perf.memory and not perf.memoryRefresh and time-perf.memory.time>=15 then
-            perf.memoryRefresh,changed=true,true
-        end
-    else perf.memoryOnBar=false end
-    perf.active=activeIds.performance
-    if changed and B.Dirty then B.Dirty('performance') end
-    if activeIds.clock and (not clocks.at or time-clocks.at>=1) then
-        local localTime,realm=readClocks()
-        if (localTime~=clocks.localTime or realm~=clocks.realm) and B.Dirty then B.Dirty('clock') end
-        clocks.localTime,clocks.realm,clocks.at=localTime,realm,time
+    if not perf.fpsAt or time-perf.fpsAt>=1 then
+        local fps=GetFramerate and GetFramerate()
+        fps=fps and math.floor(fps+.5)
+        changed=fps~=perf.fps
+        perf.fps,perf.fpsAt=fps,time
     end
-    if activeIds.coords and (not coordinates.at or time-coordinates.at>=.25) then
-        local x,y,area=position()
-        local short=x and ('%.1f, %.1f'):format(x,y)
-        if (short~=coordinates.short or area~=coordinates.zone) and B.Dirty then B.Dirty('coords') end
-        coordinates.short,coordinates.zone,coordinates.at=short,area,time
+    if GetNetStats and (not perf.netAt or time-perf.netAt>=5) then
+        local download,upload,home,world=GetNetStats()
+        changed=changed or home~=perf.home or world~=perf.world
+        perf.download,perf.upload,perf.home,perf.world,perf.netAt=download,upload,home,world,time
+    end
+    if perf.memoryOnBar and perf.memory and not perf.memoryRefresh and time-perf.memory.time>=15 then
+        perf.memoryRefresh,changed=true,true
+    end
+    return changed
+end
+function samplers.clock(time)
+    if clocks.at and time-clocks.at<1 then return end
+    local localTime,realm=readClocks()
+    local changed=localTime~=clocks.localTime or realm~=clocks.realm
+    clocks.localTime,clocks.realm,clocks.at=localTime,realm,time
+    return changed
+end
+function samplers.coords(time)
+    if coordinates.at and time-coordinates.at<.25 then return end
+    local x,y,area=position()
+    local short=x and ('%.1f, %.1f'):format(x,y)
+    local changed=short~=coordinates.short or area~=coordinates.zone
+    coordinates.short,coordinates.zone,coordinates.at=short,area,time
+    return changed
+end
+function B.PrimeSample(id)
+    local sample=samplers[id]
+    if sample then sample(now())end
+end
+function B.Sample(activeIds,time)
+    time=time or now()
+    if not activeIds.performance then perf.memoryOnBar=false end
+    for id,sample in pairs(samplers)do
+        if activeIds[id] and sample(time) and B.Dirty then B.Dirty(id)end
     end
 end

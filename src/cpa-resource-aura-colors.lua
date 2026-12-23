@@ -9,9 +9,39 @@ local baseColor=HUD.ResourceColor
 function A.Color(kind,normal)
  return S.Color('resources',bars[kind],normal)
 end
+function HUD.MeterReadoutColor(kind,s)
+ local base=kind=='shield'and s.meterColor or kind=='storedMana'and s.color or baseColor(kind,s)
+ local inherit=db.statusTextInherit~=false
+ local alpha=kind=='shield'and inherit and (base[4]or 1)or s.textColor[4]or 1
+ if db.statusTextAuraTint then
+  local tint=A.Color(kind,base)
+  if tint~=base then return tint,alpha,tint end
+ end
+ return inherit and base or s.textColor,alpha
+end
+local spiritColor={1,.3,.85}
+local function paintTextColor(text,color,alpha)
+ if text.readoutR~=color[1]or text.readoutG~=color[2]or text.readoutB~=color[3]or text.readoutA~=alpha then
+  text.readoutR,text.readoutG,text.readoutB,text.readoutA=color[1],color[2],color[3],alpha
+  text:SetTextColor(color[1],color[2],color[3],alpha)
+ end
+end
+function HUD.PaintMeterReadout(m,s)
+ local color,alpha,tint=HUD.MeterReadoutColor(m.kind,s)
+ local spirit=m.kind=='mana'and selectedPowerType==0 and m.spiritTextActive
+ paintTextColor(m.text,spirit and (tint or spiritColor)or color,spirit and 1 or alpha)
+ paintTextColor(m.alertText,tint or spirit and spiritColor or s.lowColor,spirit and 1 or s.lowColor[4]or 1)
+end
 local channelColor={}
 function HUD.CastBaseColor(sample)
  local lanes=db.lanes
+ local h=HUD.HorizontalTimers
+ if h and h.CastPalette and h.config then
+  local chosen=h.CastPalette(sample or HUD.castIsChannel,HUD.castSpellName,sample,db.castColor,true)
+  if chosen==db.castColor then return chosen end
+  for i=1,3 do channelColor[i]=chosen[i]end
+  channelColor[4]=db.castColor[4]or 1;return channelColor
+ end
  if not lanes or not lanes.separateChannelColor or(not sample and not(nativeUnitChannelInfo and nativeUnitChannelInfo('player')))then return db.castColor end
  local chosen=lanes.channelColor or {.25,.8,1}
  for i=1,3 do channelColor[i]=chosen[i]end
@@ -35,6 +65,12 @@ function HUD.TransitionTint(kind,direction)
  local row=transitions[kind]
  return row and row.active and row[direction]or nativeTint(kind,direction)
 end
+local previewDirty,previewTintEnabled
+local function refreshTintPreviews()
+ if not previewDirty then return end
+ previewDirty=nil
+ if E.RefreshResourceTintPreviews then E.RefreshResourceTintPreviews()end
+end
 function A.Paint(quiet)
  if not db or not db.enabled or HUD.IsDisplaySuspended()then return end
  for _,kind in ipairs(metersOnly)do
@@ -49,12 +85,19 @@ function A.Paint(quiet)
      if a and a.tint and a.tintDirection then a.tint=HUD.TransitionTint(kind,a.tintDirection)end
     end
    end
-   if s.textInherit and not m.spiritTextActive then m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])end
+   HUD.PaintMeterReadout(m,s)
    Update(kind)
   end
  end
  if HUD.Shield and HUD.Shield.RefreshColor then HUD.Shield.RefreshColor()end
  HUD.PaintCastAuraColor()
+ local tintEnabled=db.statusTextAuraTint==true
+ if tintEnabled or previewTintEnabled then
+  local animating=S.Animating()
+  previewDirty=true
+  if not tintEnabled or not animating then refreshTintPreviews();previewDirty=animating end
+ end
+ previewTintEnabled=tintEnabled
  if not quiet then HUD.UpdateHealPrediction();if wakeRuntime then wakeRuntime()end end
 end
 local function feedsAuras()return db and db.enabled and not HUD.IsDisplaySuspended()end
@@ -62,7 +105,7 @@ local client={feedsAuras=feedsAuras,paint=A.Paint,power=function()return selecte
  wake=function()if wakeRuntime then wakeRuntime()end end}
 function client.hasManaReadout()
  return feedsAuras()and resourceIsDruid and selectedPowerType~=0
-   and db.mana.enabled~=false and db.druidManaReadout~=false and db.statusTextInherit~=false
+   and db.mana.enabled~=false and db.druidManaReadout~=false and db.statusTextAuraTint==true
 end
 function client.has(bar)
  if bar==3 then
@@ -82,6 +125,11 @@ function A.Configure()
  S.Attach('resources',client)
 end
 A.BeginScan,A.Observe,A.EndScan,A.Scan=S.BeginScan,S.Observe,S.Evaluate,S.Scan
-A.Animating,A.Tick=S.Animating,S.Tick
+A.Animating=S.Animating
+function A.Tick(now)
+ local animating=S.Tick(now)
+ if previewDirty and not animating then refreshTintPreviews()end
+ return animating
+end
 A.WatchesPower=S.WatchesPower
 end

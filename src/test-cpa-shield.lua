@@ -1,7 +1,7 @@
 -- Actual ported PSV backend/compat/renderer under native-shaped mocks.
 local f=assert(io.open('test-cpa-resource.lua'));local prefix=f:read('*a');f:close()
 prefix=prefix:sub(1,assert(prefix:find('dofile(modulePath)',1,true))-1)
-arg={arg[1]or'cpa-resource.lua',arg[2],arg[3]}
+arg={arg[1]or'cpa-resource.lua',arg[2],arg[3],arg[4]}
 local body=[=[
 local function method(name,fn)frame[name]=fn;status[name]=fn end
 method('SetParent',function(self,p)self.parent=p end)
@@ -10,6 +10,9 @@ method('GetEffectiveScale',function(self)return self.scale*(self.parent and self
 method('SetOrientation',function(self,v)self.orientation=v end)
 method('GetPoint',function(self)return unpack(self.points)end)
 font.SetFormattedText=function(self,format,...)self:SetText(string.format(format,...))end
+font.SetJustifyV=noop
+function font:GetText()return self.text end
+EpochModsStormscion.CPA.Font=function(text,size,flags)text:SetFont('Fonts\\FRIZQT__.TTF',size,flags)end
 local oldCreate=CreateFrame
 CreateFrame=function(kind,name,parent,template)local v=oldCreate(kind,name,parent,template);if name then _G[name]=v end;return v end
 SlashCmdList={};InterfaceOptionsFrame={};InterfaceOptions_AddCategory=noop
@@ -53,7 +56,131 @@ local shieldPath=arg[2]or'staging-companion/EpochModsStormscion/CPAShield.lua'
 local horizontalBars=loadfile((shieldPath:gsub('CPAShield%.lua$','HorizontalBars.lua')))
 if horizontalBars then horizontalBars()end -- Historical comparison builds bundled this module into CPAShield.
 dofile(shieldPath)
+if arg[4]then assert(loadfile(arg[4]))()end
 local S=R.Shield;S.Apply()
+if arg[3]=='--motion95-route'then
+ local E,L,H=EpochModsStormscion,R.TimerLanes,R.HorizontalTimers
+ local c=L.GetSettings()
+ c.enabled=true;c.timerDisplayMode='essential';c.priorityBuffsV1=true
+ for _,key in ipairs(L.keys)do c[key..'Source']=1 end
+ c.otherOutsideSource=8
+ c.otherOutsideItems={{type='spell',id=100,flash=false},{type='spell',id=101,flash=true}}
+ local normalAura=UnitAura
+ UnitAura=function(unit,index,filter)
+  if filter=='HELPFUL'and index<=2 then
+   local id=99+index
+   return tostring(id),nil,'buff-icon',1,nil,10,now+10,'player',false,false,id
+  end
+  return normalAura(unit,index-(filter=='HELPFUL'and 2 or 0),filter)
+ end
+ R.ApplySettings()
+ local slot=L.slots.otherOutside
+ assert(slot.candidates[1] and slot.candidates[2],'both buffs are active')
+ assert(slot.currentItem.id==101 and slot.fill.gate:IsVisible(),'Essential renders the first eligible active buff')
+ c.timerDisplayMode='off'
+ local wasReadout=L.IsReadout
+ L.IsReadout=function(key)return key=='testReadout'or wasReadout and wasReadout(key)end
+ c.testReadoutSource=8
+ c.testReadoutItems={{type='timer',source=5},{type='timer',source=6}}
+ local items=assert(L.GetItems('testReadout'))
+ L.IsReadout=wasReadout
+ local independent={bottom=true,key='testReadout',items=items,candidates={}}
+ settings.shield.enabled=false
+ settings.shield.shieldDurationVisual=false;settings.shield.weakenedSoulVisual=false
+ R.ApplySettings()
+ assert(not L.SelectListItem(independent,now,false),'independent readout waits for an actual aura')
+ local function classify(id,harmful)
+  L.ScanListAura(independent,{name=tostring(id),icon='buff-icon',duration=10,expires=now+10,own=true},id,harmful)
+ end
+ classify(6788,true)
+ local selected,aura=L.SelectListItem(independent,now,false)
+ assert(selected.source==6 and aura.id==6788,'active Weakened Soul readout ignores timer and shield switches')
+ classify(17,false)
+ selected,aura=L.SelectListItem(independent,now,false)
+ assert(selected.source==5 and aura.id==17,'active shield readout retains its higher priority with the shield meter off')
+ independent.bottom=nil
+ assert(not L.SelectListItem(independent,now,false),'timer lane still honors global and shield visibility')
+
+ R.Set('segmentCount',0)
+ hp=maxhp*.5;R.HandleEvent('UNIT_HEALTH','player');advance(.3)
+ local activity={}
+ E.CountSample=function(key)activity[key]=(activity[key]or 0)+1 end
+ hp=maxhp*.6;R.HandleEvent('UNIT_HEALTH','player')
+ for _=1,29 do advance(1/144)end
+ assert((activity.resourceLayouts or 0)<=1 and not activity.resourceAuraScans and not activity.resourceGeometry,
+  'stationary timer lanes do not repeat their work while a meter moves')
+ E.CountSample=nil
+
+ method('SetShown',function(self,v)if v then self:Show()else self:Hide()end end)
+ E.CPA.Color=function(color)return color[1],color[2],color[3],color[4]or 1 end
+ CastingBarFrame=CreateFrame('StatusBar',nil,UIParent);CastingBarFrame:SetSize(195,13)
+ UnitAttackSpeed=function()return 2 end
+ UnitExists=function()return true end
+ UnitCanAttack=function()return true end
+ c.timerDisplayMode='all'
+ c.otherOutsideSource=1;c.otherOutsideItems=nil
+ c.sharedSource=8;c.sharedItems={{type='timer',source=2}}
+ c.shieldFreeSource=8;c.shieldFreeItems={{type='timer',source=9}}
+ c.otherInsideSource=8;c.otherInsideItems={{type='timer',source=10}}
+ settings.horizontalTimers={castPlacement=3,playerSwingPlacement=3,targetSwingPlacement=3}
+ R.ApplySettings()
+ assert(L.RemoveSegment('health') and L.RemoveSegment('mana') and L.RemoveSegment('shield'))
+ local function resourcesCast()
+  local shown=0
+  for _,m in pairs(R.meters)do if m.cast.gate:IsVisible()then shown=shown+1 end end
+  return shown
+ end
+ local function swings()
+  for _,unit in ipairs({'player','target'})do
+   local other=unit=='player'and'target'or'player'
+   R.Swings.HandleEvent(nil,'COMBAT_LOG_EVENT_UNFILTERED',now,'SWING_DAMAGE',UnitGUID(unit),unit,0,UnitGUID(other),other,0,25)
+  end
+ end
+ cast={now,now+10};R.HandleEvent('UNIT_SPELLCAST_START','player','Heal','Rank1',1)
+ swings();advance(.1)
+ assert(resourcesCast()==1 and CastingBarFrame:GetAlpha()==0,'Resources owns cast with all segments removed')
+ assert(L.slots.shieldFree.fill.gate:IsVisible()and L.slots.otherInside.fill.gate:IsVisible(),'standalone player and target swings are visible')
+ local cfg=settings.horizontalTimers
+ cfg.castPlacement,cfg.playerSwingPlacement,cfg.targetSwingPlacement=2,2,2
+ R.ApplySettings();swings();advance(.1)
+ assert(resourcesCast()==0 and H.bars.cast:IsVisible()and CastingBarFrame:GetAlpha()==0,'Horizontal exclusively owns cast')
+ assert(H.bars.playerSwing:IsVisible()and H.bars.targetSwing:IsVisible(),'Horizontal owns both swings')
+ assert(not L.slots.shieldFree.host:IsVisible()and not L.slots.otherInside.host:IsVisible(),'Resources swing lanes are suppressed')
+ cfg.castPlacement,cfg.playerSwingPlacement,cfg.targetSwingPlacement=1,1,1
+ R.ApplySettings();advance(.1)
+ assert(resourcesCast()==0 and not H.bars.cast:IsVisible()and CastingBarFrame:GetAlpha()==1,'Blizzard regains cast ownership')
+ assert(not H.bars.playerSwing:IsVisible()and not H.bars.targetSwing:IsVisible()and not R.Swings.enabled,'off unsubscribes both swings')
+ cfg.castPlacement=4
+ R.ApplySettings();advance(.1)
+ assert(resourcesCast()==0 and not H.bars.cast:IsVisible()and CastingBarFrame:GetAlpha()==0,'Hidden suppresses all cast owners')
+ for _,f in ipairs(frames)do assert(not f.resourceTickInstalled,'hidden casting does not keep the Resources clock alive')end
+
+ local old=settings
+ local profile={};for key,value in pairs(settings)do profile[key]=value end
+ profile.horizontalTimers={castPlacement=3,playerSwingPlacement=3,targetSwingPlacement=3}
+ settings=profile;R.RebindProfile();R.ApplySettings();swings();advance(.1)
+ assert(resourcesCast()==1 and CastingBarFrame:GetAlpha()==0 and not H.bars.cast:IsVisible(),'profile switch restores Resources ownership mid-cast')
+ local form=1
+ UnitClass=function()return'Druid','DRUID'end
+ GetShapeshiftFormID=function()return form end
+ GetShapeshiftForm=function()return form end
+ c.hideCatSwing=true
+ R.Swings.HandleEvent(nil,'UPDATE_SHAPESHIFT_FORM');R.HandleEvent('UPDATE_SHAPESHIFT_FORM');swings();advance(.05)
+ assert(not L.slots.shieldFree.host:IsVisible()and L.slots.otherInside.fill.gate:IsVisible(),'Cat Form only suppresses player swing')
+ form=3
+ R.Swings.HandleEvent(nil,'UPDATE_SHAPESHIFT_FORM');R.HandleEvent('UPDATE_SHAPESHIFT_FORM');swings();advance(.05)
+ assert(L.slots.shieldFree.fill.gate:IsVisible(),'leaving Cat Form restores player swing')
+
+ settings=old;R.RebindProfile()
+ UnitClass=function()return'Priest','PRIEST'end
+ settings.shield.enabled=true;settings.shield.attach=2;settings.shield.outside=true
+ settings.shield.displayMode=1
+ R.ApplySettings();advance(.5)
+ local visual=S.engine.TestState()
+ assert(visual.root:IsVisible()and visual.root.points[2]==R.meters.mana.root,'separate shield renders alone and follows the new anchor')
+ print('PASS: Essential priority, independent readouts, standalone timers, route ownership, form, profile and shield placement')
+ return
+end
 if arg[3]=='--standalone-timers'then
  local L=R.TimerLanes
  local c=settings.lanes

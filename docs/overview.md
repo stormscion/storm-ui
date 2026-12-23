@@ -76,6 +76,9 @@ around your character. Show health and class power as segmented meters
 or continuous bars. Nameplates can show quest objectives, raid marks,
 and combo points on your target.
 
+If you reach full health and your health meter hides mid-cast, the cast bar
+keeps its position and curve until the cast ends, in either lane layout.
+
 <img src="screenshots/combat-hud.png" alt="Combat HUD showing class resources, unit frames, and combo points" width="560">
 
 **Combat Meter** records damage and healing by pull, boss encounter, or
@@ -108,6 +111,14 @@ incoming heal may cover. Configure tracked spells from the group settings.
 - **Buff reminders** show when you or group members are missing a
   tracked buff. The tooltip shows who has it and who still needs it.
   Outside combat, click a reminder to buff an eligible player in range.
+  Open **Bind Mode** from Arrange Frames or choose **Bind auto-buffs**
+  under **Spell Tracking → Buff: Missing**. Hover a spell in the
+  **Auto-buff** row and press a key.
+  This row also shows learned reminders when everyone is buffed.
+  A key tries its assigned spell first, then any unbound spells in
+  tracker order. Binding Mark of the Wild and Thorns separately keeps
+  each on its own key. Each press casts at most one buff outside combat.
+  Hover a bound spell and press **Delete** to clear its shortcut.
 - **Proc tracking and triggers** surface selected spell effects,
   priority debuffs, cooldowns, and conditions such as a target entering
   execute range. Customize tracked spells and, where supported, choose
@@ -130,8 +141,26 @@ you want. Sell junk with item exceptions, repair with personal gold, and
 replenish chosen class reagents to a set number of stacks. Hold **Shift**
 when opening a merchant to skip repairs, junk sales, and restocking.
 
-**Alt-right-click** a bag item to add it to the junk list or remove it.
-Sellable items get priority when auto-sell is enabled. Left-click the
+Hover a bag or bank title for shortcuts. In compact One Bag, hover the
+backpack icon when the title is hidden. Drag either title to move its
+window. One Bag remembers the two positions separately.
+
+In category view, searching gathers matching items at the top and hides
+empty sections. Clear the search to return to your previous layout. Items
+stay in their original bag slots. New loot and crafts fill the **New / free**
+area in reading order while the bag stays open.
+
+The bank shares the backpack’s category and grid settings. Drag equipped
+bag icons to reorder them, drop a replacement on a slot, or right-click an
+icon to swap, empty or remove a bag. Emptying a bank bag keeps its contents
+in the bank. Click **Buy slot** or a red slot to review the next purchase
+in the game's confirmation dialog.
+
+**Alt-right-click** a bag item to mark all eligible copies or remove the mark.
+In categorized One Bag, marked sellable items move to **Junk for sale**.
+White consumables with a use effect and materials that fit specialty bags
+receive a **sale only** mark. The trash button skips them.
+Sellable marks get priority when auto-sell is enabled. Left-click the
 trash button to review eligible stacks. Right-click it to destroy all
 eligible junk within the stack limit, including marked items with vendor
 value. Search for `#marked` to see your marks. A gold coin on
@@ -154,14 +183,24 @@ Search recipes and use the scroll, ingot, and coin buttons to restore category
 order, sort by material cost, or sort by profit. Green shows a gain and red
 shows a loss. An asterisk means the estimate excludes the auction cut.
 Missing prices stay blank. Hover an unlearned recipe to see its estimated
-profit when a matching catalogue and prices are available.
+profit when a matching catalogue and prices are available. Icons distinguish
+trainer skills from recipes that bind on pickup or on equip. A question
+mark means the source or binding is still unknown. Hold **Shift** over a
+learned recipe for a breakdown of material prices and fees.
 
 With Market enabled, opening a profession tracks recipe materials and products
 for your next auction house visit. Automatic checks skip items checked in
 the past 24 hours, including items with no listings. Under **Market → Prices**,
 turn off **Auto refresh** to force a full check with **Refresh watched**.
-**Buy missing mats**
-opens a shopping list for the selected craft quantity. You review each purchase.
+**Buy missing mats** opens a shopping list for the selected craft quantity.
+Use **Find stacks** for an exact item or **Search by text** for a partial
+name. Ctrl-click individual stacks or Shift-click a range. Check the total,
+then click once per stack as Market verifies each listing.
+
+With enhanced tooltips enabled, hold **Alt** over an item to see its cached
+auction price and the value of the hovered stack. In **Market → Prices**,
+filter receipts to see spending, sale proceeds and net earnings for matching
+auction mail recorded on this character.
 
 ![Leatherworking window with searchable learned and unlearned recipes](screenshots/profession-browser.png)
 

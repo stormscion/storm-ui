@@ -114,6 +114,10 @@ local schema={title='Combat Text',description='Scrolling combat events, notifica
    action('Colors and message details','EditFormat','Edit school and class colors, and the labels appended to amounts.'),
  }},
  {id='combat_notifications',title='Notifications',fields={
+   {key='events.NOTIFICATION_FOCUS_CAST.enabled',label='Interrupt cue for focus',type='toggle',default=false,
+    tooltip='Watch hostile focus casts while you have an available interrupt. A question mark means the client cannot confirm range or interruptibility. Configure the sound in Events.'},
+   {key='events.NOTIFICATION_ZF_CAST.enabled',label="Zul’Farrak cast warnings",type='toggle',default=false,
+    tooltip="Warn when Gahz’rilla starts Freeze Solid. Uses observed casts only. No countdown or party message."},
    {key='events.NOTIFICATION_EXECUTE.enabled',label='Execute below 20% health',type='toggle',getDefault=function()return true end,
     tooltip='Shows Execute! once when the selected enemy falls below 20% health or you select an enemy already in range.'},
    action('Edit power gains','EditPowerGain','Open the Power gain event to choose which ability gains and natural ticks to show.'),

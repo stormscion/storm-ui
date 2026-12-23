@@ -1257,6 +1257,8 @@ local schema={
    field('autoSession','Start a new session in a new instance','toggle',true,nil,nil,nil,nil,
     'Keep up to eight recent sessions. Returning to the same run preserves its totals.'),
    field('trackSolo','Track solo combat','toggle',false),
+   field('trackInterruptUses','Track observed interrupt uses in parties','toggle',false,nil,nil,nil,nil,
+    'Show locally observed uses and estimated cooldowns in Raid tools. Unseen uses, talents and resets are unknown.'),
   }},
   {id='meter_display',title='Bars and readout',fields={
    field('classColors','Use class colors','toggle',true),

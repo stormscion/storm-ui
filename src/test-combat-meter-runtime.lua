@@ -22,6 +22,16 @@ for _,name in ipairs({
  'SetMovable','RegisterForDrag','SetGradientAlpha','SetOwner','SetTextColor',
 })do methods[name]=noop end
 function methods:SetScript(name,callback)self.scripts[name]=callback end
+function methods:HookScript(name,callback)
+ local previous=self.scripts[name]
+ self.scripts[name]=function(...)
+  if previous then previous(...)end
+  callback(...)
+ end
+end
+function methods:SetPoint(...)self.point={...}end
+function methods:ClearAllPoints()self.point=nil end
+function methods:EnableMouse(enabled)self.mouseEnabled=enabled end
 function methods:RegisterEvent(event)
  if event:find('^ENCOUNTER_')and not supportEncounter then error('Unknown event '..event)end
  self.events[event]=true
@@ -112,6 +122,7 @@ function SendChatMessage(line,channel)reports[#reports+1]={line,channel}end
 local cfg={enabled=true,width=210,readout=3,showShare=true}
 local E={Profiles={RegisterDefaults=noop},GetUIFontPath=function()return 'font'end}
 EpochModsStormscion=E
+assert(loadfile('epoch-mods-client.lua'))(nil,E)
 E.Settings=function()return cfg end
 E.CPA={
  BarTextureNames={'Default'},defaults={},RegisterModule=noop,SetPanelAppearance=noop,RegisterEscapeWindow=noop,
@@ -173,6 +184,10 @@ fire('PLAYER_LOGIN')
 local M,L=E.CombatMeter,E.CombatMeterLoader
 local view=M.view
 assert(view:IsShown())
+local emptyReview=M.OpenPullReview()
+eq(emptyReview.summary.caption,'No pull available yet.')
+assert(emptyReview.report.disabled and not emptyReview.rows[1]:IsShown())
+emptyReview:Hide()
 local preview=L.MakeView(UIParent)
 L.PaintPreview(preview,cfg)
 assert(preview.rows[1]:IsShown())
@@ -391,6 +406,8 @@ log('SPELL_AURA_APPLIED','Q','P',33206,'Pain Suppression',2,'BUFF')
 log('SPELL_CAST_SUCCESS','P',nil,45438,'Ice Block',4)
 log('SPELL_DAMAGE','Boss','P',91,'Flame Blast',4,130,30,4,0,0,20)
 log('SPELL_INTERRUPT','P','Boss',2139,'Counterspell',64,91,'Flame Blast',4)
+log('SPELL_HEAL','Q','Q',2061,'Flash Heal',2,100,25,0)
+log('SPELL_PERIODIC_HEAL','Q','Q',139,'Renew',2,20,nil,0)
 now=121
 log('UNIT_DIED',nil,'P')
 now=122.05
@@ -400,19 +417,57 @@ click(view.scope);choose('review')
 local review=M.review
 assert(review:IsShown())
 contains(review.context.caption,'Review boss')
-contains(review.summary.caption,'100 damage taken')
-contains(review.summary.caption,'2 deaths')
+eq(review.tab,'summary')
+contains(review.summary.caption,'In progress')
+contains(review.summary.caption,'0:02')
+contains(review.summary.caption,'2 observed deaths')
+contains(review.hint.caption,zone)
+contains(review.rows[1].status.caption,'100')
+contains(review.rows[1].note.caption,'Flame Blast')
 contains(review.rows[1].note.caption,'20 absorbed')
+contains(review.rows[2].status.caption,'75% of known')
+contains(review.rows[3].note.caption,'Counterspell → Flame Blast')
+eq(review.rows[4].status.caption,'0 observed')
+contains(review.rows[5].status.caption,'2 observed')
+local function clickReviewRow(index)
+ local row=review.rows[index]
+ assert(row:IsShown()and row.mouseEnabled)
+ row.scripts.OnMouseUp(row,'LeftButton')
+end
+clickReviewRow(7)
+assert(recap:IsShown()and recap.back:IsShown())
+contains(recap.picker.text.caption,'Player')
+click(recap.back)
+eq(review.tab,'summary')
+clickReviewRow(3)
+eq(review.tab,'timeline');eq(review.filter,'interrupt')
+contains(review.rows[1].name.caption,'Counterspell → Flame Blast')
 click(review.players)
 eq(review.rows[1].name.caption,'Player')
 contains(review.rows[1].note.caption,'Peak 100 from Flame Blast (Boss)')
 click(review.timeline)
+click(review.filterButton);choose('all')
 eq(review.rows[1].note.caption,'Group member  •  Click for recap')
 contains(review.rows[3].name.caption,'Counterspell → Flame Blast')
 click(review.filterButton);choose('defensive')
 eq(review.rows[1].name.caption,'Ice Block')
 contains(review.rows[2].note.caption,'Group member → Player')
 assert(not review.rows[3]:IsShown())
+contains(review.hint.caption,'Observations may be incomplete')
+log('SPELL_DISPEL','Q','P',527,'Dispel Magic',2,91,'Flame Blast',4,'DEBUFF')
+log('SPELL_STOLEN','P','Boss',30449,'Spellsteal',64,123,'Arcane Ward',64,'BUFF')
+update(122.1)
+click(review.filterButton);choose('dispel')
+eq(review.rows[1].name.caption,'Stole Arcane Ward')
+eq(review.rows[1].note.caption,'Player → Boss')
+eq(review.rows[1].status.caption,'0:02')
+eq(review.rows[2].name.caption,'Dispelled Flame Blast')
+click(review.healing)
+contains(review.summary.caption,'75 effective')
+contains(review.summary.caption,'25 overheal (25% of known healing)')
+contains(review.hint.caption,'1 heal without a breakdown')
+eq(review.rows[1].name.caption,'Group member')
+click(review.timeline)
 click(review.filterButton);choose('death')
 review.rows[2].scripts.OnMouseUp(review.rows[2],'LeftButton')
 assert(recap:IsShown()and not review:IsShown())
@@ -421,6 +476,20 @@ contains(recap.rows[1].name.caption,'Flame Blast')
 now=123
 fire('ENCOUNTER_END',13,'Review boss',1,5,1)
 local reviewed=M.encounters[1]
+now=123.1
+fire('ENCOUNTER_START',14,'Next pull',1,5)
+update(123.2)
+contains(recap.context.caption,'Review boss')
+contains(recap.rows[1].name.caption,'Flame Blast')
+click(recap.back)
+eq(review.tab,'timeline');eq(review.filter,'death')
+eq(review.data,reviewed)
+click(review.overview)
+contains(review.summary.caption,'Defeated')
+contains(review.summary.caption,'0:03')
+contains(review.rows[4].name.caption,'1 stolen')
+contains(review.rows[4].note.caption,'Stole Arcane Ward')
+fire('ENCOUNTER_END',14,'Next pull',1,5,0)
 click(view.scope);choose(reviewed)
 click(view.scope);choose('review')
 contains(review.context.caption,'Defeated')
@@ -433,15 +502,55 @@ M.encounters[#M.encounters]=priorPull
 click(view.scope);choose(priorPull)
 now=124
 update(now)
-contains(review.summary.caption,'predates encounter review')
+contains(review.summary.caption,'Outcome unknown')
+contains(review.summary.caption,'Death count unavailable')
+eq(review.rows[2].status.caption,'Unavailable')
 assert(review.report.disabled)
+local olderReview={name='Earlier review',date=legacy.date,encounter=true,duration=2,actors={},deaths={},
+ damage=0,healing=0,deathCount=0,interrupts=0,
+ analysis={incoming={total=0,absorbed=0,unknownAbsorbs=0,spells={}},timeline={}}}
+M.encounters[#M.encounters]=olderReview
+click(view.scope);choose(olderReview)
+update(125)
+click(review.filterButton);choose('dispel')
+contains(review.hint.caption,'data unavailable')
+click(review.healing)
+contains(review.summary.caption,'breakdown unavailable')
+
+-- The pull picker can pin a pull independently of the meter's session or total.
+click(view.scope);choose('total')
+UIParent:SetSize(320,440)
+click(view.scope);choose('review')
+assert(review:GetWidth()*review.scale<=UIParent:GetWidth()-16)
+assert(review:GetHeight()*review.scale<=UIParent:GetHeight()-16)
+eq(review.data,M.pull)
+contains(review.summary.caption,'Wipe')
+click(review.picker);choose(reviewed)
+eq(review.data,reviewed)
+click(view.scope);choose(olderReview)
+update(125.3)
+eq(review.data,reviewed)
+assert(review.picker:GetWidth()<=review:GetWidth()-24)
+local tabs={review.overview,review.incoming,review.players,review.timeline,review.healing}
+local width=12+12
+for _,tab in ipairs(tabs)do width=width+tab:GetWidth()end
+assert(width+(#tabs-1)*4<=review:GetWidth())
+assert(review.hint:GetWidth()<=review:GetWidth()-24)
+eq(review.filterButton.point[4],-12)
+assert(12+285+review.filterButton:GetWidth()<review:GetWidth()-12)
+assert(review.report.point[4]<=-32)
+for i,pull in ipairs(M.encounters)do if pull==reviewed then table.remove(M.encounters,i);break end end
+M.Changed();update(125.6)
+eq(review.data,olderReview)
+assert(review.selection==nil)
+UIParent:SetSize(1024,768)
 
 click(view.scope);choose('tools')
 local tools=M.tools
 assert(tools:IsShown()and not review:IsShown())
 eq(markerTextures[8],[[Interface\TargetingFrame\UI-RaidTargetingIcons]])
 eq(tools.rows[1].name.caption,'Pain Suppression')
-contains(tools.rows[1].status.caption,'Est. 2:56')
+contains(tools.rows[1].status.caption,'Est. 2:55')
 eq(tools.rows[2].name.caption,'Ice Block')
 click(tools.filterButton);choose('personal')
 eq(tools.rows[1].name.caption,'Ice Block')
@@ -451,6 +560,15 @@ eq(tools.rows[1].status.caption,'Estimate elapsed')
 click(tools.filterButton);choose('support')
 eq(tools.rows[1].name.caption,'Pain Suppression')
 eq(tools.rows[1].status.caption,'Estimate elapsed')
+local toolPaints=0
+local paintTools=M.PaintTools
+M.PaintTools=function(...)
+ toolPaints=toolPaints+1
+ return paintTools(...)
+end
+M.Changed();update(420.3)
+M.Changed();update(420.7)
+eq(toolPaints,0)
 
 -- Party members can mark targets, with the target identity checked again on click.
 units.target,names.target='A','Alpha'
@@ -514,6 +632,71 @@ eq(tools.rows[1].name.caption,'Ice Block')
 fire('PLAYER_ENTERING_WORLD');update(434)
 eq(M.roster.P.defensives,nil)
 assert(not tools.rows[1]:IsShown())
+raid,party=0,1
+fire('PARTY_MEMBERS_CHANGED')
+click(tools.interrupts)
+eq(tools.summary.caption,'Interrupt tracking is off.')
+log('SPELL_CAST_SUCCESS','P','Boss',1767,'Kick',1)
+eq(M.roster.P.interruptUses,nil)
+cfg.trackInterruptUses=true
+L.ApplySettings()
+update(435)
+eq(tools.rows[1].status.caption,'Unknown')
+eq(tools.rows[2].status.caption,'Unknown')
+log('SPELL_CAST_SUCCESS','P','Boss',1767,'Kick',1)
+now=435.1
+log('SPELL_INTERRUPT','P','Boss',1769,'Kick',1,91,'Flame Blast',4)
+update(435.4)
+eq(tools.rows[1].name.caption,'Kick')
+contains(tools.rows[1].note.caption,'Use and interrupt observed')
+eq(tools.rows[1].status.caption,'Est. 10s')
+log('SPELL_MISSED','Pet','Boss',19647,'Spell Lock',32,'IMMUNE')
+update(436)
+eq(tools.rows[1].name.caption,'Spell Lock')
+contains(tools.rows[1].note.caption,'Player (Pet)')
+contains(tools.rows[1].note.caption,'Miss observed (immune)')
+eq(tools.rows[1].status.caption,'Unknown')
+units.pet='Replacement pet'
+fire('UNIT_PET','player');update(437)
+eq(tools.rows[1].name.caption,'Kick')
+units.pet='Pet'
+fire('UNIT_PET','player');update(438)
+eq(tools.rows[1].name.caption,'Kick')
+now=439
+log('SPELL_INTERRUPT','Q','Boss',2139,'Counterspell',64,91,'Flame Blast',4)
+update(439.2)
+eq(tools.rows[1].name.caption,'Counterspell')
+contains(tools.rows[1].note.caption,'Use unseen')
+eq(tools.rows[1].status.caption,'Unknown')
+units.party1,names.party1='New GUID','Group member'
+fire('PARTY_MEMBERS_CHANGED');update(446)
+eq(M.roster.Q,nil)
+eq(tools.rows[1].name.caption,'Kick')
+eq(tools.rows[1].status.caption,'Estimate elapsed')
+eq(tools.rows[2].name.caption,'Group member')
+eq(tools.rows[2].status.caption,'Unknown')
+eq(#reports,1)
+raid,party=2,0
+fire('RAID_ROSTER_UPDATE');update(447)
+eq(M.roster.P.interruptUses,nil)
+contains(tools.summary.caption,'Join a party')
+now=450
+fire('ENCOUNTER_START',15,'Later pull',1,5)
+eq(M.OpenPullReview(M.pull),review)
+contains(review.summary.caption,'0:00')
+update(452.2)
+contains(review.summary.caption,'0:02')
+log('UNIT_DIED',nil,'P')
+now=453.3
+log('UNIT_DIED',nil,'P')
+now=454.4
+log('UNIT_DIED',nil,'P')
+update(454.5)
+contains(review.summary.caption,'3 observed deaths')
+clickReviewRow(8)
+assert(recap:IsShown()and #recap.deaths==3)
+click(recap.back)
+assert(review:IsShown()and not recap:IsShown())
 cfg.enabled=false
 L.ApplySettings()
 assert(not tools:IsShown()and not review:IsShown())

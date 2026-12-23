@@ -319,6 +319,53 @@ local second=window.searchResults.rows[2]
 assert(result.entry.label=='Readability' and (not second or not second.entry))
 result:Fire('OnClick','RightButton')
 assert(not result.entry and not next(EpochModsStormscionDB.favoriteSettings))
+-- The result pool must stay bounded even if every field matches. Exercise the
+-- real scrollbar, keyboard navigation, bookmarks and return to the clicked row.
+function Frame:HighlightText()self.highlighted=true end
+do
+ local search=E.ConfigSearch
+ local group={module='general',title='General',category='Settings',entries={}}
+ for i=1,248 do
+  group.entries[i]={label='Choice '..i,search='choice '..i,settingID='test:'..i}
+ end
+ search.index={group}
+ window.search:SetText('choice')
+ local results=window.searchResults
+ assert(#results.items==248 and #results.rows<=math.ceil(window.scroll:GetHeight()/results.step)+2)
+ window.search:Fire('OnTabPressed')
+ window.ScrollTo(40)
+ search.RefreshResults()
+ assert(results.selected==2 and window.scrollOffset==40)
+ window.ScrollTo(6+results.step+26)
+ assert(results.selected==3 and results.rows[1].entry==group.entries[3],'skip completely clipped row before Enter')
+ window.ScrollTo(window.scrollRange)
+ local last
+ for _,row in ipairs(results.rows)do if row.entry==group.entries[248]then last=row end end
+ assert(last and last:IsShown())
+ last:Fire('OnClick','LeftButton')
+ assert(window.searchBack:IsShown()and search.query=='')
+ search.index={group}
+ window.searchBack:Fire('OnClick')
+ assert(search.query=='choice'and window.scrollOffset==window.scrollRange and results.selected==248)
+ window.search:Fire('OnTabPressed')
+ assert(results.selected==1 and window.scrollOffset==0)
+ local shift=IsShiftKeyDown
+ IsShiftKeyDown=function()return true end
+ window.search:Fire('OnTabPressed')
+ IsShiftKeyDown=shift
+ assert(results.selected==248 and window.scrollOffset>0)
+ window.search:Fire('OnEnterPressed')
+ search.index={group}
+ window.searchRecent:Fire('OnClick')
+ assert(#results.items==1 and results.rows[1].entry==group.entries[248])
+ for i=1,14 do search.VisitModule({module='test',title='Module '..i})end
+ search.RefreshResults()
+ assert(#results.items==0,'recent history must evict older items')
+ window.searchFavorites:Fire('OnClick')
+ assert(search.query=='favorites'and results.empty:IsShown())
+ window.search:Fire('OnEscapePressed')
+ assert(search.query==''and results.items==nil)
+end
 print('Config usability passed preferences, live text and contrast, motion, compact values, search, profiles and sharing')
 -- Exercise the actual setup chooser, its pooled controls and draft preview dispatch.
 function Frame:SetTexture(path)self.texture=path end

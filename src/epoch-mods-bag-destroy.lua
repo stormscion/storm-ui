@@ -96,6 +96,7 @@ local function isConjuredConsumable(bag,slot,class,classID)
  return found
 end
 local function itemValue(id,link,count,rule,marking,bag,slot)
+ if rule.marks[id]=='saleOnly'then return end
  local vendor=rule.marks[id]=='vendor'
  if rule.keep[id]or vendor and rule.selling then return end
  local savedMark=rule.marks and rule.marks[id]
@@ -178,7 +179,7 @@ end
 function D.AutomaticCategory(rule,bag,slot,id,quality,link,count)
  if not rule then return end
  local mark=rule.marks[id]
- if mark=='vendor'then
+ if B.IsSaleMark(mark)then
   if B.MarkedVendorPrice(bag,slot,link,count)then return 'junk'end
  elseif mark==true and rule.vendor then
   if D.VendorPrice(rule.vendor,bag,slot,link,count)then return 'junk'end

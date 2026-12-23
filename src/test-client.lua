@@ -81,6 +81,40 @@ assert(not pendingID and locked and present)
 local pending=loadClient({C_Container={GetContainerItemInfo=function()return {isLocked=true}end}})
 assert(select(5,pending.GetContainerItem(0,1)))
 assert(not select(5,modern.GetContainerItem(0,3)))
+
+-- Feasibility probes only. Keep mock client APIs out of the shipped UI.
+local function freeSlots(client)
+    if not client.GetContainerNumSlots or not client.GetContainerItem then return end
+    local count = client.GetContainerNumSlots(0)
+    if not count or count <= 0 then return end
+    local free = 0
+    for slot = 1, count do
+        local _, _, _, _, occupied = client.GetContainerItem(0, slot)
+        if not occupied then free = free + 1 end
+    end
+    return free
+end
+local function questAt(api, index)
+    if api.C_QuestLog and api.C_QuestLog.GetInfo then
+        local info = api.C_QuestLog.GetInfo(index)
+        if info and not info.isHeader then return info.questID, info.title end
+    elseif api.GetQuestLogTitle then
+        local title, _, _, _, header, _, _, _, id = api.GetQuestLogTitle(index)
+        if not header and id and id > 0 then return id, title end
+    end
+end
+assert(freeSlots(legacy) == 15 and freeSlots(modern) == 22 and freeSlots(partial) == nil)
+local log = { GetQuestLogTitle = function(i)
+    return 'Example', 40, nil, nil, i == 1, false, false, false, 123
+end }
+local classic = { C_QuestLog = { GetInfo = function(i)
+    return { title = 'Example', questID = 123, isHeader = i == 1 }
+end } }
+for _, api in ipairs({log, classic}) do
+    local found, title = questAt(api, 2)
+    assert(found == 123 and title == 'Example' and not questAt(api, 1))
+end
+assert(not questAt({}, 1))
 EpochModsStormscion={Client=modern}
 dofile('epoch-mods-diagnostics.lua')
 local report=EpochModsStormscion.Diagnostics.Report()

@@ -435,7 +435,14 @@ local function segmentUV(c,s,width,height,x,y)
  return .5+(c*x+s*y)/width,.5-(-s*x+c*y)/height
 end
 local function drawSegmentSlice(bar,t,from,to)
- if to<=from then t.resourceSliceSignature=nil;if t:IsShown()then t:Hide()end;return end
+ if to<=from then
+  t.resourceSliceSignature=nil
+  if t:IsShown()then
+   if E.CountSample then E.CountSample('resourceBands')end
+   t:Hide()
+  end
+  return
+ end
  local width,height=bar:GetWidth(),bar:GetHeight()
  local reverse=bar.resourceReverse
  local horizontal=bar.resourceOrientation=='HORIZONTAL'
@@ -453,6 +460,7 @@ local function drawSegmentSlice(bar,t,from,to)
  cache=cache or {};t.resourceSliceCache=cache;t.resourceSliceSignature=true
  cache[1],cache[2],cache[3],cache[4]=from,to,width,height
  cache[5],cache[6],cache[7],cache[8]=angle,horizontal,reverse,generation
+ if E.CountSample then E.CountSample('resourceBands')end
  local c,s=math.cos(angle),math.sin(angle)
  local cx,cy=(left+right)/2,(bottom+top)/2
  local dx,dy=c*cx-s*cy,s*cx+c*cy
@@ -528,6 +536,7 @@ local function scanContainer(f)
  if laneMode then return end
  if not f.resourceEnabled or not f.resourceSlots then return end
  for _,slot in ipairs(f.resourceSlots)do
+  if E.CountSample then E.CountSample('resourceAuraScans')end
   local found,foundDuration,foundExpiration
   for index=1,40 do
    local name,_,_,_,_,duration,expiration,_,_,_,id=UnitBuff(f.resourceUnit or'player',index)
@@ -622,6 +631,7 @@ end
 local function alphaAnimation(frame)
  local group={playing=false,minimum=.65}
  function group:Play()
+  if E.ReducedMotion and E.ReducedMotion()then return end
   self.playing=true;self.started=GetTime();pulses[frame]=self
   if wakeRuntime then wakeRuntime()end
  end
@@ -635,14 +645,71 @@ local function ribbonUV(q,x,y)
  local det=2*q.nx*q.dy-2*q.ny*q.dx
  return (vx*q.dy-vy*q.dx)/det,1-(2*q.nx*vy-2*q.ny*vx)/det
 end
+-- Joined meter quads are ordered along the fill axis. Between two values
+-- only the quads touched by the moving edge can change.
+local function meterBandRange(textures,horizontal,low,high)
+ local first,last=1,#textures
+ while first<last do
+  local mid=math.floor((first+last)/2);local q=textures[mid].resourceQuad
+  if (horizontal and q.right or q.top)<=low then first=mid+1 else last=mid end
+ end
+ local left,right=first,#textures
+ while left<right do
+  local mid=math.ceil((left+right)/2);local q=textures[mid].resourceQuad
+  if (horizontal and q.left or q.bottom)>=high then right=mid-1 else left=mid end
+ end
+ return first,left
+end
+-- Meter caps reach past the end pill centers. Continue the endpoint tangents
+-- across that padding on the existing pixel-snapped mesh. Its axial bounds and
+-- cross-section widths stay fixed, so fill clipping and band lookup still agree.
+local function extendMeterEnds(stroke,g)
+ g.meterEndsExtended=true
+ local tangent=stroke.meterTangent
+ if stroke.meterPadding==0 or tangent==0 then return end
+ local horizontal,halfSpan=g.horizontal,stroke.meterHalfSpan
+ local originalLow,originalHigh=horizontal and g.bottom or g.left,horizontal and g.top or g.right
+ local crossLow,crossHigh=originalLow,originalHigh
+ for _,texture in ipairs(stroke.textures)do
+  local q=texture.resourceQuad
+  if not q.empty then
+   local first,last=q.y1,q.y1+q.dy
+   if horizontal then first,last=q.x1,q.x1+q.dx end
+   local a=math.min(0,halfSpan-math.abs(first))*tangent
+   local b=math.min(0,halfSpan-math.abs(last))*tangent
+   if a~=0 or b~=0 then
+    if horizontal then
+     q.y1,q.dy=q.y1-a,q.dy+a-b
+     local y2=q.y1+q.dy
+     q.bottom,q.top=math.min(q.y1,y2)-q.ny,math.max(q.y1,y2)+q.ny
+     crossLow,crossHigh=math.min(crossLow,q.bottom),math.max(crossHigh,q.top)
+    else
+     q.x1,q.dx=q.x1+a,q.dx+b-a
+     local x2=q.x1+q.dx
+     q.left,q.right=math.min(q.x1,x2)-q.nx,math.max(q.x1,x2)+q.nx
+     crossLow,crossHigh=math.min(crossLow,q.left),math.max(crossHigh,q.right)
+    end
+   end
+  end
+ end
+ if crossLow==originalLow and crossHigh==originalHigh then return end
+ if horizontal then g.bottom,g.top=crossLow,crossHigh else g.left,g.right=crossLow,crossHigh end
+ local gate=stroke.gate
+ gate:ClearAllPoints()
+ gate:SetPoint('CENTER',stroke.root,'CENTER',(g.left+g.right)/2,(g.bottom+g.top)/2)
+ gate:SetSize(g.right-g.left,g.top-g.bottom)
+end
 DrawRibbonStroke=function(stroke)
  local gate=stroke.gate
  local g=stroke.bounds
  if not g then return end
+ if stroke.meterTangent and not g.meterEndsExtended then extendMeterEnds(stroke,g)end
  local lo,hi=gate:GetMinMaxValues()
  local f=math.max(0,math.min(1,((gate.resourceValue or 0)-lo)/math.max(.00001,hi-lo)))
  local from=stroke.lowerFraction or 0
  if stroke.lastFraction==f and stroke.lastFrom==from and stroke.lastBounds==g and stroke.lastReverse==gate.resourceReverse and stroke.lastSparkSize==stroke.sparkSize then return end
+ local previous=stroke.lastBounds==g and stroke.lastReverse==gate.resourceReverse and stroke.lastFraction
+ local previousFrom=stroke.lastFrom
  stroke.lastFrom=from
  stroke.lastFraction=f;stroke.lastBounds=g;stroke.lastReverse=gate.resourceReverse;stroke.lastSparkSize=stroke.sparkSize
  local low,high=g.horizontal and g.left or g.bottom,g.horizontal and g.right or g.top
@@ -657,7 +724,21 @@ DrawRibbonStroke=function(stroke)
   local scale=stroke.root.GetEffectiveScale and stroke.root:GetEffectiveScale()or stroke.root:GetScale()
   bleed=.25/math.max(.01,scale)
  end
- for _,t in ipairs(stroke.textures)do
+ local textures=stroke.textures
+ local first,last=1,#textures
+ if previous and previousFrom and stroke.continuousJoins and stroke.meterOffset~=nil and not stroke.spark
+  and (previousFrom==from or previous==f)then
+  -- During heal handoff the lower edge moves while the upper edge stays
+  -- fixed. Limit that redraw to the swept bands just like the normal fill.
+  local lower=previousFrom~=from
+  local old=lower and previousFrom or previous
+  local edge=gate.resourceReverse and high-(high-low)*old or low+(high-low)*old
+  local target=lower and a or b
+  if gate.resourceReverse then target=lower and b or a end
+  first,last=meterBandRange(textures,g.horizontal,math.min(edge,target),math.max(edge,target))
+ end
+ for i=first,last do
+  local t=textures[i]
   local q=t.resourceQuad
   if q and not q.empty then
    local l,r,bt,tp=q.left,q.right,q.bottom,q.top
@@ -670,7 +751,9 @@ DrawRibbonStroke=function(stroke)
    if g.horizontal then l=math.max(l,a);r=math.min(r,b)else bt=math.max(bt,a);tp=math.min(tp,b)end
    if l<r and bt<tp and (f>0 or stroke.spark)then
     -- Fully filled quads stay fixed: only redraw the moving clipped edge.
-    if t.resourceDrawQuad~=q or t.resourceDrawLeft~=l or t.resourceDrawRight~=r or t.resourceDrawBottom~=bt or t.resourceDrawTop~=tp then
+    local changed=t.resourceDrawQuad~=q or t.resourceDrawLeft~=l or t.resourceDrawRight~=r or t.resourceDrawBottom~=bt or t.resourceDrawTop~=tp
+    if E.CountSample and (changed or not t:IsShown())then E.CountSample('resourceBands')end
+    if changed then
      local aa,bb=ribbonUV(q,l,tp);local c,d=ribbonUV(q,l,bt);local e,ff=ribbonUV(q,r,tp);local h,i=ribbonUV(q,r,bt)
      if stroke.seamGuard then
       -- TimerLine has identical axial rows; sample inside its 8px canvas so
@@ -683,8 +766,14 @@ DrawRibbonStroke=function(stroke)
      t.resourceDrawQuad=q;t.resourceDrawLeft=l;t.resourceDrawRight=r;t.resourceDrawBottom=bt;t.resourceDrawTop=tp
     end
     if not t:IsShown()then t:Show()end
-   elseif t:IsShown()then t:Hide()end
-  elseif t:IsShown()then t:Hide()end
+   elseif t:IsShown()then
+    if E.CountSample then E.CountSample('resourceBands')end
+    t:Hide()
+   end
+  elseif t:IsShown()then
+   if E.CountSample then E.CountSample('resourceBands')end
+   t:Hide()
+  end
  end
 end
 -- Static timing overlays share the fill's mesh and feathered cross-width mask.
@@ -711,13 +800,17 @@ local function drawRibbonBand(stroke,band,from,to,reverse,opacity)
     f=math.max(.0625,math.min(.9375,f));i=math.max(.0625,math.min(.9375,i))
     t:ClearAllPoints();t:SetPoint('BOTTOMLEFT',stroke.root,'CENTER',l,bt);t:SetSize(r-l,tp-bt);t:SetTexCoord(aa,bb,c,d,e,f,h,i)
     t:SetVertexColor(1,.94,.76,opacity)
+    if E.CountSample then E.CountSample('resourceBands')end
     t.resourceDrawLeft,t.resourceDrawRight,t.resourceDrawBottom,t.resourceDrawTop=l,r,bt,tp
     t.bandAlphaStart,t.bandAlphaEnd=opacity,opacity
     if not t:IsShown()then t:Show()end
    end
   end
  end
- for n=count+1,band.count or 0 do local t=band.textures[n];if t:IsShown()then t:Hide()end end
+ for n=count+1,band.count or 0 do local t=band.textures[n];if t:IsShown()then
+  if E.CountSample then E.CountSample('resourceBands')end
+  t:Hide()
+ end end
  band.count=count
 end
 -- Locate the visible cap in the same polyline that the fill actually draws.
@@ -1607,13 +1700,9 @@ function HUD.Apply()
         m.text:SetFont(ReadoutFont(s),s.fontSize*s.textScale/100,({'','OUTLINE','THICKOUTLINE'})[s.outline])
         m.text:SetJustifyH('CENTER')
         m.alertText:SetFont(ReadoutFont(s),s.fontSize*s.textScale/100,({'','OUTLINE','THICKOUTLINE'})[s.outline])
-        m.alertText:SetJustifyH('CENTER');m.alertText:SetTextColor(unpack(s.lowColor))
+        m.alertText:SetJustifyH('CENTER')
         m.alertAnimation:SetMinimum(s.flashMinimum/100)
-        if s.textColorMode==3 then
-            local color=db.shield and db.shield.textColor or s.color
-            m.text:SetTextColor(color[1],color[2],color[3],s.textColor[4])
-        elseif s.textInherit then local c=HUD.ResourceColor(kind,s);m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])
-        else m.text:SetTextColor(unpack(s.textColor)) end
+        HUD.PaintMeterReadout(m,s)
         HUD.PlaceMeterReadout(m,s)
         m.alertText:ClearAllPoints();m.alertText:SetAllPoints(m.text)
         local pairHandle=kind=='health' or not db.health.enabled
@@ -1874,6 +1963,7 @@ local function comet(m,p,f,alpha)
  local scale=m.root.GetEffectiveScale and m.root:GetEffectiveScale()or 1
  local px=1/math.max(.01,scale)
  local strength=(db.castSparkOpacity or 90)/100*alpha
+ if HUD.HorizontalTimers and HUD.HorizontalTimers.ResourceSpark then strength=select(2,HUD.HorizontalTimers.ResourceSpark(db))*alpha end
  local length=(db.castTrailLength or 18)/100
  for i,t in ipairs(p.tail)do
   local lag=i/#p.tail;local at=f-lag*length
@@ -1894,6 +1984,15 @@ local function readoutWidth(text,geometry,height)
 end
 local function readoutSize(s)return s.fontSize*s.textScale/100 end
 local readoutFlags={'','OUTLINE','THICKOUTLINE'}
+local function timerStyle(s)
+ local h=HUD.HorizontalTimers
+ if h and h.TimerText then return h.TimerText(db,readoutSize(s),readoutFlags[s.outline])end
+ return readoutSize(s),readoutFlags[s.outline]
+end
+local function snap(m,x)
+ local h=HUD.HorizontalTimers
+ return h and h.Snap and h.Snap(m.root,x)or x
+end
 function HUD.VisibleMeterReadout(m)
  local s=db[m.kind]
  return s.textEnabled and m.readoutValue and m.readoutValue~='' and HUD.VisibleResourceMeter(m)
@@ -1910,12 +2009,14 @@ function HUD.ReadoutCrossSize(m,timer)
   if m.geometry.horizontal then return HUD.ReadoutHeight(m,s)end
   return readoutWidth(m.text,m.geometry,m.spiritTextHeight)
  end
+ local timerFlags
+ size,timerFlags=timerStyle(s)
  if m.geometry.horizontal then return size end
  local sample=m.timerWidthSample
  if not sample then
   sample=m.root:CreateFontString();sample:Hide();m.timerWidthSample=sample
  end
- local path,flags=ReadoutFont(s),readoutFlags[s.outline]
+ local path,flags=ReadoutFont(s),timerFlags
  if sample.size~=size or sample.path~=path or sample.flags~=flags then
   sample:SetFont(path,size,flags);sample:SetText('8.8')
   sample.width=sample.GetStringWidth and sample:GetStringWidth()or size*1.7
@@ -1945,9 +2046,9 @@ function HUD.PlaceMeterReadout(m,s)
  m.measuredReadout=nil
  m.text:ClearAllPoints()
  if m.geometry.horizontal then
-  m.text:SetPoint('TOPRIGHT',anchor,'LEFT',-8+s.textX,s.textY+readoutSize(s)/2)
+  m.text:SetPoint('TOPRIGHT',anchor,'LEFT',snap(m,-8+s.textX),snap(m,s.textY+readoutSize(s)/2))
  else
-  m.text:SetPoint('TOP',anchor,'BOTTOM',-2+s.textX,-2+s.textY)
+  m.text:SetPoint('TOP',anchor,'BOTTOM',snap(m,-2+s.textX),snap(m,-2+s.textY))
  end
  if m.text.SetJustifyV then m.text:SetJustifyV('TOP');m.alertText:SetJustifyV('TOP')end
 end
@@ -1960,15 +2061,15 @@ end
 function HUD.PlaceTimerReadout(text,m,parent,x,y,remaining,spaced)
  local geometry=m.geometry
  local s=db[m.kind]
- local size=readoutSize(s)
- local path,flags=ReadoutFont(s),readoutFlags[s.outline]
+ local size,flags,precision=timerStyle(s)
+ local path=ReadoutFont(s)
  if text.resourceTimerFont~=path or text.resourceTimerSize~=size or text.resourceTimerFlags~=flags then
   text:SetFont(path,size,flags)
   text.resourceTimerFont,text.resourceTimerSize,text.resourceTimerFlags=path,size,flags
   text.resourceWidthValue,text.decimalMeasureGeometry=nil,nil
  end
  local whole=math.max(1,math.ceil(remaining-1e-6))
- local tenths=remaining<.95 and math.max(1,math.floor(remaining*10+.5))
+ local tenths=precision~=2 and (precision==3 or remaining<.95)and math.max(1,math.floor(remaining*10+.5))
  local span=(COUNT-1)*geometry.spacing/2+(m.segmentEndPadding or 0)
  local meterText=not spaced and HUD.VisibleMeterReadout(m)
  local point='TOP'
@@ -1996,7 +2097,7 @@ function HUD.PlaceTimerReadout(text,m,parent,x,y,remaining,spaced)
       text.decimalMeasure=readoutWidth(text,geometry,size)
       text.decimalMeasureValue,text.decimalMeasureGeometry,text.decimalMeasureSize=tenths,geometry,size
      end
-     if text.decimalMeasure>math.max(0,room)then tenths=nil end
+    if precision~=3 and text.decimalMeasure>math.max(0,room)then tenths=nil end
     end
     timerValue(text,not not tenths,tenths or whole)
     local timerWidth=readoutWidth(text,geometry,size)
@@ -2008,6 +2109,7 @@ function HUD.PlaceTimerReadout(text,m,parent,x,y,remaining,spaced)
   else timerValue(text,not not tenths,tenths or whole)
   end
  end
+ x,y=snap(m,x),snap(m,y)
  if text.resourceAnchor==point and text.resourceAnchorX==x and text.resourceAnchorY==y then return end
  text.resourceAnchor,text.resourceAnchorX,text.resourceAnchorY=point,x,y
  text:ClearAllPoints();text:SetPoint(point,parent,'CENTER',x,y)
@@ -2015,7 +2117,9 @@ end
 end
 local function castReadout(m,now)
  local s=db[m.kind];local cast=m.cast;local text=cast.timeText
- local shown=db.enabled and db.castEnabled and s.textEnabled and cast.gate:IsShown()and not FX.result
+ local values=s.textEnabled
+ if cast.timerKey and HUD.TimerLanes and HUD.TimerLanes.ValueWanted then values=HUD.TimerLanes.ValueWanted(cast.timerKey,values)end
+ local shown=db.enabled and db.castEnabled and values and cast.gate:IsShown()and not FX.result
  local remaining
  if shown then
   if preview or unlocked then remaining=1.5
@@ -2058,6 +2162,11 @@ LayoutCast=function(m)
  m.cast.endMarker:Hide()
 end
 RefreshCast=function(forceStop)
+ -- Refresh the spell identity on cast events, never on every fill tick.
+ if HUD.HorizontalTimers and HUD.ReadActiveCast then
+  local name,_,_,channel=HUD.ReadActiveCast()
+  HUD.castSpellName,HUD.castIsChannel=name,channel
+ end
  originalRefreshCast(forceStop)
  for _,m in pairs(meters)do
   m.cast.auraR=nil
@@ -2114,7 +2223,9 @@ function FX.Tick(now)
  for _,m in pairs(meters)do
   castReadout(m,now)
   local visible=db.enabled and db.castEnabled and m.cast.gate:IsShown()
-  local moving=visible and (m.cast.active or preview or unlocked)and db.castSpark
+  local spark=db.castSpark
+  if HUD.HorizontalTimers and HUD.HorizontalTimers.ResourceSpark then spark=HUD.HorizontalTimers.ResourceSpark(db)end
+  local moving=visible and (m.cast.active or preview or unlocked)and spark
   if result and visible or moving then
    local p=pool(m);p.host:Show()
    for _,t in ipairs(p.burst)do if t:IsShown()then t:Hide()end end
@@ -2150,6 +2261,7 @@ end
 -- Continuous meter artwork uses the same joined mesh as the curved cast bar.
 do
 local motion={}
+local DURATION=.20
 function HUD.NormalizeSegmentCount(value)
  value=tonumber(value)or 20
  return value==0 and 0 or math.max(10,math.min(32,math.floor(value)))
@@ -2176,8 +2288,14 @@ function HUD.DrawMeterRibbon(m,key,width,color,from,to,offset,layer,opacity,reve
   stroke.continuous=true;stroke.seamGuard=true;m.ribbons[key]=stroke
  end
  offset=offset or 0;reverse=not not reverse
- if stroke.geometry~=m.geometry or stroke.width~=width or stroke.meterOffset~=offset or stroke.meterReverse~=reverse then
+ local padding=m.continuousPadding or 0
+ if stroke.geometry~=m.geometry or stroke.width~=width or stroke.meterOffset~=offset or stroke.meterReverse~=reverse
+  or stroke.meterPadding~=padding then
   stroke.geometry,stroke.width,stroke.meterOffset,stroke.meterReverse=m.geometry,width,offset,reverse
+  stroke.meterPadding=padding
+  local span=(COUNT-1)*m.geometry.spacing
+  stroke.meterHalfSpan=span/2
+  stroke.meterTangent=span>0 and 16*m.geometry.curvature*m.geometry.mirror*math.pi/span or 0
   LayoutRibbon(m,stroke,0)
  end
  local r,g,b,a=color[1],color[2],color[3],opacity or color[4]or 1
@@ -2213,25 +2331,37 @@ function HUD.LayoutContinuousMeter(m,s)
  if m.endGlimmer then m.endGlimmer:Hide()end
 end
 function HUD.UpdateContinuousSegments(m,pct,editing)
- local target=math.max(0,math.min(1,pct/100))
- if editing or db.segmentAnimation==false or m.continuousValue==nil then
+ local target=math.max(0,math.min(1,(editing and pct or pct-1e-9)/100))
+ if editing or not HUD.AnimateResources() or m.continuousValue==nil or not HUD.VisibleResourceMeter(m) then
   m.continuousTarget=target;m.continuousValue=target;motion[m]=nil
  elseif m.continuousTarget~=target then
-  m.continuousTarget=target;m.continuousFrom=m.continuousValue;motion[m]=GetTime()
-  if wakeRuntime then wakeRuntime()end
+  m.continuousTarget=target;m.continuousFrom=m.continuousValue
+  motion[m]=target~=m.continuousValue and GetTime()or nil
+  if motion[m] and wakeRuntime then wakeRuntime(true)end
  end
  paint(m)
 end
 function HUD.TickContinuousSegments(now)
  local active=false
  for m,start in pairs(motion)do
-  local t=math.min(1,math.max(0,(now-start)/.20))
-  m.continuousValue=m.continuousFrom+(m.continuousTarget-m.continuousFrom)*t*t*(3-2*t)
-  paint(m)
-  if t>=1 then motion[m]=nil else active=true end
+  local t=math.max(0,(now-start)/DURATION)
+  local target=m.continuousTarget
+  if t>=1-1e-9 or not HUD.AnimateResources() or not HUD.VisibleResourceMeter(m)then
+   motion[m]=nil;m.continuousValue=target
+  else
+   m.continuousValue=m.continuousFrom+(target-m.continuousFrom)*t*t*(3-2*t)
+   active=true
+  end
+  local stroke=m.ribbons and m.ribbons.fill
+  local value=m.continuousValue
+  if stroke and stroke.gate:IsShown()then
+   if stroke.meterTo~=value then stroke.meterTo=value;stroke.gate:SetValue(value)end
+   if value==0 then stroke.gate:Hide()end
+  elseif value>0 then paint(m)end
  end
  return active
 end
+function HUD.ContinuousSegmentsMoving()return next(motion)~=nil end
 function HUD.ClearContinuousSegments(m)
  motion[m]=nil;m.continuousTarget=nil;m.continuousValue=nil
 end
@@ -2252,6 +2382,9 @@ local PILL_FADE=.20
 local WARNING_PERIOD=.585
 local WARNING_PULSES=3
 local lowWarnings={}
+function HUD.AnimateResources()
+ return db.segmentAnimation~=false and not (E.ReducedMotion and E.ReducedMotion())
+end
 local function syncPillOpacity(bar)
  local fill=bar.resourceTexture
  if not fill then return end
@@ -2279,7 +2412,7 @@ function HUD.SetLowSegmentWarning(m,low)
  low=not not low
  if low==not not m.lowWarning then return end
  m.lowWarning=low
- if low then
+ if low and not (E.ReducedMotion and E.ReducedMotion())then
   lowWarnings[m]=GetTime()
   if wakeRuntime then wakeRuntime()end
  else
@@ -2290,7 +2423,7 @@ function HUD.TickLowSegmentWarnings(now)
  local active=false
  for m,start in pairs(lowWarnings)do
   local progress=(now-start)/WARNING_PERIOD
-  if progress>=WARNING_PULSES then lowWarnings[m]=nil;warningOpacity(m,1)
+  if progress>=WARNING_PULSES or E.ReducedMotion and E.ReducedMotion()then lowWarnings[m]=nil;warningOpacity(m,1)
   else warningOpacity(m,1-.92*math.sin(math.pi*math.max(0,progress))^2);active=true end
  end
  return active
@@ -2331,21 +2464,24 @@ end
 function HUD.UpdateSegments(m,pct,editing)
  if m.continuous then return HUD.UpdateContinuousSegments(m,pct,editing)end
  local now=GetTime()
- local animate=db.segmentAnimation~=false and not editing
+ local animate=not editing and HUD.AnimateResources() and HUD.VisibleResourceMeter(m)
  for i=1,COUNT do
   local bar=m.segments[i].bar;local low,high=bar:GetMinMaxValues()
   local target=fraction((pct-low)/math.max(.00001,high-low))
   local oldTarget=bar.resourceTargetFraction
-  if pillAnimations[bar]then advancePill(bar,pillAnimations[bar],now)end
+  if animate and pillAnimations[bar] and target~=oldTarget then advancePill(bar,pillAnimations[bar],now)end
   local current=bar.resourceVisualFraction
   local alpha=bar.resourceFadeAlpha or 1
-  bar:SetValue(pct) -- authoritative value remains immediate; only art interpolates
+  if bar.resourceValue~=pct or bar.resourceNativeValueDirty then bar:SetValue(pct)end -- authoritative value remains immediate
   if not animate or oldTarget==nil then
-   pillAnimations[bar]=nil;bar.resourceTransition=nil;bar.resourceTargetFraction=target;renderPill(bar,target,1)
+   pillAnimations[bar]=nil;bar.resourceTargetFraction=target
+   if current~=target or alpha~=1 or bar.resourceTransition then
+    bar.resourceTransition=nil;renderPill(bar,target,1)
+   end
   elseif target~=oldTarget then
    bar.resourceTargetFraction=target
    local a=bar.resourceAnimation or {};bar.resourceAnimation=a
-   a.started=now;a.target=target;a.from=current or oldTarget;a.to=target;a.alphaFrom=alpha;a.alphaTo=1
+   a.meter=m;a.started=now;a.target=target;a.from=current or oldTarget;a.to=target;a.alphaFrom=alpha;a.alphaTo=1
    a.tint=nil;a.tintMix=nil;a.baseBoundary=nil;a.tintDirection=nil
    if db.segmentTint~=false and pillTints[m.kind] then
     a.baseBoundary=math.min(current or oldTarget,target)
@@ -2362,9 +2498,11 @@ function HUD.UpdateSegments(m,pct,editing)
  if next(pillAnimations)then if wakeRuntime then wakeRuntime()end end
 end
 function HUD.TickSegments(now)
- local alive=HUD.TickContinuousSegments(now)
+ local alive=false
+ local animate=HUD.AnimateResources()
  for bar,a in pairs(pillAnimations)do
-  if not db.enabled then pillAnimations[bar]=nil
+  if not animate or not HUD.VisibleResourceMeter(a.meter)then
+   bar.resourceTransition=nil;pillAnimations[bar]=nil;renderPill(bar,a.target,1)
   else alive=advancePill(bar,a,now)or alive end
  end
 
@@ -2373,19 +2511,23 @@ end
 
 
 -- Use the same forecast horizon and modifier as the unit frames.
+do
 local predictionLibrary
 local function clearPrediction(m)
  if m and m.continuousPrediction then
   HUD.HideMeterRibbon(m,'prediction')
   local state=m.continuousPrediction.resourceHealPrediction
-  if state then state.actual=nil;state.forecastAt=nil;state.handoffFrom=nil;state.handoffTo=nil end
+  if state then state.actual=nil;state.forecastAt=nil;state.forecastActive=nil;state.handoffFrom=nil;state.handoffTo=nil end
  end
- if not m or not(m.predictionVisible or m.predictionHistory)then return end
+ if not m then return end
+ m.predictionHealth,m.predictionMaximum=nil,nil
+ m.predictionActual,m.predictionTarget,m.predictionHandoff=nil,nil,nil
+ if not(m.predictionVisible or m.predictionHistory)then return end
  for _,seg in ipairs(m.segments)do
   local bar=seg.bar;local t=bar.resourcePredictionTexture
   bar.resourcePredictionFrom=nil;bar.resourcePredictionTo=nil
   local state=bar.resourceHealPrediction
-  if state then state.actual=nil;state.forecastAt=nil;state.handoffFrom=nil;state.handoffTo=nil end
+  if state then state.actual=nil;state.forecastAt=nil;state.forecastActive=nil;state.handoffFrom=nil;state.handoffTo=nil end
   if t then t:Hide();t.resourceSliceSignature=nil end
  end
  m.predictionVisible=nil;m.predictionHistory=nil
@@ -2401,14 +2543,14 @@ end
 -- Keep only the previously predicted, now-healed portion until its solid
 -- artwork arrives. This also handles HealStopped arriving just before HP.
 -- Records/textures are pooled; there is no additional timer or aura scan.
-local function handoff(bar,from,to,now)
+local function handoff(bar,from,to,now,refresh)
  local state=bar.resourceHealPrediction;local future=to>from
  if not state and future then state={};bar.resourceHealPrediction=state end
- if not state then return from,to,false end
- if state.actual then
+ if not state then return from,to end
+ if refresh and state.actual then
   if from<state.actual then
    state.handoffFrom=nil;state.handoffTo=nil
-  elseif from>state.actual and state.forecastAt and now-state.forecastAt<=.25 then
+  elseif from>state.actual and (state.forecastActive or state.forecastAt and now-state.forecastAt<=.25)then
    local low=math.max(state.actual,state.forecastFrom)
    local high=math.min(from,state.forecastTo)
    if high>low then
@@ -2418,8 +2560,12 @@ local function handoff(bar,from,to,now)
    end
   end
  end
- state.actual=from
- if future then state.forecastFrom=from;state.forecastTo=to;state.forecastAt=now end
+ if refresh then
+  state.actual=from
+  if future then state.forecastFrom=from;state.forecastTo=to;state.forecastAt=now
+  elseif state.forecastActive then state.forecastAt=now end
+  state.forecastActive=future
+ end
  if state.handoffFrom then
   local visual=bar.resourceVisualFraction or from
   local alpha=bar.resourceFadeAlpha or 1
@@ -2433,11 +2579,19 @@ local function handoff(bar,from,to,now)
    to=math.max(future and to or 0,state.handoffTo)
   end
  end
- return from,to,state.handoffFrom~=nil or(state.forecastAt~=nil and now-state.forecastAt<=.25)
+ return from,to,state.handoffFrom~=nil or(state.forecastAt~=nil and now-state.forecastAt<=.25),state.handoffFrom~=nil
 end
-local function predictionChanged()
+local function predictionChanged(_,event,...)
+ local count=select('#',...)
+ if event and count>0 and UnitGUID then
+  local first=(event=='HealComm_ModifierChanged'or event=='HealComm_GUIDDisappeared')and 1 or 5
+  local guid=UnitGUID('player')
+  if guid and count>=first then
+   for i=first,count do if select(i,...)==guid then HUD.UpdateHealPrediction();return end end
+   return
+  end
+ end
  HUD.UpdateHealPrediction()
- if wakeRuntime then wakeRuntime()end
 end
 local function healLibrary()
  if predictionLibrary then return predictionLibrary end
@@ -2457,56 +2611,75 @@ function HUD.SharedHealColor()
  local color,alpha=style.SharedColor('direct')
  return color,alpha
 end
-function HUD.UpdateHealPrediction()
- local m=meters.health
- if not m then return false end
- if HUD.IsLayoutSuspended()then HUD.ClearHealPrediction(true);return false end
- if not db.enabled or not db.health.enabled or db.healPrediction==false or preview or unlocked
-  or(UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))then HUD.ClearHealPrediction();return false end
- local lib=healLibrary();local guid=UnitGUID and UnitGUID('player')
- local maximum=UnitHealthMax('player');local current=UnitHealth('player')
- local amount=0
- if lib and guid and maximum>0 then
-  amount=math.max(0,(lib:GetHealAmount(guid,lib.ALL_HEALS,GetTime()+5)or 0)*(lib:GetHealModifier(guid)or 1))
- end
- if maximum<=0 then clearPrediction(m);return false end
- if current>=maximum then amount=0 end
- if amount<=0 and not(m.predictionVisible or m.predictionHistory)then return false end
- local actual=math.max(0,current)/maximum*100
- local predicted=math.min(maximum,current+amount)/maximum*100
+local function paintPrediction(m,now,refresh)
+ local actual,predicted=m.predictionActual,m.predictionTarget
  if m.continuous then
   local view=m.continuousPrediction or {};m.continuousPrediction=view
   view.resourceVisualFraction=m.continuousValue
-  local from,to,history=handoff(view,actual/100,predicted/100,GetTime())
+  local from,to,history,pending=handoff(view,actual/100,predicted/100,now,refresh)
   HUD.ContinuousPrediction(m,from,to)
-  m.predictionVisible=to>from or nil;m.predictionHistory=history or nil
-  return not not m.predictionVisible
+  m.predictionVisible=to>from or nil;m.predictionHistory=history or nil;m.predictionHandoff=pending or nil
+  return
  end
  local sharedColor,sharedAlpha=HUD.SharedHealColor()
- local now=GetTime();local visible,history=false,false
- for i,seg in ipairs(m.segments)do
+ local visible,history,pending=false,false,false
+ for i=1,COUNT do
+  local seg=m.segments[i]
   local bar=seg.bar;local t=bar.resourcePredictionTexture
   local low,high=bar:GetMinMaxValues();local span=math.max(.00001,high-low)
   local from=math.max(0,math.min(1,(actual-low)/span))
   local to=math.max(0,math.min(1,(predicted-low)/span))
-  local retained
-  from,to,retained=handoff(bar,from,to,now);history=retained or history
-  if i<=COUNT and to>from then
+  local retained,moving
+  from,to,retained,moving=handoff(bar,from,to,now,refresh);history=retained or history;pending=moving or pending
+  if to>from then
    bar.resourcePredictionFrom=from;bar.resourcePredictionTo=to
    if not t then t=bar:CreateTexture(nil,'BACKGROUND');bar.resourcePredictionTexture=t end
    local path=bar.resourceTexture:GetTexture()
    if t.resourcePath~=path then t:SetTexture(path);t.resourcePath=path;t.resourceSliceSignature=nil end
    local r,g,b,a=bar:GetStatusBarColor()
-   if sharedColor then t:SetVertexColor(sharedColor[1],sharedColor[2],sharedColor[3],sharedAlpha)
-   else t:SetVertexColor(r,g,b,(a or 1)*math.max(0,math.min(1,(db.healPredictionOpacity or 35)/100)))end
+   if sharedColor then r,g,b,a=sharedColor[1],sharedColor[2],sharedColor[3],sharedAlpha
+   else a=(a or 1)*math.max(0,math.min(1,(db.healPredictionOpacity or 35)/100))end
+   if t.predictionR~=r or t.predictionG~=g or t.predictionB~=b or t.predictionA~=a then
+    t.predictionR,t.predictionG,t.predictionB,t.predictionA=r,g,b,a;t:SetVertexColor(r,g,b,a)
+   end
    drawSegmentSlice(bar,t,from,to);visible=true
   else
    bar.resourcePredictionFrom=nil;bar.resourcePredictionTo=nil
-   if t then t:Hide();t.resourceSliceSignature=nil end
+   if t and t:IsShown()then t:Hide();t.resourceSliceSignature=nil end
   end
  end
  m.predictionVisible=visible or nil;m.predictionHistory=history or nil
- return visible
+ m.predictionHandoff=pending or nil
+end
+function HUD.UpdateHealPrediction(healthOnly)
+ local m=meters.health
+ if not m then return false end
+ if HUD.IsLayoutSuspended()then HUD.ClearHealPrediction(true);return false end
+ if not db.enabled or not db.health.enabled or db.healPrediction==false or preview or unlocked
+  or(UnitIsDeadOrGhost and UnitIsDeadOrGhost('player'))then HUD.ClearHealPrediction();return false end
+ local maximum,current=UnitHealthMax('player'),UnitHealth('player')
+ if healthOnly and m.predictionHealth==current and m.predictionMaximum==maximum then return not not m.predictionVisible end
+ if maximum<=0 then clearPrediction(m);return false end
+ m.predictionHealth,m.predictionMaximum=current,maximum
+ local lib=healLibrary();local guid=UnitGUID and UnitGUID('player')
+ local now,amount=GetTime(),0
+ if lib and guid and current<maximum then
+  if E.CountSample then E.CountSample('resourcePrediction')end
+  amount=math.max(0,(lib:GetHealAmount(guid,lib.ALL_HEALS,now+5)or 0)*(lib:GetHealModifier(guid)or 1))
+ end
+ if amount<=0 and not(m.predictionVisible or m.predictionHistory)then return false end
+ m.predictionActual=math.max(0,current)/maximum*100
+ m.predictionTarget=math.max(m.predictionActual,math.min(maximum,current+amount)/maximum*100)
+ paintPrediction(m,now,true)
+ if m.predictionHandoff and wakeRuntime then wakeRuntime()end
+ return not not m.predictionVisible
+end
+function HUD.TickHealPrediction(now)
+ local m=meters.health
+ if not m or not m.predictionHandoff then return false end
+ paintPrediction(m,now,false)
+ return not not m.predictionHandoff
+end
 end
 
 -- One mana-gain pulse of opacity and text height during Spirit Tap.
@@ -2538,14 +2711,8 @@ local function phaseAt(m,now)
  return 1-(age-.25)/.25,true
 end
 local function restore(m)
- local s=db.mana
  textHeight(m,1,true);m.spiritTextHeight=nil
- if s.textColorMode==3 then
-  local c=db.shield and db.shield.textColor or s.color
-  m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])
- elseif s.textInherit then local c=HUD.ResourceColor('mana',s);m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])
- else m.text:SetTextColor(unpack(s.textColor))end
- m.alertText:SetTextColor(unpack(s.lowColor))
+ HUD.PaintMeterReadout(m,db.mana)
  nativeWarning(m,'mana')
 end
 local function refresh(m,now,force)
@@ -2556,10 +2723,10 @@ local function refresh(m,now,force)
   if m.spiritTextActive then m.spiritTextActive=nil;m.spiritTextPulseStarted=nil;m.spiritTextFrom=nil;restore(m)end
   return false
  end
- if not m.spiritTextActive or force then
-  m.text:SetTextColor(1,.3,.85,1);m.alertText:SetTextColor(1,.3,.85,1)
+ if not m.spiritTextActive then
+  m.spiritTextActive=true
+  HUD.PaintMeterReadout(m,s)
  end
- m.spiritTextActive=true
  -- The magenta readout replaces the low-mana flash while Spirit Tap lasts.
  m.alertAnimation:Stop();m.alertPulse:SetAlpha(1);m.alertGate:SetAlpha(0)
  local phase,running=phaseAt(m,now)
@@ -2805,19 +2972,11 @@ function HUD.ApplyPowerColor()
   m.auraR,m.auraG,m.auraB,m.auraA=r,g,b,a
   for _,segment in ipairs(m.segments)do segment.bar:SetStatusBarColor(r,g,b,a)end
  end
- if s.textInherit and(selectedPowerType~=0 or not m.spiritTextActive)then
-  local a=s.textColor[4]
-  if m.powerTextR~=r or m.powerTextG~=g or m.powerTextB~=b or m.powerTextA~=a then
-   m.text:SetTextColor(r,g,b,a);m.powerTextR,m.powerTextG,m.powerTextB,m.powerTextA=r,g,b,a
-  end
- end
+ HUD.PaintMeterReadout(m,s)
 end
 function HUD.FormatFormPowerReadout(kind,value,mana)
  if kind~='mana'or not resourceIsDruid or selectedPowerType==0 or db.druidManaReadout==false then return value end
- local col=db.mana.textColor
- if db.statusTextInherit~=false then
-  col=HUD.AuraColors and HUD.AuraColors.Color('storedMana',db.mana.color)or db.mana.color
- end
+ local col=HUD.MeterReadoutColor('storedMana',db.mana)
  local tint=string.format('|cff%02x%02x%02x',math.floor(col[1]*255+.5),math.floor(col[2]*255+.5),math.floor(col[3]*255+.5))
  mana=mana or casterMana();local short=db.mana.abbreviatedOnly~=false
  local formatted=short and AbbreviateNumbers(mana)or tostring(math.floor(mana))
@@ -2845,9 +3004,39 @@ local baseColor=HUD.ResourceColor
 function A.Color(kind,normal)
  return S.Color('resources',bars[kind],normal)
 end
+function HUD.MeterReadoutColor(kind,s)
+ local base=kind=='shield'and s.meterColor or kind=='storedMana'and s.color or baseColor(kind,s)
+ local inherit=db.statusTextInherit~=false
+ local alpha=kind=='shield'and inherit and (base[4]or 1)or s.textColor[4]or 1
+ if db.statusTextAuraTint then
+  local tint=A.Color(kind,base)
+  if tint~=base then return tint,alpha,tint end
+ end
+ return inherit and base or s.textColor,alpha
+end
+local spiritColor={1,.3,.85}
+local function paintTextColor(text,color,alpha)
+ if text.readoutR~=color[1]or text.readoutG~=color[2]or text.readoutB~=color[3]or text.readoutA~=alpha then
+  text.readoutR,text.readoutG,text.readoutB,text.readoutA=color[1],color[2],color[3],alpha
+  text:SetTextColor(color[1],color[2],color[3],alpha)
+ end
+end
+function HUD.PaintMeterReadout(m,s)
+ local color,alpha,tint=HUD.MeterReadoutColor(m.kind,s)
+ local spirit=m.kind=='mana'and selectedPowerType==0 and m.spiritTextActive
+ paintTextColor(m.text,spirit and (tint or spiritColor)or color,spirit and 1 or alpha)
+ paintTextColor(m.alertText,tint or spirit and spiritColor or s.lowColor,spirit and 1 or s.lowColor[4]or 1)
+end
 local channelColor={}
 function HUD.CastBaseColor(sample)
  local lanes=db.lanes
+ local h=HUD.HorizontalTimers
+ if h and h.CastPalette and h.config then
+  local chosen=h.CastPalette(sample or HUD.castIsChannel,HUD.castSpellName,sample,db.castColor,true)
+  if chosen==db.castColor then return chosen end
+  for i=1,3 do channelColor[i]=chosen[i]end
+  channelColor[4]=db.castColor[4]or 1;return channelColor
+ end
  if not lanes or not lanes.separateChannelColor or(not sample and not(nativeUnitChannelInfo and nativeUnitChannelInfo('player')))then return db.castColor end
  local chosen=lanes.channelColor or {.25,.8,1}
  for i=1,3 do channelColor[i]=chosen[i]end
@@ -2871,6 +3060,12 @@ function HUD.TransitionTint(kind,direction)
  local row=transitions[kind]
  return row and row.active and row[direction]or nativeTint(kind,direction)
 end
+local previewDirty,previewTintEnabled
+local function refreshTintPreviews()
+ if not previewDirty then return end
+ previewDirty=nil
+ if E.RefreshResourceTintPreviews then E.RefreshResourceTintPreviews()end
+end
 function A.Paint(quiet)
  if not db or not db.enabled or HUD.IsDisplaySuspended()then return end
  for _,kind in ipairs(metersOnly)do
@@ -2885,12 +3080,19 @@ function A.Paint(quiet)
      if a and a.tint and a.tintDirection then a.tint=HUD.TransitionTint(kind,a.tintDirection)end
     end
    end
-   if s.textInherit and not m.spiritTextActive then m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])end
+   HUD.PaintMeterReadout(m,s)
    Update(kind)
   end
  end
  if HUD.Shield and HUD.Shield.RefreshColor then HUD.Shield.RefreshColor()end
  HUD.PaintCastAuraColor()
+ local tintEnabled=db.statusTextAuraTint==true
+ if tintEnabled or previewTintEnabled then
+  local animating=S.Animating()
+  previewDirty=true
+  if not tintEnabled or not animating then refreshTintPreviews();previewDirty=animating end
+ end
+ previewTintEnabled=tintEnabled
  if not quiet then HUD.UpdateHealPrediction();if wakeRuntime then wakeRuntime()end end
 end
 local function feedsAuras()return db and db.enabled and not HUD.IsDisplaySuspended()end
@@ -2898,7 +3100,7 @@ local client={feedsAuras=feedsAuras,paint=A.Paint,power=function()return selecte
  wake=function()if wakeRuntime then wakeRuntime()end end}
 function client.hasManaReadout()
  return feedsAuras()and resourceIsDruid and selectedPowerType~=0
-   and db.mana.enabled~=false and db.druidManaReadout~=false and db.statusTextInherit~=false
+   and db.mana.enabled~=false and db.druidManaReadout~=false and db.statusTextAuraTint==true
 end
 function client.has(bar)
  if bar==3 then
@@ -2918,7 +3120,12 @@ function A.Configure()
  S.Attach('resources',client)
 end
 A.BeginScan,A.Observe,A.EndScan,A.Scan=S.BeginScan,S.Observe,S.Evaluate,S.Scan
-A.Animating,A.Tick=S.Animating,S.Tick
+A.Animating=S.Animating
+function A.Tick(now)
+ local animating=S.Tick(now)
+ if previewDirty and not animating then refreshTintPreviews()end
+ return animating
+end
 A.WatchesPower=S.WatchesPower
 end
 
@@ -2934,11 +3141,50 @@ function HUD.ReadoutMode(settings,kind)
 end
 function HUD.FormatMeterValue(settings,current,percent,kind)
  local mode=HUD.ReadoutMode(settings,kind)
- if mode==3 then return string.format('%d%%',percent)end
  local short=settings.abbreviatedOnly~=false or (not db.readoutFormat and mode==5)
- local value=short and AbbreviateNumbers(current)or string.format('%d',current)
- if mode==4 or mode==5 then return string.format('%s\n%d%%',value,percent)end
+ local m=meters[kind]
+ local count=mode~=3 and current or nil
+ local pct=(mode==3 or mode==4 or mode==5)and math.floor(percent)or nil
+ if m and m.formatMode==mode and m.formatShort==short and m.formatCurrent==count and m.formatPercent==pct then return m.formattedValue end
+ local value
+ if mode==3 then value=string.format('%d%%',pct)
+ else
+  value=short and AbbreviateNumbers(current)or string.format('%d',current)
+  if pct then value=string.format('%s\n%d%%',value,pct)end
+ end
+ if m then
+  m.formatMode,m.formatShort,m.formatCurrent,m.formatPercent=mode,short,count,pct
+  m.formattedValue=value
+ end
  return value
+end
+do
+ local function cacheReadout(text)
+  local setText=text.SetText
+  text.SetText=function(self,value)
+   if self.resourceTextValue==value then return end
+   self.resourceTextValue=value
+   if E.CountSample then E.CountSample('resourceTextWrites')end
+   setText(self,value)
+  end
+ end
+ local createMeter=CreateMeter
+ CreateMeter=function(kind)
+  createMeter(kind)
+  local m=meters[kind]
+  cacheReadout(m.text);cacheReadout(m.alertText)
+ end
+ local layoutRibbon=LayoutRibbon
+ LayoutRibbon=function(m,...)
+  if m.geometry and E.CountSample then E.CountSample('resourceGeometry')end
+  return layoutRibbon(m,...)
+ end
+end
+local function scanSpiritText()
+ local s=db.mana
+ if not db.enabled or not s.enabled or not s.textEnabled or s.spiritTapText==false or HUD.ReadoutMode(s,'mana')==1 then return end
+ if E.CountSample then E.CountSample('resourceAuraScans')end
+ HUD.ScanSpiritText()
 end
 local sourceInit=Init
 local function compactLayout()
@@ -2997,6 +3243,7 @@ Init=function()
  end
  -- One shared mode; retain every custom picker value for later use.
  if db.statusTextInherit==nil then db.statusTextInherit=true end
+ if db.statusTextAuraTint==nil then db.statusTextAuraTint=false end
  for _,kind in ipairs(resourceKinds)do
   db[kind].textColorMode=db.statusTextInherit and 1 or 2
   db[kind].textInherit=not not db.statusTextInherit
@@ -3038,13 +3285,47 @@ local syncDeathVisibility
 local deathRefresh={}
 local castEvents={generation=0}
 local lastMana,lastSuccess=casterMana()or 0,-100
+local function blocksResourceCast()
+ local h=HUD.HorizontalTimers
+ return h and (h.BlocksResources and h.BlocksResources(2)or h.Replaces(2))
+end
+local function cancelCastCompletion()
+ local task=castEvents.completion
+ if not task then return end
+ castEvents.completion=nil
+ for i=#queue,1,-1 do
+  if queue[i]==task then table.remove(queue,i);return end
+ end
+end
+do
+ local refreshCast=RefreshCast
+ local scheduleCastCompletion=ScheduleCastCompletion
+ ScheduleCastCompletion=function()
+  cancelCastCompletion()
+  -- The source scheduler appends one completion to the shared queue.
+  local index=#queue+1
+  scheduleCastCompletion()
+  castEvents.completion=queue[index]
+ end
+ RefreshCast=function(forceStop)
+  if blocksResourceCast() and (castPending or HUD.CastFX.result)then
+   castPending=false;castScheduleSerial=castScheduleSerial+1;HUD.CastFX.expectedEnd=nil
+   castEvents.active=nil;castEvents.generation=castEvents.generation+1
+   cancelCastCompletion()
+   ClearCastFlash()
+  end
+  refreshCast(forceStop)
+ end
+end
 local function stopRuntime()
  if not runtime.resourceTickInstalled then return end
  runtime.resourceTickInstalled=nil
+ runtime.resourceServicePending,runtime.resourceServiceActive=nil,nil
  runtime:SetScript('OnUpdate',nil)
 end
 local function resetDisplayWork()
  castEvents.active=nil;castEvents.deferred=nil;castEvents.generation=castEvents.generation+1
+ castEvents.completion=nil
  castPending=false;castScheduleSerial=castScheduleSerial+1;HUD.CastFX.expectedEnd=nil
  ClearCastFlash();StopTimers();HUD.ClearSegmentAnimations()
  for i=#queue,1,-1 do queue[i]=nil end
@@ -3118,8 +3399,9 @@ function HUD.ApplySettings(reason)
   return true
  end
  HUD.ClearSegmentAnimations()
- HUD.ScanSpiritText()
+ scanSpiritText()
  HUD.AuraColors.Configure()
+ if E.CountSample then E.CountSample('resourceLayouts')end
  applySource()
  if wasLayoutSuspended then
   lastMana,lastSuccess=casterMana()or 0,-100
@@ -3129,7 +3411,7 @@ function HUD.ApplySettings(reason)
    castPending=true;RefreshCast();ScheduleCastCompletion()
   end
  end
- HUD.AuraColors.Paint()
+ HUD.AuraColors.Paint(true)
  HUD.UpdateStatusIcons(true)
  HUD.UpdateHealPrediction()
  HUD.TickSpiritText(GetTime())
@@ -3179,6 +3461,9 @@ field(list,'healPrediction','Incoming healing on health pills','toggle')
 field(list,'healPredictionOpacity','Incoming-heal opacity (%)','range',5,80,5)
 list=section('Status text colors','status_text')
 field(list,'statusTextInherit','Inherit each segment color','toggle')
+local auraTint=field(list,'statusTextAuraTint','Apply spell tints to meter values','toggle')
+auraTint.default=false
+auraTint.tooltip='Health, power and shield values use their meter color while a configured buff or debuff tint is active. Your normal text colors return when the tint ends.'
 for _,kind in ipairs({'health','mana','shield'})do
  local f=field(list,kind..'.textColor',kind:gsub('^%l',string.upper)..' custom text color','color')
  f.visibleWhen={key='statusTextInherit',equals=false}
@@ -3243,15 +3528,31 @@ for i,v in ipairs(schema.sections)do if v.id=='layout'then table.remove(schema.s
 schema.note='Linked opposite-facing meters. Shared controls move, scale and curve both meters; appearance and timers remain individually configurable.'
 E.CPA.schemas.resources=schema;HUD.schema=schema
 local elapsed=0
-local function tick(_,dt)
+local function tick(_,dt,manual)
  if HUD.IsDisplaySuspended()or not db or not db.enabled then stopRuntime();return end
+ local now
+ local continuous,predictionTicked=false,false
+ if HUD.ContinuousSegmentsMoving()then
+  now=GetTime()
+  continuous=HUD.TickContinuousSegments(now)
+  if meters.health.continuous then
+   predictionTicked=true
+   continuous=HUD.TickHealPrediction(now)or continuous
+  end
+ end
+ if not (manual or runtime.resourceServicePending or runtime.resourceServiceActive)then
+  if not continuous then stopRuntime()end
+  return
+ end
  -- Cast motion/result effects follow every rendered frame; idle work sleeps.
  local casting=castPending or HUD.CastFX.result or(HUD.TimerLanes and HUD.TimerLanes.swingAnimating)
  for _,m in pairs(meters)do if m.cast.active then casting=true;break end end
  local cadence=casting and 0 or((next(HUD.segmentAnimations)or HUD.AuraColors.Animating()or(HUD.MergedShield and HUD.MergedShield.animating)or(meters.health and meters.health.visibilityFade)or(meters.mana and meters.mana.visibilityFade)or(meters.mana and meters.mana.spiritTextPulseStarted))and .016 or .03)
  elapsed=elapsed+dt;if elapsed<cadence then return end;elapsed=0
- local now=GetTime()
- for n=#queue,1,-1 do local task=queue[n];if task[1]<=now then table.remove(queue,n);task[2]()end end
+ now=now or GetTime()
+ runtime.resourceServicePending=nil
+ for n=#queue,1,-1 do local task=queue[n];if task and task[1]<=now then table.remove(queue,n);task[2]()end end
+ if not castPending then cancelCastCompletion()end
  local alive=#queue>0
  if db and db.enabled then
   for gate in pairs(activeGates)do
@@ -3262,9 +3563,9 @@ local function tick(_,dt)
     if progress>=1 then activeGates[gate]=nil else alive=true end
    else activeGates[gate]=nil end
   end
-  if fiveSecondExpires>now then alive=true end
   for frame,pulse in pairs(pulses)do
-   if frame:IsVisible()and frame:GetParent():GetAlpha()>0 then
+   if E.ReducedMotion and E.ReducedMotion()then pulse:Stop();frame:SetAlpha(1)
+   elseif frame:IsVisible()and frame:GetParent():GetAlpha()>0 then
     local t=((now-pulse.started)/1.05)%2;if t>1 then t=2-t end
     t=t*t*(3-2*t);frame:SetAlpha(1-(1-pulse.minimum)*t);alive=true
    end
@@ -3276,19 +3577,23 @@ local function tick(_,dt)
  if db and HUD.AuraColors.Tick(now)then alive=true end
  if db and HUD.TickSegments(now)then alive=true end
  if db and HUD.TickLowSegmentWarnings(now)then alive=true end
- if db and HUD.UpdateHealPrediction()then alive=true end
+ if db and not predictionTicked and HUD.TickHealPrediction(now)then alive=true end
  if HUD.MergedShield and HUD.MergedShield.Tick(now)then alive=true end
  if db and HUD.TickSpiritText(now)then alive=true end
  if HUD.TimerLanes and HUD.TimerLanes.Tick(now)then alive=true end
  if HUD.Shield and HUD.Shield.TickWarning and HUD.Shield.TickWarning(now)then alive=true end
- if not alive then stopRuntime()end
+ runtime.resourceServiceActive=alive
+ if not (alive or continuous or runtime.resourceServicePending)then stopRuntime()end
 end
-wakeRuntime=function()
- if runtime.resourceTickInstalled or HUD.IsDisplaySuspended()or not db or not db.enabled then return end
+wakeRuntime=function(continuousOnly)
+ if HUD.IsDisplaySuspended()or not db or not db.enabled then return end
+ if not continuousOnly then runtime.resourceServicePending=true end
+ if runtime.resourceTickInstalled then return end
+ elapsed=0
  runtime.resourceTickInstalled=true
  runtime:SetScript('OnUpdate',tick)
 end
-HUD.Tick=function(dt)tick(runtime,dt or .03)end
+HUD.Tick=function(dt)tick(runtime,dt or .03,true)end
 runtime:SetScript('OnEvent',function()if pendingApply then HUD.ApplySettings()end end)
 events=CreateFrame('Frame');HUD.events=events
 events:RegisterEvent('PLAYER_LOGIN')
@@ -3367,6 +3672,9 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
  end
  if HUD.IsDisplaySuspended()then return end
  if event=='PLAYER_REGEN_ENABLED'and HUD.Shield and HUD.Shield.pendingLoad then HUD.Shield.Apply()end
+ if (event=='PLAYER_REGEN_ENABLED'or event=='PLAYER_REGEN_DISABLED')and HUD.TimerLanes and HUD.TimerLanes.enabled and HUD.TimerLanes.SyncPowerTickers then
+  HUD.TimerLanes.SyncPowerTickers(true)
+ end
  if unit=='target'and(event=='UNIT_FACTION'or event=='UNIT_FLAGS'or event=='UNIT_HEALTH')then
   if event~='UNIT_HEALTH'or(HUD.enemyTarget and UnitIsDeadOrGhost and UnitIsDeadOrGhost('target'))then
    if HUD.RefreshEnemyTarget()then Update('mana');wakeRuntime()end
@@ -3382,6 +3690,10 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
   if powerChanged and powerEvent then HUD.AuraColors.EndScan(true)end
   HUD.ApplyPowerColor()
   if E.RefreshResourceEditor and E.configWindow and E.configWindow:IsShown()then E.RefreshResourceEditor()end
+ end
+ if event:sub(1,15)=='UNIT_SPELLCAST_' and blocksResourceCast()then
+  if event=='UNIT_SPELLCAST_SUCCEEDED'then lastSuccess=GetTime();StartFiveSecond(spellName,rank,spellID)end
+  return
  end
  if event=='UNIT_SPELLCAST_START'or event=='UNIT_SPELLCAST_CHANNEL_START'then castEvents.Begin(event,spellName,lineID)end
  if not castEvents.Accept(event,unit,spellName,rank,lineID)then return end
@@ -3403,11 +3715,17 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
  elseif event=='UNIT_SPELLCAST_DELAYED'or event=='UNIT_SPELLCAST_CHANNEL_UPDATE'then RefreshCast();ScheduleCastCompletion()
  elseif event:sub(1,15)=='UNIT_SPELLCAST_'then RefreshCast()
  elseif event=='UNIT_AURA'then
-  if not (HUD.TimerLanes and HUD.TimerLanes.RefreshAuras())then HUD.AuraColors.Scan()end
+  if not (HUD.TimerLanes and HUD.TimerLanes.RefreshAuras())then
+   if E.CountSample and E.ConditionalColors.HasRules()then E.CountSample('resourceAuraScans')end
+   HUD.AuraColors.Scan()
+  end
   HUD.UpdateStatusIcons(true)
-  HUD.ScanSpiritText()
+  scanSpiritText()
   for c in pairs(containers)do scanContainer(c)end
   Update('health');Update('mana')
+ elseif event=='UNIT_HEALTH'or event=='UNIT_MAXHEALTH'then
+  if not db.health.enabled then return end
+  Update('health');HUD.UpdateHealPrediction(true)
  else
   if event=='UNIT_MANA'then
    local value=casterMana()or 0
@@ -3419,7 +3737,7 @@ local function eventHandler(_,event,unit,spellName,rank,lineID,spellID)
    unlocked=false
    if db.layoutHidden then HUD.ApplySettings(deathRefresh)else applySource()end
   else Update('health');Update('mana');if event=='PLAYER_ENTERING_WORLD'then
-   RefreshCast();if HUD.TimerLanes then HUD.TimerLanes.RefreshAuras()end
+   HUD.UpdateHealPrediction();RefreshCast();if HUD.TimerLanes then HUD.TimerLanes.RefreshAuras()end
   end end
  end
  wakeRuntime()

@@ -27,14 +27,8 @@ local function phaseAt(m,now)
  return 1-(age-.25)/.25,true
 end
 local function restore(m)
- local s=db.mana
  textHeight(m,1,true);m.spiritTextHeight=nil
- if s.textColorMode==3 then
-  local c=db.shield and db.shield.textColor or s.color
-  m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])
- elseif s.textInherit then local c=HUD.ResourceColor('mana',s);m.text:SetTextColor(c[1],c[2],c[3],s.textColor[4])
- else m.text:SetTextColor(unpack(s.textColor))end
- m.alertText:SetTextColor(unpack(s.lowColor))
+ HUD.PaintMeterReadout(m,db.mana)
  nativeWarning(m,'mana')
 end
 local function refresh(m,now,force)
@@ -45,10 +39,10 @@ local function refresh(m,now,force)
   if m.spiritTextActive then m.spiritTextActive=nil;m.spiritTextPulseStarted=nil;m.spiritTextFrom=nil;restore(m)end
   return false
  end
- if not m.spiritTextActive or force then
-  m.text:SetTextColor(1,.3,.85,1);m.alertText:SetTextColor(1,.3,.85,1)
+ if not m.spiritTextActive then
+  m.spiritTextActive=true
+  HUD.PaintMeterReadout(m,s)
  end
- m.spiritTextActive=true
  -- The magenta readout replaces the low-mana flash while Spirit Tap lasts.
  m.alertAnimation:Stop();m.alertPulse:SetAlpha(1);m.alertGate:SetAlpha(0)
  local phase,running=phaseAt(m,now)

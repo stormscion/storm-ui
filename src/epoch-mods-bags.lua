@@ -11,21 +11,32 @@ local defaults = {[0]={misc=true}, [1]={quest=true}, [2]={consumables=true},
 local inventoryBags={0,1,2,3,4}
 local bankBags={-1,5,6,7,8,9,10,11}
 local bankOpen=false
+local function isBankBag(bag) return bag>=5 and bag<=11 end
 local function unifiedEnabled(s)
     return s.unified and s.unified.enabled==true or false
 end
-function B.UnifiedBagOrder(settings)
-    local last=NUM_BAG_SLOTS or 4
+function B.BagInventoryID(id)
+    if isBankBag(id) and BankButtonIDToInvSlotID then return BankButtonIDToInvSlotID(id,1) end
+    return ContainerIDToInventoryID(id)
+end
+function B.UnifiedBagOrder(settings,bank)
+    local first,last=1,NUM_BAG_SLOTS or 4
     local order,seen={0},{}
     local saved=settings and settings.bagOrder
+    if bank then
+        local purchased=GetNumBankSlots and GetNumBankSlots() or NUM_BANKBAGSLOTS or 7
+        first,last=5,4+math.min(7,math.floor(purchased))
+        order[1]=-1
+        saved=settings and settings.bankBagOrder
+    end
     if type(saved)=='table' then
         for _,id in ipairs(saved) do
-            if type(id)=='number' and id>=1 and id<=last and id==math.floor(id) and not seen[id] then
+            if type(id)=='number' and id>=first and id<=last and id==math.floor(id) and not seen[id] then
                 order[#order+1]=id;seen[id]=true
             end
         end
     end
-    for id=1,last do if not seen[id] then order[#order+1]=id end end
+    for id=first,last do if not seen[id] then order[#order+1]=id end end
     return order
 end
 local function showAffinities()
@@ -136,6 +147,7 @@ do
 local glowDriver=CreateFrame('Frame')
 local buttons=setmetatable({},{__mode='k'})
 local fading={}
+local moving,nextStep,update={},0
 local slots,loot,qualityPending={},{},{}
 local enabled,ready,scanAt,waitingForCursor
 local formats
@@ -228,9 +240,64 @@ local function buttonSlot(button,state)
     local slot=button:GetID()
     if carried(bag) and type(slot)=='number' and slot>0 then return bag,slot end
 end
+local function stopShine(button,state)
+    if not moving[button] then return end
+    moving[button]=nil
+    state.spark:Hide()
+    state.trail:Hide()
+end
 local function clearGlow(button,state)
     fading[button]=nil
+    stopShine(button,state)
     if state.glow then state.glow:Hide() end
+end
+local function anchorGlow(texture,icon)
+    texture:ClearAllPoints()
+    texture:SetAllPoints(icon)
+end
+local function newSpark(button,icon)
+    local t=button:CreateTexture(nil,'OVERLAY')
+    t:SetTexture([[Interface\AddOns\EpochModsStormscion\Media\CPA\PortraitSpark.tga]],false)
+    t:SetBlendMode('ADD')
+    t.epochQualityDecoration=true
+    t:SetAllPoints(icon)
+    t:Hide()
+    return t
+end
+-- Keep the drawing rectangle on the icon as One Bag moves or scales the slot.
+-- UVs outside [0,1] clamp to the non-tiled spark's transparent outer texels.
+local function drawSpark(t,phase,span,alpha)
+    local x,y
+    if phase<1 then x,y=phase,0
+    elseif phase<2 then x,y=1,phase-1
+    elseif phase<3 then x,y=3-phase,1
+    else x,y=0,4-phase end
+    local scale=1/span
+    local left,top=.5-(.065+.87*x)*scale,.5-(.065+.87*y)*scale
+    t:SetTexCoord(left,left+scale,top,top+scale)
+    t:SetAlpha(alpha)
+end
+local function moveShine(state,now,alpha)
+    local phase=(now/1.2+state.offset)%4
+    drawSpark(state.trail,(phase-.115)%4,.48,alpha*.58)
+    drawSpark(state.spark,phase,.64,alpha)
+end
+local function startShine(button,state,key,r,g,b)
+    if (button.IsVisible and not button:IsVisible()) or (E.ReducedMotion and E.ReducedMotion()) then
+        stopShine(button,state)
+        return
+    end
+    if not state.spark then
+        state.trail=newSpark(button,state.anchor);state.spark=newSpark(button,state.anchor)
+    end
+    state.trail:SetVertexColor(r,g,b)
+    state.spark:SetVertexColor(.62+.38*r,.62+.38*g,.62+.38*b)
+    -- Stagger adjacent drops, keeping each phase stable through refreshes.
+    state.offset=(key*1.527864)%4
+    if not next(moving) then glowDriver:SetScript('OnUpdate',update) end
+    moving[button]=state
+    moveShine(state,GetTime(),1)
+    state.trail:Show();state.spark:Show()
 end
 local function paint(button,state)
     local bag,slot=buttonSlot(button,state)
@@ -239,39 +306,42 @@ local function paint(button,state)
     local fade=fading[button]
     if enabled and entry and (entry.fresh>0 or fade)
         and entry.link==GetContainerItemLink(bag,slot) then
+        local name=button:GetName()
+        local icon=(name and (_G[name..'IconTexture'] or _G[name..'Icon'])) or button.art or button.icon or button.Icon
+        if not icon or icon.epochQualityDecoration or not icon.SetTexCoord or icon.IsShown and not icon:IsShown() then
+            clearGlow(button,state);return
+        end
+        if not state.glow then
+            local glow=button:CreateTexture(nil,'OVERLAY')
+            glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
+            glow:SetBlendMode('ADD')
+            glow.epochQualityDecoration=true
+            -- Crop the native glow's transparent margins and outer bloom.
+            glow:SetTexCoord(.17,.83,.17,.83)
+            state.glow=glow
+        end
+        if state.anchor~=icon then
+            anchorGlow(state.glow,icon)
+            if state.spark then
+                anchorGlow(state.trail,icon);anchorGlow(state.spark,icon)
+            end
+            state.anchor=icon
+        end
         if entry.fresh>0 then
             fading[button]=nil
-            if not state.glow then
-                local glow=button:CreateTexture(nil,'OVERLAY')
-                glow:SetTexture([[Interface\Buttons\UI-ActionButton-Border]])
-                glow:SetBlendMode('ADD')
-                glow.epochQualityDecoration=true
-                state.glow=glow
-            end
-            -- Crop the native glow's transparent margins and outer bloom.
-            -- Keep additive pixels inside this slot, even beside another drop.
-            local name=button:GetName()
-            local icon=(name and (_G[name..'IconTexture'] or _G[name..'Icon'])) or button.art or button.icon or button.Icon
-            if not icon or icon.epochQualityDecoration or not icon.GetWidth then icon=button end
-            if state.anchor~=icon then
-                local glow=state.glow
-                glow:ClearAllPoints()
-                glow:SetTexCoord(.17,.83,.17,.83)
-                glow:SetPoint('TOPLEFT',icon,'TOPLEFT',0,0)
-                glow:SetPoint('BOTTOMRIGHT',icon,'BOTTOMRIGHT',0,0)
-                state.anchor=icon
-            end
             local color=entry.quality and entry.quality>=2 and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[entry.quality]
-            if color then state.glow:SetVertexColor(color.r,color.g,color.b)
-            else state.glow:SetVertexColor(1,.75,.22) end
+            local r,g,b=1,.75,.22
+            if color then r,g,b=color.r,color.g,color.b end
+            state.glow:SetVertexColor(r,g,b)
             state.glow:SetAlpha(1);state.glow:Show()
+            startShine(button,state,key,r,g,b)
             return
         elseif fade.key==key and fade.link==entry.link then return end
     end
     clearGlow(button,state)
 end
 
-local function update()
+update=function()
     local now=GetTime()
     if scanAt and now>=scanAt then
         scanAt=nil
@@ -287,7 +357,24 @@ local function update()
         if left<=0 then clearGlow(button,buttons[button])
         else buttons[button].glow:SetAlpha(left) end
     end
-    if not scanAt and not next(fading) then glowDriver:SetScript('OnUpdate',nil) end
+    if next(moving) and now>=nextStep then
+        nextStep=now+1/30
+        local reduced=E.ReducedMotion and E.ReducedMotion()
+        for button,state in pairs(moving) do
+            if reduced then stopShine(button,state)
+            else
+                local fade=fading[button]
+                moveShine(state,now,fade and 1-(now-fade.started)/fadeTime or 1)
+            end
+        end
+    end
+    if not scanAt and not next(fading) and not next(moving) then glowDriver:SetScript('OnUpdate',nil) end
+end
+function B.RefreshLootMotion()
+    if not enabled then return end
+    for button,state in pairs(buttons) do
+        if state.glow and state.glow:IsShown() then paint(button,state) end
+    end
 end
 local function queueScan()
     if waitingForCursor or scanAt then return end
@@ -918,7 +1005,7 @@ local function placeGeneral(slots,s,move,checkpoint)
 end
 
 -- Compact stacks, fill specialty slots, then sort and place general slots.
-local function planContainer(slots,s,keys,unified,checkpoint)
+local function planContainer(slots,s,keys,unified,checkpoint,bagOrder)
     local current=copySlots(slots)
     local actions,partials={},{}
     local currentKey=B.InventoryKey(current,keys)
@@ -941,14 +1028,19 @@ local function planContainer(slots,s,keys,unified,checkpoint)
         if destination and destination.item and destination.item.id==6948 then pinned=destination end
     end
     local groupItems=not mergeOnly and (not unified or s.groupSimilar~=false)
-    local displayOrder,bagRanks=current
+    local displayOrder=current
     if unified and not mergeOnly and s.unified and type(s.unified.bagOrder)=='table' then
-        bagRanks={}
-        for i,id in ipairs(B.UnifiedBagOrder(s.unified)) do bagRanks[id]=i end
+        bagOrder=B.UnifiedBagOrder(s.unified)
+    end
+    if bagOrder then
+        local bagRanks={}
+        for i,id in ipairs(bagOrder) do bagRanks[id]=i end
         displayOrder={}
         for i,entry in ipairs(current) do displayOrder[i]=entry end
         table.sort(displayOrder,function(a,b)
-            if a.bag~=b.bag then return bagRanks[a.bag]<bagRanks[b.bag] end
+            if a.bag~=b.bag then
+                return (bagRanks[a.bag] or #bagOrder+a.bag)<(bagRanks[b.bag] or #bagOrder+b.bag)
+            end
             return a.slot<b.slot
         end)
     end
@@ -985,8 +1077,12 @@ local function planContainer(slots,s,keys,unified,checkpoint)
     if groupItems and not placeGeneral(general,s,move,checkpoint)then return nil,'Could not place the compacted stacks safely.' end
     return {actions=actions,baselineMoves=#actions,plannedMoves=#actions,fallback=false,target=currentKey}
 end
-function B.PlanBank(slots,s,keys,checkpoint)
-    return planContainer(slots,s,keys,false,checkpoint)
+function B.PlanBank(slots,s,keys,checkpoint,manual)
+    local order
+    if manual and unifiedEnabled(s) and type(s.unified.bankBagOrder)=='table' then
+        order=B.UnifiedBagOrder(s.unified,true)
+    end
+    return planContainer(slots,s,keys,false,checkpoint,order)
 end
 function B.PlanUnified(slots,s,keys,checkpoint)
     return planContainer(slots,s,keys,true,checkpoint)
@@ -994,10 +1090,13 @@ end
 function B.PlanEmptyBag(slots,bag,keys)
     local current=copySlots(slots)
     local actions,sources,targets={},{},{}
+    local bank=isBankBag(bag)
     for _,slot in ipairs(current) do
         if slot.bag==bag then
             if slot.item then sources[#sources+1]=slot end
-        elseif slot.bag>=0 and slot.bag<=4 then targets[#targets+1]=slot end
+        elseif (bank and (slot.bag==-1 or isBankBag(slot.bag))) or (not bank and slot.bag>=0 and slot.bag<=4) then
+            targets[#targets+1]=slot
+        end
     end
     local key=B.InventoryKey(current,keys)
     local function move(source,target)
@@ -1042,7 +1141,7 @@ local function snapshot(s,bank,keys,verifyOnly,unified)
         local _, family = GetContainerNumFreeSlots(bag)
         family=family or 0
         local enabled=unified or active(s,bag)
-        layout[i]=size..':'..family..':'..(enabled and '1' or '0')..':'..tostring(bag>0 and GetInventoryItemLink('player',ContainerIDToInventoryID(bag)) or '-')
+        layout[i]=size..':'..family..':'..(enabled and '1' or '0')..':'..tostring(bag>0 and GetInventoryItemLink('player',B.BagInventoryID(bag)) or '-')
         if enabled or hearthstone then
             for slot=1,size do
                 local texture,count,locked = GetContainerItemInfo(bag,slot)
@@ -1170,7 +1269,13 @@ local function execute(action)
     end
     return true
 end
-function B.Organize(bank,automatic,emptyBag)
+local function emptyBagOpen(bank)
+    local unified=B.Unified
+    if not unified then return false end
+    if bank then return unified.BankOpen and unified.BankOpen() end
+    return unified.open
+end
+function B.Organize(bank,automatic,emptyBag,remove)
     bank=bank==true
     if automatic and(not B.AutoSort or not B.AutoSort.CanRun(bank))then return false,'busy'end
     if not automatic and B.MerchantActionsPending()then E.Print('Wait for merchant actions to finish before organizing.');return false,'busy'end
@@ -1183,10 +1288,19 @@ function B.Organize(bank,automatic,emptyBag)
     local s=settings()
     local keys=newInventoryKeys()
     local unified=not bank and unifiedEnabled(s)
-    if emptyBag and (not unified or not B.Unified or not B.Unified.open or emptyBag<1 or emptyBag>4 or GetContainerNumSlots(emptyBag)<1)then return end
+    local bagLink
+    if emptyBag then
+        if emptyBag<1 or emptyBag>11 or isBankBag(emptyBag)~=bank then return end
+        if not unifiedEnabled(s) or not emptyBagOpen(bank) or GetContainerNumSlots(emptyBag)<1 then return end
+        if bank or remove then
+            bagLink=GetInventoryItemLink('player',B.BagInventoryID(emptyBag))
+            if not bagLink or (remove and not B.Unified.RemoveEmptyBag) then return end
+        end
+    end
     local slots,signature,layout,missing=snapshot(s,bank,keys,not automatic,unified)
     if automatic and not slots then return false,signature,missing end
     job={elapsed=0,wait=0,steps=0,layout=layout,bank=bank,unified=unified,automatic=automatic==true,keys=keys,emptyBag=emptyBag,
+        bagLink=bagLink,removeBag=remove,
         mergeOnly=unifiedEnabled(s) and s.unified.categories==true}
     if automatic then job.initialSlots=slots;job.initialSignature=signature end
     if B.AutoSort then B.AutoSort.Started(bank,automatic)end
@@ -1196,14 +1310,13 @@ function B.Organize(bank,automatic,emptyBag)
 end
 function B.OrganizeBank() B.Organize(true) end
 function B.EmptyBag(bag,remove)
-    if type(bag)=='number'and bag==math.floor(bag)and B.Organize(false,false,bag)then
-        if remove then job.removeBag=GetInventoryItemLink('player',ContainerIDToInventoryID(bag))end
+    if type(bag)=='number' and bag==math.floor(bag) and B.Organize(isBankBag(bag),false,bag,remove) then
         return true
     end
 end
 
 local function beginPlan(slots,s,signature)
-    local planner=job.bank and B.PlanBank or job.unified and B.PlanUnified or B.Plan
+    local planner=job.unified and B.PlanUnified or B.Plan
     local keys,emptyBag=job.keys,job.emptyBag
     local task={signature=signature}
     -- The virtual solver yields without touching the live inventory.
@@ -1213,6 +1326,7 @@ local function beginPlan(slots,s,signature)
     end
     task.thread=coroutine.create(function()
         if emptyBag then return B.PlanEmptyBag(slots,emptyBag,keys) end
+        if job.bank then return B.PlanBank(slots,s,keys,checkpoint,not job.automatic) end
         return planner(slots,s,keys,checkpoint)
     end)
     job.planning=task
@@ -1229,7 +1343,8 @@ local function advancePlan()
         return false
     end
     if job.removeBag and (plan.remaining>0 or not plan.bagDestination)then
-        stop('Make room in the other bags for the contents and the bag itself.');return false
+        local storage=job.bank and 'the bank' or 'the other bags'
+        stop('Make room in '..storage..' for the contents and the bag itself.');return false
     end
     job.plan,job.index,job.planSignature=plan,1,task.signature
     return true
@@ -1237,14 +1352,19 @@ end
 
 driver:SetScript('OnUpdate',function(_,dt)
     if not job then return end
-    if job.emptyBag and(not B.Unified or not B.Unified.open)then stop('Bag emptying stopped because the bags closed.',true);return end
     if job.bank and not bankOpen then stop('Bank sorting stopped: bank closed.');return end
+    if job.emptyBag and not emptyBagOpen(job.bank) then
+        stop(job.bank and 'Bag emptying stopped because One Bank closed.' or 'Bag emptying stopped because the bags closed.',true);return
+    end
     if job.automatic and B.AutoSort and not B.AutoSort.CanRun(job.bank)then stop();return end
     job.elapsed=job.elapsed+dt;job.wait=job.wait+dt
     if not E.ModuleEnabled('bags') or InCombatLockdown() or UnitIsDeadOrGhost('player') then stop('Bag sorting stopped.');return end
     if GetCursorInfo() then stop('Bag sorting stopped: the cursor is occupied.');return end
     if job.elapsed>120 or job.steps>1000 then stop('Bag sorting stopped at its safety limit.');return end
     if job.wait<.03 then return end
+    if job.bagLink and GetInventoryItemLink('player',B.BagInventoryID(job.emptyBag))~=job.bagLink then
+        stop('Bag emptying stopped because the equipped bag changed.');return
+    end
     if job.planning then
         if not advancePlan() then return end
         -- Verify the inventory again before applying the first planned move.
@@ -1311,13 +1431,14 @@ driver:SetScript('OnUpdate',function(_,dt)
         if finalSignature~=sig then invalidatePlan();return end
         if job.emptyBag then
             if job.removeBag then
-                local bag,link,dest=job.emptyBag,job.removeBag,job.plan.bagDestination
+                local bag,link,dest=job.emptyBag,job.bagLink,job.plan.bagDestination
                 stop(nil,true)
                 B.Unified.RemoveEmptyBag(bag,link,dest.bag,dest.slot)
                 return
             end
             local left=job.plan.remaining
-            stop(left==0 and 'Bag is empty.' or (left..' stack(s) remain. No compatible space in the other carried bags.'),true)
+            local storage=job.bank and 'the rest of the bank' or 'the other carried bags'
+            stop(left==0 and 'Bag is empty.' or (left..' stack(s) remain. No compatible space in '..storage..'.'),true)
             return
         end
         if job.mergeOnly then stop('Stacks combined.',true);return end
@@ -1405,6 +1526,10 @@ local function attach(frame)
     if frame.epochBagAffinity then return end
     local portrait=frame==BankFrame and frame or _G[frame:GetName()..'Portrait']
     if not portrait then return end
+    if B.Unified and B.Unified.BindTitle then
+        local title=frame==BankFrame and (BankFrameTitleText or BankFrameTitle)or _G[frame:GetName()..'Name']
+        B.Unified.BindTitle(frame,title)
+    end
     local icon=CreateFrame('Button',nil,frame)
     icon:SetAllPoints(portrait);icon:SetFrameLevel(frame:GetFrameLevel()+3)
     icon:SetScript('OnClick',function(self)B.OpenAffinityMenu(frameBag(self:GetParent()),self)end)
@@ -1526,7 +1651,7 @@ schema.sections[3]={title='Equipment quality borders',fields={{key='equipmentQua
     {key='excludeBagBarQualityBorders',label='Skip equipped bag buttons',type='toggle',default=true,
     tooltip='Hide Storm UI quality borders on the equipped bag buttons beside the action bars and on bank bag-slot buttons. Items inside bags and bank storage keep their quality borders. Uncheck to decorate equipped bag buttons too.'}}}
 schema.sections[4]={id='newLootGlow',title='New loot',fields={{key='newLootGlow',label='Glow on newly looted items',type='toggle',default=true,
-    tooltip='Highlights newly looted stacks in separate bags and the unified bag. Hover over a highlighted stack to fade its glow.'}}}
+    tooltip='A glint travels around each new stack until you hover over it. Reduced motion keeps the glow still.'}}}
 for _,bag in ipairs(inventoryBags) do
     local fields={}
     for _,c in ipairs(categories) do

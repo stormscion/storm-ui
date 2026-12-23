@@ -12,6 +12,7 @@ function L.DurationIconArt(source,item,selection)
 end
 function L.DurationRingArt(slot,source,fraction)
  local a=slot.selected
+ if L.config[slot.key..'IconMode']==1 then return end
  if (source==12 or source==13)and a then return L.DurationIconArt(source)end
  if L.config[slot.key..'IconRing'] and source>=4 and source<=7 and fraction>0 and a and a.duration>0 then
   return L.DurationIconArt(source,slot.currentItem,a)
@@ -41,7 +42,7 @@ end
 function L.SyncPowerTickers(enabled)
  local timers=EpochModsStormscion.PlayerTimers
  if not(timers and timers.SetResourceTickers)then return end
- local energy,mana=false,false
+ local energy,mana=enabled and L.readoutEnergy or false,enabled and L.readoutMana or false
  if enabled then
   for _,slot in pairs(L.slots)do
    if slot.available then
@@ -59,10 +60,10 @@ function L.SyncPowerTickers(enabled)
  timers.SetResourceTickers(energy,mana)
 end
 function L.WakePowerTicker()API.Wake()end
-function L.PaintTickerFace(cell,size,gain,alpha,r,g,b)
+function L.PaintTickerFace(cell,size,gain,alpha,r,g,b,filled)
  local face=cell.tickerFace
  if not face then
-  local disc=cell:CreateTexture(nil,'ARTWORK')
+  local disc=cell:CreateTexture(nil,'BACKGROUND')
   disc:SetTexture(R.ResourceIconBadge);disc:SetVertexColor(0,0,0,.96)
   disc:SetPoint('CENTER',cell,'CENTER')
   local text=cell:CreateFontString(nil,'OVERLAY')
@@ -70,6 +71,7 @@ function L.PaintTickerFace(cell,size,gain,alpha,r,g,b)
   face={disc=disc,text=text};cell.tickerFace=face
  end
  if face.size~=size then face.disc:SetSize(size,size);face.size=size end
+ if not filled and face.fill and face.fill:IsShown()then face.fill:Hide()end
  if not face.disc:IsShown()then face.disc:Show()end
  local text=face.text
  if gain and alpha and alpha>0 then
@@ -86,7 +88,9 @@ function L.PaintTickerFace(cell,size,gain,alpha,r,g,b)
 end
 function L.HideTickerFace(cell)
  local face=cell.tickerFace
- if face and face.disc:IsShown()then face.disc:Hide();face.text:Hide()end
+ if not face then return end
+ if face.disc:IsShown()then face.disc:Hide();face.text:Hide()end
+ if face.fill and face.fill:IsShown()then face.fill:Hide()end
 end
 local rows=32
 local function paintArc(cell,mesh,layer,size,width,phase,r,g,b,alpha)
@@ -152,6 +156,43 @@ function L.HideDurationRing(cell)
   end
  end
 end
+-- Same bottom-up crop of Circle.tga as the player's level medallion.
+-- A texture on the cell keeps custom artwork and gain text in their own
+-- layers without another frame, timer, or a mesh of individually drawn arcs.
+function L.PaintTickerFill(cell,diameter,phase,r,g,b,fillAlpha,gain,gainAlpha,art)
+ L.HideDurationRing(cell)
+ if cell.readoutText and cell.readoutText:IsShown()then cell.readoutText:Hide()end
+ local inset=math.min(1,diameter*.05)
+ local size=diameter-2*inset
+ if art then R.PaintResourceIcon(cell,art,size,inset)else R.HideResourceIcon(cell)end
+ L.PaintTickerFace(cell,diameter,gain,gainAlpha,1,1,1,true)
+ local face=cell.tickerFace
+ local fill=face.fill
+ if not fill then
+  fill=cell:CreateTexture(nil,'OVERLAY');face.fill=fill
+  fill:SetTexture(R.ResourceIconBadge)
+ end
+ local resized=face.diameter~=diameter
+ if resized then
+  face.diameter=diameter
+  fill:ClearAllPoints();fill:SetPoint('BOTTOM',cell,'CENTER',0,-size*.5);fill:SetWidth(size)
+ end
+ local fraction=math.min(1,math.max(0,phase or 0))
+ if resized or face.phase~=fraction then
+  face.phase=fraction
+  if fraction>0 then
+   fill:SetHeight(size*fraction);fill:SetTexCoord(0,1,1-fraction,1)
+  end
+ end
+ local opacity=(fillAlpha or 1)*(art and .62 or .82)
+ if face.fillR~=r or face.fillG~=g or face.fillB~=b or face.fillAlpha~=opacity then
+  fill:SetVertexColor(r,g,b,opacity)
+  face.fillR,face.fillG,face.fillB,face.fillAlpha=r,g,b,opacity
+ end
+ if fraction>0 and opacity>0 then
+  if not fill:IsShown()then fill:Show()end
+ elseif fill:IsShown()then fill:Hide()end
+end
 local function hide(slot)
  local cell=slot.durationIcon
  if cell and cell:IsShown()then cell:Hide()end
@@ -159,20 +200,24 @@ end
 function L.DurationIconWanted(slot,now,preview)
  local source=slot.playingSource or slot.source
  local a=slot.selected
+ local mode=L.config[slot.key..'IconMode']
+ if mode==1 and not L.config[slot.key..'Value']then return false end
  if slot.iconRing and slot.host:IsShown()then return true end
- return (source==4 or source==5 or source==6 or source==7) and L.enabled and L.db.enabled and L.DisplayMode('icon')~='off' and slot.available and slot.meter
-  and L.db[slot.meter.kind].textEnabled and slot.fill and slot.host:IsShown()
-  and L.IconAllowed(source,slot.currentItem,a) and L.FillOpacity(slot.key)>.005
-  and (preview or (a and a.duration>0 and a.expires>now))
+ return (source==3 and mode or source==4 or source==5 or source==6 or source==7 or mode==1 and (source==12 or source==13)) and L.enabled and L.db.enabled and slot.available and slot.meter
+  and slot.fill and slot.host:IsShown()
+  and (mode or L.IconAllowed(source,slot.currentItem,a)) and L.FillOpacity(slot.key)>.005
+  and (preview or source==3 or source==12 or source==13 or (a and a.duration>0 and a.expires>now))
 end
 function L.UpdateDurationIcons(now)
- local enabled=L.enabled and L.db and L.db.enabled and (L.hasIconRing or L.DisplayMode('icon')~='off')
+ local enabled=L.enabled and L.db and L.db.enabled and (L.hasIconRing or L.hasExplicitIcons or L.DisplayMode('icon')~='off')
  if not enabled and not L.durationIconsVisible then return end
  L.durationIconsVisible=false
  local preview=API.Preview()
  for _,slot in pairs(L.slots)do
   local wanted=enabled and L.DurationIconWanted(slot,now,preview)
-  local icon=wanted and (slot.iconRing or L.DurationIconArt(slot.playingSource or slot.source,slot.currentItem,slot.selected))
+  local mode=L.config[slot.key..'IconMode']
+  local icon=wanted and (slot.iconRing or L.DurationIconArt(slot.playingSource or slot.source,slot.currentItem,slot.selected)or (slot.playingSource==3 and L.BuiltinTimers[3].icon))
+  if icon and mode==3 then icon=L.CustomIcon(L.config,slot.key,icon)end
   if not icon then hide(slot)
   else
    local cell=slot.durationIcon
@@ -193,16 +238,25 @@ function L.UpdateDurationIcons(now)
     cell.size=diameter
    end
    local fill=slot.fill
-   if ticker then
-    R.HideResourceIcon(cell)
-    L.PaintTickerFace(cell,size,ticker.gain,ticker.gainAlpha,fill.laneColorR,fill.laneColorG,fill.laneColorB)
+   local value=L.config[slot.key..'Value']
+   if ticker and ring and L.config[slot.key..'TickerStyle']~=2 then
+    L.PaintTickerFill(cell,diameter,ticker.progress,fill.laneColorR,fill.laneColorG,fill.laneColorB,
+     ticker.fillAlpha,value~=false and ticker.gain,ticker.gainAlpha,(mode==3 or value==false)and icon)
    else
-    L.HideTickerFace(cell);R.PaintResourceIcon(cell,icon,size,width)
+    if ticker and mode~=3 and value~=false then
+     R.HideResourceIcon(cell)
+     L.PaintTickerFace(cell,size,ticker.gain,ticker.gainAlpha,fill.laneColorR,fill.laneColorG,fill.laneColorB)
+    else
+     L.HideTickerFace(cell);if mode==1 then R.HideResourceIcon(cell)else R.PaintResourceIcon(cell,icon,size,width)end
+    end
+    local a=slot.selected
+    local left=value and (preview and 8 or a and a.expires and math.ceil(a.expires-now)or slot.playingSource==3 and math.ceil(API.FiveSecondExpiry()-now))
+    L.PaintReadoutValue(cell,size,not ticker and left and left>0 and left or ticker and mode==3 and value~=false and ticker.gain,ticker)
+    if ring then
+     local back,opacity=L.Backdrop(slot.key)
+     L.PaintDurationRing(cell,size,width,f,fill.laneColorR,fill.laneColorG,fill.laneColorB,back,opacity,ticker and ticker.fillAlpha)
+    else L.HideDurationRing(cell)end
    end
-   if ring then
-    local back,opacity=L.Backdrop(slot.key)
-    L.PaintDurationRing(cell,size,width,f,fill.laneColorR,fill.laneColorG,fill.laneColorB,back,opacity,ticker and ticker.fillAlpha)
-   else L.HideDurationRing(cell)end
    -- A status-style readout at the fixed low end, never the moving fill tip.
    if cell.bounds~=slot.fill.bounds or cell.placedSize~=diameter then
     local x,y=API.SparkPoint(slot.fill,0)

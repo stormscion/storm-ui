@@ -4,8 +4,12 @@ local E=EpochModsStormscion
 local M=E.TextDisplays
 local feed=M.NewFeed('loot',6,244,30,23,14)
 feed.group='loot'
-function M.ShowLoot(...)
- local row=M.Show(feed,...)
+local cfg,enabled
+function M.ShowLoot(label,icon,count,r,g,b,quest,crit,sample,progress,quality,link)
+ local row=M.Show(feed,label,icon,count,r,g,b,quest,crit,sample,progress,quality)
+ if row and not sample and enabled and cfg.history and E.SessionReview then
+  E.SessionReview.Loot(label,icon,count or progress,link)
+ end
  if row and row.icon.epochLootBorderActive then E.SetItemBorderAlpha(row.icon,.64)end
 end
 local lootEvents={'CHAT_MSG_LOOT','CHAT_MSG_MONEY','CHAT_MSG_SKILL','CHAT_MSG_SYSTEM','CURRENCY_DISPLAY_UPDATE','SKILL_LINES_CHANGED'}
@@ -18,7 +22,6 @@ local coins={
 local skillIcon=[[Interface\Icons\INV_Misc_Book_09]]
 local professionIcon=[[Interface\Icons\INV_Misc_Book_09]]
 local lootPatterns,moneyPatterns,skillPatterns
-local cfg,enabled
 local jobs,byKey,pool={}, {}, {}
 local tokens,tokenNames,specialCounts={}, {}, {}
 local skillIcons,professionNames,lastSkill={}, {}, {}
@@ -107,12 +110,17 @@ local function moneyText(copper)
  end
  return '+ '..table.concat(parts,'  ')
 end
-local function queue(key,link,id,count)
+local function queue(key,link,id,count,currencyIcon)
+ if E.CountSample then E.CountSample('loot')end
  local now=GetTime();local job=byKey[key]
- if job and now-job.started<=.24 then job.count=job.count+count;return end
+ if job and now-job.started<=.24 then
+  if E.CountSample then E.CountSample('merged')end
+  job.count=job.count+count;return
+ end
  if #jobs>=32 then return end
  job=table.remove(pool)or {}
  job.key,job.link,job.id,job.count=key,link,id,count
+ job.currencyIcon=currencyIcon
  job.started,job.due,job.deadline=now,now+.24,now+1
  byKey[key]=job;jobs[#jobs+1]=job;M.Wake()
 end
@@ -129,7 +137,7 @@ local function currency(name,count,extra,icon,id,notify)
   if notify and cfg.money and type(count)=='number'and type(old)=='number'and count>old then
    local faction=UnitFactionGroup and UnitFactionGroup('player')
    icon=icon or(extra==1 and [[Interface\PVPFrame\PVP-ArenaPoints-Icon]]or faction and('Interface\\TargetingFrame\\UI-PVP-'..faction))
-   M.ShowLoot('+'..(count-old),icon or coinIcon,nil,.98,.85,.50)
+   queue('currency:'..extra,nil,nil,count-old,icon or M.unknownIcon)
   end
   return
  end
@@ -234,6 +242,10 @@ local function itemProgress(name,goal)
 end
 E.QuestObjectiveProgress={Parse=parseObjective,Lookup=itemProgress}
 local function finish(job,now)
+ if job.currencyIcon then
+  if cfg.money then M.ShowLoot('+'..job.count,job.currencyIcon,nil,.98,.85,.50)end
+  return true
+ end
  if job.key=='money'then
   if cfg.money then M.ShowLoot(moneyText(job.count),nil,nil,.98,.85,.50)end
   return true
@@ -257,12 +269,13 @@ local function finish(job,now)
  if not quest and minimum>0 and (value or 0)*job.count<minimum then return true end
  local color=ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality or 1]
  M.ShowLoot(name or('Item '..job.id),icon or M.unknownIcon,job.count>1 and 'x'..job.count or nil,
-  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,quality or 1)
+  color and color.r,color and color.g,color and color.b,quest,nil,nil,progress,quality or 1,job.link)
  return true
 end
 function M.SkillNoticeOwnsOutput()return enabled end
 function M.ApplyLoot(settings)
  cfg=settings;enabled=cfg.enabled==true
+ if E.SessionReview and not(enabled and cfg.history)then E.SessionReview.ClearLoot()end
  while #jobs>0 do forget(#jobs,jobs[#jobs])end
  wipe(tokens);wipe(tokenNames);wipe(specialCounts);wipe(lastSkill)
  professionsDirty=true;nextTokens=0

@@ -213,11 +213,27 @@ end
 -- Off-target spell labels require a uniquely visible caster name PLUS its
 -- native spell icon. Duplicate names/hints remain blank rather than guessed.
 local castHints={}
+local function plateName(rec)
+ local raw=rec.name and rec.name:GetText()
+ if rec.questRawName~=raw then rec.questRawName,rec.questName=raw,cleanName(raw)end
+ return rec.questName
+end
+-- A show/hide can occur between two combat events. Check uniqueness against
+-- live plates here, even if the last render had a single candidate.
+local function uniqueCaster(name)
+ if not name or name==''then return false end
+ local found=false
+ for _,rec in pairs(N.plates)do
+  if rec.plate:IsShown()and plateName(rec)==name then
+   if found then return false end
+   found=true
+  end
+ end
+ return found
+end
 function N.NoteCast(_,kind,guid,name,_,_,_,_,spellID,spellName)
  if(kind~='SPELL_CAST_START'and kind~='SPELL_CAST_SUCCESS')or not guid or not name or not spellName then return end
- local count=0
- for _,rec in pairs(N.plates)do if rec.plate:IsShown()and rec.name and cleanName(rec.name:GetText())==name then count=count+1 end end
- if count~=1 then return end
+ if not uniqueCaster(name)then return end
  local _,_,icon,_,_,_,duration=GetSpellInfo(spellID)
  if not icon then return end
  local now=GetTime()
@@ -227,16 +243,14 @@ function N.NoteCast(_,kind,guid,name,_,_,_,_,spellID,spellName)
 end
 function N.CastHint(rec)
  if not rec.name or not rec.currentCastIconPath then return end
- local name=cleanName(rec.name:GetText());local count=0
- for _,other in pairs(N.plates)do if other.plate:IsShown()and other.name and cleanName(other.name:GetText())==name then count=count+1 end end
- if count~=1 then return end
- local match
+ local name=plateName(rec)
+ local match,now=nil,GetTime()
  for _,hint in pairs(castHints)do
-  if hint.expires>=GetTime()and hint.unitName==name and hint.icon==rec.currentCastIconPath then
+  if hint.expires>=now and hint.unitName==name and hint.icon==rec.currentCastIconPath then
    if match then return end;match=hint
   end
  end
- if match then return match.spellName,match.icon end
+ if match and uniqueCaster(name)then return match.spellName,match.icon end
 end
 function N.IsHovered(rec)
  return hovered(rec.plate)or(not rec.preview and rec.guid and UnitExists('mouseover')and UnitGUID('mouseover')==rec.guid)or false
@@ -353,15 +367,11 @@ function N.AddPlate(plate,trusted)
  end
  return rec
 end
-local function healthMatches(rec,unit)
- local maxhp=UnitHealthMax(unit)or 0
- if maxhp<=0 then return false end
+local function healthMatches(rec,fraction)
+ if not rec.health or not fraction then return false end
  local lo,hi=rec.health:GetMinMaxValues();local hp=rec.health:GetValue()
  if type(lo)~='number'or type(hi)~='number'or type(hp)~='number'or hi<=lo then return false end
- return math.abs((hp-lo)/(hi-lo)-(UnitHealth(unit)or 0)/maxhp)<=.015
-end
-local function sameName(rec,unit)
- return rec.name and cleanName(rec.name:GetText())==UnitName(unit)
+ return math.abs((hp-lo)/(hi-lo)-fraction)<=.015
 end
 local function enemy(unit)
  return UnitExists(unit)and UnitGUID(unit)and(not UnitCanAttack or UnitCanAttack('player',unit))and(not UnitIsDeadOrGhost or not UnitIsDeadOrGhost(unit))
@@ -486,6 +496,7 @@ local function noteAuraRemoval(_,event,source,_,_,dest,_,_,id,name,_,auraType)
  return changed
 end
 local assigned,candidates,bodyCandidates,known={},{},{},{}
+local shownPlates={}
 local matchUnits={'target','mouseover'}
 local function clear(t)for k in pairs(t)do t[k]=nil end end
 function N.Resolve()
@@ -534,18 +545,38 @@ function N.Resolve()
    end
   end
  end
+ -- Resolve, stack and paint the same snapshot. The native pool may have many
+ -- more allocated plates than are on screen after a large pull.
+ local count=0
+ for _,rec in pairs(N.plates)do
+  if rec.plate:IsShown()then
+   count=count+1;shownPlates[count]=rec
+   if N.targetGUID or N.mouseoverGUID then rec.matchName=plateName(rec)end
+  elseif rec.guid or rec.unit or rec.aura or rec.observedAuras or rec.cameraAuras then
+   resetIdentity(rec)
+  end
+ end
+ for i=#shownPlates,count+1,-1 do shownPlates[i]=nil end
  for _,unit in ipairs(matchUnits)do
-  if enemy(unit)then
+  local guid
+  if unit=='target'then guid=N.targetGUID else guid=N.mouseoverGUID end
+  if count>0 and guid then
+   local name=UnitName(unit)
+   local fraction
    clear(candidates);clear(bodyCandidates);clear(known)
-   for _,rec in pairs(N.plates)do
-    if rec.plate:IsShown()and sameName(rec,unit)then
-     if healthMatches(rec,unit)then
+   for _,rec in ipairs(shownPlates)do
+    if name and rec.matchName==name then
+     if fraction==nil then
+      local maximum=UnitHealthMax(unit)or 0
+      fraction=maximum>0 and (UnitHealth(unit)or 0)/maximum or false
+     end
+     if healthMatches(rec,fraction)then
       bodyCandidates[#bodyCandidates+1]=rec
       local identity=assigned[rec]
-      if identity and identity.guid==UnitGUID(unit)then known[#known+1]=rec end
+      if identity and identity.guid==guid then known[#known+1]=rec end
+      local qualified=unit=='target'and rec.plate:GetAlpha()>=.99 or unit=='mouseover'and hovered(rec.plate)
+      if qualified then candidates[#candidates+1]=rec end
      end
-     local qualified=unit=='target'and rec.plate:GetAlpha()>=.99 or unit=='mouseover'and hovered(rec.plate)
-     if qualified and healthMatches(rec,unit)then candidates[#candidates+1]=rec end
     end
    end
    -- A single selected (alpha=1) target or a single hovered rectangle must
@@ -560,9 +591,8 @@ function N.Resolve()
    elseif #candidates>1 then ambiguous=ambiguous+1 end
   end
  end
- N.associated=0;N.visible=0
- for _,rec in pairs(N.plates)do
-  if rec.plate:IsShown()then N.visible=N.visible+1 end
+ N.associated=0;N.visible=count
+ for _,rec in ipairs(shownPlates)do
   local assignment=assigned[rec]
   if assignment then
    if rec.observedAuras and rec.observedAuras.guid~=assignment.guid then rec.observedAuras=nil end
@@ -798,9 +828,7 @@ local function questSymbol(rec,badges,names,fallback)
   return id and badges[id]
  end
  if not rec.name then return end
- local raw=rec.name:GetText()
- if rec.questRawName~=raw then rec.questRawName,rec.questName=raw,cleanName(raw)end
- local name=rec.questName
+ local name=plateName(rec)
  local entry=names and names[name]
  if entry==nil and fallback then entry=fallback[name]end
  return entry and entry.symbol
@@ -851,7 +879,6 @@ end
 function N.Tick(elapsed,worldChecked)
  if not enabled()and not N.preview then return end
  if enabled()then
-  refreshUnitFrameBounds()
   scanElapsed=scanElapsed+elapsed
   local childCount=not worldChecked and countWorldChildren()
   -- The per-frame count check finds newly allocated plates immediately. Retry
@@ -860,21 +887,24 @@ function N.Tick(elapsed,worldChecked)
    N.Discover(childCount)
   end
   rebindShownPlates()
+  N.Resolve()
+  if N.visible==0 then
+   if N.preview and not N.preview.staticPreview then refreshPreview(GetTime())end
+   return
+  end
+  refreshUnitFrameBounds()
   local quest=E.Questing
   local badges,names,size,fallback
   if quest and quest.NameplateContext then badges,names,size,fallback=quest.NameplateContext()end
-  N.Resolve()
   N.tanking=UnitAffectingCombat('player')and N.TankMode(value('npTankThreat'))
   stackPlates()
   local nearby=E.Nearby
   local observe=nearby and nearby.active and nearby.CheckPlates()
   local camera=(IsMouselooking and IsMouselooking())or(IsMouseButtonDown and IsMouseButtonDown('RightButton'))
-  for _,rec in pairs(N.plates)do
-   if rec.plate:IsShown()and rec.health then
+  for _,rec in ipairs(shownPlates)do
+   if rec.health then
     if observe and rec.health:GetValue()>0 then
-     local raw=rec.name and rec.name:GetText()
-     if rec.questRawName~=raw then rec.questRawName,rec.questName=raw,cleanName(raw)end
-     nearby.Plate(rec.questName,rec.guid,questSymbol(rec,badges,names,fallback))
+     nearby.Plate(plateName(rec),rec.guid,questSymbol(rec,badges,names,fallback))
     end
     rec.tankColor=N.tanking and N.TankThreat(rec.unit,rec.guid)or nil
     applyPlateScale(rec.plate)

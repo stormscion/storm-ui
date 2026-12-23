@@ -23,12 +23,24 @@ local banner,halo,target,command,label,restoreConfig,restoreLayout
 local hiddenPanel,pending
 local emptySlots={}
 local slotEvents={'ACTIONBAR_PAGE_CHANGED','ACTIONBAR_SLOT_CHANGED','UPDATE_BONUS_ACTIONBAR',
- 'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE'}
+ 'UPDATE_SHAPESHIFT_FORM','UPDATE_STEALTH','PET_BAR_UPDATE','SPELLS_CHANGED','UPDATE_BINDINGS'}
 local instruction='Hover a slot and press a key.'
+local function buffList()
+    local tracker=E.PlayerAuras and E.PlayerAuras.Trackers
+    return tracker and tracker.BuffBindings and tracker.BuffBindings()
+end
+local function buffKeyText(key)
+    return key and (GetBindingText and GetBindingText(key,'KEY_',1)or key)
+end
 local function visible(frame)
     return frame:IsVisible() and (frame.GetEffectiveAlpha and frame:GetEffectiveAlpha() or frame:GetAlpha())>0
 end
 local function binding(frame)
+    if frame.stormBuffID then
+        local tracker=E.PlayerAuras and E.PlayerAuras.Trackers
+        if tracker and tracker.BuffBinding then return tracker.BuffBinding(frame.stormBuffID)end
+        return
+    end
     local rack=E.GearRack
     if rack and rack.TrinketBinding then
         local key,name=rack.TrinketBinding(frame)
@@ -74,14 +86,19 @@ local function updateTarget()
         end
     end
     if nextTarget==target and nextCommand==command then return end
-    if pending then
+    if pending or target and target.stormBuffID then
         pending=nil
         banner.message:SetText(instruction);banner.message:SetTextColor(.88,.91,.94)
     end
     target,command,label=nextTarget,nextCommand,nextLabel
     banner:EnableKeyboard(target~=nil)
     if target then
-        halo:SetFrameLevel(target.bindSource and math.max(20,target:GetFrameLevel()+2) or 20)
+        if target.stormBuffID then
+            local key=buffKeyText(GetBindingKey(command))
+            banner.message:SetText(label..(key and ' · '..key..' · Delete to clear' or ' · Press a key to bind'))
+            banner.message:SetTextColor(.88,.91,.94)
+        end
+        halo:SetFrameLevel((target.bindSource or target.stormBuffID)and math.max(20,target:GetFrameLevel()+2) or 20)
         halo:ClearAllPoints();halo:SetAllPoints(target);halo:Show()
     else halo:Hide()end
 end
@@ -93,7 +110,7 @@ local function buildHiddenPanel()
     panel.rows={}
     local title=panel:CreateFontString(nil,'OVERLAY')
     title:SetPoint('TOPLEFT',panel,'TOPLEFT',10,-8);C.Font(title,11,'OUTLINE')
-    title:SetText('Hidden action slots');title:SetTextColor(1,.84,.5)
+    panel.title=title;title:SetTextColor(1,.84,.5)
     return panel
 end
 local function hiddenRow(index)
@@ -126,6 +143,30 @@ end
 local function refreshHiddenSlots()
     local rowCount=0
     for i=#emptySlots,1,-1 do emptySlots[i]=nil end
+    -- Buffs keep their own row even while everybody is fully buffed. Never
+    -- bind to a transient visual slot that another spell may occupy later.
+    local buffs=buffList()
+    if buffs then
+        for first=1,#buffs,12 do
+            rowCount=rowCount+1
+            local row=hiddenRow(rowCount)
+            row.label:SetText('Auto-buff');row:Show()
+            local count=math.min(12,#buffs-first+1)
+            for i=1,count do
+                local model=buffs[first+i-1]
+                local button=hiddenButton(row,i)
+                button.bindSource=nil;button.stormBuffID=model.id
+                button.icon:SetTexture(model.icon or [[Interface\Icons\INV_Misc_QuestionMark]])
+                local cmd=binding(button)
+                local key=cmd and buffKeyText(GetBindingKey(cmd))
+                if key and I.CompactHotkey then key=I.CompactHotkey(key)end
+                button.number:SetText(key and (#key<=4 and key or '*') or '')
+                button:Show()
+            end
+            for i=count+1,#row.buttons do row.buttons[i]:Hide()end
+        end
+    end
+    local buffRows=rowCount
     local function addBar(prefix,title,count,hasSlot)
         local used=0
         local row
@@ -144,7 +185,7 @@ local function refreshHiddenSlots()
                 local button=hiddenButton(row,used)
                 local icon=_G[name..'Icon']
                 local texture=icon and icon:GetTexture() or source.action and GetActionTexture and GetActionTexture(source.action)
-                button.bindSource=source;button.icon:SetTexture(texture)
+                button.stormBuffID=nil;button.bindSource=source;button.icon:SetTexture(texture)
                 button.number:SetText(index);button:Show()
             end
         end
@@ -173,11 +214,31 @@ local function refreshHiddenSlots()
     if not hiddenPanel then return end
     for index=rowCount+1,#hiddenPanel.rows do hiddenPanel.rows[index]:Hide()end
     if rowCount>0 then
+        hiddenPanel.title:SetText(buffRows>0 and 'Auto-buff · Each key tries its spell first, then unbound buffs.' or 'Hidden action slots')
         local height=32+rowCount*29
         hiddenPanel:SetSize(460,height)
         hiddenPanel:SetScale(math.max(.1,math.min(1,(UIParent:GetWidth()-20)/460,(UIParent:GetHeight()-140)/height)))
         hiddenPanel:Show()
     else hiddenPanel:Hide()end
+end
+local function clearBuffKeys(bindingSet)
+    pending=nil
+    local keys={GetBindingKey(command)}
+    if #keys==0 then banner.message:SetText(label..' has no shortcut.');return end
+    if bindingSet~=1 and bindingSet~=2 then return end
+    local saved=true
+    for _,key in ipairs(keys)do
+        if not SetBinding(key)then saved=false;break end
+    end
+    if saved then
+        local ok,result=pcall(SaveBindings,bindingSet)
+        saved=ok and result~=false
+    end
+    if not saved then
+        for _,key in ipairs(keys)do SetBinding(key,command)end
+    end
+    banner.message:SetText(saved and label..' · Shortcut cleared' or 'Could not clear '..label)
+    banner.refreshSlots=true
 end
 local function stop(openConfig)
     if not banner or not banner:IsShown()then return end
@@ -194,6 +255,9 @@ local function use(key)
     updateTarget()
     if not command then return end
     local bindingSet=GetCurrentBindingSet()
+    if target.stormBuffID and key=='DELETE'and not IsShiftKeyDown()and not IsAltKeyDown()and not IsControlKeyDown()then
+        clearBuffKeys(bindingSet);return
+    end
     local confirm=pending and key==pending.confirm
     local raw=key
     if confirm then
@@ -227,6 +291,7 @@ local function use(key)
         end
     end
     if saved then
+        banner.refreshSlots=true
         local name=GetBindingText and GetBindingText(key,'KEY_',1) or key
         banner.message:SetText((name or key)..' bound to '..label)
         banner.message:SetTextColor(.62,.92,.55)
@@ -283,7 +348,7 @@ end
 function I.CanStartQuickBind()
     local rack=E.GearRack
     return not InCombatLockdown() and SetBinding~=nil and (E.ModuleEnabled('actionBars')
-        or rack and rack.CanQuickBindTrinkets and rack.CanQuickBindTrinkets())
+        or rack and rack.CanQuickBindTrinkets and rack.CanQuickBindTrinkets()or buffList()~=nil)
 end
 function I.CancelQuickBind()stop(false)end
 function I.StartQuickBind(onClose)

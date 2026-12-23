@@ -1,6 +1,10 @@
 local Frame={}
+local organizer
 function Frame:SetScript(event,handler)self[event]=handler end
-function Frame:RegisterEvent(event)self.events[event]=true end
+function Frame:RegisterEvent(event)
+ self.events[event]=true
+ if event=='BANKFRAME_CLOSED' and not organizer then organizer=self end
+end
 function Frame:UnregisterEvent(event)self.events[event]=nil end
 function Frame:UnregisterAllEvents()self.events={}end
 function Frame:HookScript()end
@@ -271,8 +275,46 @@ do
  button:OnEnter();button:OnClick('RightButton')
  assert(not stocks[1]and not stocks[2]and not stocks[3],'explicit right-click destruction includes marked gray and white items')
  E.QuestModel=nil
+ -- A use spell and a profession bag family are both common on white items.
+ -- Only an explicit mark should allow these stacks into the merchant batch.
+ local oldSpell,oldFamily=GetItemSpell,GetItemFamily
+ local function foodSpell(link)if link=='item:4599' then return 'Food' end end
+ local function materialFamily(link)return link=='item:17001'and 32 or 0 end
+ GetItemSpell,GetItemFamily=foodSpell,materialFamily
+ itemData[4599]={name='Cured Ham Steak',class='Consumable',quality=1,price=100}
+ itemData[17001]={name='Reagent',class='Trade Goods',quality=1,price=12}
+ itemData[17002]={name='Tool',class='Weapon',quality=1,price=40,equip='INVTYPE_WEAPON'}
+ itemData[17003]={name='Quest food',class='Quest',quality=1,price=12}
+ itemData[17004]={name='Uncommon',class='Consumable',quality=2,price=12}
+ profile.junkMarks={};uses={};saleConfig.smartMaterials=false
+ stocks={[1]={id=4599,count=2,quality=1},[2]={id=17001,count=4,quality=1},
+  [3]={id=17002,count=1,quality=1},[4]={id=17003,count=1,quality=1},[5]={id=17004,count=1,quality=2}}
+ openMerchant();tick();closeMerchant()
+ assert(#uses==0,'unmarked food and materials are kept')
+ for i=1,5 do rightClickMark(i)end
+ assert(B.IsMarkedVendorJunk(4599)and B.IsMarkedVendorJunk(17001),'white food and specialty-bag reagents can be marked')
+ for i=3,5 do assert(not profile.junkMarks[stocks[i].id])end
+ assert(B.MarkedVendorPrice(0,1,'item:4599',2)==100 and not B.MarkedVendorPrice(0,1,'item:4599',1))
+ assert(B.DestroyItems.AutomaticCategory(B.DestroyItems.AutomaticRules(),0,1,4599,1,'item:4599',2)=='junk')
+ assert(B.DestroyItems.AutomaticCategory(B.DestroyItems.AutomaticRules(),0,2,17001,1,'item:17001',4)=='junk')
+ GetItemSpell,GetItemFamily=oldSpell,oldFamily
+ assert(#B.DestroyItems.ReviewStacks(destroy,100)==0,'missing spell or family data cannot turn a sale-only mark into deletion')
+ button:OnClick('RightButton');assert(stocks[1]and stocks[2])
+ rightClickMark(1);assert(not B.IsMarkedVendorJunk(4599))
+ stocks[2].active=1
+ openMerchant();tick();closeMerchant()
+ assert(#uses==0,'unmarking food and a new quest flag both prevent sale')
+ stocks[2].active=nil
+ GetItemSpell,GetItemFamily=foodSpell,materialFamily
+ rightClickMark(1)
+ saleConfig.enabled=false;openMerchant();tick();closeMerchant()
+ assert(#uses==0,'auto-sell off protects sale-only marks')
+ saleConfig.enabled=true;openMerchant();tick()
+ assert(table.concat(uses,',')=='1,2','marked food and reagents reach the merchant')
+ stocks[1],stocks[2]=nil,nil;tick();closeMerchant()
+ GetItemSpell,GetItemFamily=oldSpell,oldFamily
 end
-print('PASS: priority vendor marks, Cooking reagents, merchant ordering, cache retries and destruction safety')
+print('PASS: priority sales, white food and reagent sale-only marks, merchant ordering, cache retries and destruction safety')
 
 do
  local oldCreateFrame,oldConjured=CreateFrame,ITEM_CONJURED
@@ -457,7 +499,15 @@ end
 print('PASS: full bags and delayed loot restore native row anchors and cursor placement')
 do
  local sets={[1]='Feral'}
- E.GearRack={BagSetIndex=function()return sets,function(link)return tonumber(link:match('item:(%d+)'))end end}
+ E.GearRack={}
+ function E.GearRack.BagSetName(link)return sets[tonumber(link:match('item:(%d+)'))]end
+ function E.GearRack.BagItemStatus(bag,slot,link)
+  assert(link==GetContainerItemLink(bag,slot))
+  if not next(sets)then return end
+  if E.GearRack.BagSetName(link)then return 'possible'end
+  if slot==3 then return 'quest'end
+  return 'outside'
+ end
  function GetContainerItemLink(_,slot)
   if slot<=3 then return '|cff0070dd|Hitem:'..slot..':0|h[Azure Blade]|h|r'end
  end
@@ -471,14 +521,24 @@ do
  assert(Q.StorageFilter('blade #bank azUre #set #blue')(-1,1))
  assert(not Q.StorageFilter('#bags')(5,1)and not Q.StorageFilter('#bank')(0,1))
  assert(Q.StorageFilter('#bags #spare #rare 2')(0,2)and not Q.StorageFilter('#spare')(0,1))
+ assert(not Q.StorageFilter('#spare')(0,3),'protected quest gear cannot be spare')
  assert(Q.StorageFilter('#quest')(0,3)and not Q.StorageFilter('#gear')(0,3))
  assert(Q.StorageFilter('#marked')(0,1)and Q.StorageFilter('#marked')(0,2)and not Q.StorageFilter('#marked')(0,3))
  assert(not Q.StorageFilter('#free')(0,4)and Q.StorageFilter('#free')(0,5))
  sets={}
  assert(not Q.StorageFilter('#spare')(0,2))
+ local function nativeClick(self,mouse)
+  assert(mouse=='RightButton'and self.mouse)
+  self.clicks=(self.clicks or 0)+1
+ end
  local function makeButton(id)
   local b=CreateFrame()
   b.id,b.alpha,b.mouse=id,.8,true
+  b.OnClick=nativeClick
+  function b:SetScript(key,fn)
+   assert(key~='OnClick','merchant search replaced a native item handler')
+   Frame.SetScript(self,key,fn)
+  end
   function b:GetID()return self.id end
   function b:GetAlpha()return self.alpha end
   function b:SetAlpha(a)self.alpha=a end
@@ -490,16 +550,177 @@ do
  function ContainerFrame1:GetName()return 'ContainerFrame1'end
  ContainerFrame1Item1=makeButton(1)
  BankFrame=CreateFrame();BankFrame:Show();BankFrameItem1=makeButton(2)
- local carried,bank
- B.Unified={UpdateSearchResults=function(a,b)carried,bank=a,b end}
+ local carried,bank,hits
+ B.Unified={UpdateSearchResults=function(a,b,slots)carried,bank,hits=a,b,slots end}
  Q.Active=function(key)return key=='search'end
  Q.searchBox={Show=function()end,GetText=function(self)return self.query end,query='#bank'}
  Q.ApplySettings()
  assert(carried==0 and bank==1 and not ContainerFrame1Item1.mouse and ContainerFrame1Item1.alpha==0)
+ assert(hits[-1][2]and not hits[0])
  Q.searchBox.query='#bags'
  Q.driver:OnEvent('BAG_UPDATE');now=now+.08;Q.driver:OnEvent('BAG_UPDATE');now=now+.03;Q.driver:OnUpdate()
  assert(carried==1 and bank==0 and ContainerFrame1Item1.mouse and not BankFrameItem1.mouse)
+ assert(hits[0][1]and not hits[-1])
  Q.searchBox.query='';Q.ApplySettings()
- assert(BankFrameItem1.mouse and BankFrameItem1.alpha==.8 and not Q.driver.events.BAG_UPDATE)
+ assert(not hits and BankFrameItem1.mouse and BankFrameItem1.alpha==.8 and not Q.driver.events.BAG_UPDATE)
+ -- Search can disable the native slot while Ctrl is held at a merchant.
+ -- Its assignment button must disappear before the next item can be sold.
+ dofile('epoch-mods-unified-bags.lua')
+ local U,slot=B.Unified,ContainerFrame1Item1
+ profile.unified={enabled=true,categories=true}
+ U.Apply();U.open=true;MerchantFrame:Show()
+ slot.stormCategoryBag=0;slot:Show()
+ function slot:GetParent()return ContainerFrame1 end
+ function slot:GetFrameLevel()return 2 end
+ function GetMouseFocus()return slot end
+ function IsControlKeyDown()return 1 end
+ local create,overlay=CreateFrame
+ function CreateFrame(kind,_,parent)
+  assert(kind=='Button'and parent==slot)
+  overlay=create()
+  function overlay:GetParent()return parent end
+  function overlay:SetAllPoints(button)assert(button==slot)end
+  function overlay:SetFrameLevel(level)assert(level>slot:GetFrameLevel())end
+  return overlay
+ end
+ local sales=#uses
+ U.driver:OnEvent('MODIFIER_STATE_CHANGED')
+ assert(overlay and overlay:IsShown()and slot.OnClick==nativeClick)
+ Q.searchBox.query='#bank';Q.ApplySettings()
+ assert(not overlay:IsShown()and not slot.mouse and not slot.clicks and #uses==sales)
+ function IsControlKeyDown()return 0 end
+ Q.searchBox.query='';Q.ApplySettings()
+ assert(slot.mouse and slot.OnClick==nativeClick and BankFrameItem1.OnClick==nativeClick)
+ slot:OnClick('RightButton');assert(slot.clicks==1 and #uses==sales)
+ CreateFrame=create
 end
 print('PASS: carried and bank filters, set membership, marks and uncached slots')
+
+do
+ BankFrame,ContainerFrame1=nil,nil
+ local merchantBusy=false
+ B.QoL={IsMerchantBusy=function()return merchantBusy end}
+ B.AutoSort={Started=function()end,Finished=function()end,CanRun=function()return true end}
+ local config={enabled=true,categories=false,bankBagOrder={11,6,6,-1,0,4,12,'5',5.5}}
+ profile.unified=config
+ local purchased=3
+ assert(table.concat(B.UnifiedBagOrder(config,true),',')=='-1,11,6,5,7,8,9,10')
+ function GetNumBankSlots()return purchased,true end
+ assert(table.concat(B.UnifiedBagOrder(config,true),',')=='-1,6,5,7')
+ purchased=0
+ assert(table.concat(B.UnifiedBagOrder(config,true),',')=='-1')
+ purchased=7
+ assert(table.concat(B.UnifiedBagOrder(config),',')=='0,1,2,3,4')
+ function ContainerIDToInventoryID(bag)return bag>=5 and 63+bag or 19+bag end
+ assert(B.BagInventoryID(11)==74)
+ function BankButtonIDToInvSlotID(bag,isBag)
+  assert(bag>=5 and bag<=11 and isBag==1)
+  return 63+bag
+ end
+ function ContainerIDToInventoryID(bag)
+  assert(bag>=1 and bag<=4,'use the native bank-button mapping when available')
+  return 19+bag
+ end
+ assert(B.BagInventoryID(4)==23 and B.BagInventoryID(5)==68 and B.BagInventoryID(11)==74)
+
+ local sizes,families,items,equipped,cursor,locked
+ local moves,removals=0,0
+ local uiOpen=true
+ local function stack(id,count)return {id=id,count=count or 1}end
+ local function reset()
+  sizes={[-1]=3,[5]=2,[6]=1,[7]=1,[11]=3}
+  families={[6]=32,[7]=64}
+  items={[-1]={stack(501,6)},[5]={},[6]={},[7]={},[11]={stack(501,4),stack(502),stack(503)}}
+  equipped={[68]='item:601',[69]='item:602',[70]='item:603',[74]='item:607'}
+  cursor,locked=nil,nil
+  moves,removals=0,0
+ end
+ bit={band=function(a,b)return a==b and a or 0 end}
+ function UnitIsDeadOrGhost()return false end
+ function GetCursorInfo()if cursor then return 'item',cursor.id end end
+ function GetContainerNumSlots(bag)
+  assert(bag==-1 or bag>=5 and bag<=11,'bank jobs read bank containers only')
+  return sizes[bag] or 0
+ end
+ function GetContainerNumFreeSlots(bag)return 0,families[bag] or 0 end
+ function GetInventoryItemLink(unit,id)
+  assert(unit=='player' and id>=68 and id<=74)
+  return equipped[id]
+ end
+ function GetContainerItemInfo(bag,slot)
+  local entry=items[bag][slot]
+  if entry then return 'icon',entry.count,locked and bag==11 and slot==1 end
+ end
+ function GetContainerItemLink(bag,slot)
+  local entry=items[bag][slot]
+  if entry then return 'item:'..entry.id end
+ end
+ function GetContainerItemQuestInfo()end
+ function GetItemInfo(link)return tostring(link),nil,1,1,1,'Trade Goods',nil,10 end
+ function GetItemFamily(link)return (link=='item:501' or link=='item:502') and 32 or 0 end
+ function PickupContainerItem(bag,slot)
+  assert(bag==-1 or bag>=5 and bag<=11,'bank jobs move items within the bank')
+  local entry=items[bag][slot]
+  if cursor then
+   local family=families[bag]
+   assert(not family or GetItemFamily('item:'..cursor.id)==family,'respect destination bag family')
+   moves=moves+1
+  end
+  if cursor and entry and cursor.id==entry.id then
+   entry.count=entry.count+cursor.count
+   assert(entry.count<=10)
+   cursor=nil
+  else
+   items[bag][slot],cursor=cursor,entry
+  end
+ end
+ B.Unified={BankOpen=function()return uiOpen end,RemoveEmptyBag=function(bag,link,dest,slot)
+  assert(not B.IsOrganizing() and bag==11 and link=='item:607' and not cursor)
+  assert(not next(items[bag]) and dest==-1 and slot==3 and not items[dest][slot])
+  removals=removals+1
+ end}
+ local function finish()
+  for i=1,30 do if organizer:IsShown() then organizer:OnUpdate(.1)end end
+  assert(not B.IsOrganizing() and not cursor)
+ end
+ reset()
+ assert(not B.EmptyBag(11,true),'require a native bank session')
+ organizer:OnEvent('BANKFRAME_OPENED')
+ uiOpen=false;assert(not B.EmptyBag(11,true));uiOpen=true
+ config.enabled=false;assert(not B.EmptyBag(11,true));config.enabled=true
+ merchantBusy=true;assert(not B.EmptyBag(11,true));merchantBusy=false
+ cursor=stack(504);assert(not B.EmptyBag(11,true));cursor=nil
+ assert(not B.EmptyBag(-1) and not B.EmptyBag(0) and not B.EmptyBag(9) and not B.EmptyBag(11.5) and not B.EmptyBag(12))
+ assert(B.EmptyBag(11,true));local running,bank=B.IsOrganizing();assert(running and bank)
+ finish()
+ assert(moves==3 and removals==1 and items[-1][1].count==10 and items[-1][2].id==503)
+ assert(items[6][1].id==502 and not next(items[7]) and not next(items[5]))
+
+ reset();sizes[-1],sizes[5]=2,0
+ assert(B.EmptyBag(11,true));finish()
+ assert(moves==0 and removals==0 and messages[#messages]:find('Make room in the bank',1,true))
+ assert(B.EmptyBag(11));finish()
+ assert(moves==3 and not next(items[11]) and removals==0)
+
+ reset();assert(B.EmptyBag(11,true));organizer:OnUpdate(.1)
+ assert(moves==1)
+ organizer:OnEvent('BANKFRAME_CLOSED');finish()
+ assert(moves==1 and removals==0 and not B.EmptyBag(11,true))
+ organizer:OnEvent('BANKFRAME_OPENED')
+ reset();assert(B.EmptyBag(11,true));uiOpen=false;finish();uiOpen=true
+ assert(moves==0 and removals==0)
+ reset();locked=true;assert(B.EmptyBag(11,true));equipped[74]='item:608';locked=false;finish()
+ assert(moves==0 and removals==0,'reject a replacement while waiting for the initial inventory snapshot')
+
+ sizes,families={[-1]=1,[5]=1,[6]=1},{}
+ local function sortBank(manual,unified,expected)
+  items={[-1]={stack(501)},[5]={stack(502)},[6]={stack(503)}}
+  config.enabled=unified
+  assert(B.Organize(true,not manual));finish()
+  assert(items[-1][1].id==501 and items[6][1].id==expected)
+ end
+ sortBank(true,true,502)
+ sortBank(false,true,503)
+ sortBank(true,false,503)
+end
+print('PASS: bank-only bag emptying, safe removal, bank closure and manual unified order')

@@ -237,7 +237,10 @@ function E.CreateShieldEngine(settings,onNamespace)
   for _,segment in ipairs(segments)do segment:SetVertexColor(unpack(tint))end
   shieldGate:SetStatusBarColor(unpack(tint))
   soulGate:SetStatusBarColor(unpack(settings.weakenedSoulColor or {.75,.35,.27}))
-  text:SetTextColor(unpack(settings.textInherit and tint or settings.textColor or tint))
+  if ns.ResourceReadoutColor then
+   local readout,alpha=ns.ResourceReadoutColor()
+   text:SetTextColor(readout[1],readout[2],readout[3],alpha)
+  else text:SetTextColor(unpack(settings.textInherit and tint or settings.textColor or tint))end
  end
 
  local function pill(i)

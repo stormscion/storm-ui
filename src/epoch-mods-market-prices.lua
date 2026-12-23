@@ -337,7 +337,12 @@ function P.Get(item,maxAge)
   end
   local match=recordsByName[name:lower()]
   if match==false then return {name=name,status='ambiguous'} end
-  record=match or record
+  -- A cold-cache search may have only a name. Its completed absence must
+  -- supersede an older ID estimate until another seller is actually observed.
+  if match and not (record and noSupply(record) and
+   (record.lastCompleteAt or record.checkedAt or 0)>max(match.time or 0,match.recent and match.recent.time or 0,match.lastCompleteAt or 0)) then
+   record=match
+  end
  end
  if record then
   local unavailable=noSupply(record)

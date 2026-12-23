@@ -52,3 +52,23 @@ S.Open('health')
 assert(edit.focus and edit.highlight and rows[1].entry==entries[3])
 S.Open('favorites')
 assert(not rows[1].entry and widget.text:find('No favorites'))
+
+-- Saved destinations are independent of the current label, edge and reason.
+local state='Needs a Menu widget.'
+EpochModsStormscion.StormBar={ReplacementState=function(key)
+ assert(key=='hideMenu')
+ return {status=state}
+end}
+local group={title='StormBar',module='stormbar',category='Interface',entries={
+ {label='Replace game menu shortcut',settingID='stormbar:hideMenu',key='hideMenu',
+  field={replacement=true},search='replace game menu shortcut'},
+}}
+S.index={group}
+S.ToggleFavorite(group,group.entries[1])
+assert(rows[1].replacementStatus==state and EpochModsStormscionDB.favoriteSettings['stormbar:hideMenu'])
+group.entries[1].label='Menu shortcut'
+state='Applies after combat.'
+S.RefreshReplacements()
+assert(rows[1].entry.label=='Menu shortcut'and rows[1].replacementStatus==state)
+S.ToggleFavorite(group,group.entries[1])
+assert(not rows[1].entry and not next(EpochModsStormscionDB.favoriteSettings))

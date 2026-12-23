@@ -1,7 +1,17 @@
 # Build Storm UI
 
-The source archive stores the build inputs under `src`. From that
-directory, run:
+The source archive stores the build inputs under `src`. To reproduce the
+Epoch Reborn release with the bundled data and baseline defaults, run these
+commands from that directory. Choose an empty output directory.
+
+```powershell
+uv run --python 3.12 --with lupa==2.8 python build-epoch-mods.py --baseline --local-data --output-dir staging-reborn
+uv run --python 3.12 --with lupa==2.8 python run-regressions.py staging-reborn
+uv run --python 3.12 --with lupa==2.8 python validate-public-storm-ui.py --reborn staging-reborn
+```
+
+To build the smaller runtime without the optional data packs, use the
+public preset.
 
 ```powershell
 uv run --python 3.12 python build-epoch-mods.py --public

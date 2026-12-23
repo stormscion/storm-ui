@@ -537,7 +537,7 @@ def standard(source, maps):
     return records, names, entities, sources, npc_stats, offers
 
 
-def epoch(source, maps, base, base_names, base_entities, base_sources, base_stats, base_offers):
+def load_epoch_data(source):
     # Evaluate table constructors and the provider's data-only manual fixes
     # in a restricted Lua state. Nothing from the addon runtime is executed.
     from lupa.lua51 import LuaRuntime
@@ -562,6 +562,11 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
             load(file.read_bytes(), str(file).encode())
     fixes = source / "overwrites.lua"
     load(fixes.read_bytes(), str(fixes).encode())
+    return db, load
+
+
+def epoch(source, maps, base, base_names, base_entities, base_sources, base_stats, base_offers):
+    db, load = load_epoch_data(source)
     fallback = source.parent / "pfQuest-wotlk/db"
     for suffix in ("", "-tbc"):
         name = fallback / ("quests-itemreq" + suffix + ".lua")
@@ -617,9 +622,7 @@ def epoch(source, maps, base, base_names, base_entities, base_sources, base_stat
                 names[kind, ident] = word(label)
         for ident, row in category(key).items():
             if kind == "I":
-                sources[ident] = [(rt, ref, float(rate) if isinstance(rate, (int, float)) and 0 < rate <= 100 and rt != "V" else 0)
-                                  for rt, typ in (("U", b"U"), ("O", b"O"), ("V", b"V"))
-                                  for ref, rate in ((row[typ] or {}).items() if row != b"_" else ())]
+                sources[ident] = epoch_item_sources(row)
             else:
                 coords = (row[b"coords"] or {}) if row != b"_" else {}
                 entities[kind, ident] = [point for _, value in coords.items()
@@ -819,6 +822,12 @@ def spread(points, maximum):
             for point in (batch if len(batch) <= maximum else [batch[i * len(batch) // maximum] for i in range(maximum)])]
 
 
+def epoch_item_sources(row):
+    return [(kind, ident, float(rate) if type(rate) in (int, float) and 0 < rate <= 100 and kind != "V" else 0)
+            for kind in ("U", "O", "V")
+            for ident, rate in ((row[kind.encode()] or {}).items() if row != b"_" else ())]
+
+
 def source_rates(matches):
     rates = {}
     for kind, ident, chance in matches:
@@ -827,6 +836,14 @@ def source_rates(matches):
         if old != chance:
             rates[key] = 0
     return rates
+
+
+def encode_source_rate(kind, source_kind, rate):
+    # Keep the raw threshold intact on both sides of 5% and 100%. Fixed
+    # significant-digit rounding can turn a suppressed rate into a visible one.
+    if kind == "I" and source_kind != "V" and 0 < rate <= 100:
+        return str(int(rate) if rate == int(rate) else rate)
+    return ""
 
 
 def source_points(rates, entities):
@@ -851,7 +868,7 @@ def precise_spawns(dataset):
             continue
         matches = sources.get(ident if kind == "I" else ("R", ident), ())
         for (source_kind, source_id), rate in source_rates(matches).items():
-            chance = f"{rate:.5g}" if kind == "I" and rate > 0 and source_kind != "V" else ""
+            chance = encode_source_rate(kind, source_kind, rate)
             item_links[source_kind, source_id].append((f"{kind}{ident}", chance))
 
     positions, links = defaultdict(dict), defaultdict(lambda: defaultdict(list))
@@ -958,7 +975,7 @@ def encode(dataset, maps, labels):
                     if source not in source_ids:
                         source_kind, ident_source, rate = source
                         label = names.get(("U" if source_kind == "V" else source_kind, ident_source), "")
-                        chance = format(rate, ".5g") if rate and kind == "I" and source_kind != "V" else ""
+                        chance = encode_source_rate(kind, source_kind, rate)
                         source_fields.append(f"{source_kind},{ident_source},{chance},{label}")
                         source_ids[source] = len(source_fields)
                     token += f"@{source_ids[source]}"
@@ -968,12 +985,13 @@ def encode(dataset, maps, labels):
             row = packed_fields(role, kind, target, count, names.get(("I" if kind == "R" else kind, target), ""),
                                 ",".join(map(str, units)), encoded_points)
             if role in ("A", "P"):
-                # Nameplates also need sources without a sampled map position.
+                # Keep the source lookup independent of coordinate selection.
+                # Append after pinned sources so their positional indexes stay valid.
                 for (source_kind, source_id), rate in sorted(rates.items()):
-                    if source_kind == "U" and (source_kind, source_id, rate) not in source_ids:
-                        label = names.get(("U", source_id), "")
-                        chance = format(rate, ".5g") if rate and kind == "I" else ""
-                        source_fields.append(f"U,{source_id},{chance},{label}")
+                    if (source_kind, source_id, rate) not in source_ids:
+                        label = names.get(("U" if source_kind == "V" else source_kind, source_id), "")
+                        chance = encode_source_rate(kind, source_kind, rate)
+                        source_fields.append(f"{source_kind},{source_id},{chance},{label}")
             label = labels.get((ident, kind, target)) if role == "A" else None
             if source_fields or label or required_objects:
                 row += "|" + ";".join(source_fields)

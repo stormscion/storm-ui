@@ -34,6 +34,14 @@ local function resetFit(label)
  if font==previous.font and size==previous.used then label:SetFont(font,previous.size,flags)end
  fitted[label]=nil
 end
+function I.CompactHotkey(text)
+ local compact=text:gsub('SHIFT%-','s-'):gsub('ALT%-','a-'):gsub('CTRL%-','c-')
+  :gsub('([sacSAC])%-','%1')
+  :gsub('Num Pad ','N'):gsub('Mouse Button ','M'):gsub('Mouse Wheel Up','WU'):gsub('Mouse Wheel Down','WD')
+  :gsub('MWheelUp','WU'):gsub('MWheelDown','WD'):gsub('MOUSEWHEELUP','WU'):gsub('MOUSEWHEELDOWN','WD')
+  :gsub('SPACEBAR','Sp'):gsub('Spacebar','Sp'):gsub('Space','Sp'):gsub('BUTTON(%d+)','M%1')
+ return compact
+end
 function A.FitHotkey(button)
  local name=button and button:GetName()
  local label=name and _G[name..'HotKey']
@@ -46,11 +54,7 @@ function A.FitHotkey(button)
  local font,size,flags=label:GetFont()
  if not font or not size or width<8 or E.FitUnitName(label,text,width)==text then return end
  -- Preserve the actual key. Compact modifiers first, then shrink only long bindings.
- local compact=text:gsub('SHIFT%-','s-'):gsub('ALT%-','a-'):gsub('CTRL%-','c-')
-  :gsub('([sacSAC])%-','%1')
-  :gsub('Num Pad ','N'):gsub('Mouse Button ','M'):gsub('Mouse Wheel Up','WU'):gsub('Mouse Wheel Down','WD')
-  :gsub('MWheelUp','WU'):gsub('MWheelDown','WD'):gsub('MOUSEWHEELUP','WU'):gsub('MOUSEWHEELDOWN','WD')
-  :gsub('SPACEBAR','Sp'):gsub('Spacebar','Sp'):gsub('Space','Sp'):gsub('BUTTON(%d+)','M%1')
+ local compact=I.CompactHotkey(text)
  local used=size
  while used>8 and E.FitUnitName(label,compact,width)~=compact do
   used=used-1;label:SetFont(font,used,flags)

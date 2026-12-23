@@ -179,8 +179,8 @@ SlashCmdList.EPOCHMODSSTORMSCION=function(message)
     elseif (message=='bar'or message=='stormbar')and E.StormBar then E.StormBar.OpenSettings()
     elseif message=='savedefaults' then E.SaveDefaults()
     elseif E.ConfigSearch and E.ConfigSearch.Open and
-        (message=='favorites'or message=='find'or message:match('^find%s'))then
-        E.ConfigSearch.Open(message=='favorites'and message or message:sub(5):match('^%s*(.*)'))
+        (message=='favorites'or message=='recent'or message=='find'or message:match('^find%s'))then
+        E.ConfigSearch.Open((message=='favorites'or message=='recent')and message or message:sub(5):match('^%s*(.*)'))
     elseif message=='sample'and E.Diagnostics then
         if E.Diagnostics.sampling then
             E.Diagnostics.StopSampling()

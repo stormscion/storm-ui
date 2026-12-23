@@ -4,12 +4,47 @@ local white=[[Interface\Buttons\WHITE8X8]]
 local media=[[Interface\AddOns\EpochModsStormscion\Media\StormBar\]]
 local panels,handles={},{}
 B.panels=panels
+local anchors={'left','center','right'}
 local inner={TOP='BOTTOM',BOTTOM='TOP',LEFT='RIGHT',RIGHT='LEFT'}
 local point={TOP='TOPLEFT',BOTTOM='BOTTOMLEFT',LEFT='TOPLEFT',RIGHT='TOPRIGHT'}
 local function texture(frame,layer)
  local t=frame:CreateTexture(nil,layer or'ARTWORK')
  t:SetTexture(white)
  return t
+end
+function B.PaintWidgetIcon(host,path,style,inset)
+ local icon=host.icon
+ local lettering=host.iconLettering
+ if lettering then lettering:Hide()end
+ icon:SetVertexColor(1,1,1)
+ if style=='portrait'and SetPortraitTexture and (not UnitIsVisible or UnitIsVisible('player'))then
+  icon:SetTexture(nil)
+  icon:SetTexCoord(0,1,0,1)
+  SetPortraitTexture(icon,'player')
+  if icon:GetTexture()then return end
+ end
+ if style~='lettering'and style~='portrait'then
+  icon:SetTexCoord(inset,1-inset,inset,1-inset)
+  icon:SetTexture(path)
+  if style~='sparkle'or icon:GetTexture()then return end
+ end
+ if not lettering then
+  lettering=host:CreateFontString(nil,'OVERLAY','GameFontNormal')
+  host.iconLettering=lettering
+  lettering:SetPoint('CENTER',icon,'CENTER')
+  lettering:SetText('XP')
+  lettering:SetTextColor(.93,.82,1)
+  lettering:SetWordWrap(false)
+ end
+ icon:SetTexture(white)
+ icon:SetTexCoord(0,1,0,1)
+ icon:SetVertexColor(.15,.09,.23)
+ local size=icon:GetWidth()
+ local font=math.max(9,math.floor(size*.6+.5))
+ C.Font(lettering,font,'OUTLINE')
+ local width=lettering:GetStringWidth()
+ if width>size-1 then C.Font(lettering,math.floor(font*(size-1)/width),'OUTLINE')end
+ lettering:Show()
 end
 local function button(parent)
  local f=CreateFrame('Button',nil,parent)
@@ -29,7 +64,7 @@ local function panel()
  p.line=texture(p,'BORDER');p.line:SetVertexColor(.81,.64,.35,.65)
  p.art={texture(p),texture(p)}
  p.relief={};p.sheen=texture(p,'BORDER')
- p.pool={};p.entries={}
+ p.pool={};p.used=0
  return p
 end
 local function anchor(frame,parent,x,y,width,height)
@@ -85,9 +120,17 @@ local materials={
  parchment={[[Interface\AchievementFrame\UI-Achievement-Parchment-Horizontal]],512,256,.39,.41,.45},
  marble={[[Interface\ItemTextFrame\ItemText-Marble-TopLeft]],256,256,.18,.22,.28},
 }
+local function stripCoords(t,vertical,u,v,a,b)
+ if vertical then t:SetTexCoord(u,a,v,a,u,b,v,b)else t:SetTexCoord(u,v,a,b)end
+end
 local function skin(p,bar,vertical,span,h,depth)
  local bg=p.bg
  local theme=bar.theme
+ local edge=bar.edge
+ local outsideAtStart=edge=='TOP'or edge=='LEFT'
+ -- Gradients start at the bottom or left, while texture anchors start at the top or left.
+ local outsideAtMax=edge=='TOP'or edge=='RIGHT'
+ local axis=vertical and 'HORIZONTAL'or 'VERTICAL'
  local alpha=theme=='clear'and 0 or (bar.opacity or .95)*(theme=='glass'and .68 or 1)
  bg:SetTexture(theme=='native'and [[Interface\DialogFrame\UI-DialogBox-Background]]or
   theme=='tooltip'and [[Interface\Tooltips\UI-Tooltip-Background]]or white)
@@ -97,19 +140,17 @@ local function skin(p,bar,vertical,span,h,depth)
  elseif theme=='native'then
   bg:SetVertexColor(1,1,1,alpha)
  else
-  local reverse=bar.edge=='TOP'or bar.edge=='RIGHT'
   bg:SetVertexColor(.03,.04,.055,alpha)
-  bg:SetGradientAlpha(vertical and'HORIZONTAL'or'VERTICAL',
-   .03,.04,.055,alpha*(reverse and .16 or .88),.03,.04,.055,alpha*(reverse and .88 or .16))
+  bg:SetGradientAlpha(axis,
+   .03,.04,.055,alpha*(outsideAtMax and .16 or .88),.03,.04,.055,alpha*(outsideAtMax and .88 or .16))
  end
  local sheen=p.sheen
  if theme=='glass'then
-  local reverse=bar.edge=='TOP'or bar.edge=='RIGHT'
-  local depth=math.floor(h*.48)
-  local offset=(bar.edge=='BOTTOM'or bar.edge=='RIGHT')and h-depth or 0
-  anchor(sheen,p,vertical and offset or 0,vertical and 0 or offset,vertical and depth or span,vertical and span or depth)
-  sheen:SetGradientAlpha(vertical and'HORIZONTAL'or'VERTICAL',
-   .67,.83,.96,alpha*(reverse and .05 or .27),.67,.83,.96,alpha*(reverse and .27 or .05))
+  local band=math.floor(h*.48)
+  local offset=outsideAtStart and h-band or 0
+  anchor(sheen,p,vertical and offset or 0,vertical and 0 or offset,vertical and band or span,vertical and span or band)
+  sheen:SetGradientAlpha(axis,
+   .67,.83,.96,alpha*(outsideAtMax and .27 or .05),.67,.83,.96,alpha*(outsideAtMax and .05 or .27))
   sheen:Show()
  else sheen:Hide()end
  -- Crop the last repeat instead of stretching the relief on short rails.
@@ -135,7 +176,7 @@ local function skin(p,bar,vertical,span,h,depth)
     local a,b=.5-h/material[3],.5+h/material[3]
     t:SetTexture(material[1])
     t:SetVertexColor(material[4],material[5],material[6],alpha)
-    if vertical then t:SetTexCoord(u,a,v,a,u,b,v,b)else t:SetTexCoord(u,v,a,b)end
+    stripCoords(t,vertical,u,v,a,b)
    elseif atlas then
     -- Only expose the map's corner at free ends. Mirror adjacent repeats
     -- so the engraved band joins at the same source pixel.
@@ -144,13 +185,15 @@ local function skin(p,bar,vertical,span,h,depth)
     local u,v=(first or last)and 3/256 or 26/256,230/256
     local a,b=228/256,255/256
     if i%2==0 then u,v=v,u end
-    if bar.edge=='TOP' or bar.edge=='LEFT' then a,b=b,a end
+    if outsideAtStart then a,b=b,a end
     t:SetTexture([[Interface\WorldMap\UI-WorldMap-Bottom1]])
-    if vertical then t:SetTexCoord(u,a,v,a,u,b,v,b)else t:SetTexCoord(u,v,a,b)end
+    stripCoords(t,vertical,u,v,a,b)
    else
+    -- The laurel bevel is lit from the top of the source strip.
+    local a,b=0,1
+    if outsideAtStart then a,b=b,a end
     t:SetTexture(media..'laurel')
-    if vertical then t:SetTexCoord(0,1,w/(4*h),1,0,0,w/(4*h),0)
-   else t:SetTexCoord(0,w/(4*h),0,1)end
+    stripCoords(t,vertical,0,w/(4*h),a,b)
    end
    t:Show()
   end
@@ -166,7 +209,7 @@ local function tile(p,n)
  local t=p.pool[n]
  if t then return t end
  t=button(p);p.pool[n]=t;t.panel=p
- t.icon=texture(t);t.icon:SetTexCoord(.07,.93,.07,.93)
+ t.icon=texture(t)
  t.badge=texture(t,'OVERLAY');t.badge:SetPoint('BOTTOMRIGHT',t.icon,'BOTTOMRIGHT',2,-2)
  t.name=t:CreateFontString(nil,'OVERLAY','GameFontNormal')
  for _,f in ipairs({t.name})do f:SetWordWrap(false);f:SetJustifyH('LEFT');f:SetJustifyV('MIDDLE')end
@@ -182,10 +225,11 @@ local function width(s,font)
  C.Font(measure,font);measure:SetText(s)
  return math.ceil(measure:GetStringWidth())
 end
-local function read(e,bar)
+local function read(e,bar,refresh)
  local w=e.w
- local icon,value,_,desc,count=B.Read(w,bar)
- e.count=count
+ local icon,value,_,desc,count,style=B.Read(w,bar,refresh.data)
+ e.count,e.iconStyle=count,style
+ if w.track then e.fraction,e.rested,e.tint=B.ReadProgress(w,refresh.data)end
  local label=w.label and w.label~=''and w.label or B.widgets[w.id].name
  local mode=e.mode
  local s=mode=='label'and label or(mode=='text'or mode=='iconText')and
@@ -193,10 +237,10 @@ local function read(e,bar)
  return icon or B.widgets[w.id].icon or [[Interface\Icons\INV_Misc_QuestionMark]],
   mode~='icon'and s or''
 end
-local function entry(w,h,bar,index)
+local function entry(w,bar,index)
  local e={index=index,w=w}
  if w.id=='space'or w.id=='divider'then
-  e.divider=w.id=='divider';e.width=e.divider and 5 or math.max(1,math.min(128,w.width or 8))
+  e.divider=w.id=='divider';e.naturalWidth=e.divider and 5 or math.max(1,math.min(128,w.width or 8))
   return e
  end
  if not B.widgets[w.id]then return end
@@ -207,11 +251,18 @@ local function entry(w,h,bar,index)
  e.pad=compact and 1 or 2
  e.gap=compact and 3 or 4
  e.hasIcon=e.mode:sub(1,4)=='icon'
- e.path,e.text=read(e,bar)
- e.tw=width(e.text,e.font)
- e.width=2*e.pad+e.tw+(e.hasIcon and (e.iconSize+(e.tw>0 and e.gap or 0))or 0)
  if e.hasIcon and e.mode~='icon'then e.small=e.iconSize+2*e.pad end
  return e
+end
+local function updateEntry(e,bar,refresh,fresh,new)
+ if new and not refresh.active[e.w.id]then B.PrimeSample(e.w.id)end
+ local previous=e.naturalWidth
+ local path,text=read(e,bar,refresh)
+ if text~=e.text or not previous then e.tw=width(text,e.font)end
+ e.path,e.text=path,text
+ e.naturalWidth=2*e.pad+e.tw+(e.hasIcon and (e.iconSize+(e.tw>0 and e.gap or 0))or 0)
+ fresh[e]=true
+ return previous~=e.naturalWidth
 end
 local function badge(t,e)
  if e.hasIcon and e.count then
@@ -228,6 +279,68 @@ local function badge(t,e)
   t.badge:SetSize(size,size);t.badge:SetTexture(B.queuedIcon);t.badge:Show()
  else t.badge:Hide()end
 end
+-- A panel and each tile can lazily own one track. Text and icons stay above
+-- the fill. The line follows the edge facing the play area on all four sides.
+local colors={
+ xp={.71,.46,1},rested={.27,.76,1},reputation={.34,.87,.59},hostile={.95,.51,.32},
+ bags={.32,.76,.89},durability={.49,.87,.63},warning={1,.43,.23},quests={1,.79,.34},
+}
+local function clearTrack(host)
+ local track=host.progress
+ if track then
+  track.owner=nil
+  track.rail:Hide();track.value:Hide();track.rest:Hide();track.tip:Hide()
+ end
+end
+local function paintTrack(host,p,e)
+ local style=e.w.track
+ local amount=e.fraction
+ if not style or not amount then clearTrack(host);return end
+ local track=host.progress
+ if not track then
+  track={rail=texture(host,'BORDER'),value=texture(host,'BORDER'),
+   rest=texture(host,'BORDER'),tip=texture(host,'BORDER')}
+  host.progress=track
+ end
+ local w,h=host:GetWidth(),host:GetHeight()
+ local edge=p.bar.edge
+ if track.owner==e and track.amount==amount and track.rested==e.rested
+  and track.tint==e.tint and track.w==w and track.h==h and track.edge==edge and track.style==style then return end
+ track.owner,track.style,track.w,track.h,track.edge=e,style,w,h,edge
+ track.amount,track.rested,track.tint=amount,e.rested,e.tint
+ local side=p.vertical
+ local fill=style=='fill'or style=='barFill'
+ local length=side and h or w
+ local depth=side and w or h
+ local thick=fill and depth or math.min(2,depth)
+ local flip=edge=='LEFT'or edge=='TOP'
+ local cross=flip and depth-thick or 0
+ local function band(region,a,b)
+  if b<=a then region:Hide();return false end
+  if side then anchor(region,host,cross,length-b,thick,b-a)
+  else anchor(region,host,a,cross,b-a,thick)end
+  region:Show();return true
+ end
+ local function color(region,c,alpha)
+  local r,g,b=unpack(c)
+  local low=alpha*(fill and .28 or .67)
+  local reverse=edge=='TOP'or edge=='RIGHT'
+  region:SetGradientAlpha(side and 'HORIZONTAL'or'VERTICAL',
+   r,g,b,reverse and alpha or low,r,g,b,reverse and low or alpha)
+ end
+ local endAt=math.min(length,math.floor(amount*length+.5))
+ local restAt=math.max(endAt,math.min(length,math.floor((e.rested or 0)*length+.5)))
+ band(track.rail,0,length);track.rail:SetVertexColor(.015,.019,.032,fill and .16 or .77)
+ if band(track.value,0,endAt)then color(track.value,colors[e.tint],fill and .36 or .96)end
+ if band(track.rest,endAt,restAt)then color(track.rest,colors.rested,fill and .20 or .64)end
+ if band(track.tip,math.max(0,endAt-1),endAt)then
+  track.tip:SetVertexColor(1,.95,.79,fill and .44 or 1)
+ end
+end
+local function paintProgress(t,p,e)
+ if B.BarTrack(e.w.track)then paintTrack(p,p,e)
+ elseif e.w.track then paintTrack(t,p,e)end
+end
 local function draw(p,e,ri,h,offset)
  p.used=p.used+1
  local t=tile(p,p.used)
@@ -235,8 +348,10 @@ local function draw(p,e,ri,h,offset)
  local v=p.vertical
  local pos=e.pos+p.pad
  anchor(t,p,v and offset or pos,v and pos or offset,v and h or e.width,v and e.width or h)
- t:EnableMouse(true);t:Show();t.icon:Hide();t.badge:Hide();t.name:Hide();t.rule:Hide()
+ t:EnableMouse(p.visible);t:Show();t.icon:Hide();t.badge:Hide();t.name:Hide();t.rule:Hide()
+ if t.iconLettering then t.iconLettering:Hide()end
  if t.count then t.count:Hide()end
+ clearTrack(t)
  if e.more then
   C.Font(t.name,13);t.name:SetText('+');t.name:SetJustifyH('CENTER');anchor(t.name,t,0,0,t:GetWidth(),t:GetHeight());t.name:Show()
  elseif not e.mode then
@@ -246,10 +361,11 @@ local function draw(p,e,ri,h,offset)
    t.rule:SetAlpha(e.divider and 1 or .32);t.rule:Show()
   end
  else
+  paintProgress(t,p,e)
   local x=e.pad
   if e.hasIcon then
-   t.icon:SetTexture(e.path)
    anchor(t.icon,t,v and (h-e.iconSize)/2 or x,(t:GetHeight()-e.iconSize)/2,e.iconSize,e.iconSize)
+   B.PaintWidgetIcon(t,e.path,e.iconStyle,.07)
    t.icon:Show();x=x+e.iconSize+e.gap
    badge(t,e)
   end
@@ -260,52 +376,102 @@ local function draw(p,e,ri,h,offset)
   end
  end
 end
-local function showDurability()
+local function showDurability(refresh)
  if B.Editing() or B.customizing then return true end
- local lowest=B.widgets.durability.data()
+ local lowest=B.ReadData('durability',refresh.data)
  return lowest~=nil and lowest<.20
 end
-function B.Draw(p)
+function B.Draw(p,refresh,fresh)
+ if E.CountSample then E.CountSample('barDraw') end
  local bar=p.bar
- local count=1
- local h=B.sizes[bar.size]/count
- p.used=0;p.count=count;p.showDurability=nil
- for ri=1,count do
-  local groups={left={},center={},right={}}
-  for i,w in ipairs(bar.rows[ri]or{})do
+ local h=B.sizes[bar.size]
+ fresh=fresh or {}
+ if not p.entries then
+  p.entries={};p.placed={};p.showDurability=nil
+  for i,w in ipairs(bar.rows[1]or{})do
    if not w.hidden then
-    local conditional=w.id=='durability' and w.lowOnly~=false
-    if conditional and p.showDurability==nil then p.showDurability=showDurability()end
-    local e=(not conditional or p.showDurability) and entry(w,h,bar,i)
-    local list=groups[w.anchor]or groups.left
-    if e then list[#list+1]=e end
+    local e=entry(w,bar,i)
+    if e then
+     e.conditional=w.id=='durability'and w.lowOnly~=false
+     if e.conditional and p.showDurability==nil then p.showDurability=showDurability(refresh)end
+     p.entries[#p.entries+1]=e
+    end
+   end
+  end
+ end
+ local groups,placed,reflow
+ repeat
+  groups={left={},center={},right={}};placed={};reflow=false
+  for _,e in ipairs(p.entries)do
+   if not e.conditional or p.showDurability then
+    if not e.naturalWidth then updateEntry(e,bar,refresh,fresh,true)end
+    -- Placement may collapse or move entries into overflow. Keep their measured width.
+    e.width=e.naturalWidth;e.collapsed=nil
+    local list=groups[e.w.anchor]or groups.left
+    list[#list+1]=e
    end
   end
   B.Place(groups,p.span-2*p.pad,bar.gap or 4)
-  for _,key in ipairs({'left','center','right'})do
-   for _,e in ipairs(groups[key])do draw(p,e,ri,h,(ri-1)*h)end
+  for _,key in ipairs(anchors)do
+   for _,e in ipairs(groups[key])do
+    if e.mode then
+     placed[e]=true
+     if not p.placed[e] and not fresh[e] and updateEntry(e,bar,refresh,fresh,true)then reflow=true end
+    end
+   end
+  end
+ until not reflow
+ p.placed=placed
+ local ids={}
+ if p.showDurability~=nil then ids.durability=true end
+ p.used=0;p.count=1
+ clearTrack(p)
+ for _,key in ipairs(anchors)do
+  for _,e in ipairs(groups[key])do
+   if e.mode then ids[e.w.id]=true end
+   if e.hasIcon and e.iconStyle=='portrait'then ids.portrait=true end
+   if e.more then
+    for _,hidden in ipairs(e.more)do
+     if hidden.iconStyle=='portrait'then ids.portrait=true;break end
+    end
+   end
+   draw(p,e,1,h,0)
   end
  end
  for i=p.used+1,#p.pool do p.pool[i]:Hide()end
+ local previous=p.ids or {}
+ p.ids=ids
+ for id in pairs(previous)do if not ids[id]then return true end end
+ for id in pairs(ids)do if not previous[id]then return true end end
+ return false
 end
-function B.UpdateValues(p,changes)
- if p.showDurability~=nil and (not changes or changes.durability) and p.showDurability~=showDurability()then
-  B.Draw(p);return true
+function B.UpdateValues(p,changes,refresh)
+ local redraw=false
+ local fresh=p.fresh
+ if fresh then wipe(fresh)else fresh={};p.fresh=fresh end
+ if p.showDurability~=nil and (not changes or changes.durability)then
+  local show=showDurability(refresh)
+  redraw=p.showDurability~=show
+  p.showDurability=show
  end
  for i=1,p.used do
   local t=p.pool[i];local e=t.e
-  if e.mode and (not changes or changes[e.w.id])then
-   local path,s=read(e,p.bar)
-   if e.w.id=='gear'or e.w.id=='mail'then badge(t,e)end
-   if path~=e.path then e.path=path;t.icon:SetTexture(path)end
-   if not e.collapsed and s~=e.text then
-    if width(s,e.font)~=e.tw then
-     B.Draw(p);return true
-    end
-    t.name:SetText(s);e.text=s
+  local iconChanged
+  if e.mode and (not e.conditional or p.showDurability) and (not changes or changes[e.w.id])then
+   local path,text,style=e.path,e.text,e.iconStyle
+   if updateEntry(e,p.bar,refresh,fresh)then redraw=true end
+   if not redraw then
+    paintProgress(t,p,e)
+    if e.w.id=='gear'or e.w.id=='mail'then badge(t,e)end
+    iconChanged=path~=e.path or style~=e.iconStyle
+    if not e.collapsed and text~=e.text then t.name:SetText(e.text)end
    end
   end
+  if not redraw and e.hasIcon and (iconChanged or refresh.portrait and e.iconStyle=='portrait')then
+   B.PaintWidgetIcon(t,e.path,e.iconStyle,.07)
+  end
  end
+ if redraw then return true,B.Draw(p,refresh,fresh)end
 end
 local function addHandle(edge,dist,start,span)
  local f=handles[edge]
@@ -349,7 +515,7 @@ function B.BuildPanels(stacks)
    p.bar=bar;p.vertical=side;p.span=span;p.dist=dist;p.start=start
    p.depth=depth
    p.pad=skin(p,bar,side,span,h,depth)
-   B.Draw(p)
+   p.entries=nil
    dist=dist+h
   end
   depth[edge]=dist

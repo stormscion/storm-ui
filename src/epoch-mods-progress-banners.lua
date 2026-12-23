@@ -131,9 +131,15 @@ function B.PreviewQuest(show)
  return questPreview
 end
 
-function B.Show(kind,heading,title,category)
- if #queue>=25 then return end
- if kind~='nearby'and E.ClaimNotice and not E.ClaimNotice('banner',table.concat({kind or '',heading or '',title or '',category or ''},'\031'),.6)then return end
+function B.Show(kind,heading,title,category,identity)
+ if kind~='nearby'and E.ClaimNotice and not E.ClaimNotice('banner',table.concat({kind or '',heading or '',title or '',category or '',identity or ''},'\031'),.6)then return end
+ if #queue>=25 then
+  if kind~='quest'then return end
+  local remove
+  for i,entry in ipairs(queue)do if entry.kind~='quest'then remove=i;break end end
+  if not remove then return end
+  table.remove(queue,remove)
+ end
  queue[#queue+1]={kind=kind,heading=heading,title=title,category=category}
  B.Warm()
  if frame and not frame:IsShown()then playNext()end

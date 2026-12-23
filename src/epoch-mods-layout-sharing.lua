@@ -85,7 +85,12 @@ local function native(name,attached)
  flags(base,'hidden',true)
 end
 for name in ('PlayerFrame TargetFrame FocusFrame CastingBarFrame WatchFrame ChatFrame1 WorldMapFrame DurabilityFrame UIErrorsFrame BankFrame QuestTimerFrame VehicleSeatIndicator VehicleMenuBar VehicleMenuBarLeaveButton'):gmatch('%S+')do native(name)end
-for name in ('TargetFrameToT FocusFrameToT PetFrame ComboFrame TotemFrame RuneFrame PlayerFrameAlternateManaBar'):gmatch('%S+')do native(name,true)end
+for name in ('TargetFrameToT FocusFrameToT PetFrame TotemFrame RuneFrame PlayerFrameAlternateManaBar'):gmatch('%S+')do native(name,true)end
+local legacyComboPath=path('interface.nativeLayout.ComboFrame')
+local firstLegacyCombo=#fields+1
+native('ComboFrame',true)
+for i=firstLegacyCombo,#fields do fields[i].legacyCombo=true end
+local comboField=field('interface.nativeLayout.TargetFrame.comboPoints','targetCombo',nil,nil,true)
 for i=1,4 do
  native('PartyMemberFrame'..i)
  native('PartyMemberFrame'..i..'PetFrame',true)
@@ -234,6 +239,7 @@ numbers('resources.lanes','width swingWidth',1,20)
 numbers('resources.lanes','castWidth',3,20)
 numbers('resources.lanes','gap',2,20)
 numbers('resources.lanes','comboSize',6,32)
+numbers('resources.lanes','comboSpacing',0,20)
 integers('resources.lanes','comboStyle',1,2)
 numbers('resources.lanes','opacity backdropOpacity',0,100)
 colors('resources.lanes','backdropColor hotColor castColor channelColor swingColor powerColor debuffColor fiveSecondColor comboColor comboEmptyColor')
@@ -247,6 +253,10 @@ numbers('resources.horizontalTimers','castHeight swingHeight',0,38,true)
 numbers('resources.horizontalTimers','castStyle',1,2,true)
 integers('resources.horizontalTimers','swingStyle',1,2,true)
 flags('resources.horizontalTimers','showSpellRank showCastIcon showCastSpark showLagSpark contextCastColors',true)
+flags('resources.horizontalTimers','resourceStyleOverride',true)
+integers('resources.horizontalTimers','timerPrecision timerOutline',1,3,true)
+integers('resources.horizontalTimers','timerFontSize',7,24,true)
+numbers('resources.horizontalTimers','sparkIntensity',10,100,true)
 for _,kind in ipairs({'cast','playerSwing','targetSwing'})do
  local base='resources.horizontalTimers.layouts.'..kind
  position(base,nil,nil,'center',true)
@@ -478,6 +488,11 @@ local function encode(entry,value,second,width,height)
   return
  end
  if value==nil and second==nil and entry.optional then return '~'end
+ if kind=='targetCombo'then
+  local combo=E.NativeLayout.NormalizeComboPoints(value)
+  if not combo then return '~'end
+  return table.concat({combo.anchor,numberText(combo.x),numberText(combo.y),combo.hidden and '1'or '0'},',')
+ end
  if kind=='position'then
   local sx,sy,limit=positionBounds(entry.min,width,height)
   if not (finite(value)and finite(second))then return end
@@ -513,6 +528,18 @@ local function decode(entry,token,width,height)
  end
  if token=='~'and entry.optional then return true end
  local kind=entry.kind
+ if kind=='targetCombo'then
+  local anchor,a,b,hidden=token:match('^(%l+),([^,]+),([^,]+),([01])$')
+  if not anchor then return false end
+  local N=E.NativeLayout
+  local x,y=parseNumber(a),parseNumber(b)
+  local limit=anchor=='legacy'and N.LegacyComboOffsetLimit or N.ComboOffsetLimit
+  if not (bounded(x,-limit,limit)and bounded(y,-limit,limit))then return false end
+  for _,choice in ipairs(N.ComboAnchorChoices(anchor))do
+   if choice.value==anchor then return true,N.NormalizeComboPoints({anchor=anchor,x=x,y=y,hidden=hidden=='1'})end
+  end
+  return false
+ end
  if kind=='position'then
   local a,b=token:match('^([^,]+),([^,]+)$')
   if not a then return false end
@@ -606,12 +633,13 @@ function S.Export(scope)
  env.defaults={}
  local parts={prefix..scope}
  for _,entry in ipairs(entries)do
-  if builtinPresent(env.profile,entry)then
+  if not entry.legacyCombo and (entry~=comboField or E.NativeLayout)and builtinPresent(env.profile,entry)then
    local value=valueForExport(env,entry,entry.path)
+   if entry==comboField then value=E.NativeLayout.TargetComboPoints(read(env.profile,{'interface','nativeLayout'}))end
    local second=entry.second and valueForExport(env,entry,entry.second)
    local token=encode(entry,value,second,env.width,env.height)
    if token then
-    if entry.kind=='stormbars'then parts[1]='SUIL2:'..scope end
+    if entry.kind=='stormbars'or entry==comboField then parts[1]='SUIL2:'..scope end
     parts[#parts+1]=entry.id..'='..token
    end
   end
@@ -646,19 +674,31 @@ local function parse(code,width,height)
   return nil,'Malformed layout code.'
  end
  local entries,seen={},{}
+ local legacyCombo,hasLegacyCombo={},false
  for part in body:gmatch('[^;]+')do
   local id,token=part:match('^([%w.]+)=([^=]+)$')
   local entry=fieldByID[id]
   if entry and entry.kind=='stormbars'and code:sub(1,#prefix)==prefix then return nil,'StormBar requires SUIL2.'end
+  if entry==comboField and (not E.NativeLayout or code:sub(1,#prefix)==prefix)then return nil,'Target combo points require SUIL2.'end
   if not entry or seen[entry]or (scope~='all'and entry.group.id~=scope)then
    return nil,'The code contains an unknown, duplicate or out-of-scope setting.'
   end
   local valid,value,second=decode(entry,token,width,height)
   if not valid then return nil,'Invalid value for '..entry.id..'.'end
   seen[entry]=true
-  entries[#entries+1]={field=entry,value=value,second=second}
+  if entry.legacyCombo then
+   local key=entry.path[4]
+   if key=='parentOffsetX'or key=='targetOffsetX'or key=='hidden'then
+    legacyCombo[key]=value;hasLegacyCombo=true
+    if entry.second then legacyCombo[entry.second[4]]=second end
+   end
+  else entries[#entries+1]={field=entry,value=value,second=second}end
  end
- if code:sub(1,6)=='SUIL2:'and not seen[fieldByID['stormbar.bars']]then return nil,'Missing StormBar layout.'end
+ if seen[comboField]and hasLegacyCombo then return nil,'The code contains two target combo point layouts.'end
+ if code:sub(1,6)=='SUIL2:'and not (seen[fieldByID['stormbar.bars']]or seen[comboField])then return nil,'Missing version 2 layout settings.'end
+ if hasLegacyCombo and E.NativeLayout then
+  entries[#entries+1]={field=comboField,value=E.NativeLayout.NormalizeComboPoints(nil,legacyCombo)}
+ end
  return entries,scope
 end
 
@@ -667,12 +707,36 @@ local undo
 local function describe(entry,value,second,width,height)
  if value==nil and second==nil then return 'Default'end
  if entry.kind=='stormbars'then return #value..' configured bars'end
+ if entry==comboField then
+  local combo=E.NativeLayout.NormalizeComboPoints(value)
+  if not combo then return 'Default'end
+  for _,choice in ipairs(E.NativeLayout.ComboAnchorChoices(combo.anchor))do
+   if choice.value==combo.anchor then
+    return ('%s (%g, %g)%s'):format(choice.label,combo.x,combo.y,combo.hidden and ' · Hidden'or '')
+   end
+  end
+ end
  if entry.kind=='bool'and type(value)=='boolean'then return value and 'On'or 'Off'end
  local token=encode(entry,value,second,width,height)
  if not token then return 'Local value'end
  if entry.kind=='position'then return ('(%.1f, %.1f)'):format(value,second)end
  if entry.kind=='choice'then return value end
  return token
+end
+local function hiddenWidgets(bars)
+ local notes={}
+ for _,bar in ipairs(bars)do
+  local edge=bar.edge:sub(1,1)..bar.edge:sub(2):lower()
+  for _,widget in ipairs(bar.rows[1])do
+   if widget.hidden then
+    local entry=E.StormBar.widgets[widget.id]
+    local name=widget.label or ''
+    if name==''then name=entry and entry.name or widget.id end
+    notes[#notes+1]=('%s bar · Will be hidden · %s'):format(edge,name)
+   end
+  end
+ end
+ return notes
 end
 local function leaf(data,keys,value)
  return {path=keys,before=copy(read(data,keys)),value=value}
@@ -698,16 +762,21 @@ function S.Preview(code)
    local a=leaf(current,entry.path,incoming.value)
    local b=entry.second and leaf(current,entry.second,incoming.second)
    local row=b and {a,b}or {a}
+   local legacy=entry==comboField and leaf(current,legacyComboPath)
+   if legacy then row[#row+1]=legacy end
    if not bootstrap then plan.watches[#plan.watches+1]=row end
-   if not matches(a.before,a.value)or b and not matches(b.before,b.value)then
+   if not matches(a.before,a.value)or b and not matches(b.before,b.value)or legacy and legacy.before~=nil then
     local module=byGroup[entry.group]
     if not module then
      module={id=entry.group.id,label=entry.group.label,changes={}}
      byGroup[entry.group]=module
     end
-    local before=describe(entry,a.before,b and b.before,env.width,env.height)
+    local previous=a.before
+    if legacy then previous=E.NativeLayout.NormalizeComboPoints(a.before,legacy.before)end
+    local before=describe(entry,previous,b and b.before,env.width,env.height)
     local after=describe(entry,a.value,b and b.value,env.width,env.height)
-    module.changes[#module.changes+1]={id=entry.id,before=before,after=after}
+    local notes=entry.kind=='stormbars'and hiddenWidgets(a.value)
+    module.changes[#module.changes+1]={id=entry.id,before=before,after=after,notes=notes or nil}
     row.bootstrap=bootstrap
     if bootstrap then plan.initializesAreas=true end
     plan.changes[#plan.changes+1]=row
@@ -916,6 +985,7 @@ local function buildWindow()
    lines[#lines+1]='|cffffd174'..module.label..'|r'
    for _,change in ipairs(module.changes)do
     lines[#lines+1]=('%s   %s  →  %s'):format(change.id,change.before,change.after)
+    for _,note in ipairs(change.notes or {})do lines[#lines+1]='  '..note end
    end
   end
   showDetails(lines)

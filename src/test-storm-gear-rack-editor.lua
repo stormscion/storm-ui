@@ -311,6 +311,16 @@ local trinkets=find(editor.views[1],'Show equipped trinkets')
 assert(trinkets.point[4]>0 and trinkets.label.point[2]==trinkets)
 find(editor.views[1],'Show equipped trinkets'):Fire('OnClick',true)
 assert(settings.trinkets and optionUpdates==1)
+R.SelectEditorTab(6)
+local compare=editor.views[6]
+find(compare,'Compare items in tooltips and bags'):Fire('OnClick',true)
+assert(settings.comparisonEnabled)
+find(compare,'Any role','Dropdown'):Fire('OnClick')
+T.menu.choose('tank')
+assert(settings.comparisonRole=='tank'and find(compare,'Tank','Dropdown'))
+find(compare,'Currently worn','Dropdown'):Fire('OnClick')
+T.menu.choose('Raid')
+assert(settings.comparisonSet=='Raid'and find(compare,'Raid','Dropdown'))
 R.SelectEditorTab(2)
 T.items[1500],T.items[1600]={'Dagger','INVTYPE_WEAPON'},{'New arrows','INVTYPE_AMMO'}
 T.bags[0][2],T.bags[0][3]=T.link(1500),T.link(1600)
@@ -352,6 +362,8 @@ if frameXML then
 end
 function HideUIPanel(frame)frame:Hide()end
 dofile('epoch-mods-gear-rack-character.lua')
+assert(T.E.GearRack.OpenCharacterOptions(editor,6)and compare:IsShown())
+assert(find(compare,'Saved set unavailable','Dropdown'))
 assert(T.E.GearRack.OpenCharacterOptions(editor,2))
 local body=editor:GetParent()
 assert(body.point[5]==-71 and editor:GetHeight()+16==body:GetHeight())

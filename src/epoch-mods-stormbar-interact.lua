@@ -89,7 +89,8 @@ local function showTray(t,list)
    for i,b in ipairs(tray.buttons)do
     local item=tray.list[i+tray.offset]
     if item then
-     b.item=item;b.label:SetText(item.label or'');b.icon:SetTexture(item.icon);b:Show()
+     b.item=item;b.label:SetText(item.label or'')
+     B.PaintWidgetIcon(b,item.icon,item.iconStyle,0);b:Show()
     else b:Hide()end
    end
   end
@@ -115,6 +116,12 @@ local function showTray(t,list)
  tray.list=list;tray.offset=0;tray.render()
  tray:SetSize(214,10+math.min(12,#list)*24);attach(tray,t);tray:Show()
 end
+function B.RefreshTrayPortrait()
+ if not tray or not tray:IsShown()then return end
+ for _,b in ipairs(tray.buttons)do
+  if b:IsShown()and b.item.iconStyle=='portrait'then B.PaintWidgetIcon(b,b.item.icon,'portrait',0)end
+ end
+end
 local function show(t,tipOnly)
  local e=t.e
  if not e or not e.mode and not e.more then return end
@@ -122,8 +129,8 @@ local function show(t,tipOnly)
   local list={}
   for _,x in ipairs(e.more)do
    local w=x.w
-   local icon,value=B.Read(w,t.bar)
-   list[#list+1]={label=B.widgets[w.id].name..'  '..(value or''),icon=icon,w=w,click=function()invoke(w,t)end}
+   local icon,value,_,_,_,style=B.Read(w,t.bar)
+   list[#list+1]={label=B.widgets[w.id].name..'  '..(value or''),icon=icon,iconStyle=style,w=w,click=function()invoke(w,t)end}
   end
   showTray(t,list);return
  end

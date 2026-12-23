@@ -73,6 +73,7 @@ end
 local function queueSearchRefresh()
  if searchListening and not searchAt then searchAt=GetTime()+.1;wake()end
 end
+Q.RefreshStorageSearch=queueSearchRefresh
 local seller=CreateFrame('Frame');Q.seller=seller
 function Q.StopSelling()
  sale,saleAt,saleUntil=nil,nil,nil
@@ -91,7 +92,7 @@ local function isSellable(visit,bag,slot,link,count,locked,slotQuality,priority)
  local id=tonumber(link:match('item:(%d+)'))
  if not id then return end
  local marks=visit.marks
- local vendorMarked=marks and marks[id]=='vendor'
+ local vendorMarked=marks and B.IsSaleMark(marks[id])
  if priority then
   if vendorMarked then
    if visit.general then return B.MarkedVendorPrice(bag,slot,link,count)end
@@ -613,9 +614,8 @@ local function storageButtons(visit)
  local unified=B.Unified
  local keys=unified and unified.open and unified.frame and unified.frame.keys
  if keys then
-  for _,button in ipairs(keys)do
-   if button:IsShown()then visit(button,KEYRING_CONTAINER or -2)end
-  end
+  -- The base view keeps its key buttons bound even when Keys is folded.
+  for i=1,unified.frame.keyCount or 0 do visit(keys[i],KEYRING_CONTAINER or -2)end
  end
  local bank=BankFrame and BankFrame:IsShown()
  for i=1,NUM_CONTAINER_FRAMES or 13 do
@@ -646,9 +646,10 @@ local function filterSlot(button,hidden)
   searchHidden[button]=nil
  end
 end
-local function updateUnifiedSearch(matches,bankMatches)
+Q.SetSearchFiltered=filterSlot
+local function updateUnifiedSearch(matches,bankMatches,hits)
  local unified=B.Unified
- if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches,bankMatches)end
+ if unified and unified.UpdateSearchResults then unified.UpdateSearchResults(matches,bankMatches,hits)end
 end
 local function restoreStorage()
  for button in pairs(searchHidden)do filterSlot(button,false)end
@@ -680,9 +681,7 @@ function Q.StorageFilter(query)
   elseif tag=='bank'or tag=='bags'or tag=='set'or tag=='spare'or tag=='marked'or tag=='free'then tags[tag]=true
   else words[#words+1]=word end
  end
- local sets,key
- if (tags.set or tags.spare)and E.GearRack and E.GearRack.BagSetIndex then sets,key=E.GearRack.BagSetIndex()end
- if tags.spare then category='equipment'end
+ local gear=(tags.set or tags.spare)and E.GearRack
  local profile
  if category then B.RefreshItemClasses();profile=E.Settings('bags')end
  return function(bag,slot)
@@ -700,38 +699,49 @@ function Q.StorageFilter(query)
    end
   end
   if tags.set or tags.spare then
-   if not sets or not next(sets)or not key then return false end
-   local saved=sets[key(link)]
-   if tags.set and not saved or tags.spare and saved then return false end
+   if not gear then return false end
+   if tags.set and not (gear.BagSetName and gear.BagSetName(link))then return false end
+   if tags.spare and not (gear.BagItemStatus and gear.BagItemStatus(bag,slot,link)=='outside')then return false end
   end
   if not (category or quality or tags.marked)then return true end
   local id=tonumber(link:match('item:(%d+)'))
   if tags.marked and not ((B.IsMarkedVendorJunk and B.IsMarkedVendorJunk(id))or
     (B.IsMarkedDestroyJunk and B.IsMarkedDestroyJunk(id)))then return false end
   if not (category or quality)then return true end
-  local _,_,q,_,_,class,_,_,loc=GetItemInfo(link)
+  local name,_,q,_,_,class,_,_,loc,_,_,classID=GetItemInfo(link)
   if quality and q~=quality then return false end
   if not category then return true end
-  local quest,questID
-  if GetContainerItemQuestInfo then quest,questID=GetContainerItemQuestInfo(bag,slot)end
-  return B.Classify(id,class,yes(quest)or (tonumber(questID)or 0)>0,profile,loc,q)==category
+  local quest,questID,active
+  if GetContainerItemQuestInfo then quest,questID,active=GetContainerItemQuestInfo(bag,slot)end
+  local isQuest=yes(quest)or (tonumber(questID)or 0)>0
+  local resolved=B.Classify(id,class,isQuest,profile,loc,q)
+  local unified=B.Unified
+  local assigned=unified and unified.AssignedCategory and unified.AssignedCategory(
+   profile.unified,bag,slot,id,link,name,class,isQuest or yes(active),q,classID)
+  return (assigned or resolved)==category
  end
 end
 searchStorage=function()
  local needle=Q.Active('search')and Q.searchBox and Q.searchBox:GetText()
  if not needle or not needle:find('%S')then listenSearch(false);restoreStorage();return end
+ searchAt=nil
  listenSearch(true)
  local filter=Q.StorageFilter(needle)
+ local hits={}
  local carriedMatches,bankMatches=0,0
  storageButtons(function(button,bag)
-  local matches=filter(bag,button:GetID())
+  local slot=button:GetID()
+  local matches=filter(bag,slot)
   filterSlot(button,not matches)
   if matches then
+   local slots=hits[bag]
+   if not slots then slots={};hits[bag]=slots end
+   slots[slot]=true
    if bag==(KEYRING_CONTAINER or -2)or bag>=0 and bag<=(NUM_BAG_SLOTS or 4)then carriedMatches=carriedMatches+1
    else bankMatches=bankMatches+1 end
   end
  end)
- updateUnifiedSearch(carriedMatches,bankMatches)
+ updateUnifiedSearch(carriedMatches,bankMatches,hits)
 end
 local function createSearch()
  if Q.searchBox then return end
@@ -739,21 +749,18 @@ local function createSearch()
  if not parent then return end
  local search=CreateFrame('EditBox','StormUIBagSearch',parent,'InputBoxTemplate')
  search:SetSize(120,15);search:SetPoint('TOPRIGHT',parent,'TOPRIGHT',-9,185)
- search:SetTextInsets(14,20,0,0);search:SetAutoFocus(false)
+ search:SetAutoFocus(false)
  C.Font(search,12,'')
- local icon=search:CreateTexture(nil,'ARTWORK')
- icon:SetTexture([[Interface\Common\UI-Searchbox-Icon]]);icon:SetSize(14,14)
- icon:SetPoint('LEFT',search,-2,0);icon:SetVertexColor(.6,.6,.6)
  local clear=CreateFrame('Button',nil,search,'UIPanelCloseButton')
  clear:SetPoint('RIGHT',search,'RIGHT',2,0);clear:SetSize(20,20)
- E.UISearch.Attach(search,{placeholder='Search bags',placeholderX=14,clear=clear,onChange=searchStorage})
+ E.UISearch.Attach(search,{native=true,placeholder='Search bags',clear=clear,onChange=searchStorage})
  search:SetScript('OnEnter',function(self)
   GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Search bags and bank')
   GameTooltip:AddLine('Combine names, item IDs and filters. Try #bank #mats silk or #gear #blue.',1,1,1,true)
   GameTooltip:AddLine('#bags  #bank  #free  #quest  #mats  #consumables',.85,.85,.85,true)
   GameTooltip:AddLine('#gear  #set  #spare  #marked',.85,.85,.85,true)
   GameTooltip:AddLine('#gray  #white  #green  #blue  #purple',.85,.85,.85,true)
-  GameTooltip:AddLine('Spare means outside saved sets. Searching never changes what gets sold.',1,.82,.4,true)
+  GameTooltip:AddLine('#spare shows the same gear as the gold badge. Review items before selling.',1,.82,.4,true)
   GameTooltip:Show()
  end)
  search:SetScript('OnLeave',function(self)if GameTooltip:IsOwned(self)then GameTooltip:Hide()end end)
@@ -761,9 +768,10 @@ local function createSearch()
   if searchListening then self:SetText('');listenSearch(false);restoreStorage()end
  end)
  Q.searchBox=search
+ if E.InventorySnapshots and E.InventorySnapshots.AttachSearch then E.InventorySnapshots.AttachSearch()end
  if not searchHooked and hooksecurefunc then
   searchHooked=true
-  for _,name in ipairs({'ToggleBag','ToggleBackpack','OpenAllBags','ContainerFrame_Update'})do
+  for _,name in ipairs({'ToggleBag','ToggleBackpack','OpenAllBags','ContainerFrame_GenerateFrame','ContainerFrame_Update'})do
    if _G[name]then hooksecurefunc(name,queueSearchRefresh)end
   end
  end

@@ -15,9 +15,10 @@ local function provider(area,instanceKey)
  local choice=E.Settings('dungeonLoot').provider
  if choice==2 then return 'Wrath' end
  if choice==3 then return 'Epoch' end
+ if type(area)=='number'and area>=9000 and area<=9003 then return 'Epoch' end
  if instanceKey then
   if index.Epoch.names[instanceKey]and not index.Wrath.names[instanceKey]then return 'Epoch' end
- elseif type(area)=='number'and area>=9000 and area<=9003 then return 'Epoch' end
+ end
  if E.SpellRules and E.SpellRules.Active and E.SpellRules.Active()=='Epoch'then return 'Epoch'end
  local realm=GetRealmName and mapKey(GetRealmName())
  return realm and (realm=='glittermurk'or realm:find('epoch',1,true))and 'Epoch'or 'Wrath'
@@ -33,12 +34,16 @@ local function mapContext()
  if kind=='party'or kind=='raid'then
   if not actual or actual==''then return end
   actualKey=mapKey(actual)
+  if actualKey:find('^scarletmonastery')then actualKey='scarletmonastery'end
   actualKey=index.aliases[actualKey]or actualKey
  end
  local dataProvider=provider(area,actualKey)
  local dataset=index[dataProvider]
  local browsedKey=dataset.tokens[mapKey(token)]or dataset.areas[area]
- local key=actualKey or browsedKey
+ -- A player can browse the next dungeon from inside another one. Never
+ -- carry the current instance's difficulty or group size into that preview.
+ local key=browsedKey or actualKey
+ if actualKey~=key then actualKey=nil end
  local label=key and (dataset.names[key]or actualKey and actual)
  if not label then return end
  -- Floor numbers belong to the map currently displayed.
@@ -127,6 +132,17 @@ click=function()
  if not loot then E.Print('Dungeon loot could not load.');return end
  inset(loot)
  loot.Open(canvas,context,data)
+end
+
+-- Consult the small map index only. The normal Loot click owns loading
+-- the optional pack and opening the shared boss and item browser.
+function L.Preparation(name,open)
+ if not enabled or not visible(WorldMapFrame)then return end
+ local provider,key,label=mapContext()
+ if not key or not index[provider].names[key]or not E.QuestData.SameInstance(name,label)
+    or not E.DungeonLootLoader.HasData(provider)then return end
+ if open and not InCombatLockdown()then click()end
+ return provider
 end
 
 local function opened()

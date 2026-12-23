@@ -65,6 +65,7 @@ function S.Apply()
    S.engine=E.CreateShieldEngine(cfg,function(ns)
     S.engine=ns
     ns.ResourceColor=function()return S.Color()end
+    ns.ResourceReadoutColor=function()return R.MeterReadoutColor('shield',S.config)end
    end)
   end
   local ns=S.engine;assert(ns.phase=="loaded",ns.startupError or"Shield initialization failed");local resumed=ns.suspended

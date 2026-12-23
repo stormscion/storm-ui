@@ -18,6 +18,7 @@ local keys={[129]=3273,[164]=2018,[165]=2108,[171]=2259,[185]=2550,[186]=2656,
 local categories={[0]='Enchantments',[1]='Consumables',[3]='Weapons',[4]='Gems',[5]='Armor',[8]='Trade goods',[16]='Other'}
 local trainerSeen={}
 local unpack=unpack
+local inventory={}
 
 local scheduleRefresh,updateExpandedRows
 
@@ -83,16 +84,9 @@ local function queryMatches(query,...)
  return true
 end
 
-local function newSearch(frame,placeholder,onQuery,native)
- local U=E.ResourceConfigUI
- local box=not native and U and U.EditBox(frame,113,18)or CreateFrame('EditBox',nil,frame,'InputBoxTemplate')
- box:SetSize(113,native and 20 or 18);box:SetAutoFocus(false);box:SetMaxLetters(100)
- if not native then box:SetFontObject(GameFontHighlightSmall)end
- box:SetTextInsets(6,18,0,0);box:SetJustifyV('MIDDLE')
- local close=CreateFrame('Button',nil,box,'UIPanelCloseButton')
- local size=native and 20 or 17
- close:SetSize(size,size);close:SetPoint('RIGHT',native and 2 or -1,0)
- E.UISearch.Attach(box,{placeholder=placeholder,clear=close,onChange=function(value)
+local function newSearch(frame,placeholder,onQuery)
+ local box=E.UISearch.NativeInput(frame,113,100)
+ E.UISearch.Attach(box,{native=true,placeholder=placeholder,onChange=function(value)
   onQuery(value:lower():match('^%s*(.-)%s*$'))
  end})
  return box
@@ -163,6 +157,8 @@ local function makeList(parent,priceColumns,catalogue)
     row.right:SetPoint('RIGHT',-3,0);row.right:SetJustifyH('RIGHT')
     row.left:SetPoint('RIGHT',row.right,'LEFT',-6,0)
     if self.priceColumns then
+     row.available=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
+     row.available:SetPoint('LEFT',row,'LEFT',0,0)
      row.right:SetWidth(63);row.right:SetWordWrap(false)
      row.cost=row:CreateFontString(nil,'ARTWORK','GameFontHighlightSmall')
      row.cost:SetPoint('RIGHT',row.right,'LEFT',-3,0)
@@ -176,6 +172,7 @@ local function makeList(parent,priceColumns,catalogue)
    local changed=row.entry~=entry or row.result~=(entry and entry.result)
    row.entry=entry
    row.result=entry and entry.result
+   if self.PaintSource then self:PaintSource(row,entry)end
    if entry then
     row.left:SetText(entry.label);row.right:SetText(entry.detail or'')
     if entry.markColor then row.right:SetTextColor(unpack(entry.markColor))end
@@ -185,7 +182,14 @@ local function makeList(parent,priceColumns,catalogue)
       row.toggle:SetTexture(entry.expanded and [[Interface\Buttons\UI-MinusButton-Up]] or [[Interface\Buttons\UI-PlusButton-Up]])
       row.toggle:Show()
      else row.toggle:Hide()end
-     row.left:ClearAllPoints();row.left:SetPoint('LEFT',entry.header and 16 or 24,0)
+     -- Keep craftable counts in the indent, out of the clipped name column.
+     -- Read visible rows even when a bag change reused the recipe cache.
+     local count=not entry.header and tonumber((select(3,GetTradeSkillInfo(entry.index))))
+     local available=count and count>0 and ('['..count..']')or ''
+     row.available:SetText(available)
+     if available~=''then row.available:SetTextColor(unpack(entry.color))end
+     local indent=available~=''and math.max(24,math.ceil(row.available:GetStringWidth())+4)or 24
+     row.left:ClearAllPoints();row.left:SetPoint('LEFT',entry.header and 16 or indent,0)
      if entry.costLabel and entry.costLabel~=''then row.left:SetPoint('RIGHT',row.cost,'LEFT',-4,0)
      elseif entry.detail and entry.detail~=''then row.left:SetPoint('RIGHT',row.right,'LEFT',-4,0)
      else row.left:SetPoint('RIGHT',row,'RIGHT',-3,0)end
@@ -321,29 +325,36 @@ local function statusOf(record)
  local status=record and record.status
  return type(status)=='string'and status:lower():gsub('[%s%-]','_')or ''
 end
+local function scanItemBinding(link)
+ if not bindScanner then
+  bindScanner=CreateFrame('GameTooltip','StormUIProfessionBindingScanner',UIParent,'GameTooltipTemplate')
+ end
+ bindScanner:SetOwner(UIParent,'ANCHOR_NONE');bindScanner:ClearLines();bindScanner:SetHyperlink(link)
+ local lines=bindScanner:NumLines()or 0
+ local bound,binding=false,nil
+ for i=2,lines do
+  local region=_G['StormUIProfessionBindingScannerTextLeft'..i]
+  local label=region and region:GetText()
+  if label and label==ITEM_BIND_ON_EQUIP then binding='boe'end
+  if label and (label==ITEM_BIND_ON_PICKUP or label==ITEM_SOULBOUND or label==ITEM_BIND_TO_ACCOUNT
+   or label==ITEM_BIND_TO_BNETACCOUNT or label==ITEM_ACCOUNTBOUND or label==ITEM_QUEST_ITEM or label==ITEM_BIND_QUEST)then
+   bound=true
+   binding=label==ITEM_BIND_ON_PICKUP and 'bop'or nil
+   break
+  end
+ end
+ bindScanner:Hide()
+ if lines>0 then return bound,binding end
+end
 local function cannotTrade(item)
  if not item.id then return end
  bindCache=bindCache or {}
  if bindCache[item.id]~=nil then return bindCache[item.id]end
  local _,link=GetItemInfo(item.id)
  if not link then return end
- if not bindScanner then
-  bindScanner=CreateFrame('GameTooltip','StormUIProfessionBindingScanner',UIParent,'GameTooltipTemplate')
- end
- bindScanner:SetOwner(UIParent,'ANCHOR_NONE');bindScanner:ClearLines();bindScanner:SetHyperlink(link)
- local lines=bindScanner:NumLines()or 0
- local bound=false
- for i=2,lines do
-  local region=_G['StormUIProfessionBindingScannerTextLeft'..i]
-  local label=region and region:GetText()
-  if label and (label==ITEM_BIND_ON_PICKUP or label==ITEM_SOULBOUND or label==ITEM_BIND_TO_ACCOUNT
-   or label==ITEM_BIND_TO_BNETACCOUNT or label==ITEM_ACCOUNTBOUND or label==ITEM_QUEST_ITEM or label==ITEM_BIND_QUEST)then
-   bound=true
-   break
-  end
- end
- bindScanner:Hide()
- if lines>0 then bindCache[item.id]=bound;return bound end
+ local bound=scanItemBinding(link)
+ bindCache[item.id]=bound
+ return bound
 end
 local function unitPrice(record)
  local value=record and record.unitPrice
@@ -495,25 +506,45 @@ local function quoteText(quote)
  if statusOf(record)=='unverified_identity'then source=source..' · identity unverified'end
  return source..' · '..coins(quote.unit)..' each'
 end
-local function addPriceTooltip(result)
- local cost,profit=costText(result),profitText(result)
- if cost then GameTooltip:AddLine(cost,1,.82,.35,true)end
- if profit then GameTooltip:AddLine(profit,1,1,1,true)end
- if result.yield then
-  GameTooltip:AddLine(('Yield %g per craft · %s'):format(result.yield,quoteText(result.sale)),.88,.88,.88,true)
-  GameTooltip:AddLine(result.cutText,.88,.88,.88,true)
- end
- if result.breakEven then
-  GameTooltip:AddLine('Break-even sale per item '..coins(result.breakEven)..(result.net and ''or ' before AH cut'),.88,.88,.88,true)
- end
- if result.minYield and result.minYield~=result.maxYield and result.minProfit then
-  GameTooltip:AddLine(('Yield %d–%d · Profit %s to %s'):format(result.minYield,result.maxYield,
-   coins(result.minProfit),coins(result.maxProfit)),.88,.88,.88,true)
- end
- if result.limited then GameTooltip:AddLine('Some prices are based on limited listings or stock.',1,.82,.35,true)end
+local function pricePair(title,value,r,g,b)
+ GameTooltip:AddDoubleLine(title,value,.79,.82,.87,r or 1,g or 1,b or 1)
 end
 local function itemName(item)
  return item.id and GetItemInfo(item.id)or item.name or item.id and ('Item '..item.id)or 'Unknown ingredient'
+end
+local function addPriceTooltip(result)
+ local showCost=costText(result)
+ if showCost then pricePair('Materials',coins(result.cost))end
+ if result.gross then
+  local label=result.net and 'Sale after fees'or 'Sale before fees'
+  if result.yield~=1 then label=label..' ×'..('%g'):format(result.yield)end
+  pricePair(label,coins(result.net or result.gross))
+ end
+ if result.profit then
+  local loss=result.profit<0
+  local title=loss and 'Est. loss'or 'Est. profit'
+  if not result.net then title=title..' before fees'end
+  pricePair(title,coins(math.abs(result.profit)),loss and 1 or .54,loss and .48 or .93,loss and .42 or .57)
+ end
+ if result.limited then GameTooltip:AddLine('Limited price data',1,.76,.34)end
+ if result.yield or result.breakEven or #result.materials>0 then
+  local shift=IsShiftKeyDown and IsShiftKeyDown()
+  if shift and shift~=0 then
+   for _,material in ipairs(result.materials)do
+    local item,quote=material.item,material.quote
+    local name=(item.quantity or 1)..' × '..itemName(item)
+    if material.subtotal then
+     pricePair(name..' · '..quote.source,coins(material.subtotal))
+    else pricePair(name,quote.reason or 'No price',1,.76,.34)end
+   end
+   if result.breakEven then pricePair('Break-even per item',coins(result.breakEven))end
+   if result.minYield and result.minYield~=result.maxYield and result.minProfit then
+    pricePair('Profit range',coins(result.minProfit)..' – '..coins(result.maxProfit))
+   end
+   if result.cutText then GameTooltip:AddLine(result.cutText,.75,.78,.83,true)end
+   if result.sale then GameTooltip:AddLine(quoteText(result.sale),.75,.78,.83,true)end
+  else GameTooltip:AddLine('Shift for price details',.59,.67,.77)end
+ end
 end
 local function bagCount(item)
  local prices=E.MarketPrices
@@ -522,13 +553,27 @@ local function bagCount(item)
  if identity and GetItemCount then return GetItemCount(identity,false)end
  return item.have
 end
-local function shoppingItems(result,crafts,context)
+local function reagentPlan(item,required,carried,mail)
+ local prices=E.MarketPrices
+ local suffix=prices and prices.Key and select(3,prices.Key(item))
+ local bank=item.id and (not suffix or suffix==0)and inventory.Query(item.id,'bank')or nil
+ local missing=required and carried and math.max(0,required-carried)
+ local toBuy=missing and math.max(0,missing-mail)
+ local withdraw
+ if toBuy and bank and bank.complete then withdraw=math.min(toBuy,bank.count)end
+ return {required=required,carried=carried,bank=bank,missing=missing,withdraw=withdraw,
+  mail=math.min(mail,missing or 0),toBuy=toBuy,buyAfterWithdrawal=withdraw and toBuy-withdraw}
+end
+local function shoppingItems(result,crafts,context,plans)
  local targets,known,unknown,vendorCost,blocked={},0,0,0,0
- for _,material in ipairs(result.materials)do
+ for index,material in ipairs(result.materials)do
   local item=material.item
   local have=bagCount(item)
   local target=item.quantity and item.quantity*crafts
-  local quantity=target and target-(have or 0)
+  local journal=E.MarketJournal
+  local mail=journal and journal.MailCount and journal.MailCount(item)or 0
+  if plans then plans[index]=reagentPlan(item,target,have,mail)end
+  local quantity=target and target-(have or 0)-mail
   if quantity and quantity>0 and itemKey(item)then
    local quote=materialQuote(context,item,quantity,true)
    if quote.source=='Vendor'then
@@ -638,8 +683,7 @@ local function updateSearch(state)
     local subtitle=craft and ''or sub or''
     if queryMatches(query,name,header,subtitle,tostring(rank or''))then
      local color=craft and TradeSkillTypeColor and TradeSkillTypeColor[kind]
-     local available=craft and type(third)=='number'and third>0 and (' ['..third..']')or ''
-     entries[#entries+1]={label=name..available,detail=rank and rank>0 and tostring(rank)or subtitle,
+     entries[#entries+1]={label=name,detail=rank and rank>0 and tostring(rank)or subtitle,
       color=color and {color.r,color.g,color.b}or trainerColors[kind]or ordinary,index=index,
       recipe=pricing and craftRecipe(index,name),click=function(entry)selectEntry(state,entry)end}
     end
@@ -778,9 +822,12 @@ end
 
 -- Index by the item that teaches the recipe. An ambiguous plan has no reliable match.
 local plans,planSource
+local function isRecipeClass(class)
+ return class and (class=='Recipe'or class==ITEM_CLASS_RECIPE or class==select(6,GetItemInfo(7288)))
+end
 local function isRecipeItem(item)
  local class=GetItemInfo and select(6,GetItemInfo(item))
- return class and (class=='Recipe'or class==ITEM_CLASS_RECIPE or class==select(6,GetItemInfo(7288))),class
+ return isRecipeClass(class),class
 end
 local function planFor(item)
  local source=E.ProfessionRecipes
@@ -870,7 +917,6 @@ end
 local nativeLearned={}
 local merchantButton,merchantPane
 
-local inventory={}
 local client=E.Client or {}
 local function containerLink(bag,slot)
  if GetContainerItemLink then return GetContainerItemLink(bag,slot)end
@@ -890,7 +936,7 @@ do
  local bankContainer=BANK_CONTAINER or -1
  local driver=CreateFrame('Frame')
  local changeEvents={'BAG_UPDATE','PLAYERBANKSLOTS_CHANGED','PLAYERBANKBAGSLOTS_CHANGED'}
- local live,pending,waiting={},{},{}
+ local live,pending,waiting,lastSeen={},{},{},{}
  local liveRealm,liveName,bankOpen,entered,active,recording
 
  local function historyEnabled()
@@ -915,6 +961,24 @@ do
   local records=history[realm]
   if type(records)=='table'then return records end
   if create then records={};history[realm]=records;return records end
+ end
+
+ local function visibleRecord(records,realm,name,player)
+  local record=records and records[name]
+  if type(record)~='table'or record.hidden then return end
+  if name~=player then
+   -- Respect opt-outs saved before inventory records had a visibility flag.
+   local characters=EpochModsStormscionDB.characters
+   local character=type(characters)=='table'and characters[name..' - '..realm]
+   local settings=type(character)=='table'and character.interface
+   if type(settings)=='table'and settings.inventoryHistory==false then return end
+  end
+  return record
+ end
+
+ local function refreshStorage()
+  if configs.craft.box then scheduleRefresh(configs.craft)end
+  if inventory.RefreshSearch then inventory.RefreshSearch()end
  end
 
  local function addContainer(items,bag,required)
@@ -954,12 +1018,15 @@ do
  local function flush()
   driver:SetScript('OnUpdate',nil)
   local realm,name=identity()
-  if liveRealm~=realm or liveName~=name then live={};liveRealm,liveName=realm,name end
+  if liveRealm~=realm or liveName~=name then live,lastSeen={},{};liveRealm,liveName=realm,name end
+  local save=historyEnabled()
+  local bankChanged=pending.bank
   for source in pairs(pending)do
    local snapshot=realm and (source~='bank'or bankOpen)and scan(source)or nil
    live[source]=snapshot
+   if snapshot then lastSeen[source]=snapshot.seen end
    waiting[source]=not snapshot or nil
-   if recording and snapshot and snapshot.seen and snapshot.seen>0 then
+   if save and snapshot and snapshot.seen and snapshot.seen>0 then
     local records=savedRealm(realm,true)
     if records then
      if type(records[name])~='table'then records[name]={}end
@@ -969,6 +1036,8 @@ do
   end
   pending={}
   watchIncomplete()
+  if bankChanged then refreshStorage()
+  elseif inventory.RefreshSearch then inventory.RefreshSearch()end
   if merchantPane and merchantPane:IsVisible()then merchantPane:RefreshSoon()end
  end
 
@@ -983,21 +1052,30 @@ do
  function inventory.Apply()
   local wasActive,wasRecording=active,recording
   recording=historyEnabled()
+  local realm,name=identity()
+  local records=realm and savedRealm(realm)
+  local record=records and records[name]
+  if type(record)=='table'then
+   record.hidden=E.Settings('interface').inventoryHistory==false or nil
+  end
+  if not recording and GameTooltip and GameTooltip.stormInventoryHistory then GameTooltip:Hide()end
   active=entered and client.GetContainerNumSlots and client.GetContainerItem
-   and (recording or catalogueEnabled())or false
+   and (recording or catalogueEnabled()or pricingEnabled()and TradeSkillFrame and TradeSkillFrame:IsVisible())or false
   if active~=wasActive then
    for _,event in ipairs(changeEvents)do
     if active then driver:RegisterEvent(event)else driver:UnregisterEvent(event)end
    end
   end
   if not active then
-   live,pending,waiting={},{},{}
+   live,pending,waiting,lastSeen={},{},{},{}
    driver:SetScript('OnUpdate',nil)
    watchIncomplete()
   elseif entered and (not wasActive or recording and not wasRecording)then
    queue('bags')
    if bankOpen then queue('bank')end
   end
+  if recording~=wasRecording then refreshStorage()
+  elseif inventory.RefreshSearch then inventory.RefreshSearch()end
  end
 
  for _,event in ipairs({'PLAYER_ENTERING_WORLD','PLAYER_LOGOUT','BANKFRAME_OPENED','BANKFRAME_CLOSED'})do
@@ -1005,14 +1083,19 @@ do
  end
  driver:SetScript('OnEvent',function(_,event,bag)
   if event=='PLAYER_ENTERING_WORLD'then
+   local realm,name=identity()
+   if realm~=liveRealm or name~=liveName then
+    live,pending,waiting,lastSeen={},{},{},{};bankOpen=nil
+    if GameTooltip and GameTooltip.stormInventoryHistory then GameTooltip:Hide()end
+   end
    entered=true;inventory.Apply();queue('bags')
   elseif event=='PLAYER_LOGOUT'then
    if next(pending)then flush()end
   elseif event=='BANKFRAME_OPENED'then
-   bankOpen=true;queue('bank')
+   bankOpen=true;queue('bank');refreshStorage()
   elseif event=='BANKFRAME_CLOSED'then
-   bankOpen=false;pending.bank=nil;waiting.bank=nil
-   watchIncomplete()
+   bankOpen=false;pending.bank=nil;waiting.bank=nil;lastSeen.bank=nil
+   watchIncomplete();refreshStorage()
   elseif event=='BAG_UPDATE'then
    if type(bag)=='number'and bag>=0 and bag<=lastBag then queue('bags')
    elseif bag==bankContainer or type(bag)=='number'and bag>lastBag and bag<=lastBankBag then queue('bank')end
@@ -1027,8 +1110,84 @@ do
   if type(snapshot)~='table'or type(snapshot.items)~='table'then return end
   local value=snapshot.items[item]
   if value==nil then return 0 end
-  if type(value)=='number'and value>=0 then return value end
+  if type(value)=='number'and value>=0 and value%1==0 then return value end
  end
+
+ local function savedSnapshot(record,source)
+  local snapshot=record and record[source]
+  if type(snapshot)=='table'and type(snapshot.items)=='table'and type(snapshot.seen)=='number'
+   and snapshot.seen>0 then return snapshot end
+ end
+
+ local function observation(source,character,realm)
+  local currentRealm,player=identity()
+  if not currentRealm or realm and realm~=currentRealm then return end
+  character=character or player
+  local current=character==player
+  local records=historyEnabled()and savedRealm(currentRealm)
+  local record=visibleRecord(records,currentRealm,character,player)
+  if not current and not record then return end
+  local saved=savedSnapshot(record,source)
+  local open=current and (source=='bags'or bankOpen)
+  local observed=open and currentRealm==liveRealm and player==liveName
+  local latest=observed and live[source]
+  local snapshot=latest or not open and saved
+  local seen=observed and lastSeen[source]or saved and saved.seen
+  local checking=open and (pending[source]or waiting[source])or false
+  return currentRealm,character,snapshot,latest and true or false,checking,seen
+ end
+
+ -- A saved count describes the last complete observation at seen.
+ -- An open source undergoing a scan reports no current count or location.
+ function inventory.Query(item,source,character,realm)
+  if (source~='bags'and source~='bank')or type(item)~='number'or item<=0 or item%1~=0 then return end
+  local matchedRealm,name,snapshot,isLive,checking,seen=observation(source,character,realm)
+  if not matchedRealm then return end
+  local quantity=count(snapshot,item)
+  return {count=quantity,source=source,character=name,realm=matchedRealm,
+   seen=seen,
+   complete=quantity~=nil,live=isLive,checking=checking}
+ end
+
+ function inventory.FindItems(query,character,realm)
+  local matches,pending,checked={},{},{}
+  for _,source in ipairs({'bags','bank'})do
+   local _,_,snapshot=observation(source,character,realm)
+   if snapshot then
+    for item,quantity in pairs(snapshot.items)do
+     if type(item)=='number'and item>0 and item%1==0 and type(quantity)=='number'and quantity>0
+      and not checked[item]then
+      checked[item]=true
+      local name=GetItemInfo(item)
+      if not name then pending[item]=true
+      elseif name:lower()==query then matches[#matches+1]=item end
+     end
+    end
+   end
+  end
+  table.sort(matches)
+  return matches,pending
+ end
+
+ function inventory.Characters()
+  local realm,player=identity()
+  if not realm or not historyEnabled()then return {} end
+  local names,records={},savedRealm(realm)
+  for name in pairs(records or {})do
+   if type(name)=='string'and name~=player then
+    local record=visibleRecord(records,realm,name,player)
+    if savedSnapshot(record,'bags')or savedSnapshot(record,'bank')then names[#names+1]=name end
+   end
+  end
+  table.sort(names)
+  table.insert(names,1,player)
+  return names,realm
+ end
+
+ function inventory.CanBrowse()
+  return identity()~=nil and historyEnabled()
+ end
+ E.InventorySnapshots={Query=inventory.Query,Characters=inventory.Characters}
 
  function inventory.Count(item)
   local realm,name=identity()
@@ -1037,7 +1196,7 @@ do
 
  local function sourceText(snapshot,item)
   local quantity=count(snapshot,item)
-  if not quantity or type(snapshot.seen)~='number'or snapshot.seen<=0 then return 'unknown' end
+  if not quantity then return 'unknown' end
   return tostring(quantity)
  end
 
@@ -1046,12 +1205,11 @@ do
   local realm,player=identity()
   if not realm then return end
   local records=savedRealm(realm)or {}
-  local names,owners={},{}
-  for name,record in pairs(records)do
-   if type(name)=='string'and type(record)=='table'and name~=player then
-    names[#names+1]=name
-    owners[name]=(count(record.bags,item)or 0)>0 or (count(record.bank,item)or 0)>0
-   end
+  local names,owners=inventory.Characters(),{}
+  table.remove(names,1)
+  for _,name in ipairs(names)do
+   local record=records[name]
+   owners[name]=(count(savedSnapshot(record,'bags'),item)or 0)>0 or (count(savedSnapshot(record,'bank'),item)or 0)>0
   end
   table.sort(names,function(a,b)
    if owners[a]~=owners[b]then return owners[a]end
@@ -1066,10 +1224,176 @@ do
     tip:AddLine(('Alt+Shift for %d more characters'):format(#names-limit),.65,.8,1)
     break
    end
-   local record=type(records[name])=='table'and records[name]or {}
-   tip:AddLine(('%s · Bags %s · Bank %s'):format(name,sourceText(record.bags,item),sourceText(record.bank,item)),1,1,1,true)
+   local record=visibleRecord(records,realm,name,player)
+   tip:AddLine(('%s · Bags %s · Bank %s'):format(name,
+    sourceText(savedSnapshot(record,'bags'),item),sourceText(savedSnapshot(record,'bank'),item)),1,1,1,true)
   end
   return true
+ end
+end
+
+local function scanAge(seen)
+ if not seen or not time then return '' end
+ local minutes=math.floor(math.max(0,time()-seen)/60)
+ if minutes==0 then return 'less than a minute ago' end
+ if minutes<60 then return minutes..' min ago' end
+ if minutes<1440 then return math.floor(minutes/60)..' h ago' end
+ return math.floor(minutes/1440)..' d ago'
+end
+
+do
+ local bags=E.Bags and E.Bags.QoL
+ if bags then
+  local launcher,panel
+
+  local function sourceDetail(label,record)
+   if not record or not record.complete then
+    if record and record.checking then return label..' · Checking…' end
+    return label..' · Unknown'
+   end
+   local state=record.live and 'live'or 'saved '..scanAge(record.seen)
+   return ('%s · %d (%s)'):format(label,record.count,state)
+  end
+
+  local function refresh()
+   if not launcher then return end
+   local icon=bags.searchBox.searchIcon
+   if not inventory.CanBrowse()then
+    if icon then icon:Show()end
+    if panel then panel:Hide()end
+    launcher:Hide()
+    return
+   end
+   if icon then icon:Hide()end
+   launcher:Show()
+   if not panel or not panel:IsShown()then return end
+   local names,realm=inventory.Characters()
+   if panel.realm~=realm then panel:Hide();return end
+   local character
+   for _,name in ipairs(names)do if name==panel.character then character=name;break end end
+   panel.character=character or names[1]
+   panel.picker:SetText(panel.character..'  ▾')
+   local query=panel.query
+   local id=query and (query:match('^%d+$')or query:match('^item:(%d+)')or query:match('|hitem:(%d+)'))
+   id=tonumber(id)
+   local matches,pending
+   if id and id>0 and id<=2147483647 then matches={id};pending={[id]=true}
+   elseif query and query~=''then matches,pending=inventory.FindItems(query,panel.character,realm)
+   else matches,pending={},{} end
+   panel.matches,panel.pending=matches,pending
+   local selected
+   for _,item in ipairs(matches)do if item==panel.item then selected=item;break end end
+   selected=selected or matches[1];panel.item=selected
+   if selected then
+    local name=GetItemInfo(selected)
+    if name then panel.pending[selected]=nil end
+    panel.label:SetText(name and ('%s  (#%d)'):format(name,selected)or ('Item #%d'):format(selected))
+    panel.bags:SetText(sourceDetail('Bags',inventory.Query(selected,'bags',panel.character,realm)))
+    panel.bank:SetText(sourceDetail('Bank',inventory.Query(selected,'bank',panel.character,realm)))
+   else
+    panel.label:SetText(query and query~=''and 'No exact match in available scans.'or 'Enter an item ID or exact name.')
+    panel.bags:SetText('');panel.bank:SetText('')
+   end
+   if #matches>1 then panel.variants:Show()else panel.variants:Hide()end
+  end
+  inventory.RefreshSearch=refresh
+
+  local function openMenu(button,options,selected,choose)
+   panel.menu=E.ResourceChoiceMenu(button,options,selected,choose)
+  end
+  local function makePanel(box)
+   local frame=CreateFrame('Frame',nil,box)
+   frame:SetSize(260,165);frame:SetFrameStrata('DIALOG')
+   frame:SetPoint('TOPRIGHT',box,'BOTTOMRIGHT',0,-4)
+   frame:SetClampedToScreen(true);frame:EnableMouse(true)
+   E.CPA.SetPanelAppearance(frame,'window')
+   local function label(font,y,width)
+    local text=frame:CreateFontString(nil,'OVERLAY',font)
+    text:SetPoint('TOPLEFT',12,-y);text:SetWidth(width);text:SetJustifyH('LEFT')
+    return text
+   end
+   label('GameFontNormal',12,218):SetText('Character inventory')
+   local close=CreateFrame('Button',nil,frame,'UIPanelCloseButton')
+   close:SetPoint('TOPRIGHT',-2,-2)
+   close:SetScript('OnClick',function()frame:Hide()end)
+   local picker=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+   frame.picker=picker;picker:SetSize(236,20);picker:SetPoint('TOPLEFT',12,-32)
+   picker:SetScript('OnClick',function(self)
+    local names,realm=inventory.Characters()
+    if realm~=frame.realm then frame:Hide();return end
+    local options={}
+    for index,name in ipairs(names)do
+     options[#options+1]={value=name,label=index==1 and name..' (current)'or name}
+    end
+    openMenu(self,options,frame.character,function(name)frame.character=name;frame.item=nil;refresh()end)
+   end)
+   local search=E.UISearch.NativeInput(frame,170,100)
+   frame.search=search;search:SetPoint('TOPLEFT',16,-58)
+   local submit=E.UISearch.Attach(search,{native=true,placeholder='Item ID or exact name',
+    onChange=function()frame.query=nil;refresh()end,
+    onSubmit=function(value)frame.query=value:lower():match('^%s*(.-)%s*$');frame.item=nil;refresh()end})
+   local find=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+   find:SetSize(56,20);find:SetPoint('LEFT',search,'RIGHT',6,0);find:SetText('Find')
+   find:SetScript('OnClick',submit)
+   frame.label=label('GameFontNormalSmall',88,171)
+   frame.bags=label('GameFontHighlightSmall',122,236)
+   frame.bank=label('GameFontHighlightSmall',140,236)
+   local variants=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
+   frame.variants=variants;variants:SetSize(64,20);variants:SetPoint('TOPRIGHT',-12,-86)
+   variants:SetText('Matches')
+   variants:SetScript('OnClick',function(self)
+    local options={}
+    for _,item in ipairs(frame.matches)do
+     options[#options+1]={value=item,label=('%s (#%d)'):format(GetItemInfo(item)or 'Item',item)}
+    end
+    openMenu(self,options,frame.item,function(item)frame.item=item;refresh()end)
+   end)
+   frame:SetScript('OnEvent',function(_,_,item,success)
+    if success~=false and frame.pending and frame.pending[item]then refresh()end
+   end)
+   frame:SetScript('OnHide',function()
+    frame:UnregisterEvent('GET_ITEM_INFO_RECEIVED')
+    if frame.menu and (frame.menu.anchor==picker or frame.menu.anchor==variants)then E.HideChoiceMenu()end
+    frame.realm,frame.character,frame.query,frame.item,frame.matches,frame.pending,frame.menu=nil,nil,nil,nil,nil,nil,nil
+    search:ClearFocus()
+    picker:SetText('');frame.label:SetText('');frame.bags:SetText('');frame.bank:SetText('')
+   end)
+   frame:Hide()
+   E.CPA.RegisterEscapeWindow(frame)
+   return frame,submit
+  end
+
+  local function attach()
+   local box=bags.searchBox
+   if box and not launcher then
+    launcher=CreateFrame('Button',nil,box)
+    launcher:SetSize(14,14);launcher:SetPoint('LEFT',box,'LEFT',-2,0)
+    launcher:SetFrameLevel(box:GetFrameLevel()+1)
+    launcher:SetNormalTexture([[Interface\Common\UI-Searchbox-Icon]])
+    launcher:SetHighlightTexture([[Interface\Buttons\ButtonHilight-Square]])
+    launcher:SetScript('OnEnter',function(self)
+     GameTooltip:SetOwner(self,'ANCHOR_LEFT');GameTooltip:SetText('Search inventory by character')
+     GameTooltip:AddLine('Click to look up an item in bags and previously visited banks on this realm.',.84,.85,.89,true)
+     GameTooltip:Show()
+    end)
+    launcher:SetScript('OnLeave',clearTip);launcher:SetScript('OnHide',clearTip)
+    local submit
+    launcher:SetScript('OnClick',function(self)
+     if panel and panel:IsShown()then panel:Hide();return end
+     local names,realm=inventory.Characters()
+     if not realm then return end
+     if not panel then panel,submit=makePanel(box)end
+     panel.realm,panel.character=realm,names[1]
+     panel.search:SetText(box:GetText()or '')
+     panel:Show();panel:RegisterEvent('GET_ITEM_INFO_RECEIVED');submit()
+     clearTip(self)
+    end)
+    box:HookScript('OnHide',function()if panel then panel:Hide()end end)
+   end
+   refresh()
+  end
+  E.InventorySnapshots.AttachSearch=attach
+  attach()
  end
 end
 
@@ -1137,6 +1461,12 @@ if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
  driver:RegisterEvent('MODIFIER_STATE_CHANGED')
  driver:SetScript('OnEvent',function(_,_,key)
   local tip=GameTooltip
+  local row=hoveredRecipe
+  if (key=='LSHIFT'or key=='RSHIFT')and row and row.entry and row.entry.tip==learnedPriceTip
+   and row:IsVisible()and tip:IsShown()and tip:GetOwner()==row then
+   learnedPriceTip(row,row.entry)
+   return
+  end
   local method=tip.stormDetailMethod
   if not method or not tip:IsShown()or tip:GetOwner()~=tip.stormDetailOwner then return end
   if key~='LALT'and key~='RALT'and not(detailsHeld()and (key=='LSHIFT'or key=='RSHIFT'))then return end
@@ -1200,6 +1530,14 @@ if GameTooltip and GameTooltip.HookScript and hooksecurefunc then
  end)
 end
 
+local catalogueBindings={}
+local sourceIcons={
+ trainer=[[Interface\Icons\INV_Misc_Book_09]],
+ bop=[[Interface\Icons\INV_Scroll_03]],
+ boe=[[Interface\Icons\INV_Misc_Note_01]],
+ unknown=[[Interface\Icons\INV_Misc_QuestionMark]],
+}
+
 local function recipeTip(button,entry)
  local row=entry.recipe
  hoveredRecipe=button
@@ -1217,6 +1555,11 @@ local function recipeTip(button,entry)
  local required=entry.min>0 and ('Requires %s (%d)'):format(skill,entry.min)or ('Required %s skill unknown'):format(skill)
  GameTooltip:AddLine(required,1,1,1)
  GameTooltip:AddLine(acquire(row),1,.82,.35,true)
+ if row[7]>0 and not trainerSeen[row[1]]then
+  local binding=catalogueBindings[entry.plan]
+  local label=binding=='bop'and ITEM_BIND_ON_PICKUP or binding=='boe'and ITEM_BIND_ON_EQUIP or 'Unknown'
+  GameTooltip:AddLine('Recipe item binding: '..label,1,.82,.35,true)
+ end
  local profit=recipeProfit(row)
  if profit then GameTooltip:AddLine(profit,1,1,1,true)end
  if #row>=11 then
@@ -1248,6 +1591,74 @@ local function recipeTip(button,entry)
   end
   tipWatcher:RegisterEvent('GET_ITEM_INFO_RECEIVED')
  elseif tipWatcher then tipWatcher:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+end
+
+local function paintSourceIcon(button,source)
+ if button.source==source then return end
+ button.source=source
+ if source then
+  if not button.sourceIcon then
+   button.sourceIcon=button:CreateTexture(nil,'ARTWORK')
+   button.sourceIcon:SetSize(12,12);button.sourceIcon:SetPoint('LEFT',3,0)
+  end
+  button.sourceIcon:SetTexture(sourceIcons[source]);button.sourceIcon:Show()
+  button.left:SetPoint('LEFT',20,0)
+ else
+  button.sourceIcon:Hide();button.left:SetPoint('LEFT',4,0)
+ end
+end
+
+local function scanVisibleSources(list)
+ list:SetScript('OnUpdate',nil);list.sourceScanQueued=nil
+ -- Recycled rows may change between the scroll event and this update.
+ local scanned=0
+ for _,button in ipairs(list.rows)do
+  local entry=button.entry
+  local item=button:IsShown()and entry and entry.plan
+  if item and catalogueBindings[item]==nil and not list.pendingSources[item]then
+   if scanned==4 then
+    list.sourceScanQueued=true;list:SetScript('OnUpdate',scanVisibleSources);break
+   end
+   scanned=scanned+1
+   local _,link,_,_,_,class=GetItemInfo(item)
+   if link and class then
+    local binding
+    if isRecipeClass(class)then _,binding=scanItemBinding(link)end
+    catalogueBindings[item]=binding or false
+    paintSourceIcon(button,binding or entry.source)
+    if binding and hoveredRecipe==button and GameTooltip:GetOwner()==button then recipeTip(button,entry)end
+   else
+    list.pendingSources[item]=true;list:RegisterEvent('GET_ITEM_INFO_RECEIVED')
+   end
+  end
+ end
+end
+
+local function queueSourceScan(list)
+ if list.sourceScanQueued then return end
+ list.sourceScanQueued=true;list:SetScript('OnUpdate',scanVisibleSources)
+end
+
+local function catalogueSourceIcons(list,pane)
+ list.pendingSources={}
+ function list:PaintSource(button,entry)
+  local item=entry and entry.plan
+  paintSourceIcon(button,catalogueBindings[item]or entry and entry.source)
+  if item and catalogueBindings[item]==nil and not self.pendingSources[item]then
+   queueSourceScan(self)
+  end
+ end
+ list:SetScript('OnEvent',function(self,_,item,success)
+  if success==false or not self.pendingSources[item]then return end
+  self.pendingSources[item]=nil
+  if not next(self.pendingSources)then self:UnregisterEvent('GET_ITEM_INFO_RECEIVED')end
+  queueSourceScan(self)
+ end)
+ pane:HookScript('OnHide',function()
+  list:SetScript('OnUpdate',nil);list.sourceScanQueued=nil
+  list:UnregisterEvent('GET_ITEM_INFO_RECEIVED');list.pendingSources={}
+  if hoveredRecipe and hoveredRecipe:GetParent()==list then clearTip(hoveredRecipe)end
+ end)
 end
 
 local function scanLearned(known)
@@ -1298,8 +1709,12 @@ local function recipeList(state)
    local minimum=trainerSeen[spell]or required
    if label and queryMatches(pane.query or'',label,group,tostring(minimum),acquire(row))then
     local list=groups[group]or{};groups[group]=list
+    local item=row[7]
+    -- The reference AH flag also covers unbound items. Use the live tooltip for binding.
+    local plan=not trainerSeen[spell]and item>0 and planFor(item)==row and item or nil
+    local source=(trainerSeen[spell]or row[6]%2==1)and 'trainer'or 'unknown'
     list[#list+1]={label=label,detail=minimum>0 and tostring(minimum)or'—',min=minimum,
-     color=minimum>0 and minimum<=(rank or 0) and canLearn or locked,recipe=row,tip=recipeTip}
+     color=minimum>0 and minimum<=(rank or 0) and canLearn or locked,recipe=row,tip=recipeTip,plan=plan,source=source}
    end
   end
  end
@@ -1333,6 +1748,7 @@ local function openCatalogue(state)
   local skill=frame:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   skill:SetPoint('TOPRIGHT',-25,-40);skill:SetText('Skill')
   frame.list=makeList(frame,false,true);frame.list:SetSize(279,357);frame.list:SetPoint('TOPLEFT',12,-62);frame.list:Show()
+  catalogueSourceIcons(frame.list,frame)
   frame:Hide()
   frame:HookScript('OnHide',function(self)self.open=nil;self.search:ClearFocus()end)
   E.CPA.RegisterEscapeWindow(frame)
@@ -1363,10 +1779,6 @@ local function drawEstimate(frame,y,width,result)
  end
  local top=y
  local cost,profit=costText(result),profitText(result)
- if result.missing>0 then
-  cost=('%d material prices needed'):format(result.missing)
-  if result.knownCost>0 then cost=cost..' · Priced mats '..coins(result.knownCost)end
- end
  if cost then y=y+detailLine(frame,'marketCost',y,width,cost)
  elseif frame.marketCost then frame.marketCost:Hide()end
  if profit then y=y+detailLine(frame,'marketProfit',y,width,profit)
@@ -1408,12 +1820,13 @@ local function newProduct(parent)
 end
 local function drawProduct(frame,link,maxLines)
  if not link or maxLines==0 then frame.link=nil;frame:Hide();return 0 end
- local width=frame:GetWidth()
+ local pad=frame.statPadding or 0
+ local width=frame:GetWidth()-2*pad
  if frame.link==link and frame.statWidth==width and frame.maxLines==maxLines then frame:Show();return frame.textHeight end
  if not productScanner then productScanner=CreateFrame('GameTooltip','StormUIProfessionProductScanner',UIParent,'GameTooltipTemplate')end
  productScanner:SetOwner(UIParent,'ANCHOR_NONE');productScanner:ClearLines();productScanner:SetHyperlink(link)
  local lines=math.min(maxLines or 40,productScanner:NumLines())
- local height=0
+ local height=pad
  for i=1,lines do
   local row=frame.stats[i]
   if not row then
@@ -1425,15 +1838,17 @@ local function drawProduct(frame,link,maxLines)
   local text=left and left:GetText()or''
   local extra=right and right:IsShown()and right:GetText()
   row:SetWidth(width);row:SetWordWrap(maxLines==nil)
-  row:ClearAllPoints();row:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-height)
+  row:ClearAllPoints();row:SetPoint('TOPLEFT',frame,'TOPLEFT',pad,-height)
   row:SetText(extra and text..'    '..extra or text)
   if left then row:SetTextColor(left:GetTextColor())end
   row:Show()
   height=height+math.max(12,not maxLines and row.GetStringHeight and math.ceil(row:GetStringHeight())+1 or 0)
+  if pad>0 and i==1 then height=height+4 end
  end
  productScanner:Hide()
  for i=lines+1,#frame.stats do frame.stats[i]:Hide()end
- if height==0 then frame.link=nil;frame:Hide();return 0 end
+ if lines==0 then frame.link=nil;frame:Hide();return 0 end
+ height=height+pad
  local refresh=frame.link and frame.link~=link and GameTooltip.GetOwner and GameTooltip:GetOwner()==frame
  frame.link,frame.statWidth,frame.maxLines,frame.textHeight=link,width,maxLines,height
  frame:SetHeight(height);frame:Show()
@@ -1615,14 +2030,27 @@ local function buyMissing()
   if reason and UIErrorsFrame then UIErrorsFrame:AddMessage(reason,1,ok and .82 or .3,ok and .35 or .2)end
  end
 end
-local function reagentPriceTip(button)
- local material=button.material
- local item=material.item
- GameTooltip:SetOwner(button,'ANCHOR_RIGHT');GameTooltip:ClearLines()
- local link=item.link or item.id and select(2,GetItemInfo(item.id))
- if link then GameTooltip:SetHyperlink(link)else GameTooltip:AddLine(itemName(item),1,.82,.35)end
- GameTooltip:AddLine(quoteText(material.quote),1,.82,.35,true)
- if material.subtotal then GameTooltip:AddLine('Est. ingredient cost '..coins(material.subtotal),1,1,1,true)end
+local function materialsTip(row)
+ local panel=row:GetParent()
+ GameTooltip:SetOwner(row,'ANCHOR_LEFT');GameTooltip:ClearLines()
+ GameTooltip:AddLine(panel.crafts==1 and 'Materials' or 'Materials · '..panel.crafts..' crafts',1,.82,.35)
+ for i,material in ipairs(panel.result.materials)do
+  local plan,quote=panel.plans[i],material.quote
+  local stock=('%s / %s'):format(plan.carried or '–',plan.required or '–')
+  pricePair(itemName(material.item),stock,plan.missing==0 and .53 or 1,plan.missing==0 and .92 or .74,.45)
+  local parts={}
+  if plan.mail>0 then parts[#parts+1]='Mail '..plan.mail end
+  if plan.withdraw and plan.withdraw>0 then parts[#parts+1]='Withdraw '..plan.withdraw end
+  local need=plan.buyAfterWithdrawal or plan.toBuy
+  if need and need>0 then parts[#parts+1]=(quote.untradeable and 'Find 'or 'Buy ')..need end
+  local price=quote.unit and ((quote.source or 'AH')..' '..coins(quote.unit)..' each')
+  if price then parts[#parts+1]=price end
+  if #parts>0 then GameTooltip:AddLine(table.concat(parts,'  ·  '),.72,.79,.88,true)end
+ end
+ if panel.result.missing>0 then
+  GameTooltip:AddLine(('Missing prices · %d'):format(panel.result.missing),1,.76,.35)
+ end
+ if panel.blocked>0 then GameTooltip:AddLine('Some materials need another source.',1,.76,.35)end
  GameTooltip:Show()
 end
 local function drawCraftPricing(frame,y,width,result,context,link)
@@ -1630,58 +2058,68 @@ local function drawCraftPricing(frame,y,width,result,context,link)
  if not result then if panel then panel:Hide()end;return 0 end
  if not panel then
   panel=CreateFrame('Frame',nil,frame);frame.pricing=panel
-  panel.materials={}
+  craftStyle(panel)
+  panel.summary=CreateFrame('Button',nil,panel)
+  panel.summary:SetScript('OnEnter',materialsTip)
+  panel.summary:SetScript('OnLeave',clearTip);panel.summary:SetScript('OnHide',clearTip)
+  panel.summary:SetHighlightTexture([[Interface\QuestFrame\UI-QuestTitleHighlight]],'ADD')
   panel.shop=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
   panel.shop:SetText('Buy missing mats');panel.shop:SetScript('OnClick',buyMissing)
   panel.shop:SetScript('OnEnter',function(self)
    GameTooltip:SetOwner(self,'ANCHOR_TOP');GameTooltip:ClearLines()
-   GameTooltip:AddLine('Open missing materials in Market for the selected quantity. Review stacks before buying.',1,.82,.35,true)
+   GameTooltip:AddLine('Save a shopping list for this recipe',1,.82,.35)
+   GameTooltip:AddLine('Counts bags and mail. Withdraw bank materials first to reduce your shopping target.',.87,.90,.95,true)
    GameTooltip:Show()
   end)
   panel.shop:SetScript('OnLeave',clearTip);panel.shop:SetScript('OnHide',clearTip)
  end
  panel:ClearAllPoints();panel:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-y);panel:SetWidth(width+2*detailsPadding)
- local offset=drawEstimate(panel,0,width,result)
+ local offset=detailsPadding
+ local cost,profit=costText(result),profitText(result)
+ if cost or profit then
+  offset=offset+detailLine(panel,'estimate',offset,width,(cost or '')..(cost and profit and '   'or '')..(profit or ''))
+ elseif panel.estimate then panel.estimate:Hide()end
  offset=offset+drawDisenchant(panel,offset,width,link)
- for i,material in ipairs(result.materials)do
-  if itemKey(material.item) then
-   local row=panel.materials[i]
-   if not row then
-    row=CreateFrame('Button',nil,panel);panel.materials[i]=row
-    row:SetScript('OnEnter',reagentPriceTip);row:SetScript('OnLeave',clearTip);row:SetScript('OnHide',clearTip)
-   end
-   row.material=material
-   row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',detailsPadding,-offset);row:SetWidth(width)
-   local item,quote=material.item,material.quote
-   local have,need=bagCount(item),item.quantity
-   local label=('%s · %s/%s in bags'):format(itemName(item),have or '?',need or '?')
-   local price=quote.unit and (quote.source..' '..coins(quote.unit)..' each')or quote.reason or 'Price unavailable'
-   local height=detailLine(row,'label',0,width-detailsPadding,label..' · '..price)
-   row:SetHeight(height);row:Show();offset=offset+height
-  elseif panel.materials[i]then panel.materials[i]:Hide()end
- end
- for i,row in pairs(panel.materials)do if i>#result.materials then row:Hide()end end
- local crafts=requestedCrafts()
- local shopping,known,unknown,vendorCost,blocked=shoppingItems(result,crafts,context)
- if panel.shopping then panel.shopping:Hide()end
- if #shopping>0 then
-  panel.shop:ClearAllPoints();panel.shop:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-detailsPadding,-offset-2)
-  panel.shop:SetSize(122,20);panel.shop:Show()
-  local height=20
-  if width>=208 then
-   local budget=unknown==0 and ('Est. buy '..coins(known))or ('%d AH prices missing'):format(unknown)
-   if unknown>0 and known>0 then budget=budget..' · '..coins(known)..' priced'end
-   height=math.max(height,detailLine(panel,'shopping',offset+4,width-130,
-    (crafts>1 and crafts..' crafts · 'or '')..budget))
+ local crafts,plans=requestedCrafts(),{}
+ local shopping,known,unknown,vendorCost,blocked=shoppingItems(result,crafts,context,plans)
+ panel.crafts,panel.plans,panel.result,panel.blocked=crafts,plans,result,blocked
+ local ready,banked,first,mailed=0,0,nil,0
+ for i,plan in ipairs(plans)do
+  if plan.missing==0 then ready=ready+1 end
+  if plan.mail>0 then mailed=mailed+1 end
+  if plan.withdraw and plan.withdraw>0 then
+   banked=banked+1
+   first=first or (plan.withdraw..'× '..itemName(result.materials[i].item))
   end
-  offset=offset+height+6
- else panel.shop:Hide()end
- if vendorCost>0 then offset=offset+detailLine(panel,'vendorBudget',offset,width,'Vendor bundles to buy '..coins(vendorCost))
- elseif panel.vendorBudget then panel.vendorBudget:Hide()end
- if blocked>0 then offset=offset+detailLine(panel,'blockedMats',offset,width,('%d materials need another source'):format(blocked))
- elseif panel.blockedMats then panel.blockedMats:Hide()end
- panel:SetHeight(offset);panel:Show()
- return offset
+ end
+ local hasShop=#shopping>0
+ if #plans>0 then
+  local row=panel.summary
+  row:ClearAllPoints();row:SetPoint('TOPLEFT',panel,'TOPLEFT',0,-offset)
+  local room=width-(hasShop and 130 or 0)
+  local status=('Materials  %d/%d ready'):format(ready,#plans)
+  if crafts>1 then status=status..' · '..crafts..' crafts'end
+  local hh=detailLine(row,'headline',3,math.max(70,room),status)
+  row.headline:SetTextColor(1,.82,.35)
+  row:SetSize(math.max(70,room)+detailsPadding,math.max(20,hh+4));row:Show()
+  if hasShop then
+   panel.shop:ClearAllPoints()
+   if room<90 then offset=offset+hh+4 end
+   panel.shop:SetPoint('TOPRIGHT',panel,'TOPRIGHT',-detailsPadding,-offset)
+   panel.shop:SetSize(math.min(122,width),20);panel.shop:Show()
+  else panel.shop:Hide()end
+  offset=offset+math.max(20,hh+4)
+ else panel.summary:Hide();panel.shop:Hide()end
+ local actions={}
+ if banked>0 then actions[#actions+1]='|cff9fd6ffBank|r '..(banked==1 and first or banked..' materials')end
+ if mailed>0 then actions[#actions+1]='|cff9fd6ffMail|r '..mailed..(mailed==1 and ' material'or ' materials')end
+ if vendorCost>0 then actions[#actions+1]='Vendor '..coins(vendorCost)end
+ if hasShop and unknown==0 then actions[#actions+1]='AH '..coins(known)end
+ if #actions>0 then offset=offset+detailLine(panel,'actions',offset+2,width,table.concat(actions,'   '))+2
+ elseif panel.actions then panel.actions:Hide()end
+ if offset==detailsPadding then panel:Hide();return 0 end
+ panel:SetHeight(offset+detailsPadding);panel:Show()
+ return panel:GetHeight()
 end
 local function displayCraftProduct()
  local child=TradeSkillDetailScrollChildFrame
@@ -1702,12 +2140,14 @@ local function displayCraftProduct()
  local count=GetTradeSkillNumReagents and GetTradeSkillNumReagents(index)or 0
  local frame=craft.productPanel
  if not frame then
-  frame=CreateFrame('Frame',nil,child);craftStyle(frame)
-  frame.product=newProduct(frame)
+  frame=CreateFrame('Frame',nil,child)
+  frame.product=newProduct(frame);frame.product.statPadding=detailsPadding
+  craftStyle(frame.product)
   craft.productPanel=frame
  end
  local width=math.max(80,child:GetWidth()-12)
- if frame:GetWidth()~=width then frame:SetWidth(width);frame.product:SetWidth(width-2*detailsPadding)end
+ if frame:GetWidth()~=width then frame:SetWidth(width)end
+ if frame.product:GetWidth()~=width then frame.product:SetWidth(width)end
  local result,context
  craft.detailPending=nil
  if recipe then
@@ -1715,14 +2155,15 @@ local function displayCraftProduct()
   result=estimate(recipe,context)
   craft.detailPending=context.pending
  end
- local marketHeight=drawCraftPricing(frame,detailsPadding,width-2*detailsPadding,result,context,not waiting and link)
+ local marketHeight=drawCraftPricing(frame,0,width-2*detailsPadding,result,context,not waiting and link)
+ local gap=marketHeight>0 and 6 or 0
  if frame.marketHeight~=marketHeight then
-  frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',detailsPadding,-detailsPadding-marketHeight)
+  frame.product:ClearAllPoints();frame.product:SetPoint('TOPLEFT',frame,'TOPLEFT',0,-marketHeight-gap)
   frame.marketHeight=marketHeight
  end
  local height=drawProduct(frame.product,not waiting and link)
  if height+marketHeight==0 then frame:Hide();craftHeight();return end
- frame:SetHeight(height+marketHeight+2*detailsPadding)
+ frame:SetHeight(height+marketHeight+(height>0 and gap or 0))
  positionCraftProduct(frame,child,count)
  return true
 end
@@ -1751,11 +2192,8 @@ end
 local function newPriceHeader(state,root)
  local frame=CreateFrame('Frame',nil,root)
  local function button(field,icon,help,x)
-  local control=CreateFrame('Button',nil,frame,'UIPanelButtonTemplate')
-  control:SetSize(23,18);control:SetPoint('RIGHT',frame,'RIGHT',x,0)
-  local texture=control:CreateTexture(nil,'ARTWORK')
-  texture:SetSize(13,13);texture:SetPoint('CENTER');texture:SetTexture([[Interface\Icons\]]..icon)
-  texture:SetTexCoord(.08,.92,.08,.92)
+  local control=E.CreateToolbarButton(frame,icon,nil,23,18)
+  control:SetPoint('RIGHT',frame,'RIGHT',x,0)
   control.sortHelp=help
   control:SetScript('OnClick',function()sortRecipes(state,field);frame:Update()end)
   control:SetScript('OnEnter',function(self)
@@ -1770,9 +2208,9 @@ local function newPriceHeader(state,root)
   control:SetScript('OnLeave',clearTip);control:SetScript('OnHide',clearTip)
   return control
  end
- local name=button(nil,'INV_Scroll_03','Restore recipe categories',-52)
- local cost=button('cost','INV_Ingot_02','Sort by estimated material cost',-26)
- local profit=button('profit','INV_Misc_Coin_01','Sort by estimated profit (* before AH cut)',0)
+ local name=button(nil,'categories','Restore recipe categories',-52)
+ local cost=button('cost','materials','Sort by estimated material cost',-26)
+ local profit=button('profit','profit','Sort by estimated profit (* before AH cut)',0)
  function frame:Update()
   for _,control in ipairs({name,cost,profit})do control:UnlockHighlight()end
   local selected=state.sort=='profit'and profit or state.sort=='cost'and cost or name
@@ -1880,13 +2318,11 @@ local function prepare(state)
  local craft=state==configs.craft
  if not state.box then
   state.query='';state.list=makeList(root,craft)
-  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end,not craft)
+  state.box=newSearch(root,craft and'Search recipes'or'Search training',function(value)setQuery(state,value)end)
   if craft then
    manageNativeScrollbar(state.list,state)
    if TradeSkillFrameEditBox then
     TradeSkillFrameEditBox:HookScript('OnShow',function(box)if enabled(state)then box:Hide()end end)
-    local fill=state.box:CreateTexture(nil,'BACKGROUND',nil,-8)
-    fill:SetAllPoints(state.box);fill:SetTexture(.04,.04,.04,1)
    end
    state.priceHeader=newPriceHeader(state,root)
    local open=CreateFrame('Button',nil,root,'UIPanelButtonTemplate')
@@ -1920,7 +2356,7 @@ local function prepare(state)
    state.list:Hide()
    if state.pane then state.pane:Hide();state.pane.open=nil end
    if state.details then state.details:Hide();watchTrainer()end
-   if craft then updateCraftProduct()end
+   if craft then updateCraftProduct();inventory.Apply()end
   end)
   if craft then
    local events=CreateFrame('Frame',nil,root);state.events=events
@@ -2147,7 +2583,7 @@ local reset=I.ResetProfessions
 if reset then
  I.ResetProfessions=function(...)
   local settings=E.Settings('interface')
-  settings.professionPricing=true;settings.inventoryHistory=true
+   settings.professionPricing=true
   return reset(...)
  end
 end
@@ -2164,15 +2600,20 @@ if schema then
    table.insert(section.fields,#section.fields,{key='professionPricing',type='toggle',default=true,
     label='Recipe pricing',tooltip='Shows material costs, estimated profit, and a shopping list for missing recipe materials.'})
    table.insert(section.fields,#section.fields,{key='inventoryHistory',type='toggle',default=true,
-    label='Inventory history',tooltip='Record bags and visited banks for each character. Hold Alt over an item for bag and bank counts on this realm. Turning this off pauses recording and hides counts.'})
+     label='Inventory history',tooltip='Record bags and visited banks for each character. Use character search or hold Alt over an item for saved counts on this realm. Turning this off pauses recording and hides saved counts.'})
    break
   end
  end
 end
 local prior=P.ApplySettings
+if E.CPA.Set and hooksecurefunc then
+ hooksecurefunc(E.CPA,'Set',function(module,key)
+  if module=='interface'and (key=='inventoryHistory'or key=='enabled')then inventory.Apply()end
+ end)
+end
 P.ApplySettings=function(...)
  prior(...)
- if not InCombatLockdown()then B.Apply()end
+ if InCombatLockdown()then inventory.Apply()else B.Apply()end
 end
 if MerchantFrame and MerchantFrame.HookScript then
  -- Showing the frame alone is not evidence of a new merchant visit.

@@ -309,7 +309,7 @@ end
 if not (C and C.Get and GameTooltip and GameTooltip.HookScript and CreateFrame) then return end
 
 local function active()
- return E.ModuleEnabled('tooltips') and C.Get('interface',setting,false) and IsAltKeyDown and IsAltKeyDown()
+ return E.ModuleEnabled('tooltips') and IsAltKeyDown and IsAltKeyDown()
 end
 
 local function coins(amount)
@@ -368,12 +368,38 @@ local function render(tip,result)
  end
 end
 
+-- Use the source recorded by the native item hooks. An item ID alone cannot
+-- tell which of several differently sized stacks is under the pointer.
+local function stackCount(tip,owner,link)
+ local lot=owner and owner.lot
+ if lot and lot.link==link then return lot.count end
+ if tip.stormDetailOwner~=owner then return end
+ local method,a,b=tip.stormDetailMethod,tip.stormDetailA,tip.stormDetailB
+ if method=='SetInventoryItem' then
+  local name=owner and owner.GetName and owner:GetName()
+  b=name and tonumber(name:match('^BankFrameItem(%d+)$'))
+  if not b then return end
+  a=BANK_CONTAINER or -1
+ elseif method=='SetAuctionItem' and GetAuctionItemInfo then
+  return (select(3,GetAuctionItemInfo(a,b)))
+ elseif method=='SetAuctionSellItem' and GetAuctionSellItemInfo then
+  return (select(3,GetAuctionSellItemInfo()))
+ elseif method=='SetMerchantItem' and GetMerchantItemInfo then
+  return (select(4,GetMerchantItemInfo(a)))
+ elseif method~='SetBagItem' then return end
+ local read=E.Client and E.Client.GetContainerItem
+ if read then
+  local _,current,count=read(a,b)
+  if current==link then return count end
+ end
+end
+
 local driver=CreateFrame('Frame')
-local panel,shownTip,shownOwner,shownLink,subscribed
+local panel,shownTip,shownOwner,shownLink,shownCount,shownDE,subscribed
 local function hide()
  if panel then panel:Hide() end
  if subscribed then subscribed.Unsubscribe(driver);subscribed=nil end
- shownTip,shownOwner,shownLink=nil,nil,nil
+ shownTip,shownOwner,shownLink,shownCount,shownDE=nil,nil,nil,nil,nil
 end
 
 local function currentItem(tip)
@@ -395,18 +421,31 @@ update=function()
  if not link then tip=ItemRefTooltip;link=currentItem(tip) end
  if not link then hide();return end
  local owner=tip:GetOwner()
- if tip==shownTip and owner==shownOwner and link==shownLink then return end
- local result=lookup(link,true)
- if not result or not result.isGear then hide();return end
- result=value(result) or result
+ local count=tonumber(stackCount(tip,owner,link) or 1) or 1
+ local showDE=C.Get('interface',setting,false)
+ if tip==shownTip and owner==shownOwner and link==shownLink and count==shownCount and showDE==shownDE
+  and panel:IsShown() then return end
+ local auction=E.AuctionHouse
+ local unit=auction and auction.LastPrice and auction.LastPrice(link)
+ local result=showDE and lookup(link,true)
+ if result and result.isGear then result=value(result) or result else result=nil end
+ if not unit and not result then hide();return end
  if not panel then
   panel=CreateFrame('GameTooltip','StormUIDisenchantTooltip',UIParent,'GameTooltipTemplate')
   panel:SetClampedToScreen(true)
   panel:EnableMouse(false)
  end
- panel:SetOwner(tip,'ANCHOR_NONE')
+ -- A bag button can hide and rebuild its tooltip during the same refresh.
+ -- Anchor to the native tip, but do not inherit its temporary hide.
+ panel:SetOwner(UIParent,'ANCHOR_NONE')
  panel:ClearLines()
- render(panel,result)
+ if unit then
+  panel:AddDoubleLine(count>1 and 'AH each' or 'AH price',coins(unit),1,.82,.35,1,1,1)
+  if count>1 then
+   panel:AddDoubleLine('Stack ×'..count,coins(unit*count),.78,.88,1,1,1,1)
+  end
+ end
+ if result then render(panel,result) end
  panel:ClearAllPoints()
  local below=(tip:GetBottom() or 0)*tip:GetEffectiveScale()
  panel:SetPoint('TOPLEFT',tip,'BOTTOMLEFT',0,-4)
@@ -415,7 +454,7 @@ update=function()
   panel:ClearAllPoints()
   panel:SetPoint('BOTTOMLEFT',tip,'TOPLEFT',0,4)
  end
- shownTip,shownOwner,shownLink=tip,owner,link
+ shownTip,shownOwner,shownLink,shownCount,shownDE=tip,owner,link,count,showDE
  local prices=E.MarketPrices
  if not subscribed and prices and prices.Subscribe and prices.Unsubscribe then
   subscribed=prices
@@ -426,11 +465,12 @@ end
 local function install(tip)
  if not tip or not tip.HookScript then return end
  tip:HookScript('OnTooltipSetItem',function() if active() then schedule() end end)
- tip:HookScript('OnTooltipCleared',function() if active() or shownTip==tip then schedule() end end)
- tip:HookScript('OnHide',function()
-  if shownTip==tip then hide() end
-  if active() then schedule() end
- end)
+ local function onReset()
+  -- Resolve the final owner and item once after native callbacks finish.
+  if shownTip==tip or active() then schedule() end
+ end
+ tip:HookScript('OnTooltipCleared',onReset)
+ tip:HookScript('OnHide',onReset)
 end
 install(GameTooltip)
 install(ItemRefTooltip)

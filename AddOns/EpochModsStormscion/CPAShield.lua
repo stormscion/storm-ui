@@ -65,6 +65,7 @@ function S.Apply()
    S.engine=E.CreateShieldEngine(cfg,function(ns)
     S.engine=ns
     ns.ResourceColor=function()return S.Color()end
+    ns.ResourceReadoutColor=function()return R.MeterReadoutColor('shield',S.config)end
    end)
   end
   local ns=S.engine;assert(ns.phase=="loaded",ns.startupError or"Shield initialization failed");local resumed=ns.suspended
@@ -251,6 +252,7 @@ local function settings()
  if c.comboStyle==nil then c.comboStyle=1 end
  if c.comboSize==nil then c.comboSize=14 end
  if c.comboCompact==nil then c.comboCompact=false end
+ c.comboSpacing=math.max(0,math.min(20,tonumber(c.comboSpacing)or 0))
  if c.hideCatSwing==nil then c.hideCatSwing=true end
  if c.comboColor==nil then c.comboColor={1,.75,.1}end
  if c.comboEmptyColor==nil then c.comboEmptyColor={.15,.15,.15}end
@@ -345,16 +347,21 @@ end
 function L.Scan()
  if R.IsDisplaySuspended()then return end
  local now=GetTime()
+ if L.ResetReadoutAuras then L.ResetReadoutAuras()end
  for _,slot in pairs(L.slots)do slot.selected=nil;if slot.source==8 then slot.candidates=slot.candidates or{};for i in pairs(slot.candidates)do slot.candidates[i]=nil end end end
  if not L.enabled then return end
  local palettes=R.AuraColors;if not (palettes and palettes.BeginScan())then palettes=nil end
+ if not palettes and not L.readoutAuras and not L.scanLaneAuras then return end
+ if E.CountSample then E.CountSample('resourceAuraScans')end
  for _,filter in ipairs(auraFilters)do
   for i=1,40 do
    local name,_,icon,_,kind,duration,expires,caster,_,_,id=UnitAura('player',i,filter)
    if not name then break end
    if palettes then palettes.Observe(name,id,filter,expires,now,kind)end
    local aura=auraScratch;aura.name=name;aura.icon=icon;aura.duration=duration or 0;aura.expires=expires or 0;aura.own=caster=='player'or(caster and UnitIsUnit and UnitIsUnit(caster,'player'))
-   if aura.duration<=0 or aura.expires>now then for _,slot in pairs(L.slots)do
+   if aura.duration<=0 or aura.expires>now then
+    if L.readoutAuras then L.ScanReadoutAura(aura,id,filter=='HARMFUL')end
+    for _,slot in pairs(L.slots)do
     if slot.source==8 then L.ScanListAura(slot,aura,id,filter=='HARMFUL')
     elseif slot.source==7 then choose(slot,aura,id,filter=='HARMFUL')
     elseif(slot.source==4 and(id==15271 or name==GetSpellInfo(15271)))or(slot.source==6 and(id==6788 or name==GetSpellInfo(6788)))then
@@ -401,7 +408,10 @@ end
 function L.Tick(now)
  L.swingAnimating=false
  L.hasIconRing=false
- if not L.enabled or not L.db or not L.db.enabled or R.IsDisplaySuspended()then return false end
+ if not L.enabled or not L.db or not L.db.enabled or R.IsDisplaySuspended()then
+  if L.HideReadouts then L.HideReadouts()end
+  return false
+ end
  -- Swing states are borrowed pooled records, invalidated in place on reset.
  -- They are refreshed below and must never trigger a rescan of player auras.
  for _,slot in pairs(L.slots)do local a=slot.selected
@@ -462,14 +472,17 @@ function L.Tick(now)
    local iconRing=L.DurationRingArt and L.DurationRingArt(slot,source,f)
    slot.iconRing=iconRing
    if iconRing then L.hasIconRing=true end
-   show(slot.host,true);if slot.fill.gate:GetValue()~=f then slot.fill.gate:SetValue(f)end;show(slot.fill.gate,not iconRing and source~=11 and f>0)
-   if slot.back.gate:GetValue()~=1 then slot.back.gate:SetValue(1)end;show(slot.back.gate,not iconRing and source~=11)
+   local bar=L.config[slot.key..'ShowBar']
+   if bar==nil then bar=not iconRing end
+   show(slot.host,true);if slot.fill.gate:GetValue()~=f then slot.fill.gate:SetValue(f)end;show(slot.fill.gate,bar and source~=11 and f>0)
+   if slot.back.gate:GetValue()~=1 then slot.back.gate:SetValue(1)end;show(slot.back.gate,bar and source~=11)
    recolor(slot.fill,color(slot),L.FillOpacity(slot.key))
    flash(slot,steadyPreview and 0 or f,now)
    if not steadyPreview and (ticker or f>0 and(source==3 or(slot.selected and slot.selected.duration>0 and not slot.selected.ready)))then alive=true end
   else hide(slot)end
  end end
  if playlist and not heldSlot then L.RouteListCast(castSlot)end
+ if L.readoutCount and L.readoutCount>0 then alive=L.TickReadouts(now,preview,steadyPreview)or alive end
  return alive
 end
 local function restoreCast(c,db)
@@ -540,6 +553,7 @@ end
 function L.Apply()
  local c,db=settings();L.config=c;L.db=db;L.flashEntries=L.ParseFlash(c.flashIds)or{};L.routeDirty=true
  local was=L.enabled;L.enabled=c.enabled and db.enabled
+ if L.ConfigureReadouts then L.ConfigureReadouts(c,L.enabled)end
  if not L.enabled then
   if L.SyncPowerTickers then L.SyncPowerTickers(false)end
   for _,slot in pairs(L.slots)do hide(slot)end
@@ -561,6 +575,7 @@ function L.Apply()
  local active={};for _,key in ipairs(names)do active[key]=true end
  for key,slot in pairs(L.slots)do if not active[key]then hide(slot);slot.source=1;slot.available=false;slot.selected=nil end end
  db.castWidth=c.castWidth;db.castBackgroundOpacity=c.backdropOpacity
+ L.scanLaneAuras=false
  local castSlot
  for _,key in ipairs(names)do
   local slot=L.slots[key]or{key=key};L.slots[key]=slot
@@ -568,6 +583,14 @@ function L.Apply()
   slot.items=slot.source==8 and L.GetItems(key)or nil;slot.playingSource=nil
   slot.reservedWidth=slot.source==8 and L.WidthFor(slot.source,slot.items,c)or nil
   local p=placements[key];slot.available=p[3];slot.meter=p[1];slot.offset=p[2];slot.owner=p[4];slot.ownerEdge=p[5];slot.ownerCenter=p[6];slot.physicalOwner=p[7];slot.independentAnchor=p[8]
+  if slot.available then
+   if slot.source>=4 and slot.source<=7 then L.scanLaneAuras=true
+   elseif slot.items then
+    for _,item in ipairs(slot.items)do
+     if item.type=='spell'or item.source and item.source>=4 and item.source<=6 then L.scanLaneAuras=true;break end
+    end
+   end
+  end
   if slot.source==2 and slot.available and not castSlot and(not L.BarAllowed or L.BarAllowed(2,nil,nil,key))then castSlot=slot
   elseif slot.source~=1 and slot.source~=2 and slot.available and(slot.source~=8 or L.ListNeedsFill(slot.items))then
    make(slot,p[1]);local host,proxy=slot.host,slot.proxy
@@ -595,6 +618,7 @@ function L.Apply()
   end
   recolor(m.cast.track,back,opacity)
  end
+ if L.PlaceReadouts then L.PlaceReadouts()end
  if L.SyncPowerTickers then L.SyncPowerTickers(true)end
  L.Scan();L.Tick(GetTime());API.RefreshCast();API.Wake()
  if E.RefreshResourceEditor then E.RefreshResourceEditor()end
@@ -713,6 +737,7 @@ function L.GetLayout(useSettings)
  if not p then return model end
  model.shieldPlacement={position=info.center,curve=anchor.geometry.curvature*anchor.geometry.mirror,side=anchor.geometry.offset<0 and'left'or'right',merged=info.merged}
  local count=R.SegmentCount(db.segmentCount)
+ local cfg,shieldColor=db.shield,R.Shield.Color()
  model.span=(count-1)*anchor.geometry.spacing
  model.segmentSteps=db.segmentCount==0 and 0 or count-1
  model.padding=math.max(anchor.segmentEndPadding or 0,other.segmentEndPadding or 0,info.merged and 0 or db.shield.height*.75/2)
@@ -735,9 +760,8 @@ function L.GetLayout(useSettings)
   local label=kind=='health'and(info.merged and'Health + Shield'or'Health')or(R.PowerLabel and R.PowerLabel()or'Mana')
   meter(kind,label,m,width,height,R.ResourceColor and R.ResourceColor(kind,s)or s.color,s.enabled,m.geometry.offset,texture)
   local item=group(m).items[#group(m).items]
-  if kind=='health'and info.merged then item.mergeMode=db.shield.displayMode;item.shieldColor=db.shield.meterColor;item.shieldOpacity=db.shield.opacity/100;item.shellThickness=db.shield.shellThickness end
+  if kind=='health'and info.merged then item.mergeMode=cfg.displayMode;item.shieldColor=shieldColor;item.shieldOpacity=cfg.opacity/100;item.shellThickness=cfg.shellThickness end
  end
- local cfg=db.shield
  if cfg.enabled and not info.merged then
   local ns=R.Shield.engine;local texture=ns and ns.TestState and ns.TestState().segments[1]:GetTexture()
   if useSettings then
@@ -746,7 +770,7 @@ function L.GetLayout(useSettings)
    local file=style..suffix==''and'Segment.tga'or'Textures\\Segment'..style..suffix..'.tga'
    texture=[[Interface\AddOns\EpochModsStormscion\Media\Shield\]]..file
   end
-  meter('shield','Shield',anchor,cfg.width,cfg.height,cfg.meterColor,useSettings or R.Shield.IsActive(),info.center,
+  meter('shield','Shield',anchor,cfg.width,cfg.height,shieldColor,useSettings or R.Shield.IsActive(),info.center,
    texture or [[Interface\AddOns\EpochModsStormscion\Media\Shield\Segment.tga]],cfg.opacity/100)
  end
  for i,key in ipairs(names)do if p[key][3]and not c[key..'Deleted']then
@@ -772,7 +796,7 @@ function L.GetLayout(useSettings)
   end
   local combo=source==11 or(source==8 and items and items[1]and items[1].type=='timer'and items[1].source==11)
   add({kind='lane',key=key,label=label,role=titles[i]or'Timer bar',enabled=source~=1 and c.enabled,segment=p[key][4]or p[key][1].kind,
-   combo=combo,comboStyle=c.comboStyle,comboSize=L.CurrentWidth(11,c),comboCompact=c.comboCompact,
+   combo=combo,comboStyle=c.comboStyle,comboSize=L.CurrentWidth(11,c),comboCompact=c.comboCompact,comboSpacing=c.comboSpacing,
    comboSpan=model.span+2*(p[key][1].segmentEndPadding or model.padding),comboColor=c.comboColor,comboEmptyColor=c.comboEmptyColor,
    source=source,position=p[key][1].geometry.offset+p[key][2],width=L.WidthFor(source,items,c),
    curve=p[key][1].geometry.curvature*p[key][1].geometry.mirror,color=col},p[key][1])
@@ -797,7 +821,7 @@ end
 function L.SwapAssignments(a,b)
  if not valid(a)or not valid(b)then return false,'Unknown lane.'end
  local c=settings()
- for _,suffix in ipairs({'Source','Ids','Custom','Color','DisabledSource','Items','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','IconRing'})do
+ for _,suffix in ipairs({'Source','Ids','Custom','Color','DisabledSource','Items','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','IconRing','TickerStyle'})do
   local old=c[a..suffix];c[a..suffix]=c[b..suffix];c[b..suffix]=old
  end
  return R.ApplySettings()
@@ -808,7 +832,7 @@ end
 do
 local E=EpochModsStormscion;local R=E.Resources;local L=R.TimerLanes
 local base={'otherOutside','otherInside','anchorFree','shared','shieldFree'}
-local suffixes={'Source','Ids','Custom','Color','DisabledSource','Items','Deleted','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','Reveal','IconRing'}
+local suffixes={'Source','Ids','Custom','Color','DisabledSource','Items','Deleted','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','Reveal','IconRing','TickerStyle','ShowBar','IconMode','IconSpell','Value','Visibility'}
 local EMPTY={}
 local labels={health='Health',mana='Power',shield='Shield'}
 local function clear(t)for k in pairs(t)do t[k]=nil end end
@@ -843,11 +867,20 @@ function L.BarAllowed(source,item,aura,key,preview)
  local horizontal=R.HorizontalTimers
  if horizontal and (horizontal.BlocksResources and horizontal.BlocksResources(source)or horizontal.Replaces(source))then return false end
  if source==9 and R.Swings and R.Swings.PlayerBarHidden and not preview and not API.Preview()and R.Swings.PlayerBarHidden()then return false end
+ if key and not preview and not API.Preview()then
+  local vis=(L.config or L.GetSettings())[key..'Visibility']
+  if vis==2 and not UnitAffectingCombat('player')or vis==3 and UnitAffectingCombat('player')then return false end
+ end
  if key and (L.config or L.GetSettings())[key..'Reveal'] and source~=1 then return true end
  local mode=L.DisplayMode('timer');return mode=='all'or(mode=='essential'and L.IsEssential(source,item,aura))
 end
 function L.IconAllowed(source,item,aura)
  local mode=L.DisplayMode('icon');return mode=='all'or(mode=='essential'and L.IsEssential(source,item,aura))
+end
+function L.ValueWanted(key,fallback)
+ local v=L.config and L.config[key..'Value']
+ if v~=nil then return v end
+ return fallback
 end
 local function definition(c,key)
  for _,d in ipairs(c.extraLanes or{})do if d.key==key then return d end end
@@ -1104,14 +1137,18 @@ end
 local layout=L.GetLayout
 local textFlags={'','OUTLINE','THICKOUTLINE',none='',outline='OUTLINE',thick='THICKOUTLINE'}
 local previewRoutes={[1]='Native',[2]='Horizontal',[4]='Hidden'}
-local function previewReadout(item,s,db)
- local shield=item.key=='shield'
- local color=db.statusTextInherit~=false and item.color or s.textColor or item.color
- item.previewTextColor=color
+function L.UpdatePreviewMeterReadout(item,db)
+ local kind=item.previewShieldOnly and 'shield'or item.key
+ local s=db[kind]
+ local shield=kind=='shield'
+ local color,alpha=R.MeterReadoutColor(kind,s)
+ item.statusText=item.previewValue
+ if kind=='mana'then item.statusText=R.FormatFormPowerReadout(kind,item.statusText,2900)end
+ item.previewTextColor={color[1],color[2],color[3],alpha}
  item.previewTextSize=shield and s.textFontSize or (s.fontSize or 14)*(s.textScale or 100)/100
  item.previewTextOutline=textFlags[shield and s.textOutline or s.outline]
- if item.mergeMode and item.showStatus and item.statusText and not db.shield.hideText then
-  local tint=db.statusTextInherit~=false and item.shieldColor or db.shield.textColor or item.shieldColor
+ if not item.previewShieldOnly and item.mergeMode and item.showStatus and item.statusText and not db.shield.hideText then
+  local tint=R.MeterReadoutColor('shield',db.shield)
   local value=('|cff%02x%02x%02x635|r'):format(math.floor(tint[1]*255+.5),math.floor(tint[2]*255+.5),math.floor(tint[3]*255+.5))
   if db.shield.stackedReadout~=false then item.statusText=value..'\n'..item.statusText
   else local first,rest=item.statusText:match('^([^\n]*)(.*)$');item.statusText=first..'/'..value..rest end
@@ -1137,23 +1174,18 @@ function L.GetLayout(useSettings)
     if item.kind=='meter'then
      local power=R.PowerType and R.PowerType()or 0
      if item.key=='shield'then
-      item.statusText='635';item.showStatus=not db.shield.hideText
+      item.previewValue='635';item.showStatus=not db.shield.hideText
      else
       local settings=db[item.key];local mode=R.ReadoutMode(settings)
       local samplePower=power==3 and 65 or(power==1 and 25 or(power==2 and 55 or(power==6 and 40 or 2900)))
       local health=item.key=='health'
-      item.statusText=R.FormatMeterValue(settings,health and 2100 or samplePower,health and 72 or (power==0 and 58 or samplePower),item.key)
-      if R.FormatFormPowerReadout then item.statusText=R.FormatFormPowerReadout(item.key,item.statusText,2900)end
+      item.previewValue=R.FormatMeterValue(settings,health and 2100 or samplePower,health and 72 or (power==0 and 58 or samplePower),item.key)
       item.showStatus=settings.textEnabled and mode~=1
-      if not useSettings and item.mergeMode and not db.shield.hideText then
-       if db.shield.stackedReadout~=false then item.statusText='635\n'..item.statusText
-       else local value,rest=item.statusText:match('^([^\n]*)(.*)$');item.statusText=value..'/635'..rest end
-      end
      end
      item.previewBackdrop=db[item.key].background
+     L.UpdatePreviewMeterReadout(item,db)
      if useSettings then
       local settings=db[item.key]
-      previewReadout(item,settings,db)
       item.previewReverse=settings.reverse
       item.previewFraction=item.key=='health'and .72 or item.key=='mana'and .58 or .36
      end
@@ -1165,37 +1197,73 @@ function L.GetLayout(useSettings)
      item.role=(labels[item.segment]or'Independent')..' bar'
      item.fillOpacity=L.FillOpacity(item.key);item.background,item.backgroundOpacity=L.Backdrop(item.key)
      local items=L.GetItems(item.key)or{};local first=items[1]
+     if #items>1 then
+      local chosen=L.SelectListItem({key=item.key,items=items},GetTime(),true)
+      if chosen then
+       first=chosen;item.color=L.ItemColor(first);item.label=L.ItemName(first)..' +'..(#items-1)
+       item.combo=first.source==11
+      end
+     end
+     item.previewEntry=first
      local source=first and(first.type=='timer'and first.source or 7)or item.source
      item.previewVisible=item.enabled and L.BarAllowed(source,first,nil,item.key,true)
      local horizontal=R.HorizontalTimers
      if item.enabled and not item.previewVisible and horizontal and horizontal.Placement then
       local placement=horizontal.Placement(source)
       item.previewRoute=previewRoutes[placement]
+      if placement==1 and source~=2 then item.previewRoute='Off'end
+     end
+     if item.enabled and source==9 and not item.previewRoute and R.Swings and R.Swings.PlayerBarHidden and R.Swings.PlayerBarHidden()then
+      item.previewRoute='Hidden in Cat Form';item.previewHint='Turn off Hide player attack bar in Cat Form under Resources → Timer bars.'
+     elseif item.previewRoute then item.previewHint='Live placement is '..item.previewRoute..'. Change it under Cast & Swing.'
+     elseif item.enabled and not item.previewVisible then
+      item.previewRoute='Filtered';item.previewHint='The display filter hides this timer. Enable it here or mark an effect as essential.'
      end
      item.statusText=(source==2 or source==9 or source==10)and'1'or nil
      local owner=item.segment=='shield'and(db.shield.attach==2 and'mana'or'health')or item.segment
      item.showStatus=owner and db[owner].textEnabled
-     if source==2 and c.separateChannelColor then item.color=c.channelColor end
-     if (source==12 or source==13 or c[item.key..'IconRing'])and item.previewVisible then
+     if source==2 then
+      if horizontal and horizontal.CastPalette and horizontal.config then
+       item.color=horizontal.CastPalette(true,nil,true,item.color,true)
+       if R.AuraColors then item.color=R.AuraColors.Color('cast',item.color)end
+      elseif c.separateChannelColor then item.color=c.channelColor end
+     end
+     local mode=c[item.key..'IconMode']
+     if mode~=1 and (source==12 or source==13 or c[item.key..'IconRing'])and item.previewVisible then
       for _,entry in ipairs(items)do
        local auraSource=entry.type=='timer'and entry.source or 7
        if (auraSource==12 or auraSource==13 or auraSource>=4 and auraSource<=7)and entry.icon and L.BarAllowed(auraSource,entry,nil,item.key)then
         item.icon,item.showIcon,item.iconRingWidth=entry.icon,true,L.CurrentWidth(auraSource,c)
         item.tickerGain=auraSource==12 and 20 or auraSource==13 and 45 or nil
+        item.tickerFill=item.tickerGain and c[item.key..'TickerStyle']~=2
+        item.tickerArt=item.tickerGain and (mode==3 or c[item.key..'Value']==false)
         item.iconRingProgress=item.tickerGain and .62 or .65
         item.color=L.ItemColor(entry)
         break
        end
       end
      end
-     if not item.iconRingWidth and item.showStatus and L.IconAllowed(source,first)and(source==4 or source==5 or source==6 or source==7)then
+     if mode~=1 and not item.iconRingWidth and (mode or L.IconAllowed(source,first))and(source==3 or source==4 or source==5 or source==6 or source==7)then
       item.icon=L.DurationIconArt(source,first);item.showIcon=item.icon~=nil
      end
+     if mode==3 and item.showIcon then item.icon=L.CustomIcon(c,item.key,item.icon)end
+     if c[item.key..'Value']==false then item.tickerGain=nil;item.statusText=nil;item.showStatus=false
+     elseif c[item.key..'Value']then
+      if source>=3 and source<=7 then item.statusText='8'end
+      item.showStatus=true
+     end
+     if horizontal and horizontal.TimerText and (source==2 or source==9 or source==10)then
+      local precision
+      item.previewTextSize,item.previewTextOutline,precision=horizontal.TimerText(db,12,'OUTLINE')
+      if item.showStatus and precision==3 then item.statusText='1.5'end
+     end
+     item.showBar=c[item.key..'ShowBar']
     end
     kept[#kept+1]=item
    end
   end
   group.items=kept
+  if L.ReadoutModel then group.readouts=L.ReadoutModel(c,side,kept)end
  end
  return model
 end
@@ -1237,6 +1305,7 @@ function L.SetSegmentEnabled(kind,wanted,side)
 end
 function L.RemoveSegment(kind)
  if not labels[kind]then return false,'Unknown resource segment.'end
+ if L.DetachReadouts then L.DetachReadouts(kind)end
  local _,db=L.GetSettings();db[kind].previewRemoved=true
  return L.SetSegmentEnabled(kind,false)
 end
@@ -1261,6 +1330,7 @@ local function forget(c,key)
 end
 function L.RemoveLane(key)
  local c=L.GetSettings();if not valid(key)then return false,'Unknown bar.'end
+ if L.DetachReadouts then L.DetachReadouts(key)end
  forget(c,key)
  local extra=false
  for i=#(c.extraLanes or{}),1,-1 do if c.extraLanes[i].key==key then table.remove(c.extraLanes,i);extra=true end end
@@ -1331,6 +1401,7 @@ function L.SendLane(key,side,segment)
  local binding=definition(c,key)
  if not binding then c.placements=c.placements or{};binding={};c.placements[key]=binding end
  binding.segment=target.key;binding.edge=side=='left'and-1 or 1;binding.rank=-GetTime()
+ for _,d in ipairs(c.readouts or EMPTY)do if d.anchor==key then d.side=side end end
  local root=ownerRoot(target.key,db);local seq=sequenceFor(c,root,model[side].items)
  local at
  for i,k in ipairs(seq)do if k==target.key then at=i;break end end
@@ -1365,6 +1436,8 @@ function L.MoveLane(key,step)
 end
 function L.ResetAssignments()
  local c,db=L.GetSettings()
+ for _,d in ipairs(c.readouts or EMPTY)do forget(c,d.key);c[d.key..'Size']=nil;c[d.key..'Gap']=nil end
+ c.readouts=nil
  for _,key in ipairs(L.keys)do
   forget(c,key)
   if E.RemoveResourceSearchSection then E.RemoveResourceSearchSection('lane_'..key)end
@@ -1415,7 +1488,10 @@ local timers={
 }
 L.BuiltinTimers=timers
 L.BuiltinTimerOrder={2,3,4,5,6,9,10,11,12,13}
-local function valid(key)for _,k in ipairs(keys)do if k==key then return true end end end
+local function valid(key)
+ if L.IsReadout and L.IsReadout(key)then return true end
+ for _,k in ipairs(keys)do if k==key then return true end end
+end
 function L.ItemName(item)
  if item.type=='timer'then return timers[item.source]and timers[item.source].name or'Timer'end
  return item.name or GetSpellInfo(item.id)or('Spell '..tostring(item.id))
@@ -1516,6 +1592,7 @@ function L.AddSpell(key,id,tag)
 end
 function L.AddTimer(key,source)
  if not timers[source]then return false,'Unknown built-in timer.'end
+ if L.IsReadout and L.IsReadout(key)and (source==2 or source==9 or source==10 or source==11)then return false,'Use a timer bar for this source.'end
  local items,message=L.GetItems(key);if not items then return false,message end
  if #items>=40 then return false,'Use at most40 entries per bar.'end
  for _,item in ipairs(items)do
@@ -1574,16 +1651,23 @@ function L.ScanListAura(slot,aura,id,harmful)
   end
  end
 end
+local function allowsItem(slot,source,item,aura,preview)
+ if slot.bottom==true then return true end
+ if L.BarAllowed then return L.BarAllowed(source,item,aura,slot.key,preview)end
+ local horizontal=R.HorizontalTimers
+ return not (horizontal and (horizontal.BlocksResources and horizontal.BlocksResources(source)or horizontal.Replaces(source)))
+end
 function L.SelectListItem(slot,now,preview)
  local fallback,readyItem,readySwing
  for i,item in ipairs(slot.items or{})do
-  if item.type=='timer'and item.source==2 then
-   if not(R.HorizontalTimers and R.HorizontalTimers.Replaces(2))then
+  local source=item.type=='timer'and item.source or 7
+  if source==2 then
+   if allowsItem(slot,source,item,nil,preview)then
     fallback=fallback or item
     if preview or API.CastRunning()then return item end
    end
-  elseif item.type=='timer'and(item.source==9 or item.source==10)then
-   if not(R.HorizontalTimers and R.HorizontalTimers.Replaces(item.source))then
+  elseif source==9 or source==10 then
+   if allowsItem(slot,source,item,nil,preview)then
     if preview then slot.swingPreview=slot.swingPreview or{duration=0,expires=0,tag='swing'};return item,slot.swingPreview end
     local swing=R.Swings and R.Swings.Get(item.source==9 and'player'or'target',now)
     if swing then
@@ -1591,21 +1675,28 @@ function L.SelectListItem(slot,now,preview)
      if not readyItem then readyItem,readySwing=item,swing end
     end
    end
-  elseif item.type=='timer'and item.source==3 then
-   local expiry=API.FiveSecondExpiry()
-   if preview or expiry>now then
-    slot.fsrState=slot.fsrState or{duration=5,tag='fiveSecond'};slot.fsrState.expires=expiry;return item,slot.fsrState
+  elseif source==3 then
+   if allowsItem(slot,source,item,nil,preview)then
+    local expiry=API.FiveSecondExpiry()
+    if preview or expiry>now then
+     slot.fsrState=slot.fsrState or{duration=5,tag='fiveSecond'};slot.fsrState.expires=expiry;return item,slot.fsrState
+    end
    end
-  elseif item.type=='timer'and item.source==11 then
-   local combo=R.ComboPoints and R.ComboPoints.Get(now,preview)
-   if combo then return item,combo end
-  elseif item.type=='timer'and(item.source==12 or item.source==13)then
-   local ticker=L.GetPowerTicker(item.source,now,preview)
-   if ticker then return item,ticker end
+  elseif source==11 then
+   if allowsItem(slot,source,item,nil,preview)then
+    local combo=R.ComboPoints and R.ComboPoints.Get(now,preview)
+    if combo then return item,combo end
+   end
+  elseif source==12 or source==13 then
+   if allowsItem(slot,source,item,nil,preview)then
+    local ticker=L.GetPowerTicker(source,now,preview)
+    if ticker then return item,ticker end
+   end
   else
    local a=slot.candidates and slot.candidates[i]
-   local source=item.type=='timer'and item.source
-   local allowed=(source~=5 or(R.Shield.IsActive()and L.db.shield.shieldDurationVisual))and(source~=6 or(R.Shield.IsActive()and L.db.shield.weakenedSoulVisual))
+   local allowed=slot.bottom==true or (source~=5 or(R.Shield.IsActive()and L.db.shield.shieldDurationVisual))
+    and(source~=6 or(R.Shield.IsActive()and L.db.shield.weakenedSoulVisual))
+   allowed=allowed and allowsItem(slot,source,item,a,preview)
    if allowed and preview then slot.previewState=slot.previewState or{duration=0,expires=0};slot.previewState.tag=item.tag or(source==5 and'shield'or(source==6 and'debuff'or'buff'));return item,slot.previewState end
    if allowed and a and(a.duration<=0 or a.expires>now)then return item,a end
   end
@@ -1661,7 +1752,7 @@ local function speed(unit,kind)
 end
 local function start(u,kind,duration,now)
  if not positive(duration)then invalidate(u[kind]);u.mode=kind;u.reason='Attack speed unavailable';return end
- local h=u[kind];h.duration=duration;h.expires=now+duration;h.kind=kind;h.tag='swing';h.ready=nil;u.mode=kind;u.reason=nil
+ local h=u[kind];h.cycle=(h.cycle or 0)+1;h.duration=duration;h.expires=now+duration;h.kind=kind;h.tag='swing';h.ready=nil;u.mode=kind;u.reason=nil
 end
 function S.PlayerBarHidden()
  if not L.config or L.config.hideCatSwing==false or not UnitClass
@@ -1862,7 +1953,7 @@ local function buildGroups()
  for _,key in ipairs(keys)do
   local slot=L.slots[key]
   if slot and slot.meter then
-   slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil
+   slot.baseOffset=slot.offset;slot.lease=nil;slot.compactGroup=nil;slot.layoutSource=nil;slot.layoutHeld=nil
    if slot.available and slot.source~=1 and slot.independentAnchor~=key then
     local side=slot.ownerEdge or(slot.offset<0 and-1 or 1)
     local owner=slot.physicalOwner or(slot.ownerCenter and slot.owner or slot.meter.kind)
@@ -1880,7 +1971,7 @@ local function buildGroups()
      side=-side;groupKey='shield'..side;edge=slot.offset-side*(c.gap+width/2)
     end
     local g=groups[groupKey]
-    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},owner=owner,meter=slot.meter,independent=independent};groups[groupKey]=g else g.width=math.max(g.width,width)end
+    if not g then g={side=side,edge=edge,width=width,leases={},slots={},ordered={},placed={},owner=owner,meter=slot.meter,independent=independent};groups[groupKey]=g else g.width=math.max(g.width,width)end
     g.slots[#g.slots+1]=slot
     slot.compactGroup=g;slot.compactWidth=width
     if slot.source==9 then g.swing=slot elseif slot.source==2 then g.cast=slot end
@@ -1920,9 +2011,9 @@ local function closeSwingGaps()
 end
 local function statusSize(slot,now,scale)
  if slot.castFadeOffset then return slot.castFadeReadout end
- if not L.db[slot.meter.kind].textEnabled then return 0 end
  local source,state=slot.playingSource or slot.source,slot.selected
  if (source==2 and not (R.CastFX and R.CastFX.result))or ((source==9 or source==10)and state and not state.ready and state.expires>now)then
+  if not L.ValueWanted(slot.key,L.db[slot.meter.kind].textEnabled)then return 0 end
   return R.ReadoutCrossSize(slot.meter,true)
  end
  if L.DurationIconWanted and L.DurationIconWanted(slot,now,API.Preview())then
@@ -1932,6 +2023,49 @@ local function statusSize(slot,now,scale)
  return 0
 end
 local function outward(a,b)return a.outward<b.outward or(a.outward==b.outward and a.key<b.key)end
+local function holdCycle(slot,source,now,castName,castStart,kind)
+ local state=slot.selected
+ local identity,finish,progress
+ if source==2 then
+  -- Keep the last native identity during the wait for a cast result event.
+  if castName then identity,progress=castName,castStart
+  elseif slot.layoutSource==2 then
+   identity,progress,kind=slot.layoutIdentity,slot.layoutProgress,slot.layoutKind
+  end
+ elseif source==3 then
+  finish=API.FiveSecondExpiry();identity=finish
+ elseif source==12 or source==13 then
+  progress=state and state.progress
+ elseif state and state.duration and state.duration>0 and not state.ready then
+  identity=state.cycle or state.id
+  kind=state.kind
+  finish=state.expires
+ end
+ local continuing=slot.layoutSource==source and slot.layoutItem==slot.currentItem
+  and slot.layoutIdentity==identity and slot.layoutKind==kind
+ local active
+ if source==2 then
+  active=identity~=nil
+  continuing=continuing and slot.layoutProgress==progress
+ elseif source==12 or source==13 then
+  active=progress~=nil and(progress<1 or state.fillAlpha>0)
+  continuing=continuing and progress and slot.layoutProgress and progress>=slot.layoutProgress
+ else
+  active=finish and finish>now
+  continuing=continuing and slot.layoutFinish and slot.layoutFinish>now
+ end
+ slot.layoutSource=active and source or nil
+ slot.layoutItem,slot.layoutIdentity,slot.layoutKind=slot.currentItem,identity,kind
+ slot.layoutFinish,slot.layoutProgress=finish,progress
+ return active and continuing
+end
+local function clearance(slot,other,gap,labelGap)
+ local distance=(slot.activeWidth+other.activeWidth)/2+gap
+ if slot.readoutCross>0 and other.readoutCross>0 then
+  distance=math.max(distance,(slot.readoutCross+other.readoutCross)/2+labelGap)
+ end
+ return distance
+end
 local function spaceReadouts(g,now)
  local side,ordered=g.side,g.ordered
  local n,changed=0,false
@@ -1965,30 +2099,60 @@ local function spaceReadouts(g,now)
    labelEdge=side*R.MeterLabelOffset(m,size)+size/2
   end
  end
+ local placed=g.placed
+ local fixed=0
+ for i=1,n do
+  local slot=ordered[i]
+  local size,icon=statusSize(slot,now,scale)
+  slot.readoutCross,slot.layoutIcon=size,icon
+  if slot.layoutHeld then
+   slot.layoutPosition=side*(slot.offset+slot.contentShift)
+   fixed=fixed+1;placed[fixed]=slot
+  end
+ end
+ local reserve=L.config.compact or fixed>0
  for i=1,n do
   local slot=ordered[i]
   local half=slot.activeWidth/2
   local position=slot.castFadeOffset and slot.outward or math.max(slot.outward,barEdge+L.config.gap+half)
-  local size,icon=statusSize(slot,now,scale)
-  slot.readoutCross=size
+  local size,icon=slot.readoutCross,slot.layoutIcon
+  if slot.layoutHeld then position=slot.layoutPosition end
   if size>0 then
    local edge=labelEdge
    local row=g.owner==m.kind and m.statusIcons
    if icon and row and row:IsVisible() and R.VisibleResourceMeter(m) and not m.geometry.horizontal then
     edge=math.max(edge or -math.huge,side*R.MeterLabelOffset(m,0)+row:GetWidth()/2)
    end
-   if edge and not slot.castFadeOffset then position=math.max(position,edge+gap+size/2)end
-   labelEdge=math.max(labelEdge or -math.huge,position+size/2)
+   if edge and not slot.layoutHeld then position=math.max(position,edge+gap+size/2)end
+   if not reserve then labelEdge=math.max(labelEdge or -math.huge,position+size/2)end
   end
-  barEdge=math.max(barEdge,position+half)
-  if move(slot,side*position-slot.contentShift)then changed=true end
+  if reserve and not slot.layoutHeld then
+   -- Reserve the rendered positions before packing, including space consumed
+   -- by readouts. A new timer can fit into a hole without displacing its neighbor.
+   local prior
+   repeat
+    prior=position
+    for j=1,fixed do
+     local other=placed[j]
+     local distance=clearance(slot,other,L.config.gap,gap)
+     local lower,upper=other.layoutPosition-distance,other.layoutPosition+distance
+     if position>lower and position<upper then position=upper end
+    end
+   until position==prior
+   slot.layoutPosition=position
+   fixed=fixed+1;placed[fixed]=slot
+  end
+  if not reserve then barEdge=math.max(barEdge,position+half)end
+  if not slot.layoutHeld and move(slot,side*position-slot.contentShift)then changed=true end
  end
+ for i=#placed,fixed+1,-1 do placed[i]=nil end
  return changed
 end
 local function innerEdge(m,side)
  local geo=m.geometry
  local curve=math.max(0,side*16*geo.curvature*geo.mirror)
  local body,label=-math.huge,-math.huge
+ local heldNear,heldFar=math.huge,-math.huge
  if R.VisibleResourceMeter(m)then body=L.db[m.kind].width/2+curve end
  local size=R.ReadoutCrossSize(m,false)
  if size>0 then label=side*R.MeterLabelOffset(m,size)+size/2 end
@@ -1998,9 +2162,14 @@ local function innerEdge(m,side)
    local cross=side*(slot.offset+slot.contentShift)
    body=math.max(body,cross+slot.activeWidth/2+curve)
    if slot.readoutCross and slot.readoutCross>0 then label=math.max(label,cross+slot.readoutCross/2)end
+   if slot.layoutHeld then
+    local half=math.max(slot.activeWidth/2+16*math.abs(geo.curvature*geo.mirror),(slot.readoutCross or 0)/2)
+    heldNear=math.min(heldNear,cross-half);heldFar=math.max(heldFar,cross+half)
+   end
   end
  end
- return side*geo.offset+body,side*geo.offset+label
+ local origin=side*geo.offset
+ return origin+body,origin+label,origin+heldNear,origin+heldFar
 end
 local function moveMeter(m,shift)
  if shift==m.readoutBankShift then return end
@@ -2010,16 +2179,42 @@ local function moveMeter(m,shift)
  if m.geometry.horizontal then y=y-shift else x=x+shift end
  m.root:ClearAllPoints();m.root:SetPoint('CENTER',UIParent,'CENTER',x,y)
 end
-local function spaceBanks()
+local function spaceBanks(heldHealth,heldMana)
  if R.IsUnlocked()then return end -- The user owns the drag anchor while arranging the group.
  local health,mana=R.meters.health,R.meters.mana
  local side=health.geometry.offset<mana.geometry.offset and 1 or -1
- local healthBody,healthLabel=innerEdge(health,side)
- local manaBody,manaLabel=innerEdge(mana,-side)
+ local healthBody,healthLabel,healthNear,healthFar=innerEdge(health,side)
+ local manaBody,manaLabel,manaNear,manaFar=innerEdge(mana,-side)
  local scale=health.root.GetEffectiveScale and health.root:GetEffectiveScale()or health.root:GetScale()
- local overlap=math.max(healthBody+manaBody,healthLabel+manaLabel)+3/math.max(.01,scale)
- local shift=math.max(0,overlap/2)
- moveMeter(health,-side*shift);moveMeter(mana,side*shift)
+ local gap=3/math.max(.01,scale)
+ local overlap=math.max(healthBody+manaBody,healthLabel+manaLabel)+gap
+ local healthShift,manaShift=math.max(0,overlap/2),math.max(0,overlap/2)
+ if heldHealth then healthShift=-side*(health.readoutBankShift or 0)end
+ if heldMana then manaShift=side*(mana.readoutBankShift or 0)end
+ if heldHealth and not heldMana then manaShift=math.max(0,overlap-healthShift)end
+ if heldMana and not heldHealth then healthShift=math.max(0,overlap-manaShift)end
+ -- If both banks are held and a new lane would intersect the other bank, make
+ -- room on each bank's own side of the held bars. Counter the anchor movement
+ -- on those bars so their rendered curves stay in place.
+ local expanded=heldHealth and heldMana and overlap>healthShift+manaShift+.00001
+ if expanded then
+  local extra=(overlap-healthShift-manaShift)/2
+  local healthLimit=math.min(healthNear-healthShift,manaShift-manaFar)
+  local manaLimit=math.min(manaNear-manaShift,healthShift-healthFar)
+  local healthExtra=math.max(extra,math.max(healthBody,healthLabel)-healthShift-healthLimit+gap)
+  local manaExtra=math.max(extra,math.max(manaBody,manaLabel)-manaShift-manaLimit+gap)
+  for _,key in ipairs(keys)do
+   local lane=L.slots[key]
+   if lane and lane.layoutHeld then
+    local delta=lane.meter==health and side*healthExtra or -side*manaExtra
+    move(lane,lane.offset+delta)
+    if lane.castFadeOffset then lane.castFadeOffset=lane.offset end
+   end
+  end
+  healthShift=healthShift+healthExtra;manaShift=manaShift+manaExtra
+ end
+ moveMeter(health,-side*healthShift);moveMeter(mana,side*manaShift)
+ return expanded
 end
 function L.HoldCastLayout(result)
  if not L.enabled then return end
@@ -2034,16 +2229,24 @@ function L.HoldCastLayout(result)
  end
 end
 local function compact(now)
+ if E.CountSample then E.CountSample('resourceLayouts')end
  if not groups then buildGroups()end
  now=now or GetTime()
  local castSlot
  local fading=R.CastFX and R.CastFX.result
  local heldSlot=fading and fading.laneSlot
+ local preview=API.Preview()
+ local castRunning=API.CastRunning()
+ local castName,castStart,_,castChannel
+ if not preview and castRunning and not heldSlot then
+  castName,castStart,_,castChannel=R.ReadActiveCast()
+ end
+ local heldHealth,heldMana
  -- Release first, so simultaneous starts see every available hole.
  for _,key in ipairs(keys)do local slot=L.slots[key]
   if slot and(slot.compactGroup or slot.independentAnchor==key)then
    local source=slot.playingSource or slot.source
-   slot.compactActive=slot==heldSlot or source==2 and(API.Preview()or API.CastRunning())or(source~=2 and slot.host and slot.host:IsShown())or false
+   slot.compactActive=slot==heldSlot or source==2 and(preview or castRunning)or(source~=2 and slot.host and slot.host:IsShown())or false
    if slot~=heldSlot then slot.castFadeOffset,slot.castFadeReadout=nil,nil end
    slot.wantedOffset=slot.baseOffset
    if slot.independentAnchor==key then
@@ -2054,7 +2257,13 @@ local function compact(now)
     local scale=root.GetEffectiveScale and root:GetEffectiveScale()or root:GetScale()
     slot.readoutCross=slot.compactActive and statusSize(slot,now,scale)or 0
    end
-   if not slot.compactActive and slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
+   slot.layoutHeld=slot==heldSlot
+   if slot.compactActive and not preview and not slot.layoutHeld then
+    slot.layoutHeld=holdCycle(slot,source,now,castName,castStart,source==2 and castChannel or nil)
+   else slot.layoutSource=nil end
+   if slot.layoutHeld then
+    if slot.meter.kind=='health'then heldHealth=true else heldMana=true end
+   elseif slot.lease then slot.compactGroup.leases[slot.lease]=nil;slot.lease=nil end
   end
  end
  for _,key in ipairs(keys)do local slot=L.slots[key]
@@ -2064,15 +2273,28 @@ local function compact(now)
    local width=L.CurrentWidth(slot.playingSource or slot.source)
    slot.wantedOffset=g.edge+g.side*(L.config.gap+width/2+(slot.lease-1)*(g.width+L.config.gap))
   end
+  if slot and slot.independentAnchor==key and not slot.layoutHeld then move(slot,slot.baseOffset)end
   if slot and slot.available and(slot.playingSource or slot.source)==2 and not castSlot then castSlot=slot end
  end
  if not L.config.compact then closeSwingGaps()end
- local priorCastOffset=castSlot and castSlot.offset
+ local displayedCast=heldSlot or castSlot
+ local priorCastOffset=displayedCast and displayedCast.offset
  for _,g in pairs(groups)do spaceReadouts(g,now)end
- -- Moving either bank would also move the cast anchored to that bank.
- if not heldSlot then
-  spaceBanks()
-  if castSlot and castSlot.offset~=priorCastOffset then L.routeDirty=true;L.RouteListCast(castSlot)end
+ -- The lane offset and its meter anchor both contribute to the rendered position.
+ local expanded=spaceBanks(heldHealth,heldMana)
+ if expanded then
+  for _,g in pairs(groups)do spaceReadouts(g,now)end
+ end
+ if displayedCast and displayedCast.offset~=priorCastOffset then
+  if heldSlot then
+   local m=heldSlot.meter
+   for _,stroke in ipairs({m.cast,m.cast.track,m.cast.sparkStroke})do
+    stroke.laneOffset=L.ContentOffset(heldSlot,stroke.width);API.Layout(m,stroke,1)
+   end
+  else
+   L.routeDirty=true;L.RouteListCast(castSlot)
+  end
+  if expanded then R.CastFX.Tick(now)end
  end
 end
 L.UpdateCompaction=compact
@@ -2147,7 +2369,7 @@ local function timing(stroke,length,reverse,parent,wanted)
 end
 local function readout(slot,now)
  local text=slot.swingText;local state=slot.selected;local s=L.db[slot.meter.kind]
- local wanted=slot.host and slot.host:IsShown()and state and state.duration>0 and not state.ready and state.expires>now and s.textEnabled
+ local wanted=slot.host and slot.host:IsShown()and state and state.duration>0 and not state.ready and state.expires>now and L.ValueWanted(slot.key,s.textEnabled)
  if not wanted then if text and text:IsShown()then text:Hide()end;return end
  if not text then text=slot.host:CreateFontString(nil,'OVERLAY');text:SetJustifyH('CENTER');slot.swingText=text end
  local r,g,b=slot.fill.laneColorR,slot.fill.laneColorG,slot.fill.laneColorB
@@ -2188,7 +2410,15 @@ L.Apply=function(...)
 end
 -- Route cold casts synchronously, before the frame can draw the old slot.
 local function afterEvent(event,unit)
- if unit=='player'and event:sub(1,15)=='UNIT_SPELLCAST_'and L.enabled and not R.IsDisplaySuspended()then L.Tick(GetTime())end
+ if unit~='player'or event:sub(1,15)~='UNIT_SPELLCAST_'or not L.enabled or R.IsDisplaySuspended()then return end
+ if event=='UNIT_SPELLCAST_DELAYED'or event=='UNIT_SPELLCAST_CHANNEL_UPDATE'then
+  -- Pushback may revise the native start timestamp within the same cast.
+  local name,start,_,channel=R.ReadActiveCast()
+  for _,slot in pairs(L.slots)do
+   if slot.layoutSource==2 and slot.layoutIdentity==name and slot.layoutKind==(channel or nil)then slot.layoutProgress=start end
+  end
+ end
+ L.Tick(GetTime())
 end
 local native=R.events:GetScript('OnEvent')
 R.events:SetScript('OnEvent',function(self,event,unit,...)native(self,event,unit,...);afterEvent(event,unit)end)
@@ -2231,13 +2461,15 @@ local function place(t,stroke,f,cross,along,r,g,b,alpha,center)
 end
 local function update(slot)
  local source=slot.playingSource or slot.source;local stroke=slot.fill
- local wanted=L.enabled and L.db and L.db.enabled and L.db.castSpark~=false and(source==9 or source==10)
+ local spark,strength=L.db and L.db.castSpark~=false,1
+ if L.db and R.HorizontalTimers and R.HorizontalTimers.ResourceSpark then spark,strength=R.HorizontalTimers.ResourceSpark(L.db)end
+ local wanted=L.enabled and L.db and L.db.enabled and spark and(source==9 or source==10)
   and stroke and stroke.bounds and slot.host:IsShown()and(slot.selected and not slot.selected.ready or API.Preview())
  if not wanted then hide(slot);return end
  local fx=pool(slot);local f=math.max(0,math.min(1,stroke.gate:GetValue()))
  local scale=fx.host.GetEffectiveScale and fx.host:GetEffectiveScale()or 1;scale=math.max(.01,scale)
  local px=1/scale;local width=stroke.width or L.config.width
- local alpha=L.FillOpacity(slot.key)
+ local alpha=L.FillOpacity(slot.key)*strength
  if fx.alpha~=alpha then fx.host:SetAlpha(alpha);fx.alpha=alpha end
  local r,g,b=stroke.laneColorR or 1,stroke.laneColorG or .15,stroke.laneColorB or .15
  place(fx.halo,stroke,f,width*1.8,7*px,r,g,b,.16,true)
@@ -2275,6 +2507,7 @@ function L.DurationIconArt(source,item,selection)
 end
 function L.DurationRingArt(slot,source,fraction)
  local a=slot.selected
+ if L.config[slot.key..'IconMode']==1 then return end
  if (source==12 or source==13)and a then return L.DurationIconArt(source)end
  if L.config[slot.key..'IconRing'] and source>=4 and source<=7 and fraction>0 and a and a.duration>0 then
   return L.DurationIconArt(source,slot.currentItem,a)
@@ -2304,7 +2537,7 @@ end
 function L.SyncPowerTickers(enabled)
  local timers=EpochModsStormscion.PlayerTimers
  if not(timers and timers.SetResourceTickers)then return end
- local energy,mana=false,false
+ local energy,mana=enabled and L.readoutEnergy or false,enabled and L.readoutMana or false
  if enabled then
   for _,slot in pairs(L.slots)do
    if slot.available then
@@ -2322,10 +2555,10 @@ function L.SyncPowerTickers(enabled)
  timers.SetResourceTickers(energy,mana)
 end
 function L.WakePowerTicker()API.Wake()end
-function L.PaintTickerFace(cell,size,gain,alpha,r,g,b)
+function L.PaintTickerFace(cell,size,gain,alpha,r,g,b,filled)
  local face=cell.tickerFace
  if not face then
-  local disc=cell:CreateTexture(nil,'ARTWORK')
+  local disc=cell:CreateTexture(nil,'BACKGROUND')
   disc:SetTexture(R.ResourceIconBadge);disc:SetVertexColor(0,0,0,.96)
   disc:SetPoint('CENTER',cell,'CENTER')
   local text=cell:CreateFontString(nil,'OVERLAY')
@@ -2333,6 +2566,7 @@ function L.PaintTickerFace(cell,size,gain,alpha,r,g,b)
   face={disc=disc,text=text};cell.tickerFace=face
  end
  if face.size~=size then face.disc:SetSize(size,size);face.size=size end
+ if not filled and face.fill and face.fill:IsShown()then face.fill:Hide()end
  if not face.disc:IsShown()then face.disc:Show()end
  local text=face.text
  if gain and alpha and alpha>0 then
@@ -2349,7 +2583,9 @@ function L.PaintTickerFace(cell,size,gain,alpha,r,g,b)
 end
 function L.HideTickerFace(cell)
  local face=cell.tickerFace
- if face and face.disc:IsShown()then face.disc:Hide();face.text:Hide()end
+ if not face then return end
+ if face.disc:IsShown()then face.disc:Hide();face.text:Hide()end
+ if face.fill and face.fill:IsShown()then face.fill:Hide()end
 end
 local rows=32
 local function paintArc(cell,mesh,layer,size,width,phase,r,g,b,alpha)
@@ -2415,6 +2651,43 @@ function L.HideDurationRing(cell)
   end
  end
 end
+-- Same bottom-up crop of Circle.tga as the player's level medallion.
+-- A texture on the cell keeps custom artwork and gain text in their own
+-- layers without another frame, timer, or a mesh of individually drawn arcs.
+function L.PaintTickerFill(cell,diameter,phase,r,g,b,fillAlpha,gain,gainAlpha,art)
+ L.HideDurationRing(cell)
+ if cell.readoutText and cell.readoutText:IsShown()then cell.readoutText:Hide()end
+ local inset=math.min(1,diameter*.05)
+ local size=diameter-2*inset
+ if art then R.PaintResourceIcon(cell,art,size,inset)else R.HideResourceIcon(cell)end
+ L.PaintTickerFace(cell,diameter,gain,gainAlpha,1,1,1,true)
+ local face=cell.tickerFace
+ local fill=face.fill
+ if not fill then
+  fill=cell:CreateTexture(nil,'OVERLAY');face.fill=fill
+  fill:SetTexture(R.ResourceIconBadge)
+ end
+ local resized=face.diameter~=diameter
+ if resized then
+  face.diameter=diameter
+  fill:ClearAllPoints();fill:SetPoint('BOTTOM',cell,'CENTER',0,-size*.5);fill:SetWidth(size)
+ end
+ local fraction=math.min(1,math.max(0,phase or 0))
+ if resized or face.phase~=fraction then
+  face.phase=fraction
+  if fraction>0 then
+   fill:SetHeight(size*fraction);fill:SetTexCoord(0,1,1-fraction,1)
+  end
+ end
+ local opacity=(fillAlpha or 1)*(art and .62 or .82)
+ if face.fillR~=r or face.fillG~=g or face.fillB~=b or face.fillAlpha~=opacity then
+  fill:SetVertexColor(r,g,b,opacity)
+  face.fillR,face.fillG,face.fillB,face.fillAlpha=r,g,b,opacity
+ end
+ if fraction>0 and opacity>0 then
+  if not fill:IsShown()then fill:Show()end
+ elseif fill:IsShown()then fill:Hide()end
+end
 local function hide(slot)
  local cell=slot.durationIcon
  if cell and cell:IsShown()then cell:Hide()end
@@ -2422,20 +2695,24 @@ end
 function L.DurationIconWanted(slot,now,preview)
  local source=slot.playingSource or slot.source
  local a=slot.selected
+ local mode=L.config[slot.key..'IconMode']
+ if mode==1 and not L.config[slot.key..'Value']then return false end
  if slot.iconRing and slot.host:IsShown()then return true end
- return (source==4 or source==5 or source==6 or source==7) and L.enabled and L.db.enabled and L.DisplayMode('icon')~='off' and slot.available and slot.meter
-  and L.db[slot.meter.kind].textEnabled and slot.fill and slot.host:IsShown()
-  and L.IconAllowed(source,slot.currentItem,a) and L.FillOpacity(slot.key)>.005
-  and (preview or (a and a.duration>0 and a.expires>now))
+ return (source==3 and mode or source==4 or source==5 or source==6 or source==7 or mode==1 and (source==12 or source==13)) and L.enabled and L.db.enabled and slot.available and slot.meter
+  and slot.fill and slot.host:IsShown()
+  and (mode or L.IconAllowed(source,slot.currentItem,a)) and L.FillOpacity(slot.key)>.005
+  and (preview or source==3 or source==12 or source==13 or (a and a.duration>0 and a.expires>now))
 end
 function L.UpdateDurationIcons(now)
- local enabled=L.enabled and L.db and L.db.enabled and (L.hasIconRing or L.DisplayMode('icon')~='off')
+ local enabled=L.enabled and L.db and L.db.enabled and (L.hasIconRing or L.hasExplicitIcons or L.DisplayMode('icon')~='off')
  if not enabled and not L.durationIconsVisible then return end
  L.durationIconsVisible=false
  local preview=API.Preview()
  for _,slot in pairs(L.slots)do
   local wanted=enabled and L.DurationIconWanted(slot,now,preview)
-  local icon=wanted and (slot.iconRing or L.DurationIconArt(slot.playingSource or slot.source,slot.currentItem,slot.selected))
+  local mode=L.config[slot.key..'IconMode']
+  local icon=wanted and (slot.iconRing or L.DurationIconArt(slot.playingSource or slot.source,slot.currentItem,slot.selected)or (slot.playingSource==3 and L.BuiltinTimers[3].icon))
+  if icon and mode==3 then icon=L.CustomIcon(L.config,slot.key,icon)end
   if not icon then hide(slot)
   else
    local cell=slot.durationIcon
@@ -2456,16 +2733,25 @@ function L.UpdateDurationIcons(now)
     cell.size=diameter
    end
    local fill=slot.fill
-   if ticker then
-    R.HideResourceIcon(cell)
-    L.PaintTickerFace(cell,size,ticker.gain,ticker.gainAlpha,fill.laneColorR,fill.laneColorG,fill.laneColorB)
+   local value=L.config[slot.key..'Value']
+   if ticker and ring and L.config[slot.key..'TickerStyle']~=2 then
+    L.PaintTickerFill(cell,diameter,ticker.progress,fill.laneColorR,fill.laneColorG,fill.laneColorB,
+     ticker.fillAlpha,value~=false and ticker.gain,ticker.gainAlpha,(mode==3 or value==false)and icon)
    else
-    L.HideTickerFace(cell);R.PaintResourceIcon(cell,icon,size,width)
+    if ticker and mode~=3 and value~=false then
+     R.HideResourceIcon(cell)
+     L.PaintTickerFace(cell,size,ticker.gain,ticker.gainAlpha,fill.laneColorR,fill.laneColorG,fill.laneColorB)
+    else
+     L.HideTickerFace(cell);if mode==1 then R.HideResourceIcon(cell)else R.PaintResourceIcon(cell,icon,size,width)end
+    end
+    local a=slot.selected
+    local left=value and (preview and 8 or a and a.expires and math.ceil(a.expires-now)or slot.playingSource==3 and math.ceil(API.FiveSecondExpiry()-now))
+    L.PaintReadoutValue(cell,size,not ticker and left and left>0 and left or ticker and mode==3 and value~=false and ticker.gain,ticker)
+    if ring then
+     local back,opacity=L.Backdrop(slot.key)
+     L.PaintDurationRing(cell,size,width,f,fill.laneColorR,fill.laneColorG,fill.laneColorB,back,opacity,ticker and ticker.fillAlpha)
+    else L.HideDurationRing(cell)end
    end
-   if ring then
-    local back,opacity=L.Backdrop(slot.key)
-    L.PaintDurationRing(cell,size,width,f,fill.laneColorR,fill.laneColorG,fill.laneColorB,back,opacity,ticker and ticker.fillAlpha)
-   else L.HideDurationRing(cell)end
    -- A status-style readout at the fixed low end, never the moving fill tip.
    if cell.bounds~=slot.fill.bounds or cell.placedSize~=diameter then
     local x,y=API.SparkPoint(slot.fill,0)
@@ -2487,6 +2773,543 @@ local tick=L.Tick
 L.Tick=function(now)local alive=tick(now);L.UpdateDurationIcons(now);return alive end
 local apply=L.Apply
 L.Apply=function(...)local a,b=apply(...);L.UpdateDurationIcons(GetTime());return a,b end
+end
+
+-- A bottom readout owns its playlist, never an invisible segment or timer ribbon.
+do
+local E=EpochModsStormscion
+local R=E.Resources
+local L,API=R.TimerLanes,R.LaneAPI
+local empty={}
+local mana={DRUID=true,PRIEST=true,MAGE=true,WARLOCK=true,PALADIN=true,HUNTER=true,SHAMAN=true}
+local melee={DRUID=true,ROGUE=true,WARRIOR=true,PALADIN=true,SHAMAN=true,DEATHKNIGHT=true,HUNTER=true}
+local ringSources={[3]=true,[4]=true,[5]=true,[6]=true,[12]=true,[13]=true}
+local hints={
+ [2]='Follow casts and channels. Placement is shared with Cast & Swing.',
+ [3]='Count down the five-second rule after spending mana.',
+ [4]='Follow the Spirit Tap buff.',[5]='Track the remaining time on Power Word: Shield.',
+ [6]='Track the Weakened Soul debuff.',[9]='Time your next weapon swing.',
+ [10]='Time the current target’s next swing.',[11]='Show points on your current target.',
+ [12]='Follow energy regeneration in energy forms.',[13]='Follow the mana regeneration cycle.',
+}
+function L.TimerSuggested(source,class)
+ class=class or (UnitClass and select(2,UnitClass('player')))
+ if not class then return true end
+ if source==2 or source==3 or source==13 then return mana[class]or false end
+ if source==11 or source==12 then return class=='DRUID'or class=='ROGUE'end
+ if source==4 or source==5 or source==6 then return class=='PRIEST'end
+ if source==9 or source==10 then return melee[class]or false end
+ return true
+end
+function L.TimerChoices(bottom,all,adding)
+ local choices={}
+ for _,source in ipairs(L.BuiltinTimerOrder)do
+  if (not bottom or ringSources[source])and(all or L.TimerSuggested(source))then
+   local timer=L.BuiltinTimers[source]
+   choices[#choices+1]={value=source,label=timer.name,icon=timer.icon or(timer.id and GetSpellInfo and select(3,GetSpellInfo(timer.id))),hint=hints[source]}
+  end
+ end
+ if not adding then choices[#choices+1]={value=8,label='Custom spell or priority list',icon=[[Interface\Icons\INV_Misc_Book_09]],hint='Choose a buff or debuff. The first active entry wins.'}end
+ choices[#choices+1]={value='more',label=all and'Class suggestions'or'Show all',separator=true,hint='Include other classes and server-specific builds.'}
+ return choices
+end
+local function find(c,key)
+ for i,d in ipairs(c.readouts or empty)do if d.key==key then return d,i end end
+end
+function L.IsReadout(key)return type(key)=='string'and key:match('^readout[A-L]$')and find(L.GetSettings(),key)~=nil end
+function L.CustomIcon(c,key,fallback)
+ local id=tonumber(c[key..'IconSpell'])
+ if id and id>0 and GetSpellInfo then return select(3,GetSpellInfo(id))or fallback end
+ return fallback
+end
+function L.PaintReadoutValue(cell,size,value,ticker)
+ local text=cell.readoutText
+ if not value then if text and text:IsShown()then text:Hide()end;return end
+ if not text then text=cell:CreateFontString(nil,'OVERLAY');text:SetPoint('CENTER',cell,'CENTER');cell.readoutText=text end
+ if cell.valueSize~=size then E.CPA.Font(text,math.min(14,math.max(8,math.floor(size*.55))),'OUTLINE');cell.valueSize=size end
+ if value~=cell.lastValue or ticker~=cell.lastTicker then
+  text:SetText(ticker and ('+%d'):format(value)or tostring(value));cell.lastValue=value;cell.lastTicker=ticker
+ end
+ if not text:IsShown()then text:Show()end
+end
+local pool,live={},{}
+local banks={left={slots={},placed={}},right={slots={},placed={}}}
+local sides={'left','right'}
+local function clamp(v,min,max,default)return math.max(min,math.min(max,tonumber(v)or default))end
+local horizontalGap=4
+local maxSize,maxGap=48,24
+L.ReadoutMaxDepth=maxSize+maxGap
+local function readoutDimensions(c,key)
+ return clamp(c[key..'Size'],14,maxSize,22),clamp(c[key..'Gap'],0,maxGap,4)
+end
+function L.ReadoutDrop(slot)return slot.gap+slot.size/2 end
+function L.CenterReadoutRow(slots)
+ local width=0
+ for i,s in ipairs(slots)do
+  if i>1 then width=width+horizontalGap end
+  s.defaultOffset=width+s.size/2
+  width=width+s.size
+ end
+ for _,s in ipairs(slots)do s.defaultOffset=s.defaultOffset-width/2 end
+end
+local function anchorMeter(anchor)
+ if anchor=='shield'and L.db then
+  local cfg=L.db.shield
+  local merged=cfg.enabled and cfg.displayMode==2 and L.db.health.enabled
+  return R.meters[(not merged and cfg.attach==2)and'mana'or'health']
+ end
+ local lane=anchor and L.slots[anchor]
+ return R.meters[anchor]or(lane and lane.meter)
+end
+local function sideOf(d)
+ local m=anchorMeter(d.anchor)
+ if m and m.geometry then return m.geometry.offset<0 and'left'or'right'end
+ return d.side
+end
+local function placedSlot(d)
+ local s=pool[d.key]
+ if s and s.definition==d and s.xOffset~=nil then return s end
+end
+function L.AddReadout(side,source)
+ if side~='left'and side~='right'then return false,'Choose a side.'end
+ if source~=8 and not ringSources[source]then return false,'Choose a duration or power cycle.'end
+ local c=L.GetSettings()
+ c.readouts=c.readouts or{}
+ local key
+ for i=1,12 do local name='readout'..string.char(64+i);if not find(c,name)then key=name;break end end
+ if not key then return false,'Remove a readout before adding another.'end
+ c.enabled=true
+ c[key..'Source']=8
+ c[key..'Items']=source==8 and{}or{{type='timer',source=source}}
+ c[key..'Size']=22;c[key..'Gap']=4;c[key..'Value']=true;c[key..'IconMode']=2
+ c[key..'Visibility']=1;c[key..'IconRing']=true
+ c.readouts[#c.readouts+1]={key=key,side=side}
+ if L.EnsureEditorSection then L.EnsureEditorSection(key)end
+ local ok,msg=R.ApplySettings()
+ if ok==false then return ok,msg end
+ return true,key
+end
+function L.SetReadoutAnchor(key,anchor,center)
+ local c=L.GetSettings();local d=find(c,key)
+ if not d then return false,'Readout unavailable.'end
+ if anchor and anchor~='health'and anchor~='mana'and anchor~='shield'and not c[anchor..'Source']then return false,'Bar unavailable.'end
+ local slot=placedSlot(d)
+ d.side=sideOf(d)
+ if slot and d.anchor~=anchor then slot.anchorKey=nil end
+ d.anchor=anchor
+ if anchor or center then d.offset=nil
+ elseif slot then d.offset=slot.xOffset end
+ return R.ApplySettings()
+end
+function L.DetachReadouts(anchor)
+ local c=L.GetSettings()
+ for _,d in ipairs(c.readouts or empty)do
+  if d.anchor==anchor then
+   local slot=placedSlot(d)
+   if slot then d.offset=slot.xOffset end
+   d.side=sideOf(d)
+   d.anchor=nil
+  end
+ end
+end
+function L.ChangeReadout(key,action)
+ local c=L.GetSettings();local d,i=find(c,key)
+ if not d then return false,'Readout unavailable.'end
+ if action=='remove'then
+  table.remove(c.readouts,i)
+  for _,suffix in ipairs({'Source','Items','Custom','Size','Value','IconMode','IconSpell','IconRing','TickerStyle','Gap','Visibility','DisabledSource'})do c[key..suffix]=nil end
+ elseif action=='transfer'then
+  d.side=sideOf(d)=='left'and'right'or'left';d.anchor=nil;d.offset=nil
+ elseif action=='toggle'then c[key..'Source']=c[key..'Source']==1 and 8 or 1;c[key..'DisabledSource']=8
+ elseif action==1 or action==-1 then
+  local j=i+action
+  local side=sideOf(d)
+  while c.readouts[j]and sideOf(c.readouts[j])~=side do j=j+action end
+  if not c.readouts[j]then return false,'Already at the edge.'end
+  local other=c.readouts[j]
+  d.side,other.side=side,side
+  d.anchor,other.anchor=other.anchor,d.anchor;d.offset,other.offset=other.offset,d.offset
+  c.readouts[i],c.readouts[j]=other,d
+ else return false,'Unknown readout action.'end
+ return R.ApplySettings()
+end
+function L.ReadoutModel(c,side,items)
+ local rows={}
+ for _,d in ipairs(c.readouts or empty)do
+  local here=d.side==side
+  if d.anchor then
+   here=false
+   for _,bar in ipairs(items)do if bar.key==d.anchor then here=true;break end end
+   if not here and sideOf(d)==side then here=true end
+  end
+  if here then
+   local entry=(L.GetItems(d.key)or empty)[1]
+   local source=entry and entry.source
+   local size,gap=readoutDimensions(c,d.key)
+   rows[#rows+1]={kind='readout',key=d.key,label=entry and L.ItemName(entry)or'Choose a spell',anchor=d.anchor,
+    enabled=c[d.key..'Source']~=1,icon=entry and entry.icon or[[Interface\Icons\INV_Misc_QuestionMark]],
+    color=entry and L.ItemColor(entry)or c.powerColor,gain=source==12 and 20 or source==13 and 45 or nil,
+    size=size,gap=gap,offset=d.offset,showValue=c[d.key..'Value']~=false}
+  end
+ end
+ return rows
+end
+function L.HideReadouts()
+ for _,s in pairs(live)do if s.cell:IsShown()then s.cell:Hide()end end
+end
+local function activeLane(slot)
+ return slot.available and slot.compactActive and slot.source~=1
+end
+local function anchorCenter(s,bank)
+ local key=s.definition.anchor
+ if not key then return end
+ if key=='shield'then return bank.shieldCenter end
+ if R.meters[key]then return 0 end
+ local lane=L.slots[key]
+ if not lane or lane.meter~=bank.meter then return end
+ local base=lane.baseOffset or lane.offset
+ if s.anchorKey~=key or s.anchorOwner~=lane.meter or s.anchorBase~=base then
+  s.anchorKey,s.anchorOwner,s.anchorBase,s.anchorOffset=key,lane.meter,base,base
+ end
+ -- A dormant bar keeps its last live center until it renders again.
+ if activeLane(lane)then
+  s.anchorOffset=L.ContentOffset(lane,lane.activeWidth or L.CurrentWidth(lane.playingSource or lane.source))
+ end
+ return s.anchorOffset
+end
+local function snap(value,scale)return math.floor(value*scale+.5)end
+local function clearance(a,b,scale)
+ return math.ceil(((a.size+b.size)/2+horizontalGap)*scale)
+end
+local function placeSlot(s,placed,scale)
+ local wanted=s.wanted
+ local best,distance,index
+ local limits=s.rightLimits
+ local upper=math.huge
+ limits[#placed+1]=upper
+ for i=#placed,1,-1 do
+  local other=placed[i]
+  upper=math.min(upper,other.center-clearance(s,other,scale))
+  limits[i]=upper
+ end
+ local lower=-math.huge
+ for i=1,#placed+1 do
+  upper=limits[i]
+  if lower<=upper then
+   local center=math.max(lower,math.min(wanted,upper))
+   local delta=math.abs(center-wanted)
+   if not distance or delta<distance then best,distance,index=center,delta,i end
+  end
+  local other=placed[i]
+  if other then lower=math.max(lower,other.center+clearance(s,other,scale))end
+ end
+ s.center=best
+ table.insert(placed,index,s)
+end
+-- Position fixed attachments first in live frames and both preview sizes.
+function L.ArrangeReadoutRow(slots,placed,scale)
+ for i=#placed,1,-1 do placed[i]=nil end
+ for _,s in ipairs(slots)do if s.fixed then placeSlot(s,placed,scale)end end
+ for _,s in ipairs(slots)do if not s.fixed then placeSlot(s,placed,scale)end end
+end
+local function horizontalBounds(bank)
+ local m=bank.meter
+ local cfg=L.db[m.kind]
+ local first,last=math.huge,-math.huge
+ if cfg.enabled then first,last=-cfg.width/2,cfg.width/2 end
+ if bank.shieldWidth then
+  first=math.min(first,bank.shieldCenter-bank.shieldWidth/2)
+  last=math.max(last,bank.shieldCenter+bank.shieldWidth/2)
+ end
+ for _,key in ipairs(L.keys)do
+  local lane=L.slots[key]
+  if lane and lane.meter==m and activeLane(lane)then
+   local width=lane.activeWidth or L.CurrentWidth(lane.playingSource or lane.source)
+   local center=L.ContentOffset(lane,width)
+   local half=math.max(width,lane.readoutCross or 0)/2
+   first,last=math.min(first,center-half),math.max(last,center+half)
+  end
+ end
+ if first==math.huge then return end
+ local curve=16*m.geometry.curvature*m.geometry.mirror
+ return first+math.min(0,curve),last+math.max(0,curve)
+end
+local function bankReadoutEdge(m,cfg,edge,scale)
+ if not cfg.enabled or not cfg.textEnabled then return edge end
+ local first=m.segments[1].bar
+ local g=m.geometry
+ local center=g.horizontal and -g.offset or -(R.SegmentCount(L.db.segmentCount)-1)*g.spacing/2
+ local barBottom=center-first:GetHeight()/2
+ local offset=cfg.textY or 0
+ local textTop=g.horizontal and (center+snap(offset+cfg.fontSize*cfg.textScale/200,scale)/scale)
+  or (barBottom+snap(offset-2,scale)/scale)
+ local height=R.ReadoutHeight(m,cfg)
+ if height>0 then edge=math.min(edge,textTop-height)end
+ local icons=m.statusIcons
+ if icons and icons:IsShown()and icons.anchorY then
+  local top=icons.anchor==m.text and textTop or barBottom
+  edge=math.min(edge,top+icons.anchorY-icons:GetHeight())
+ end
+ return edge
+end
+local function measureRow(bank)
+ local m,slots=bank.meter,bank.slots
+ if not m or #slots==0 then return end
+ local g,root=m.geometry,m.root
+ local scale=root:GetEffectiveScale()
+ local x,y=L.Point(m,0,0)
+ local cfg=L.db[m.kind]
+ if g.horizontal then x,y=0,-g.offset-(bank.lastEdge or 0)end
+ y=bankReadoutEdge(m,cfg,y,scale)
+ local dirty=bank.dirty or bank.scale~=scale
+ for _,s in ipairs(slots)do
+  local d=s.definition
+  local anchor=anchorCenter(s,bank)
+  local fixed=anchor~=nil or d.offset~=nil
+  local offset=(anchor and (g.horizontal and 0 or anchor))or d.offset or s.defaultOffset
+  local wanted=snap(x+offset,scale)
+  if s.wanted~=wanted or s.fixed~=fixed then
+   s.wanted,s.fixed=wanted,fixed
+   dirty=true
+  end
+ end
+ if dirty then
+  L.ArrangeReadoutRow(slots,bank.placed,scale)
+  bank.dirty,bank.scale=false,scale
+ end
+ for _,s in ipairs(slots)do
+  local center=snap(y-L.ReadoutDrop(s),scale)/scale
+  if center+s.size/2>y+1e-7 then center=center-1/scale end
+  s.x,s.y=s.center/scale,center
+  s.xOffset=s.x-x
+ end
+end
+local function separateRows(left,right,horizontal)
+ -- Both roots start at the group origin. Lane compaction shifts them apart.
+ local shift=(right.meter.readoutBankShift or 0)-(left.meter.readoutBankShift or 0)
+ local dx,dy=shift,0
+ local moveLeft,moveRight=0,0
+ local leftScale,rightScale=left.meter.root:GetEffectiveScale(),right.meter.root:GetEffectiveScale()
+ if horizontal then
+  dx,dy=0,-shift
+  if right.firstEdge then
+   local top=dy-right.meter.geometry.offset-right.firstEdge
+   local bottom=dy-right.meter.geometry.offset-right.lastEdge
+   local start=L.Point(right.meter,0,0)
+   local colliding=false
+   for _,s in ipairs(left.slots)do
+    local half=s.size/2+horizontalGap
+    if s.x+half>start and s.x-half< -start then
+     local drop=L.ReadoutDrop(s)
+     if s.y+drop>bottom and s.y-drop<top then colliding=true end
+     moveLeft=math.max(moveLeft,s.y+drop-bottom)
+    end
+   end
+   moveLeft=colliding and math.ceil(moveLeft*leftScale)/leftScale or 0
+  end
+ end
+ local colliding=false
+ for _,a in ipairs(left.slots)do
+  for _,b in ipairs(right.slots)do
+   local half=(a.size+b.size)/2
+   if math.abs(a.x-b.x-dx)<half+horizontalGap then
+    local space=half+math.max(a.gap,b.gap)
+    local difference=b.y+dy-(a.y-moveLeft)
+    if math.abs(difference)<space then colliding=true end
+    moveRight=math.max(moveRight,difference+space)
+   end
+  end
+ end
+ return moveLeft,colliding and math.ceil(moveRight*rightScale)/rightScale or 0
+end
+local function anchorRow(bank,shift)
+ local root=bank.meter.root
+ local rootScale=root:GetScale()
+ for _,s in ipairs(bank.slots)do
+  local cell=s.cell
+  local px,py=s.x,s.y-shift
+  if cell:GetScale()~=rootScale then cell:SetScale(rootScale)end
+  if cell:GetWidth()~=s.size then cell:SetSize(s.size,s.size)end
+  if s.pointRoot~=root or s.pointX~=px or s.pointY~=py then
+   cell:ClearAllPoints()
+   cell:SetPoint('CENTER',root,'CENTER',px,py)
+   s.pointRoot,s.pointX,s.pointY=root,px,py
+  end
+ end
+end
+local function updatePlacement()
+ local left,right=banks.left,banks.right
+ if not left.meter or not right.meter then return end
+ local horizontal=left.meter.geometry.horizontal
+ if horizontal then
+  left.firstEdge,left.lastEdge=horizontalBounds(left)
+  right.firstEdge,right.lastEdge=horizontalBounds(right)
+ end
+ measureRow(left);measureRow(right)
+ local moveLeft,moveRight=separateRows(left,right,horizontal)
+ anchorRow(left,moveLeft);anchorRow(right,moveRight)
+end
+local function refreshSources()
+ local inCombat
+ local auras,energy,mana,wakeAuras=false,false,false,false
+ for _,s in pairs(live)do
+  local watching=s.paintable
+  if watching and (s.visibility==2 or s.visibility==3)then
+   if inCombat==nil then inCombat=not not UnitAffectingCombat('player')end
+   watching=inCombat==(s.visibility==2)
+  end
+  if watching and s.auras then auras=true;wakeAuras=wakeAuras or not s.watching end
+  if watching and s.energy then energy=true end
+  if watching and s.mana then mana=true end
+  s.watching=watching
+ end
+ local powerChanged=energy~=L.readoutEnergy or mana~=L.readoutMana
+ L.readoutAuras,L.readoutEnergy,L.readoutMana=auras,energy,mana
+ return powerChanged,wakeAuras
+end
+function L.ConfigureReadouts(c,enabled)
+ L.HideReadouts()
+ L.hasExplicitIcons=false
+ for _,key in ipairs(L.keys)do if c[key..'IconMode']then L.hasExplicitIcons=true;break end end
+ for k in pairs(live)do live[k]=nil end
+ L.readoutCount=0;L.readoutAuras=false;L.readoutEnergy=false;L.readoutMana=false
+ if not enabled or R.IsDisplaySuspended()or not c.readouts or #c.readouts==0 then return end
+ for _,d in ipairs(c.readouts)do
+  local k=d.key
+  if type(k)=='string'and k:match('^readout[A-L]$')and c[k..'Source']==8 and not live[k]then
+   local s=pool[k]
+   if not s then
+    s={key=k,bottom=true,candidates={},rightLimits={},cell=CreateFrame('Frame',nil,R.VisualParent())}
+    s.cell:EnableMouse(false);pool[k]=s
+   end
+   if s.definition~=d then
+    s.anchorKey,s.xOffset=nil,nil
+   end
+   s.definition=d;s.items=s.items or{}
+   for i=#s.items,1,-1 do s.items[i]=nil end
+   for _,item in ipairs(L.GetItems(k)or empty)do
+    if item.type=='spell'or ringSources[item.source]then s.items[#s.items+1]=item end
+    if #s.items==40 then break end
+   end
+   s.size,s.gap=readoutDimensions(c,k)
+   s.visibility=c[k..'Visibility']
+   s.paintable=#s.items>0 and (c[k..'Value']~=false or c[k..'IconMode']~=1 or c[k..'IconRing']~=false)
+   s.lastItem,s.watching=nil,nil
+   s.auras,s.energy,s.mana=false,false,false
+   live[k]=s;L.readoutCount=L.readoutCount+1
+   for _,item in ipairs(s.items)do
+    if item.type=='spell'then s.auras=true
+    elseif item.source==12 then s.energy=true
+    elseif item.source==13 then s.mana=true
+    elseif item.source~=3 then s.auras=true end
+   end
+  end
+ end
+ refreshSources()
+end
+function L.PlaceReadouts()
+ if L.readoutCount==0 then return end
+ local shield=L.GetLayout().shieldPlacement
+ for _,side in ipairs(sides)do
+  local bank=banks[side]
+  local m=R.meters[((side=='left')~=(L.db.parallelSwapped==true))and'health'or'mana']
+  bank.meter,bank.dirty=m,true
+  bank.shieldCenter,bank.shieldWidth=nil,nil
+  if shield and (shield.merged and m.kind=='health'or not shield.merged and side==shield.side)then
+   bank.shieldCenter=shield.merged and 0 or shield.position-m.geometry.offset
+   if R.Shield.IsActive()and not shield.merged then bank.shieldWidth=L.db.shield.width end
+  end
+  local slots=bank.slots
+  for i=#slots,1,-1 do slots[i]=nil end
+  for _,d in ipairs(L.config.readouts)do
+   local s=live[d.key]
+   if s and s.definition==d and sideOf(d)==side then
+    s.side=side
+    slots[#slots+1]=s
+   end
+  end
+  L.CenterReadoutRow(slots)
+ end
+end
+function L.ResetReadoutAuras()
+ for _,s in pairs(live)do for i in pairs(s.candidates)do s.candidates[i]=nil end end
+end
+function L.ScanReadoutAura(aura,id,harmful)
+ for _,s in pairs(live)do if s.watching and s.auras then L.ScanListAura(s,aura,id,harmful)end end
+end
+-- One renderer for the live row, setup sample and interactive editor.
+function L.PaintBottomReadout(cell,c,k,diameter,icon,col,ticker,f,left,gain,gainAlpha,fillAlpha)
+ local mode=c[k..'IconMode']
+ local show=c[k..'Value']~=false
+ local progress=c[k..'IconRing']~=false
+ if ticker and progress and c[k..'TickerStyle']~=2 then
+  local art=(mode==3 or mode==2 and not show)and icon
+  L.PaintTickerFill(cell,diameter,f,col[1],col[2],col[3],fillAlpha,show and gain,gainAlpha,art)
+  return
+ end
+ local width=progress and math.min(diameter*.2,math.max(2,math.floor(diameter*.11)))or 0
+ local size=diameter-2*width
+ if ticker and show and mode==2 then
+  R.HideResourceIcon(cell);L.PaintTickerFace(cell,size,gain,gainAlpha,col[1],col[2],col[3])
+ else
+  L.HideTickerFace(cell)
+  if mode==1 then R.HideResourceIcon(cell)else R.PaintResourceIcon(cell,icon,size,width)end
+ end
+ local value=show and (not ticker and left>0 and math.ceil(left)or ticker and mode~=2 and gain)
+ L.PaintReadoutValue(cell,size,value,ticker)
+ if width>0 then L.PaintDurationRing(cell,size,width,f,col[1],col[2],col[3],c.backdropColor,c.backdropOpacity/100,ticker and fillAlpha)
+ else L.HideDurationRing(cell)end
+end
+local function draw(s,now,preview,steady)
+ local c,k,cell=L.config,s.key,s.cell
+ if not s.paintable or not (preview or s.watching)then if cell:IsShown()then cell:Hide()end;return end
+ local item,a=L.SelectListItem(s,now,preview)
+ if not item or not a then if cell:IsShown()then cell:Hide()end;return end
+ if item~=s.lastItem then
+  s.lastItem=item;s.color=L.ItemColor(item)
+  s.art=c[k..'IconMode']==3 and L.CustomIcon(c,k)or nil
+ end
+ local col=s.color
+ local ticker=item.source==12 or item.source==13
+ local left=preview and 8 or a.duration>0 and math.max(0,a.expires-now)or 0
+ local f=ticker and a.progress or preview and .65 or a.duration>0 and math.min(1,left/a.duration)or 1
+ L.PaintBottomReadout(cell,c,k,s.size,s.art or a.icon or item.icon,col,ticker,f,left,a.gain,a.gainAlpha,a.fillAlpha)
+ local alpha=ticker and math.max(a.fullAlpha or 0,a.gainAlpha or 0)or 1
+ if cell:GetAlpha()~=alpha then cell:SetAlpha(alpha)end
+ if not cell:IsShown()then cell:Show()end
+ return not steady and not preview and (ticker or left>0)
+end
+function L.TickReadouts(now,preview,steady)
+ local alive=false
+ for _,s in pairs(live)do if draw(s,now,preview,steady)then alive=true end end
+ return alive
+end
+L.readoutSlots=live
+local tick=L.Tick
+L.Tick=function(now)
+ local enabled=L.readoutCount and L.readoutCount>0 and L.enabled and L.db.enabled and not R.IsDisplaySuspended()
+ if enabled then
+  local powerChanged,wakeAuras=refreshSources()
+  if powerChanged then L.SyncPowerTickers(true)end
+  if wakeAuras then L.Scan()end
+ end
+ local alive=tick(now)
+ if enabled then updatePlacement()end
+ return alive
+end
+local syncPowerTickers=L.SyncPowerTickers
+L.SyncPowerTickers=function(enabled)
+ syncPowerTickers(enabled and not R.IsDisplaySuspended())
+end
+local suspend=R.Shield.Suspend
+R.Shield.Suspend=function(...)
+ if R.IsDisplaySuspended()then
+  L.HideReadouts()
+  L.readoutAuras,L.readoutEnergy,L.readoutMana=false,false,false
+  L.SyncPowerTickers(false)
+ end
+ return suspend(...)
+end
 end
 
 -- Five target-bound points, sharing lane positions and the sleeping scheduler.
@@ -2516,27 +3339,22 @@ function N.StyleCustomCircleBorder(texture,alpha)
  texture:SetTexCoord(0,1,0,1)
  texture:SetVertexColor(0,0,0,alpha)
 end
-function N.FitSize(size,span,style,horizontal)
- return math.min(size,span/(2*overhang(style,horizontal)))
+function N.PointLayout(size,span,style,horizontal,compact,extra)
+ local edge=overhang(style,horizontal)
+ -- Fit four center intervals and the outer artwork, even on a short meter.
+ size=math.min(size,span/(4+2*edge))
+ local inset=size*edge
+ local pitch=(span/2-inset)/2
+ if compact then pitch=math.min(pitch,size*(style==1 and 1.18 or 1.25))end
+ return size,pitch+(extra or 0)
 end
-function N.PointFraction(index,span,meterSpan,size,style,horizontal,compact)
- if span<=0 then return .5 end
- -- The native highlight can extend farther than the empty dot.
- local inset=size*overhang(style,horizontal)
- local half=math.max(0,math.min(span,meterSpan)*.5-inset)
- if compact then
-  -- Plain circles fill more of their texture than the native point art.
-  local pitch=size*(style==1 and 1.18 or 1.25)
-  half=math.min(half,2*pitch)
- end
- return .5+(index-3)*half/(2*span)
-end
-function N.SegmentBend(along,span,steps,amplitude)
- local t=span>0 and math.min(1,.5+math.abs(along)/span)or .5
- -- Match the closest pill along the meter. A continuous meter has no discrete rows.
- -- Sample one half of the symmetric curve so ties pick the same edge on either end.
- if steps>0 then t=math.floor(t*steps+.5)/steps end
- return math.sin(math.pi*t)*amplitude
+function N.PointBend(along,span,amplitude)
+ local distance=math.abs(along)
+ if span<=0 then return amplitude end
+ -- The resource pills sit on this sine. Keep its tangent when extra spacing
+ -- puts a center beyond the last pill so the outer points keep bending.
+ if distance>span/2 then return -(distance-span/2)*math.pi/span*amplitude end
+ return math.cos(math.pi*distance/span)*amplitude
 end
 local function capable()
  local class=select(2,UnitClass('player'))
@@ -2636,29 +3454,24 @@ function N.Render(now)
    local bounds=slot.fill.bounds;local horizontal=bounds.horizontal
    local span=horizontal and bounds.right-bounds.left or bounds.top-bounds.bottom
    local g=slot.meter.geometry
-   local steps=R.SegmentCount(L.db.segmentCount)-1
-   local centerSpan=steps*g.spacing
+   local centerSpan=(R.SegmentCount(L.db.segmentCount)-1)*g.spacing
    local meterSpan=centerSpan+2*(slot.meter.segmentEndPadding or L.padding)
-   local rows=L.db.segmentCount==0 and 0 or steps
-   local size=N.FitSize(L.CurrentWidth(11,L.config),math.min(span,meterSpan),style,horizontal)
-   local compact=L.config.comboCompact
+   local size,pitch=N.PointLayout(L.CurrentWidth(11,L.config),math.min(span,meterSpan),style,horizontal,
+    L.config.comboCompact,L.config.comboSpacing)
+   local laneCenter=g.offset+slot.fill.laneOffset
+   local amplitude=16*g.curvature*g.mirror
    local points=slot.selected.points or 0;local color=slot.currentItem and slot.currentItem.color or L.config.comboColor
    local empty=L.config.comboEmptyColor
    for i=1,5 do
     local f=h.cells[i];if not f then f=cell(h);h.cells[i]=f end
     look(f,size,style)
-    if f.bounds~=bounds or f.pointSize~=size or f.pointStyle~=style or f.meterSpan~=meterSpan or f.compact~=compact or f.rows~=rows then
-     local at=N.PointFraction(i,span,meterSpan,size,style,horizontal,compact)
+    if f.pitch~=pitch or f.centerSpan~=centerSpan or f.laneCenter~=laneCenter or f.amplitude~=amplitude or f.horizontal~=horizontal then
+     local along=(i-3)*pitch
+     local cross=laneCenter+N.PointBend(along,centerSpan,amplitude)
      local x,y
-     if compact then
-      local along=(at-.5)*span
-      local cross=g.offset+slot.fill.laneOffset+N.SegmentBend(along,centerSpan,rows,16*g.curvature*g.mirror)
-      if horizontal then x,y=along,-cross else x,y=cross,along end
-     else
-      x,y=API.SparkPoint(slot.fill,at)
-     end
+     if horizontal then x,y=along,-cross else x,y=cross,along end
      if f.x~=x or f.y~=y then f:ClearAllPoints();f:SetPoint('CENTER',slot.host,'CENTER',x,y);f.x,f.y=x,y end
-     f.bounds,f.pointSize,f.pointStyle,f.meterSpan,f.compact,f.rows=bounds,size,style,meterSpan,compact,rows
+     f.pitch,f.centerSpan,f.laneCenter,f.amplitude,f.horizontal=pitch,centerSpan,laneCenter,amplitude,horizontal
     end
     local gained=N.starts[i];local age=gained and now-gained;local glow,fill=0,i<=points and 1 or 0
     if f.filled~=nil and f.filled~=(i<=points)and not API.Preview()then f.fadeStart=now;f.fadeFrom=f.fill or(f.filled and 1 or 0)end
@@ -2884,7 +3697,7 @@ function M.Apply()
 end
 function M.RefreshColor()
  if not M.enabled then return end
- local cfg=M.db.shield;local col=cfg.textInherit and S.Color()or cfg.textColor
+ local col=R.MeterReadoutColor('shield',M.db.shield)
  if M.textR~=col[1]or M.textG~=col[2]or M.textB~=col[3]then
   M.textR,M.textG,M.textB=col[1],col[2],col[3]
   M.textColor=string.format('|cff%02x%02x%02x',math.floor(clamp(col[1])*255+.5),math.floor(clamp(col[2])*255+.5),math.floor(clamp(col[3])*255+.5))
@@ -2983,6 +3796,25 @@ local getters={
  animation=function(d)return d.segmentAnimation~=false end,
 }
 R.Get=function(path)
+ if path:match('^lanes%.%a+TickerStyle$')then return get(path)==2 and 2 or 1 end
+ local track,option=path:match('^lanes%.(%a+)(ShowBar)$')
+ if not track then track,option=path:match('^lanes%.(%a+)(IconMode)$')end
+ if not track then track,option=path:match('^lanes%.(%a+)(Value)$')end
+ if not track then track,option=path:match('^lanes%.(%a+)(Visibility)$')end
+ if track then
+  local c=L.GetSettings()
+  if c[track..option]~=nil then return c[track..option]end
+  if option=='Visibility'then return 1 end
+  local first=(L.GetItems(track)or{})[1]
+  local ticker=first and(first.source==12 or first.source==13)
+  if option=='ShowBar'then return not ticker and not c[track..'IconRing']end
+  if option=='Value'then
+   local slot=L.slots[track]
+   if first and(first.source==2 or first.source==9 or first.source==10)and slot and slot.meter then return R.GetSettings()[slot.meter.kind].textEnabled end
+   return ticker or false
+  end
+  return (ticker or c[track..'IconRing']or first and L.IconAllowed(first.source or 7,first))and 2 or 1
+ end
  if path=='continuousMeters'then local db=data();return db.segmentCount==0 end
  if path=='lanes.comboNative'then local _,c=data();return c.comboStyle~=2 end
  local kind,style=path:match('^(%a+)%.(%a+)$')
@@ -3008,6 +3840,13 @@ R.Get=function(path)
  return get(path)
 end
 R.Set=function(path,value,defer)
+ local custom=path:match('^lanes%.(%a+)IconSpell$')
+ if custom and value~=''and(not tonumber(value)or not GetSpellInfo(tonumber(value)))then return false,'Enter a valid spell ID for the icon.'end
+ local iconKey=path:match('^lanes%.(%a+)IconMode$')
+ if iconKey and value==1 and not L.IsReadout(iconKey)then
+  local c=L.GetSettings()
+  if c[iconKey..'ShowBar']==nil then c[iconKey..'ShowBar']=true end
+ end
  if path=='continuousMeters'then
   local db=data()
   if value and db.segmentCount~=0 then db.lastSegmentCount=R.SegmentCount(db.segmentCount)end
@@ -3123,7 +3962,7 @@ format.tooltip='Choose how to show health and mana. Other powers and shields sho
 field(list,'common.abbreviated','Abbreviate values')
 field(list,'common.fontSize','Text size','range',8,32,1)
 field(list,'common.outline','Text outline','select',nil,nil,nil,{'None','Outline','Thick outline'})
-retain(list,'status_text',{'statusTextInherit','health.textColor','mana.textColor','shield.textColor'})
+retain(list,'status_text',{'statusTextInherit','statusTextAuraTint','health.textColor','mana.textColor','shield.textColor'})
 relabel(list,{statusTextInherit='Match meter color',['health.textColor']='Health text color',
  ['mana.textColor']='Power text color',['shield.textColor']='Shield text color'})
 for _,kind in ipairs({'health','mana','shield'})do
@@ -3147,21 +3986,36 @@ squares.tooltip='Show colored squares for the active debuff types below health.'
 for i=2,#list do list[i].visible=list[i].visible or textVisible end
 field(list,'common.warnings','Low health and mana warnings').tooltip=
  'Pulse the readout and flash the meter when crossing below 25% health or 10% mana.'
+if R.HorizontalTimers and R.HorizontalTimers.appearance then sections[#sections+1]=R.HorizontalTimers.appearance end
 list=section('lane_appearance','Timer bars')
-retain(list,'lane_appearance',{'lanes.width','lanes.castWidth','lanes.swingWidth','lanes.castColor','lanes.swingColor','lanes.hotColor','lanes.powerColor','lanes.debuffColor','lanes.fiveSecondColor','lanes.compact','lanes.timingGuides','lanes.sealTwistGuide','lanes.flashEnabled','lanes.flashRatio'})
+retain(list,'lane_appearance',{'lanes.width','lanes.castWidth','lanes.swingWidth','lanes.hotColor','lanes.powerColor','lanes.debuffColor','lanes.fiveSecondColor','lanes.compact','lanes.timingGuides','lanes.sealTwistGuide','lanes.flashEnabled','lanes.flashRatio'})
 relabel(list,{['lanes.width']='Duration bar width',['lanes.castWidth']='Cast width',['lanes.swingWidth']='Swing width',
  ['lanes.compact']='Move active bars inward',['lanes.flashRatio']='Flash threshold (%)'})
 local catSwing=field(list,'lanes.hideCatSwing','Hide player attack bar in Cat Form')
 catSwing.default=true;catSwing.visible=function()return UnitClass and select(2,UnitClass('player'))=='DRUID'end
-local separate=field(list,'lanes.separateChannelColor','Use a separate channel color');separate.default=false
-local channel=field(list,'lanes.channelColor','Channel color','color');channel.default={.25,.8,1};channel.rgbOnly=true
-channel.visibleWhen={key='lanes.separateChannelColor',equals=true}
+if not (R.HorizontalTimers and R.HorizontalTimers.appearance)then
+ retain(list,'lane_appearance',{'lanes.castColor','lanes.swingColor'})
+ local separate=field(list,'lanes.separateChannelColor','Use a separate channel color');separate.default=false
+ local channel=field(list,'lanes.channelColor','Channel color','color');channel.default={.25,.8,1};channel.rgbOnly=true
+ channel.visibleWhen={key='lanes.separateChannelColor',equals=true}
+end
 local resetBars=field(list,nil,'Reset bar assignments','action');resetBars.method='ResetTimerLanes'
 resetBars.tooltip='Restore the preset bar assignments. This removes custom bars and their priority lists.'
-list=section('combo','Combo points',nil,true)
+list=section('combo','Combo points')
+sections[#sections].visible=function()
+ local c=L.GetSettings()
+ for _,key in ipairs(L.keys)do
+  local source=c[key..'Source']
+  if not c[key..'Deleted']and (source==11 or source==8 and L.HasListCombo(L.GetItems(key)))then return true end
+ end
+ return false
+end
 field(list,'lanes.comboNative','Use native combo points')
 field(list,'lanes.comboCompact','Compact combo points').default=false
 field(list,'lanes.comboSize','Point size','range',6,32,1)
+local comboSpacing=field(list,'lanes.comboSpacing','Extra point spacing','range',0,20,1)
+comboSpacing.default=0;comboSpacing.applyMode='live'
+comboSpacing.tooltip='Adds space between adjacent points. In full mode, the row can extend past the meter ends.'
 local comboColor=field(list,'lanes.comboColor','Filled circles','color');comboColor.visibleWhen={key='lanes.comboStyle',equals=2}
 local comboEmpty=field(list,'lanes.comboEmptyColor','Empty circles','color');comboEmpty.visibleWhen={key='lanes.comboStyle',equals=2}
 list=section('shield','Shields')
@@ -3197,11 +4051,57 @@ function L.EnsureEditorSection(key)
  local id='lane_'..key
  for _,s in ipairs(sections)do if s.id==id then if E.AddResourceSearchSection then E.AddResourceSearchSection(s)end;return end end
  list=section(id,'Bar settings',nil,true)
+ local bottom=L.IsReadout and L.IsReadout(key)
+ local prefix='lanes.'..key
+ local function supportsIcon()
+  if bottom then return true end
+  for _,item in ipairs(L.GetItems(key)or{})do
+   local s=item.source
+   if item.type=='spell'or s and(s>=3 and s<=6 or s==12 or s==13)then return true end
+  end
+  return false
+ end
+ if not bottom then field(list,prefix..'ShowBar','Show bar').visible=supportsIcon end
+ local icon=field(list,prefix..'IconMode','Show icon','select',nil,nil,nil,{'None','Spell icon','Custom icon'})
+ icon.visible=supportsIcon
+ local art=field(list,prefix..'IconSpell','Icon spell ID','text')
+ art.visible=function()return supportsIcon()and R.Get(prefix..'IconMode')==3 end
+ art.tooltip='Use the artwork from any spell ID. The tracked spell stays the same.'
+ field(list,prefix..'Value','Show value').visible=function()
+  return bottom or supportsIcon()or L.HasListCast(L.GetItems(key))or L.HasListSwing(L.GetItems(key))
+ end
+ field(list,prefix..'Visibility','Visibility','select',nil,nil,nil,{'When active','In combat','Outside combat'}).visible=supportsIcon
+ if bottom then
+  separator(list,'Appearance')
+  field(list,prefix..'Size','Icon size','range',14,48,1).applyMode='live'
+  field(list,prefix..'Gap','Vertical gap','range',0,24,1).applyMode='live'
+  field(list,prefix..'IconRing','Show timer progress')
+ end
+ local style=field(list,prefix..'TickerStyle','Ticker style','select',nil,nil,nil,{'Fill from bottom','Outer ring'})
+ style.default=1
+ style.tooltip='Show the next energy or mana tick as a rising circle or a ring around the icon.'
+ style.visible=function()
+  if bottom and not R.Get(prefix..'IconRing')or not bottom and R.Get(prefix..'IconMode')==1 then return false end
+  for _,entry in ipairs(L.GetItems(key)or{})do
+   if entry.type=='timer'and(entry.source==12 or entry.source==13)then return true end
+  end
+  return false
+ end
+ if bottom then
+  field(list,nil,'Attach to bar','action').action=function()return E.ChooseReadoutAnchor(key)end
+  field(list,nil,'Detach and keep position','action').action=function()return L.SetReadoutAnchor(key,nil,false)end
+  field(list,nil,'Center in row','action').action=function()return L.SetReadoutAnchor(key,nil,true)end
+ end
  separator(list,'Effects and priority')
  local picker=field(list,'lanes.'..key..'Items','Priority list (first active wins)','spelllist');picker.laneKey=key
+ if bottom then
+  picker.noFlash=true;picker.help='The first active effect appears in this position.'
+  if E.AddResourceSearchSection then E.AddResourceSearchSection(sections[#sections])end
+  return
+ end
  list[#list+1]={type='action',label='Apply & edit spells',action=function()return E.OpenResourceSpellEffects(key)end,
   visible=function()return E.SpellEffects and E.OpenResourceSpellEffects end}
- separator(list,'Appearance and visibility')
+ separator(list,'Appearance')
  local ring=field(list,'lanes.'..key..'IconRing','Show timer around icon')
  ring.default=false
  ring.visible=function()
@@ -3214,6 +4114,7 @@ function L.EnsureEditorSection(key)
  field(list,'lanes.'..key..'Opacity','Fill opacity (%)','range',0,100,5)
  field(list,'lanes.'..key..'BackdropColor','Empty backdrop','color').rgbOnly=true
  field(list,'lanes.'..key..'BackdropOpacity','Backdrop opacity (%)','range',0,100,5)
+ separator(list,'Advanced')
  field(list,'lanes.'..key..'OocFade','Fade outside combat')
  local ooc=field(list,'lanes.'..key..'OocOpacity','Outside combat opacity (%)','range',0,100,5);ooc.visibleWhen={key='lanes.'..key..'OocFade',equals=true}
  if E.AddResourceSearchSection then E.AddResourceSearchSection(sections[#sections])end
@@ -3350,11 +4251,13 @@ L.Apply=function(...)
  if R.HorizontalTimers then R.HorizontalTimers.LoadSettings()end
  local a,b=apply(...)
  local c=L.config;local active={};for _,key in ipairs(L.keys)do active[key]=not c[key..'Deleted']end
+ if c.readouts then for _,row in ipairs(c.readouts)do if row.key then active[row.key]=true end end end
  local schema=E.CPA.schemas.resources
  if E.RemoveResourceSearchSection then for _,s in ipairs(schema.sections)do local key=s.id and s.id:match('^lane_(.+)$')
   if key and not active[key]then E.RemoveResourceSearchSection(s.id)end
  end end
  for _,key in ipairs(L.keys)do if active[key]and L.EnsureEditorSection then L.EnsureEditorSection(key)end end
+ if c.readouts and L.EnsureEditorSection then for _,row in ipairs(c.readouts)do if row.key then L.EnsureEditorSection(row.key)end end end
  L.styleActive=true;L.TickStyle();owner.Apply()
  if R.HorizontalTimers then R.HorizontalTimers.Apply()end
  return a,b

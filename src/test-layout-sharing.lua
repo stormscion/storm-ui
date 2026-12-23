@@ -39,6 +39,7 @@ local timers={keys={'dots','buffs','cooldowns'},labels={dots='Debuffs',buffs='Bu
 E.PlayerAuras={CombatTimers=timers}
 function timers.Settings()return E.Settings('auras').combatTimers end
 dofile('cpa-timer-sharing.lua')
+dofile('epoch-mods-native-layout.lua')
 dofile('epoch-mods-layout-sharing.lua')
 local S=E.LayoutSharing
 local source={
@@ -47,9 +48,10 @@ local source={
  nameplates={npScalePercent=95,npNameHoverColor='a0b0c0',npSpellIds='PRIVATE_SPELLS'},
  auras={Buffs={x=640,y=800,point='TOPRIGHT',flowOrigin=true},
   combatTimers={dots={},buffs={},cooldowns={},keep=true},trackers={missing={x=80,y=200,size=28,items={PRIVATE_TRACKER=true}}}},
- resources={enabled=true,parallelX=-240,parallelY=120,lanes={castColor={.125,.5,1},castWidth=20,otherOutsideIds='PRIVATE_IDS'},
+ resources={enabled=true,parallelX=-240,parallelY=120,lanes={castColor={.125,.5,1},castWidth=20,otherOutsideIds='PRIVATE_IDS',comboSpacing=8},
   horizontalTimers={layouts={cast={x=320,y=-200,scale=1.2}}}},
  interface={nativeLayout={PlayerFrame={x=-320,y=200,scale=1.1,attachment={target='TargetFrame',x=10,y=12},visibilityRule='combat'},
+  TargetFrame={comboPoints={anchor='left',x=7.5,y=-13,hidden=true}},
   TargetFrameToT={parentOffsetX=70,parentOffsetY=-8}},
   actionLayout={enabled=true,main={custom=true,columns=8,position={x=160,y=-350},prowlPage=true},paging={enabled=true}},
   experience={mode=2,opacity=80},minimapLayout={enabled=true,x=-160,y=-100,point='TOPRIGHT',relative='TOPRIGHT'},
@@ -72,6 +74,7 @@ end
 local target={
  nameplates={npScalePercent=80,npSpellIds='TARGET_SPELLS'},
  interface={nativeLayout={PlayerFrame={x=50,y=70,attachment={target='FocusFrame',x=4,y=6},visibilityRule='solo'},
+  TargetFrame={comboPoints={anchor='above',x=3,y=5},visibilityRule='group'},
   FocusFrame={x=85,y=80,hidden=true},TargetFrameToT={parentOffsetX=13,parentOffsetY=-4}},
   actionLayout={main={position={x=24,y=30},prowlPage=false},paging={enabled=false}}},
  auras={combatTimers={dots={schoolColors=false,hidden=false,x=48,y=60},buffs={},cooldowns={},keep=false}},
@@ -82,9 +85,15 @@ EpochModsStormscionDB={characters={[name..' - PRIVATE_REALM']=source,['Receiver 
 local originalSource=E.Settings('nameplates')
 local legacy=timers.ExportLayout()
 local code=assert(S.Export())
-assert(#code<65536 and code:match('^SUIL1:all;')and S.Export()==code)
+assert(#code<65536 and code:match('^SUIL2:all;')and S.Export()==code)
 assert(not code:find('PRIVATE',1,true)and not code:find('attachment',1,true)and not code:find('visibilityRule',1,true))
-for _,scope in ipairs({'playerframe','groupFrames','nameplates','auras','resources','actionBars','experience','minimapControls',
+local comboID='interface.nativeLayout.TargetFrame.comboPoints'
+local legacyID='interface.nativeLayout.ComboFrame.'
+local function comboCode(token)return 'SUIL2:playerframe;'..comboID..'='..token end
+local unitCode=assert(S.Export('playerframe'))
+assert(unitCode:match('^SUIL2:playerframe;')and unitCode:find(comboID..'=left,7.5,-13,1',1,true))
+assert(not unitCode:find(legacyID,1,true))
+for _,scope in ipairs({'groupFrames','nameplates','auras','resources','actionBars','experience','minimapControls',
  'questing','bags','itemrack','displays','alerts','nearby','combatText','combatMeter','cooldowns','chat','healing','rings','tooltips'})do
  assert(S.Export(scope):match('^SUIL1:'..scope..';'),scope)
 end
@@ -113,12 +122,16 @@ near(nativeSettings.x,-200);near(nativeSettings.y,160)
 assert(nativeSettings.attachment.target=='FocusFrame'and nativeSettings.visibilityRule=='solo')
 assert(live.interface.nativeLayout.FocusFrame==nil)
 near(live.interface.nativeLayout.TargetFrameToT.parentOffsetX,70)
+local targetLayout=live.interface.nativeLayout.TargetFrame
+assert(targetLayout.comboPoints.anchor=='left'and targetLayout.comboPoints.hidden and targetLayout.visibilityRule=='group')
+near(targetLayout.comboPoints.x,7.5);near(targetLayout.comboPoints.y,-13)
 near(live.auras.Buffs.x,400);near(live.auras.Buffs.y,640)
 near(live.interface.actionLayout.main.position.x,100);near(live.interface.actionLayout.main.position.y,-280)
 near(live.bags.unified.position.x,-100);near(live.bags.unified.position.y,80)
 near(live.resources.parallelX,-150);near(live.resources.parallelY,96)
 near(live.resources.horizontalTimers.layouts.cast.x,200);near(live.resources.horizontalTimers.layouts.cast.y,-160)
 assert(live.resources.lanes.castColor[1]==.125)
+assert(live.resources.lanes.comboSpacing==8)
 assert(live.auras.combatTimers.dots.hidden==false and live.auras.combatTimers.dots.schoolColors==false and live.auras.combatTimers.keep==false)
 assert(live.interface.actionLayout.main.prowlPage==false and live.interface.actionLayout.paging.enabled==false)
 assert(live.automation.enabled==false and live.chat.history.lines[1]=='local chat'and not live.chat.history.restore)
@@ -135,7 +148,39 @@ assert(plateSettings.npScalePercent==112 and plateSettings.npNameHoverColor==nil
 assert(nativeSettings.x==-150 and nativeSettings.y==160 and nativeSettings.scale==nil)
 assert(live.interface.nativeLayout.FocusFrame.hidden==true and live.interface.nativeLayout.FocusFrame.x==85)
 assert(live.interface.nativeLayout.TargetFrameToT.parentOffsetX==13)
+assert(targetLayout.comboPoints.anchor=='above'and not targetLayout.comboPoints.hidden and targetLayout.visibilityRule=='group')
 assert(not S.CanUndo()and not S.Undo())
+
+local comboPlan=assert(S.Preview(comboCode('right,-5,18,0')))
+assert(comboPlan.count==1 and comboPlan.groups[1].changes[1].after=='Right (-5, 18)')
+assert(targetLayout.comboPoints.anchor=='above'and S.Apply(comboPlan))
+assert(targetLayout.comboPoints.anchor=='right'and not targetLayout.comboPoints.hidden)
+assert(S.Apply(assert(S.Preview(comboCode('~'))))and targetLayout.comboPoints==nil)
+assert(targetLayout.visibilityRule=='group'and S.Undo()and targetLayout.comboPoints.anchor=='right')
+
+local legacyNativeCode='SUIL1:playerframe;'..legacyID..'x=0.4,-0.3;'..legacyID..'scale=1.8;'
+ ..legacyID..'alpha=0.1;'..legacyID..'targetOffsetX=16,-22;'..legacyID..'hidden=1'
+assert(S.Apply(assert(S.Preview(legacyNativeCode))))
+assert(targetLayout.comboPoints.anchor=='legacy'and targetLayout.comboPoints.hidden and live.interface.nativeLayout.ComboFrame==nil)
+near(targetLayout.comboPoints.x,16);near(targetLayout.comboPoints.y,-22)
+assert(targetLayout.scale==nil and targetLayout.alpha==nil)
+assert(assert(S.Export('playerframe')):find(comboID..'=legacy,16,-22,1',1,true))
+assert(S.Undo()and targetLayout.comboPoints.anchor=='right')
+local obsoleteCode='SUIL1:playerframe;'..legacyID..'x=0.4,0.5;'..legacyID..'scale=2'
+assert(assert(S.Preview(obsoleteCode)).count==0 and targetLayout.comboPoints.anchor=='right')
+targetLayout.comboPoints=nil
+local legacyLocal={parentOffsetX=-40,parentOffsetY=27,targetOffsetX=30,targetOffsetY=8,hidden=true}
+live.interface.nativeLayout.ComboFrame=legacyLocal
+assert(assert(S.Export('playerframe')):find(comboID..'=legacy,-40,27,1',1,true))
+assert(targetLayout.comboPoints==nil and live.interface.nativeLayout.ComboFrame==legacyLocal)
+comboPlan=assert(S.Preview(comboCode('below,8,-3,0')))
+legacyLocal.parentOffsetY=30
+assert(not S.Apply(comboPlan))
+legacyLocal.parentOffsetY=27
+assert(S.Apply(assert(S.Preview(comboCode('below,8,-3,0')))))
+assert(live.interface.nativeLayout.ComboFrame==nil and targetLayout.comboPoints.anchor=='below')
+assert(S.Undo()and live.interface.nativeLayout.ComboFrame.parentOffsetY==27 and targetLayout.comboPoints==nil)
+live.interface.nativeLayout.ComboFrame=nil
 
 for _,bad in ipairs({false,'','SUIL2:nameplates;nameplates.npScalePercent=91','SUIL1:unknown;nameplates.npScalePercent=91',
  'SUIL1:nameplates;nameplates.npScalePercent=nan','SUIL1:nameplates;nameplates.npScalePercent=1e309',
@@ -145,9 +190,13 @@ for _,bad in ipairs({false,'','SUIL2:nameplates;nameplates.npScalePercent=91','S
  'SUIL1:all;;nameplates.npScalePercent=91','SUIL1:nameplates;;','SUIL1:nameplates;',
  'SUIL1:all;automation.enabled=1','SUIL1:all;nameplates.npSpellIds=17','SUIL1:all;interface.nativeLayout.PlayerFrame.visibilityRule=solo',
  'SUIL1:all;interface.nativeLayout.PlayerFrame.attachment.target=TargetFrame',
+ comboCode('target,0,0,0'),comboCode('above,51,0,0'),comboCode('legacy,2049,0,0'),comboCode('left,0,nan,0'),
+ comboCode('left,0,0,2'),comboCode('~')..';'..legacyID..'hidden=1',comboCode('~'):gsub('SUIL2','SUIL1'),
+ 'SUIL2:nameplates;'..comboID..'=below,1,2,0',
  'SUIL1:all;interface.nativeLayout.ForeignFrame.x=0,0','SUIL1:resources;resources.parallelX=.9,0',
  'SUIL1:resources;resources.parallelX=0.9,0','SUIL1:resources;resources.parallelX=0,0,0',
  'SUIL1:resources;resources.lanes.castColor=1,2,0','SUIL1:resources;resources.lanes.castColor=1,0,0,0',
+ 'SUIL1:resources;resources.lanes.comboSpacing=21',
  'SUIL1:all;chat.colors.classNames=1;lua=EvilFunction()',string.rep(' ',65536),string.rep(' ',65537),'SUI1:1:2:3'})do
  assert(not S.Preview(bad),tostring(bad):sub(1,100))
 end
@@ -234,12 +283,37 @@ dofile('epoch-mods-stormbar-core.lua')
 dofile('epoch-mods-stormbar-widgets.lua')
 dofile('epoch-mods-stormbar-sharing.lua')
 local bar=E.StormBar.DB().bars[1]
+local settings=E.StormBar.DB()
+settings.enabled=true;settings.hideBags=true;settings.ignore={Gold=true}
 bar.intensity=.4;bar.rows[1][1].bagTray=false
+bar.combat='dim';bar.rows[1][2].hidden=true
+bar.rows[1][#bar.rows[1]+1]={id='durability',anchor='right',lowOnly=false}
 local barCode=assert(S.Export('stormbar'))
 assert(barCode:match('^SUIL2:stormbar;') and not barCode:find('PRIVATE'))
+assert(barCode:match('stormbar%.bars=2:') and not barCode:find('hideBags') and not barCode:find('ignore'))
 bar.size='normal'
-assert(S.Apply(assert(S.Preview(barCode))))
+bar.combat=true;bar.rows[1][2].hidden=nil;bar.rows[1][#bar.rows[1]].lowOnly=nil
+local barPlan=assert(S.Preview(barCode))
+assert(barPlan.count==1 and barPlan.groups[1].changes[1].notes[1]=='Top bar · Will be hidden · Gold')
+assert(bar.size=='normal' and not S.CanUndo())
+local invalid=barCode:gsub('stormbar%.bars=2:','stormbar.bars=3:',1)
+assert(not S.Preview(invalid) and bar.size=='normal' and not S.CanUndo())
+local legacyBar='SUIL2:stormbar;stormbar.bars=1:bTOP,compact,1,,storm,none,0.95,4,dim,0,1,iconValue,:1durability,left,,,,,,,:1gold,right,,,,,,,'
+assert(S.Preview(legacyBar))
+assert(not S.Preview(barCode:gsub('2:stormbar;','1:stormbar;',1)))
+buttons['Paste code']:click();E.testLayoutEdit:SetText(barCode);buttons['Preview changes']:click()
+local hiddenNote
+for _,label in ipairs(labels)do
+ if label:GetText():find('Top bar · Will be hidden · Gold',1,true)then hiddenNote=true end
+end
+assert(hiddenNote and buttons['Apply changes'].enabled)
+assert(S.Apply(barPlan))
 local imported=E.StormBar.DB().bars[1]
 assert(imported.size=='compact' and imported.intensity==.4 and imported.rows[1][1].bagTray==false)
+assert(imported.combat=='dim' and imported.rows[1][2].hidden==true and imported.rows[1][#imported.rows[1]].lowOnly==false,
+ 'layout sharing must preserve the two widget visibility flags')
+assert(settings.enabled and settings.hideBags and settings.ignore.Gold)
 assert(S.Undo() and E.StormBar.DB().bars[1].size=='normal')
+local restored=E.StormBar.DB().bars[1]
+assert(restored.combat==true and restored.rows[1][2].hidden==nil and restored.rows[1][#restored.rows[1]].lowOnly==nil)
 print('Layout sharing passed private data isolation, scoped transfer, resolution scaling, malformed input, preview, undo, timer compatibility and window controls')

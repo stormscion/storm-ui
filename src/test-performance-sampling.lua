@@ -16,6 +16,11 @@ dofile('epoch-mods-diagnostics.lua')
 local D=EpochModsStormscion.Diagnostics
 assert(not D.driver and not D.Sample())
 D.StartSampling();assert(D.samples[1].memoryKB==2048)
+EpochModsStormscion.CountSample('barDraw')
+EpochModsStormscion.CountSample('barRead')
+EpochModsStormscion.CountSample('barRead')
+EpochModsStormscion.CountSample('other')
+for i=1,13 do EpochModsStormscion.SampleDungeonCast(i);EpochModsStormscion.SampleDungeonCast(i)end
 local function advance()
  now=now+5;cpu=cpu+10;D.driver:OnUpdate(5)
  return D.samples[#D.samples]
@@ -31,7 +36,12 @@ for i=1,33 do advance()end
 assert(D.Report():find('Lowest sampled FPS 51 at 10s (Raid 40 combat)',1,true))
 assert(D.Report():find('Peak interval CPU 6.0 ms/s',1,true))
 assert(not D.sampling and not D.driver.OnUpdate and #D.samples==37)
+assert(not EpochModsStormscion.CountSample and not D.counts.other)
+assert(not EpochModsStormscion.SampleDungeonCast and #D.casts==12 and D.casts[12]==12)
+assert(D.Report():find('1 draws  ·  2 reads',1,true) and D.Report():find('Median sampled FPS 51.0',1,true))
+assert(D.Report():find('Memory change +1.00 MiB',1,true))
 D.ClearReport();GetAddOnMemoryUsage=nil;GetCVar=nil
+assert(not D.counts)
 D.StartSampling();assert(not advance().rate and not D.Report():find('MiB'))
 for i=1,100 do D.Sample()end
 assert(#D.samples==D.maxSamples)

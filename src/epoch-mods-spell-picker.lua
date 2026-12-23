@@ -101,6 +101,15 @@ function E.BuildResourceSpellPicker(page,field)
    E.ResourceChoiceMenu(self,field.presetOptions(),nil,function(option)finish(field.applyPreset(option))end)
   end)
   U.Tip(row.presets,'Add spells from a specialization preset to this list.')
+ elseif not field.listAPI and lane().TimerChoices then
+  local function timers(self,all)
+   local l=lane()
+   E.ResourceChoiceMenu(self,l.TimerChoices(l.IsReadout(key),all,true),nil,function(source)
+    if source=='more'then timers(self,not all)else finish(l.AddTimer(key,source))end
+   end)
+  end
+  row.presets=U.Button(row,'+ Timer',88,function(self)timers(self,false)end)
+  U.Tip(row.presets,'Add a class timer to this priority list. Choose Show all for other classes.')
  end
  row.note=U.Text(row,'',6,0,9,328);row.note:SetHeight(30)
  row.refresh=function()
@@ -125,7 +134,7 @@ function E.BuildResourceSpellPicker(page,field)
   row.searchSpell:ClearAllPoints();row.searchSpell:SetPoint('TOPLEFT',row,'TOPLEFT',236,y)
   if row.presets then
    row.presets:ClearAllPoints();row.presets:SetPoint('TOPLEFT',row,'TOPLEFT',143,y)
-   if #field.presetOptions()>0 then row.presets:Show()else row.presets:Hide()end
+   if not field.presetOptions or #field.presetOptions()>0 then row.presets:Show()else row.presets:Hide()end
   end
   if casting then row.addID:Hide();row.placeholder:Hide();row.searchSpell:Hide()
   else

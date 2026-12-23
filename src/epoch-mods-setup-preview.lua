@@ -145,10 +145,8 @@ end
 local function nativeValues(name,m,dx,dy,factor,dragging)
  local value=m.previewValue
  if dragging and value then value=clone(value)end
- if not value then
-  value=clone(N.Get(name)or{})
-  if name=='ComboFrame'then value.x,value.y=nil,nil end
- end
+ if not value then value=clone(N.Get(name)or{})end
+ if m.comboPoints then value.comboPoints=m.comboPoints end
  local geometry=dx~=0 or dy~=0 or factor~=1 or m.hasGeometry
  if geometry then
   value.x,value.y=(m.x+dx)/uiScale(),(m.y+dy)/uiScale()
@@ -174,6 +172,7 @@ local function previewNative(name,dx,dy,factor,dragging)
    legacyGeometry(m,m.scale*factor,m.x+dx,m.y+dy)
   end
   if m.alpha~=nil then previewLegacyOpacity(m)end
+  if m.comboPoints then N.SetPreview(name,{comboPoints=m.comboPoints})end
   legacyPreviews[name]=m
  elseif N then
   local value,geometry=nativeValues(name,m,dx,dy,factor,dragging)
@@ -214,6 +213,9 @@ function S.CommitMoves()
   end
   if (m.attachmentChanged or m.visibilityChanged)and N.LegacyOwns(name)then
    return false,'The native frame provider changed during arrangement. Reopen Arrange Frames.'
+  end
+  if m.comboPoints and N.LegacyOwns('ComboFrame')then
+   return false,'MoveAnything now controls the native combo points. Reopen Arrange Frames.'
   end
  end
  restoreLegacyPreviews()
@@ -287,7 +289,12 @@ function S.CommitMoves()
     if m.visibilityChanged then value.visibilityRule=m.previewValue.visibilityRule end
     if m.hidden~=nil then value.hidden=m.hidden end
     for _,key in ipairs({'alpha','width','height'})do if m[key]~=nil then value[key]=m[key]end end
-    if next(value)or m.visibilityChanged then N.Set(name,next(value)and value or nil,m.dx~=0 or m.dy~=0)end
+    if m.comboPoints then value.comboPoints=N.NormalizeComboPoints(m.comboPoints)end
+    if next(value)or m.visibilityChanged or m.comboPoints then N.Set(name,next(value)and value or nil,m.dx~=0 or m.dy~=0)end
+   elseif m.comboPoints then
+    local value=clone(N.Get(name)or{})
+    value.comboPoints=N.NormalizeComboPoints(m.comboPoints)
+    N.Set(name,next(value)and value or nil)
    end
   end
  end
@@ -463,7 +470,7 @@ local nativeExtras={{'FocusFrame','Focus'},{'FocusFrameToT','Target of focus'},{
  {'WatchFrame','Quest tracker'},{'ChatFrame1','Main chat'},{'CastingBarFrame','Blizzard cast bar'},
  {'WorldMapFrame','World map'},{'DurabilityFrame','Durability'},{'UIErrorsFrame','Error text'},
  {'BankFrame','Bank'},{'QuestTimerFrame','Quest timer'},
- {'ComboFrame','Native combo points'},{'TotemFrame','Totems'},{'RuneFrame','Runes'},
+ {'TotemFrame','Totems'},{'RuneFrame','Runes'},
  {'VehicleSeatIndicator','Vehicle seats'}}
 local partyFrames={}
 local lootRolls={}
@@ -847,6 +854,26 @@ local function attachRangeGuide(guide)
  h.resetOptions=function()cfg.targetRangeX,cfg.targetRangeY,cfg.targetRangeSize=0,0,25 end
  guideVisibility(h,'Target range',false,nil)
 end
+function S.CanEditTargetCombo(h)
+ return h and h.nativeName=='TargetFrame'and N and N.UpdateComboSample and ComboFrame and not N.LegacyOwns('ComboFrame')
+end
+function S.MoverComboPoints()
+ local move=S.moves.TargetFrame
+ local saved=N.Get('TargetFrame')
+ return move and move.comboPoints or N.NormalizeComboPoints(type(saved)=='table'and saved.comboPoints)or{}
+end
+local function refreshComboSample()
+ local guide=nativeGuides.TargetFrame
+ if not (guide and N and N.SetComboSampleEditing)then return end
+ local selected=E.GetSelectedLayoutMover and E.GetSelectedLayoutMover()
+ if S.layoutEditing and S.CanEditTargetCombo(selected)and guide:IsShown()and not InCombatLockdown()then
+  N.UpdateComboSample(guide,TargetFrame,S.MoverComboPoints())
+  N.SetComboSampleEditing(true)
+ else
+  if guide.comboSample then guide.comboSample.host:Hide()end
+  N.SetComboSampleEditing(false)
+ end
+end
 local function attachNativeGuide(name,label)
  local frame=nativeFrame(name)
  if not frame then return end
@@ -872,7 +899,7 @@ local function attachNativeGuide(name,label)
   function(dx,dy,f)return S.StageNative(name,dx,dy,f)end,
   function()
    local m=S.moves[name]
-   if m and (not m.ma or m.liveGeometry or m.dx~=0 or m.dy~=0 or m.factor~=1 or m.alpha~=nil)then
+   if m and (not m.ma or m.liveGeometry or m.dx~=0 or m.dy~=0 or m.factor~=1 or m.alpha~=nil or m.comboPoints)then
     previewNative(name,m.dx,m.dy,m.factor)
     if N then N.Apply();if settleNativePreview(name)then N.Apply()end end
    end
@@ -931,7 +958,7 @@ local function attachNativeGuide(name,label)
   end
  end
  guideVisibility(h,label,hidden,save)
- if name=='TargetFrame'then attachRangeGuide(guide)end
+ if name=='TargetFrame'then attachRangeGuide(guide);refreshComboSample()end
  return true
 end
 attachPartyGroup=function()
@@ -1449,6 +1476,14 @@ function S.MoverLayoutValue(h)
  local value=name and N and (move and move.previewValue or N.Get(name))
  return type(value)=='table'and value or {}
 end
+function S.SetMoverComboPoints(h,value)
+ if h~=S.ArrangementMover()or not S.CanEditTargetCombo(h)then return false end
+ local ok,message=S.StageNative('TargetFrame',0,0,1)
+ if not ok then return false,message end
+ S.moves.TargetFrame.comboPoints=N.NormalizeComboPoints(value)or{}
+ S.previewMoved=true;h.apply()
+ return true
+end
 function S.SetMoverAttachment(h,target)
  local name=h.nativeName
  if h~=S.ArrangementMover()or not (N and N.CanAttachFrame(name))then return false end
@@ -1525,6 +1560,7 @@ local function updateArrowBindings()
  arrowsBound=true
 end
 function S.RefreshFocus()
+ refreshComboSample()
  local f=S.previewBack
  if not focusButton or not f then return end
  local selected=E.GetSelectedLayoutMover()
@@ -1596,7 +1632,7 @@ function S.Arrange(feature)
  if native then
   for name,m in pairs(S.moves)do
    if not m.liveGeometry and (m.dx~=0 or m.dy~=0 or m.factor~=1 or m.hidden~=nil or m.alpha~=nil or m.width or m.height
-    or m.attachmentChanged or m.visibilityChanged)then
+    or m.attachmentChanged or m.visibilityChanged or m.comboPoints)then
     replayNative(name,m)
    end
   end
@@ -1700,6 +1736,7 @@ function S.EndLayout(keepArrangement)
  if S.layoutEditing then E.CPA.CloseArrangementPanel()end
  if E.GroupFramesLoader then E.GroupFramesLoader.CloseArrangement()end
  S.layoutEditing,S.holdPreview,S.layoutOverview,S.layoutFeature=nil,nil,nil,nil
+ refreshComboSample()
  if not keepArrangement then
   S.arrangementScope,S.legacyLayoutFrames=nil,nil
   S.groupArrangeContext,S.groupPreview=nil,nil

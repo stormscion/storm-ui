@@ -220,15 +220,14 @@ local function resources(view,section,get)
  end
  if cat or manaTick then
   local lanes=E.Resources and E.Resources.TimerLanes
-  if lanes and lanes.PaintTickerFace and lanes.PaintDurationRing then
+  if lanes and lanes.PaintTickerFill then
    local ticker=view.tickerSample
    if not ticker then ticker=CreateFrame('Frame',nil,view);view.tickerSample=ticker;ticker:SetSize(40,40)end
    ticker:ClearAllPoints();ticker:SetPoint('CENTER',view,'TOPLEFT',math.floor(view:GetWidth()/2),-57)
    local phase=view.sampleClock and (view.sampleClock%2)/2 or .68
    local gain=cat and 20 or 45
    local alpha=view.sampleClock and math.max(0,1-phase/.23)or .84
-   lanes.PaintTickerFace(ticker,29,gain,alpha,power[1],power[2],power[3])
-   lanes.PaintDurationRing(ticker,29,2.5,phase,power[1],power[2],power[3],{.15,.17,.20},.8)
+   lanes.PaintTickerFill(ticker,34,phase,power[1],power[2],power[3],1,gain,alpha)
    ticker:Show()
   end
  end
@@ -1022,7 +1021,7 @@ function E.HasConfigSample(module,section)
  if not renderers[module]then return false end
  if not section then return true end
  local id=section.id or section.title
- if module=='horizontalBars'then return id=='horizontal_timers'end
+ if module=='horizontalBars'then return id=='horizontal_timers'or id=='cast_swing_appearance'end
  if module=='interface'then return id=='experience'or id=='characterSheet'end
  if module=='actionBars'then return id=='action_layout'or id=='action_bars'or id=='action_cast'end
  if module=='minimapControls'or module=='tooltips'then return true end
@@ -1092,8 +1091,8 @@ function E.RenderConfigSample(view,module,section)
    if i<=3 then icon(view,auraArt[#auraArt-i+1],16+(i-1)*(debuffSize+5),73,debuffSize,colors.red)end
   end
   end
- elseif (module=='playerframe'or section.id=='horizontal_timers')and units and units.RenderEmbedded then
-  units.RenderEmbedded(view,section)
+ elseif (module=='playerframe'or section.id=='horizontal_timers'or section.id=='cast_swing_appearance')and units and units.RenderEmbedded then
+  units.RenderEmbedded(view,section.id=='cast_swing_appearance'and defaults.horizontalBars or section)
  elseif useLivePainter and(module=='nameplates'or module=='questing'and section.id=='quest_badges')and E.Nameplates and E.Nameplates.RenderEmbedded then
   E.Nameplates.RenderEmbedded(view,section)
  elseif useLivePainter and(module=='resources'or resourceHealing)and E.RenderResourceConfigSample and E.RenderResourceConfigSample(view,resourceSample)then

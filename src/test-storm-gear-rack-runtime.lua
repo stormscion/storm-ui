@@ -620,78 +620,105 @@ do
   tooltip:SetBagItem(0,1)
   assert(#tooltip.lines==1 and tooltip.lines[1]:find(text,1,true),tooltip.lines[1])
  end
+ T.E.Bags={QoL={}}
+ dofile('epoch-mods-bag-runtime.lua')
+ local function spare()
+  return T.E.Bags.QoL.StorageFilter('#spare')(0,1)
+ end
  assert(not marked(3004))
  R.SaveSet('Raid',{[11]=3000})
  assert(marked(3004)and marked(3002)and marked(3003),'all levels outside sets should be marked')
- reason('Outside your saved sets')
+ assert(spare());reason('Outside saved sets')
  R.SaveSet('Hidden',{[11]=3004})
  R.Data().sets.Hidden.hidden=true
  assert(not marked(3004),'an enchant must not make saved gear a sale candidate')
- reason('Gear set: Hidden')
+ assert(not spare());reason('Matches gear saved in Hidden · Copy unverified')
  uncached[6256]=true
  assert(marked(9527),'a known staff subclass and vendor value suffice without cached fishing-pole data')
- reason('Outside your saved sets')
+ assert(spare());reason('Outside saved sets')
  GetContainerItemQuestInfo=function()return true end
- assert(not marked(9527));reason('Protected quest item')
+ assert(not marked(9527)and not spare());reason('Protected quest item')
  GetContainerItemQuestInfo=nil
  uncached[6256]=nil
  R.SaveSet('Feral',{[7]=9624})
  T.bags[0][1]='item:9624:123:0:0:0:0:0:782:46'
  hooks.ContainerFrame_Update(bag)
  assert(not badgeShown())
- reason('Gear set: Feral')
+ assert(not spare());reason('Matches gear saved in Feral · Copy unverified')
  local saved,key=host.BagSetIndex()
  assert(saved[key(T.bags[0][1])]=='Feral'and not saved[key('item:9624:0:0:0:0:0:-14:782')])
  T.bags[0][1]=T.link(3004)
  hooks.ContainerFrame_Update(bag)
  assert(not badgeShown(),'hidden sets protect exact items')
- reason('Gear set: Hidden')
+ reason('Matches gear saved in Hidden')
  R.DeleteSet('Hidden')
- assert(badgeShown(),'delete refreshes the existing slot without reopening bags')
+ assert(badgeShown()and spare(),'delete refreshes the existing slot without reopening bags')
+ local ring='item:3004:0:0:0:0:0:0:811:46'
+ R.SaveSet('Feral',{[11]=ring,[12]=0})
+ R.SaveSet('Tank',{[11]=ring})
+ T.bags[0][1]=ring
+ hooks.ContainerFrame_Update(bag)
+ assert(not badgeShown()and not spare()and host.BagSetName(ring)=='Feral')
+ reason('Used by Feral and Tank')
+ local duplicate='item:3004:0:0:0:0:0:0:812:46'
+ T.bags[0][1]=duplicate
+ T.bags[0][2]=ring
+ hooks.ContainerFrame_Update(bag)
+ assert(not badgeShown()and not spare(),'a duplicate ring remains protected without an instance match')
+ reason('Matches gear saved in Feral and Tank · Copy unverified')
+ T.combat=true
+ assert(R.EquipSet('Tank')and R.queuedSet.name=='Tank')
+ assert(not spare()and not badgeShown(),'queuing the swap keeps both copies protected')
+ reason('Matches gear saved in Feral and Tank')
+ R.CancelQueuedSet();T.combat=false
+ T.bags[0][2]=nil
+ R.DeleteSet('Tank');R.DeleteSet('Feral')
  assert(marked(3004)and not marked(nil),'clear the marker on slot reuse')
  GetContainerItemQuestInfo=function()return true end
  assert(not marked(3004))
  GetContainerItemQuestInfo=nil
  R.SaveSet('Weapons',{[16]=3100})
  assert(marked(3101)and not marked(7005)and not marked(3100))
- assert(not marked(40893));reason('Protected profession tool')
+ assert(not marked(40893)and not spare());reason('Protected profession tool')
  assert(not marked(12225));reason('Protected profession tool')
  uncached[6256]=true
  R.SaveSet('Weapons',{[16]=3100})
  assert(not badgeShown(),'an uncached localized fishing subclass cannot expose a pole to the badge')
- tooltip:SetBagItem(0,1)
- assert(#tooltip.lines==0,'unverified weapon types leave the native tooltip alone')
+ assert(not spare());reason('Checking equipment')
  assert(not marked(3104),'missing two-handed subclass data cannot produce a badge')
  assert(not marked(3105));reason('Protected profession tool')
- assert(marked(3106));reason('Outside your saved sets')
+ assert(marked(3106)and spare());reason('Outside saved sets')
  GetItemSubClassInfo=function(classID,subclassID)
   assert(classID==2 and subclassID==20)
   return 'Angelruten'
  end
  assert(not marked(12225));reason('Protected profession tool')
- assert(marked(3103));reason('Outside your saved sets')
+ assert(marked(3103));reason('Outside saved sets')
  GetItemSubClassInfo=nil
  assert(not marked(3103),'unknown localized subclasses stay unbadged until the reference loads')
  uncached[6256]=nil
  markerDriver:Fire('OnEvent','GET_ITEM_INFO_RECEIVED',6256,true)
+ T.advanceFrames(.1)
  assert(badgeShown(),'loading the localized subclass reference repaints the existing slot')
- reason('Outside your saved sets')
+ reason('Outside saved sets')
  assert(not marked(12225));reason('Protected profession tool')
  R.SaveSet('Uncached helmet',{[1]=3300})
  assert(marked(3301),'unrelated uncached items do not suppress badges')
  T.inventory[10]=T.link(3200)
  markerDriver:Fire('OnEvent','PLAYER_EQUIPMENT_CHANGED',10)
  assert(marked(3201)and marked(3200),'equipped gear is not a saved set')
- assert(not marked(3202));reason('no vendor value')
+ assert(not marked(3202)and not spare());reason('no vendor value')
  assert(not marked(3203));reason('High-rarity gear')
  assert(marked(3302),'bag links can fall back to base-item metadata')
  R.SaveSet('Gloves',{[10]=T.link(3302,2)})
- assert(not badgeShown(),'save immediately removes the badge')
+ assert(not badgeShown()and not spare(),'save immediately removes the badge and spare result')
+ assert(tooltip.lines[1]:find('Matches gear saved in Gloves',1,true),'saving also refreshes an open tooltip')
  R.DeleteSet('Gloves')
  assert(badgeShown(),'deleting the set restores it')
- assert(not marked(3205))
+ assert(not marked(3205)and not spare());reason('Checking equipment')
  uncached[3205]=nil
  markerDriver:Fire('OnEvent','GET_ITEM_INFO_RECEIVED',3205,true)
+ T.advanceFrames(.1)
  assert(badgeShown(),'loading the candidate repaints the existing button')
  T.bags[0][1]=T.link(3202)
  markerDriver:Fire('OnEvent','BAG_UPDATE',0)
@@ -705,7 +732,7 @@ do
  assert(not T.moves,'badges never move or sell items')
  SetPortraitToTexture=oldPortrait
  settings.bagDowngrades=false;host.ApplySettings()
- assert(not marked(3004))
+ assert(not marked(3004)and spare(),'the badge setting only hides the badge')
  assert(not markerDriver.events.BAG_UPDATE and not markerDriver.events.GET_ITEM_INFO_RECEIVED)
 end
 print('Storm UI Gear Rack migration, swaps, bindings, layout, eligibility, and bag badges passed')

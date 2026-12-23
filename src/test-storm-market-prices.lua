@@ -54,6 +54,13 @@ P.Observe({offer('Drew',800,4),offer('Eli',804,4),offer('Fern',820,4)}, {source=
 eq(201,P.Get(link).unitPrice,'complete corroborated results update market estimate')
 eq(1,#P.Get(2589).history,'intraday history is compact')
 now=now+1
+P.MarkChecked('Linen Cloth','empty',{source='refresh'})
+eq('empty',P.Get('Linen Cloth').status,'newer exact-name absence beats an old ID estimate')
+eq(201,P.Get(link).unitPrice,'a name-only search does not overwrite an explicit variant')
+now=now+1
+P.Observe({offer('Drew',201,1)}, {source='scan',complete=true,fullItems=true})
+eq(201,P.Get('Linen Cloth').unitPrice,'a subsequent observed seller restores the name lookup')
+now=now+1
 P.MarkChecked(2589,'empty',{source='refresh'})
 eq(now,P.LastCompleteCheck('2589'),'empty check remembered')
 eq('empty',P.Get(2589).status,'empty preserves an explicit state')
@@ -136,11 +143,44 @@ J.ReadInbox()
 eq(4,#J.Find('Linen'),'confirmed messages only; identical purchases both counted')
 eq('Expired',J.Find('Linen')[1].kind,'auction expiration')
 eq(120,J.Find('Linen')[2].net,'sale net excludes refunded deposit')
+local function checkTotals()
+ local _,s=J.Find('LiNeN')
+ eq(2,s.bought,'purchase count is per invoice')
+ eq(1,s.sold,'only completed sales count')
+ eq(1,s.expired,'expired items are listed separately')
+ eq(200,s.spent,'the stack total is not multiplied by the attachment quantity')
+ eq(120,s.earned,'returned deposits are not income')
+ eq(-80,s.net,'net auction cash flow')
+ local _,missing=J.Find('Silk')
+ eq(0,missing.net,'activity totals follow the filter')
+end
+checkTotals()
 now=now+30
 J.ReadInbox()
 eq(4,#J.Find('Linen'),'stable expiry deduplicates repeated inbox updates')
 table.remove(inbox,1)
 J.ReadInbox()
 eq(4,#J.Find('Linen'),'mail indices changing does not duplicate receipts')
+checkTotals()
 eq(201,P.Get(2589).history[1].price,'receipts never overwrite listing estimates')
+eq(10,J.MailCount(2589),'counts still-attached bought and expired items only')
+J.RememberPurchase({itemID=2589,count=5})
+eq(15,J.MailCount(2589),'confirmed purchases count before delivery')
+J.ReadInbox();eq(15,J.MailCount(2589),'a slow mail delivery stays pending')
+table.insert(inbox,1,{kind='buyer',name='Linen Cloth',bid=124,link=link})
+J.ReadInbox();J.ReadInbox()
+eq(15,J.MailCount(2589),'receipt and item cannot be counted twice')
+table.remove(inbox,1);J.ReadInbox()
+eq(10,J.MailCount(2589),'collecting the purchased stack removes it from mail')
+realm='Another';eq(0,J.MailCount(2589),'mail is not shared across realms');realm='Epoch'
+function GetInboxNumItems()return 2 end
+function GetInboxHeaderInfo(i)return nil,nil,'Friend','Package',0,i==1 and 0 or 100,2,2 end
+function GetInboxInvoiceInfo()return nil end
+function GetInboxItemLink(_,slot)if slot==2 then return suffix elseif slot==4 then return link end end
+function GetInboxItem(_,slot)return 'Item',0,slot end
+J.ReadInbox()
+eq(4,J.MailCount(2589),'sparse attachments count, COD does not')
+eq(2,J.MailCount(suffix),'random suffix matches only the exact item')
+eq(0,J.MailCount(15222),'a different variant is not owned')
+now=now+3*86400;eq(0,J.MailCount(2589),'expired mail no longer counts')
 print('PASS: price observations, variants, bounded updates, vendor quotes and transaction receipts')

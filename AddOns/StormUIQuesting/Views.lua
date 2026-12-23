@@ -460,7 +460,8 @@ function V.HideWorldPins()
 end
 local function syncLootLayout(view)
  if E.DungeonLootLoader then
-  E.DungeonLootLoader.QuestControls(view,view and (shown(view.visibility)and view.visibility or view.filter))
+  E.DungeonLootLoader.QuestControls(view,view and (shown(view.dungeonToggle)and view.dungeonToggle
+   or shown(view.visibility)and view.visibility or view.filter))
  end
 end
 function V.HideWorld()
@@ -774,7 +775,12 @@ pinTooltip=function(pin,nativeEntry,dot)
   local source=detail.source
   if source then
    local name=source.name~=''and source.name or ('Source #%d'):format(source.id)
-   local chance=(source.kind=='U'or source.kind=='O')and M.DropChance(source.rate)
+   local rate,known=D.SourceRate(detail.ref,source.kind,source.id)
+   if detail.ref.kind=='I'and (source.kind=='U'or source.kind=='O')then
+    if not known then rate=source.rate
+    elseif source.exact and rate~=source.rate then rate=nil end
+   end
+   local chance=M.DropChance(rate)
    local info=source.kind=='U'and mobDescription(source.id)
    if source.kind=='V'then info='Vendor'end
    if info and source.kind=='U'then
@@ -983,8 +989,19 @@ function V.ShowWorldControls(focus,watched,hidden,preservePins,controlsEnabled,p
  if not view then return end
  view.filter:SetText(focus and 'Clear quest focus'or watched and 'Watched quests'or 'All active quests')
  view.visibility:SetText(hidden and 'Show quest pins'or 'Hide quest pins')
- if controlsEnabled==false then view.filter:Hide()else view.filter:Show()end
- if controlsEnabled==false or pinScope==false then view.visibility:Hide()else view.visibility:Show()end
+ local dungeonOnly=view.dungeonName and (pinScope==false or view.dungeonChart)
+ if controlsEnabled==false or dungeonOnly then view.filter:Hide()else view.filter:Show()end
+ if controlsEnabled==false or pinScope==false or dungeonOnly then view.visibility:Hide()else view.visibility:Show()end
+ if view.dungeonName and view.dungeonToggle then
+  local toggle=view.dungeonToggle
+  local anchor=view.visibility:IsShown()and view.visibility or view.filter:IsShown()and view.filter
+  if toggle.anchor~=anchor then
+   toggle:ClearAllPoints()
+   if anchor then toggle:SetPoint('LEFT',anchor,'RIGHT',6,0)
+   else toggle:SetPoint('TOPLEFT',view,'TOPLEFT',9,-9)end
+   toggle.anchor=anchor
+  end
+ end
  setFocusPulse(view.filter,focus and controlsEnabled~=false)
  if hidden and not preservePins then V.HideWorldPins();view.limit:SetText('')end
  if not view:IsShown()and (not InCombatLockdown()or not protected(view))then view:Show()end
@@ -992,13 +1009,14 @@ function V.ShowWorldControls(focus,watched,hidden,preservePins,controlsEnabled,p
  return view
 end
 do
-local pageSize,rowHeight=6,21
+local rowLimit,rowHeight,minDetailWidth=6,21,148
 local function compactMap()
  return shown(WorldMapFrameMiniBorderRight) or (WORLDMAP_SETTINGS and WORLDMAP_WINDOWED_SIZE
   and WORLDMAP_SETTINGS.size==WORLDMAP_WINDOWED_SIZE)
 end
 local questStatuses={
  notStarted={'Available',.77,.79,.84},
+ unknown={'Availability unknown',.77,.79,.84},
  unavailable={'Unavailable',.66,.68,.73},
  active={'In progress',.48,.81,1},
  ready={'Ready to turn in',1,.84,.38},
@@ -1057,7 +1075,33 @@ local function appendDungeonPrerequisites(tip,prior,state)
   prefix='Or '
  end
 end
-local function appendDungeonDetails(tip,offer,full)
+local function partyCounts(status,id)
+ local active,ready=0,0
+ local function count(row)
+  if row.state=='a'then active=active+1 else ready=ready+1 end
+ end
+ for _,peer in ipairs(status and status.peers or {})do
+  if peer.rows then
+   if id then
+    if peer.rows[id]then count(peer.rows[id])end
+   else for _,row in pairs(peer.rows)do count(row)end end
+  end
+ end
+ return active,ready
+end
+local function appendDungeonParty(tip,party,id)
+ if not party or #party.peers==0 then return end
+ tip:AddLine('Party quest progress',.66,.79,1)
+ for _,peer in ipairs(party.peers)do
+  local row=peer.rows and peer.rows[id]
+  local label=not peer.rows and 'Report pending'
+   or not row and 'No active or ready quest'
+   or row.state=='r'and 'Ready to turn in'
+   or row.percent and ('Active · %d%%'):format(row.percent)or 'Active · progress unknown'
+  M.AddTooltipRow(tip,peer.name,label,.80,.85,.94)
+ end
+end
+local function appendDungeonDetails(tip,offer,full,party)
  local quest,ref,point=offer.quest,offer.ref,offer.point
  M.AppendOffer(tip,quest,ref and ref.kind~='I'and ref or nil,false,offer.state)
  if ref and ref.kind=='I'and ref.name~=''then tip:AddLine('Starts from '..ref.name,.85,.93,1,true)end
@@ -1075,8 +1119,15 @@ local function appendDungeonDetails(tip,offer,full)
  tip:AddLine(status[1],status[2],status[3],status[4])
  if offer.reason then tip:AddLine(offer.reason,.88,.88,.9,true)end
  if offer.prerequisites then appendDungeonPrerequisites(tip,offer.prerequisites,offer.needsPrior)end
- if offer.mapHidden then tip:AddLine('Hidden from map pins',.68,.70,.75,true)end
+ local starter=offer.prerequisiteStarter
+ if starter then
+  local point=starter.point
+  local where=point and ('%s · %.0f, %.0f'):format(point.map[3],point.x/100,point.y/100)or starter.event.instance
+  tip:AddLine('Start '..starter.quest.title..' in '..where,.66,.79,1,true)
+ elseif offer.missingStep then tip:AddLine('Prerequisite data unavailable',.88,.88,.9,true)end
+ if offer.mapHidden and not offer.partyOnly then tip:AddLine('Hidden from map pins',.68,.70,.75,true)end
  if offer.progress then M.AppendObjectiveProgress(tip,offer.progress)end
+ appendDungeonParty(tip,party,quest.id)
  M.AppendSummary(tip,quest)
  local details=D.DungeonDetails(quest.id)
  if full and details and details[1]~=''then
@@ -1109,7 +1160,7 @@ local function showDungeonTooltip(row)
  local quest=offer.quest
  tip:SetOwner(row,'ANCHOR_RIGHT');tip:ClearLines()
  tip:SetText(M.TitleWithLevel(quest),M.TitleColor(quest))
- appendDungeonDetails(tip,offer)
+ appendDungeonDetails(tip,offer,false,view.dungeonPanel.party)
  local chain,data,alternates
  if Chains then chain,data,alternates=Chains.ForQuest(quest.id)end
  local shifted=shiftHeld()
@@ -1168,7 +1219,7 @@ end
 local function sizeDungeonDetails(panel,pane)
  local view=panel.questMap
  local space=view.canvas:GetWidth()-panel:GetWidth()-25
- local below=space<178
+ local below=space<minDetailWidth
  local width=math.min(290,below and view.canvas:GetWidth()-18 or space)
  local top=36+(below and panel:GetHeight()+7 or 0)
  local room=view.canvas:GetHeight()-top-10
@@ -1186,19 +1237,27 @@ local function sizeDungeonDetails(panel,pane)
  pane:SetHeight(math.min(room,math.max(92,math.min(270,height+45))))
  return true
 end
+local function dungeonPageSize(panel)
+ local canvas=panel.questMap.canvas
+ local room=canvas:GetHeight()-36-10-33-22
+ if canvas:GetWidth()-panel:GetWidth()-25<minDetailWidth then room=room-83 end
+ return math.max(1,math.min(rowLimit,math.floor(room/rowHeight)))
+end
 local function paintDungeonDetails(pane,offer,resetScroll)
  local lines={}
  local sink={GetName=function()end}
  function sink:AddLine(text,r,g,b)
   lines[#lines+1]=r and M.TooltipColor(text,r,g,b)or text
  end
- appendDungeonDetails(sink,offer,true)
+ local panel=pane:GetParent().dungeonPanel
+ appendDungeonDetails(sink,offer,true,panel.party)
  pane.questID,pane.status,pane.progress=offer.quest.id,offer.status,offer.progress
+ pane.party=panel.party
  pane.reason,pane.needsPrior,pane.mapHidden=offer.reason,offer.needsPrior,offer.mapHidden
  pane.prerequisites=offer.prerequisites
  pane.title:SetText(M.TitleWithLevel(offer.quest))
  pane.body:SetText(#lines>0 and table.concat(lines,'\n')or 'Quest details unavailable.')
- if not sizeDungeonDetails(pane:GetParent().dungeonPanel,pane)then return end
+ if not sizeDungeonDetails(panel,pane)then return end
  pane:Show()
  if resetScroll then pane.scroll:SetVerticalScroll(0)end
 end
@@ -1211,25 +1270,112 @@ local function showDungeonDetails(row)
  paintDungeonDetails(pane,offer,true)
  syncLootLayout(view)
 end
+local function paintPartyCard(panel)
+ local card,status=panel.card,panel.party
+ local on=E.Settings('questing').dungeonPartySharing==true
+ card.share:SetText(on and 'Party sharing: On'or 'Party sharing: Off')
+ if not status or not on then
+  card.partyStatus:SetText(E.Questing.SetDungeonPartySharing and 'Share progress for this dungeon' or '')
+  card.partyQuests:Disable()
+  return
+ end
+ local state=status.state
+ local active,ready=partyCounts(status)
+ if active+ready>0 then card.partyQuests:Enable()else card.partyQuests:Disable()end
+ local label
+ if state=='unavailable'then label='Party sharing unavailable'
+ elseif state=='raid'then label='Party sharing paused in raids'
+ elseif state=='solo'then label='Join a party to share quests'
+ elseif state=='scope'then label='Open the same dungeon with your party'
+ elseif state=='closed'then label=panel.info.partyIDs and 'Party sharing paused' or 'Dungeon quest data unavailable'
+ elseif #status.peers==0 then label='Party progress unavailable'
+ elseif status.reported==0 then
+  label=state=='sharing'and 'Waiting for party reports' or 'Waiting for party opt-in'
+ else
+  local partial=status.reported<#status.peers and '+'or ''
+  label=('%d/%d reported · %d%s active · %d%s ready'):format(status.reported,#status.peers,active,partial,ready,partial)
+ end
+ card.partyStatus:SetText(label)
+end
+local function showPreparation(panel)
+ local info=panel.info
+ local counts={active=0,ready=0,available=0,missing=0}
+ for _,offer in ipairs(panel.offers)do
+  local key=offer.preparation
+  if counts[key]then counts[key]=counts[key]+1 end
+ end
+ local card=panel.card
+ for key,button in pairs(card.filters)do
+  local unknown=info.unavailable or info.history and (key=='missing'or key=='available')
+  button:SetText(button.caption..'  '..(unknown and '?'or counts[key]..(info.partial and '+'or '')))
+  if counts[key]>0 then button:Enable()else button:Disable()end
+ end
+ card.all:SetText(info.unavailable and 'Quest list'or 'All quests  '..#panel.offers..(info.partial and '+'or ''))
+ local loot=E.DungeonLootMap
+ local enabled=E.DungeonLootLoader and E.ModuleEnabled('dungeonLoot')
+ local provider=enabled and loot and loot.Preparation(panel.name)
+ card.loot:SetText(provider and 'Loot · '..provider or enabled and 'No loot data'or 'Loot off')
+ if provider then card.loot:Enable()else card.loot:Disable()end
+ card.lockout:SetText(D.DungeonLockout(panel.name,info.difficulty))
+ paintPartyCard(panel)
+ local notice=info.unavailable or info.history or info.partial and 'Some quest records unavailable'
+ if not notice and D.SameInstance(panel.name,'Scarlet Monastery')then notice='Quests cover all wings'end
+ card.note:SetText(notice or '')
+ panel:SetHeight(notice and 185 or 169)
+ card:Show()
+end
 local function paintDungeonRows(panel)
+ if panel.preparing then
+  V.CloseDungeonDetails()
+  panel.list:Hide()
+  showPreparation(panel)
+  return
+ end
+ panel.card:Hide();panel.list:Show()
  local offers=panel.offers
+ if panel.filter then
+  local matches={}
+  if panel.filter=='party'then
+   local function include(catalogue)
+    for _,offer in ipairs(catalogue)do
+     local active,ready=partyCounts(panel.party,offer.quest.id)
+     if active+ready>0 then matches[#matches+1]=offer end
+    end
+   end
+   include(offers)
+   if panel.info.partyOffers then include(panel.info.partyOffers)end
+  else
+   for _,offer in ipairs(offers)do
+    if offer.preparation==panel.filter then matches[#matches+1]=offer end
+   end
+  end
+  offers=matches
+ end
+ local total=panel.info.unavailable and '?'or #offers..(panel.info.partial and '+'or '')
+ panel.all:SetText(panel.filter and 'All quests'or 'All · '..total)
+ if panel.filter then panel.all:Enable()else panel.all:Disable()end
+ panel.prepare:SetText(panel.filter=='party'and '< Party quests'or panel.filter=='missing'and '< Missing steps'
+  or panel.filter and '< '..panel.card.filters[panel.filter].caption or '< Summary')
+ local pageSize=dungeonPageSize(panel)
+ local count=#offers
+ local maxPage=math.max(1,math.ceil(count/pageSize))
+ panel.pageCount,panel.pageSize=maxPage,pageSize
+ panel.page=math.min(panel.page,maxPage)
+ local first=(panel.page-1)*pageSize+1
  local pane=panel.questMap.dungeonDetails
  if shown(pane)then
   local selected
-  for _,offer in ipairs(offers)do
+  for i=first,math.min(count,first+pageSize-1)do
+   local offer=offers[i]
    if offer.quest.id==pane.questID then selected=offer;break end
   end
   if not selected then V.CloseDungeonDetails()
   elseif pane.status~=selected.status or pane.progress~=selected.progress or pane.reason~=selected.reason
    or pane.needsPrior~=selected.needsPrior or pane.prerequisites~=selected.prerequisites
-   or pane.mapHidden~=selected.mapHidden then paintDungeonDetails(pane,selected)end
+   or pane.mapHidden~=selected.mapHidden or pane.party~=panel.party then paintDungeonDetails(pane,selected)end
  end
- local count=#offers
- local maxPage=math.max(1,math.ceil(count/pageSize))
- panel.pageCount=maxPage
- panel.page=math.min(panel.page,maxPage)
  for i,row in ipairs(panel.rows)do
-  local offer=offers[(panel.page-1)*pageSize+i]
+  local offer=i<=pageSize and offers[first+i-1]or nil
   if not offer or not row.offer or row.offer.quest.id~=offer.quest.id or row.offer.status~=offer.status then hideDungeonTooltip(row)end
   row.offer=offer
   if offer then
@@ -1238,8 +1384,17 @@ local function paintDungeonRows(panel)
    if offer.status=='unavailable'then row.name:SetTextColor(.66,.68,.73)
    else row.name:SetTextColor(M.TitleColor(quest))end
    row.level:SetText((M.QuestLevel(quest)or '')..(quest.category=='Heroic'and ' H'or ''))
-   if row.questStatus~=offer.status then
-    row.questStatus=offer.status
+   local party=panel.party
+   local showParty=party and #party.peers>0 or false
+   if showParty then
+    local active,ready=partyCounts(party,quest.id)
+    local complete=party.reported==#party.peers
+    row.party:SetText(active+ready>0 and ('%dA %dR%s'):format(active,ready,complete and ''or '+')
+     or complete and '0'or '?')
+    row.party:Show()
+   else row.party:Hide()end
+   if row.questStatus~=offer.status or row.showParty~=showParty then
+    row.questStatus,row.showParty=offer.status,showParty
     local icon=questStatusIcons[offer.status]
     if icon then
      row.statusIcon:SetTexture(icon)
@@ -1248,7 +1403,7 @@ local function paintDungeonRows(panel)
      row.statusIcon:Show()
     else row.statusIcon:Hide()end
     row.name:ClearAllPoints();row.name:SetPoint('LEFT',row,'LEFT',icon and 15 or 0,0)
-    row.name:SetWidth(icon and 151 or 166)
+    row.name:SetWidth((icon and 151 or 166)-(showParty and 48 or 0))
    end
    local turnIn=E.Questing.IsDungeonTurnInTracked(quest.id)
    local prerequisite=offer.prerequisiteStarter
@@ -1263,9 +1418,15 @@ local function paintDungeonRows(panel)
  end
  local pages=maxPage>1
  local body=count>0 and math.min(pageSize,count)*rowHeight or 24
- panel:SetHeight(10+body+(pages and 22 or 0))
+ panel:SetHeight(33+body+(pages and 22 or 0))
  if shown(pane)then sizeDungeonDetails(panel,pane)end
- panel.status:SetText(count==0 and (panel.statusText or 'No known quests')or '')
+ local empty=panel.info.unavailable
+ if not empty and panel.filter=='party'then
+  local party=panel.party
+  empty=party and #party.peers>0 and party.reported==#party.peers and 'No active or ready party quests'
+   or 'Party quest reports unavailable'
+ end
+ panel.status:SetText(count==0 and (empty or (panel.filter and 'No matching quests'or 'No eligible quests'))or '')
  if pages then
   panel.pageText:SetText(panel.page..' / '..maxPage)
   panel.pageText:Show();panel.previous:Show();panel.next:Show()
@@ -1275,9 +1436,102 @@ local function paintDungeonRows(panel)
   panel.pageText:Hide();panel.previous:Hide();panel.next:Hide()
  end
 end
+local function preparationControls(panel)
+ local list=CreateFrame('Frame',nil,panel);panel.list=list;list:SetAllPoints()
+ local card=CreateFrame('Frame',nil,panel);panel.card=card;card:SetAllPoints();card:Hide()
+ local function change(preparing,filter)
+  if InCombatLockdown()or not panel.offers then return end
+  if not panel.preparing and not panel.filter then panel.allPage=panel.page end
+  panel.preparing,panel.filter=preparing,filter
+  panel.page=filter and 1 or panel.allPage or 1
+  paintDungeonRows(panel);syncLootLayout(panel.questMap)
+ end
+ local function button(parent,x,y,width,label,action)
+  local b=CreateFrame('Button',nil,parent,'UIPanelButtonTemplate')
+  b:SetSize(width,20);b:SetPoint('TOPLEFT',parent,'TOPLEFT',x,-y);b:SetText(label)
+  b:SetScript('OnClick',action)
+  return b
+ end
+ local function all()change(false)end
+ panel.prepare=button(list,8,5,140,'< Summary',function()change(true)end)
+ panel.all=button(list,150,5,66,'All',all)
+ card.filters={}
+ local function filter(key,label,x,y,width)
+  local b=button(card,x,y,width,label,function()change(false,key)end)
+  b.caption=label;card.filters[key]=b
+ end
+ filter('active','Active',8,6,103)
+ filter('ready','Ready',113,6,103)
+ filter('missing','Missing prerequisites',8,29,208)
+ filter('available','Available',8,52,208)
+ card.all=button(card,8,75,103,'All quests',all)
+ card.loot=button(card,113,75,103,'Loot',function()
+  if E.DungeonLootMap and not InCombatLockdown()then E.DungeonLootMap.Preparation(panel.name,true)end
+ end)
+ card.share=button(card,8,99,123,'Party sharing: Off',function()
+  if not E.Questing.SetDungeonPartySharing or InCombatLockdown()then return end
+  E.Questing.SetDungeonPartySharing(E.Settings('questing').dungeonPartySharing~=true)
+ end)
+ if not E.Questing.SetDungeonPartySharing then card.share:Disable()end
+ card.share:SetScript('OnEnter',function(self)
+  if not GameTooltip then return end
+  GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
+  GameTooltip:SetText('Party quest sharing')
+  GameTooltip:AddLine('Every party member must enable sharing and open Preparation for the same dungeon.',.92,.92,.94,true)
+  GameTooltip:AddLine('Shares active and ready quest IDs and objective percentages while this panel is open.',.92,.92,.94,true)
+  GameTooltip:Show()
+ end)
+ local function hideShareTooltip(self)
+  if GameTooltip and GameTooltip:GetOwner()==self then GameTooltip:Hide()end
+ end
+ card.share:SetScript('OnLeave',hideShareTooltip)
+ card.share:SetScript('OnHide',hideShareTooltip)
+ card.partyQuests=button(card,133,99,83,'Party quests',function()change(false,'party')end)
+ card.partyStatus=card:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+ card.partyStatus:SetPoint('TOPLEFT',card,'TOPLEFT',8,-123);card.partyStatus:SetWidth(208)
+ if card.partyStatus.SetWordWrap then card.partyStatus:SetWordWrap(false)end
+ card.lockout=card:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+ card.lockout:SetPoint('TOP',card,'TOP',0,-141)
+ card.note=card:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
+ card.note:SetPoint('TOP',card,'TOP',0,-159);card.note:SetWidth(208)
+ if card.note.SetWordWrap then card.note:SetWordWrap(false)end
+ card:SetScript('OnShow',function(self)self:RegisterEvent('UPDATE_INSTANCE_INFO')end)
+ card:SetScript('OnHide',function(self)self:UnregisterEvent('UPDATE_INSTANCE_INFO')end)
+ card:SetScript('OnEvent',function(self)
+  if panel.info and panel.preparing then self.lockout:SetText(D.DungeonLockout(panel.name,panel.info.difficulty))end
+ end)
+end
 local function pageDungeon(panel,delta)
  local page=math.max(1,math.min(panel.pageCount,panel.page+delta))
  if page~=panel.page then panel.page=page;paintDungeonRows(panel);syncLootLayout(panel.questMap)end
+end
+local function updatePreparation(view)
+ local panel,toggle=view.dungeonPanel,view.dungeonToggle
+ local collapsed=E.Settings('questing').dungeonPrepCollapsed==true
+ toggle.indicator:SetTexture(collapsed and [[Interface\Buttons\UI-PlusButton-UP]]or [[Interface\Buttons\UI-MinusButton-UP]])
+ if collapsed then
+  V.CloseDungeonDetails()
+  hide(view.dungeonTip)
+  panel.card:Hide();panel:Hide()
+ else
+  paintDungeonRows(panel);panel:Show()
+ end
+end
+local function preparationToggle(view)
+ -- Keep the handle outside the collapsible panel, on the same row as Loot.
+ local toggle=CreateFrame('Button',nil,view,'UIPanelButtonTemplate')
+ toggle:SetSize(116,22);toggle:SetPoint('TOPLEFT',view,'TOPLEFT',9,-9)
+ toggle:SetText('  Preparation')
+ toggle.indicator=toggle:CreateTexture(nil,'OVERLAY')
+ toggle.indicator:SetSize(14,14);toggle.indicator:SetPoint('LEFT',toggle,'LEFT',7,0)
+ toggle:SetScript('OnClick',function()
+  if InCombatLockdown()or not view.dungeonName then return end
+  local settings=E.Settings('questing')
+  settings.dungeonPrepCollapsed=not settings.dungeonPrepCollapsed
+  if E.Questing.RefreshDungeonParty then E.Questing.RefreshDungeonParty()end
+  updatePreparation(view);syncLootLayout(view)
+ end)
+ return toggle
 end
 local function dungeonPanel(view)
  local panel=CreateFrame('Frame',nil,view)
@@ -1286,14 +1540,15 @@ local function dungeonPanel(view)
  panel:SetFrameStrata('DIALOG')
  panel:SetBackdrop({bgFile=[[Interface\Tooltips\UI-Tooltip-Background]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],
   edgeSize=12,insets={left=3,right=3,top=3,bottom=3}})
- panel.status=panel:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
- panel.status:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-8);panel.status:SetTextColor(.82,.82,.84)
+ preparationControls(panel)
+ panel.status=panel.list:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
+ panel.status:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-31);panel.status:SetTextColor(.82,.82,.84)
  panel.rows={}
  panel.page,panel.questMap=1,view
- for i=1,pageSize do
-  local row=CreateFrame('Button',nil,panel)
+ for i=1,rowLimit do
+  local row=CreateFrame('Button',nil,panel.list)
   row:SetSize(206,rowHeight-1)
-  row:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-5-(i-1)*rowHeight)
+  row:SetPoint('TOPLEFT',panel,'TOPLEFT',9,-28-(i-1)*rowHeight)
   row:SetHighlightTexture([[Interface\QuestFrame\UI-QuestLogTitleHighlight]],'ADD')
   row:EnableMouse(true);row:RegisterForClicks('LeftButtonUp','RightButtonUp')
   row.marker=row:CreateTexture(nil,'OVERLAY')
@@ -1303,33 +1558,38 @@ local function dungeonPanel(view)
   row.name:SetHeight(15);row.name:SetJustifyH('LEFT')
   row.level=row:CreateFontString(nil,'OVERLAY','GameFontNormalSmall')
   row.level:SetPoint('RIGHT')
+  row.party=row:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  row.party:SetPoint('RIGHT',row,'RIGHT',-39,0);row.party:SetWidth(46);row.party:SetJustifyH('RIGHT')
+  row.party:SetTextColor(.66,.79,1)
   row.questMap=view
   row:SetScript('OnEnter',showDungeonTooltip)
   row:SetScript('OnLeave',hideDungeonTooltip);row:SetScript('OnHide',hideDungeonTooltip)
   row:SetScript('OnClick',function(self,button)
    if InCombatLockdown()or not self.offer then return end
    hideZoneMapHint()
-   if button=='RightButton'then
+   if button=='RightButton'and not self.offer.partyOnly then
     if E.Questing.ToggleDungeonMarker(self.offer)then
      paintDungeonRows(panel)
      showDungeonTooltip(self)
     end
-   elseif shiftHeld()and not self.offer.mapHidden then L.IgnoreQuest(self.offer.quest)
-   else showDungeonDetails(self)end
+   elseif button~='RightButton'then
+    if shiftHeld()and not self.offer.mapHidden then L.IgnoreQuest(self.offer.quest)
+    else showDungeonDetails(self)end
+   end
   end)
   panel.rows[i]=row
  end
  local function pager(text,point,x,delta)
-  local button=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
+  local button=CreateFrame('Button',nil,panel.list,'UIPanelButtonTemplate')
   button:SetSize(22,17);button:SetPoint(point,panel,point,x,5);button:SetText(text)
   button:SetScript('OnClick',function()pageDungeon(panel,delta)end)
   return button
  end
  panel.previous=pager('<','BOTTOMLEFT',9,-1)
  panel.next=pager('>','BOTTOMRIGHT',-9,1)
- panel.pageText=panel:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+ panel.pageText=panel.list:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
  panel.pageText:SetPoint('BOTTOM',panel,'BOTTOM',0,8)
- panel:SetScript('OnMouseWheel',function(self,delta)pageDungeon(self,-delta)end)
+ panel:SetScript('OnMouseWheel',function(self,delta)if not self.preparing then pageDungeon(self,-delta)end end)
  return panel
 end
 local function openDungeon(_,map)
@@ -1495,7 +1755,9 @@ function V.RefreshDungeonLayout()
  local chooser=view.dungeonDropdown
  view.lootTop=compactMap()and math.max(chooser and shown(chooser)and chooser.row==2 and 69 or 41,
   shown(dungeonLevels)and dungeonLevels.anchor==view.canvas and -dungeonLevels.offset+35 or 41)or nil
- if shown(view.dungeonDetails)then sizeDungeonDetails(view.dungeonPanel,view.dungeonDetails)end
+ local panel=view.dungeonPanel
+ if shown(panel)and not panel.preparing and panel.pageSize~=dungeonPageSize(panel)then paintDungeonRows(panel)end
+ if shown(view.dungeonDetails)then sizeDungeonDetails(panel,view.dungeonDetails)end
  syncLootLayout(view)
 end
 function V.RefreshDungeonOpacity()
@@ -1504,23 +1766,50 @@ function V.RefreshDungeonOpacity()
  local opacity=math.max(0,math.min(100,tonumber(E.Settings('questing').dungeonPanelOpacity)or 80))/100
  if panel.opacity~=opacity then panel.opacity=opacity;panel:SetBackdropColor(.065,.06,.055,opacity)end
 end
-function V.ShowDungeonMap(name,offers,status,enabled)
+function V.DungeonPartyVisible(name)
+ local panel=world and world.dungeonPanel
+ return shown(panel)and D.SameInstance(name,panel.name)
+end
+function V.RefreshDungeonParty()
+ local view=world
+ local panel=view and view.dungeonPanel
+ if not (panel and shown(panel)and panel.offers and E.Questing.DungeonPartyStatus)then return end
+ panel.party=E.Questing.DungeonPartyStatus()
+ if panel.preparing then paintPartyCard(panel)
+ else
+  local tip=view.dungeonTip
+  local owner=shown(tip)and tip:GetOwner()
+  paintDungeonRows(panel)
+  if owner and shown(owner)then showDungeonTooltip(owner)end
+  syncLootLayout(view)
+ end
+end
+function V.ShowDungeonMap(name,offers,info,enabled)
  local view=worldView()
  if not view or InCombatLockdown()then return end
  view.dungeonName,view.dungeonEnabled=name,enabled
  local panel=view.dungeonPanel
  if enabled and name then
-  if not panel then panel=dungeonPanel(view);view.dungeonPanel=panel end
+  if not panel then
+   panel=dungeonPanel(view);view.dungeonPanel=panel
+   view.dungeonToggle=preparationToggle(view)
+  end
+  view.dungeonChart=D.BrowsedDungeon(GetCurrentMapAreaID and GetCurrentMapAreaID(),GetMapInfo and GetMapInfo())~=nil
+  view.dungeonToggle:Show()
   V.RefreshDungeonOpacity()
   if panel.name~=name then
    V.CloseDungeonDetails()
    panel.name,panel.page=name,1
+   panel.preparing,panel.filter,panel.allPage=true,nil,nil
   end
-  panel.offers,panel.statusText=offers,status
-  paintDungeonRows(panel);panel:Show()
+  panel.offers,panel.info=offers,info
+  panel.party=E.Questing.DungeonPartyStatus and E.Questing.DungeonPartyStatus()
+  updatePreparation(view)
  elseif panel then
+  view.dungeonChart=nil
+  view.dungeonToggle:Hide()
   V.CloseDungeonDetails()
-  panel:Hide();panel.offers=nil
+  panel.card:Hide();panel:Hide();panel.offers,panel.info,panel.name,panel.party=nil,nil,nil,nil
   for _,row in ipairs(panel.rows)do hideDungeonTooltip(row);row.offer=nil end
  end
  V.RefreshDungeonLayout()
@@ -1923,14 +2212,22 @@ function V.ExactPoints(detail,rows,receive,yield)
  local function emit(packed,kind,id,rate)
   if not packed then return end
   local split=packed:find('|',1,true)
-  local source=kind and {kind=kind,id=tonumber(id),name=packed:sub(1,split-1),rate=tonumber(rate)}
+  local source=kind and {kind=kind,id=tonumber(id),name=packed:sub(1,split-1),rate=rate,exact=true}
   V.DecodePoints(packed:sub(split+1),function(x,y)
    receive(x,y,detail,source)
    count=count+1
   end,yield)
  end
  if ref.kind=='I'or ref.kind=='R'then
-  for kind,id,rate in points:gmatch('([UOV])(%d+),([^;]*)')do emit(rows[kind..id],kind,id,rate)end
+  local links,order={},{}
+  for kind,id,rate in points:gmatch('([UOV])(%d+),([^;]*)')do
+   local key=kind..id
+   local link=links[key]
+   if not link then
+    link={kind,id,tonumber(rate)};links[key]=link;order[#order+1]=key
+   elseif link[3]~=tonumber(rate)then link[3]=nil end
+  end
+  for _,key in ipairs(order)do emit(rows[key],unpack(links[key]))end
  else emit(points)end
  return count>0
 end

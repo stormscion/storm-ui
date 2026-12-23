@@ -1,7 +1,7 @@
-local now,passes,updates=0,0,0
+local now,passes,updates,strips=0,0,0,0
 local G={ShowsMissing=function()passes=passes+1;return false end,
  PaintTimerPresentation=function()updates=updates+1 end,
- PaintHotStrip=function()updates=updates+1 end}
+ PaintHotStrip=function()updates=updates+1;strips=strips+1 end}
 EpochModsStormscion={GroupFrames=G}
 function CreateFrame()return {SetScript=function()end}end
 function GetTime()return now end
@@ -21,9 +21,25 @@ run(200)
 assert(passes==25 and updates==1000)
 print('Idle raid: '..passes..' full passes over 40 units in 200 eligible paint ticks')
 cache[1].hotKey=1;visible[1][1].tile.hotAura={}
-run(1);local start=passes;run(10);assert(passes==start+10)
-cache[1].hotKey=nil;cache[1].hotExpiry=now+.14
-run(1);start=passes
-G.Paint=function(_,m)m.hotExpiry=nil end
-run(3);assert(not cache[1].hotExpiry and passes>start)
+cache[1].hotExpiry=now+11
+local start=passes
+run(200)
+assert(passes-start==25 and strips==200,'only the active strip advances between range checks')
+print('One active HoT in 40-player raid: '..(passes-start)..' full passes, '..strips..' strip paints')
+G.Paint=function(tile,m)m.hotExpiry=nil;m.hotKey=nil;tile.hotAura=nil end
+run(15);assert(cache[1].hotExpiry)
+run(1);assert(not cache[1].hotExpiry and not visible[1][1].tile.hotAura)
+local last=strips;run(10);assert(strips==last,'expired strip remained scheduled')
+cache[2].hotKey=2;cache[2].hotExpiry=now+3
+visible[2][1].tile.hotAura={}
+run(8);assert(strips>last)
+local before=strips
+for i=1,40 do visible[i]=nil end
+-- The driver in this fixture has no visibility state. Stop it explicitly.
+for i=1,100 do
+ local key=debug.getupvalue(G.Tick,i)
+ if key=='tick'then debug.setupvalue(G.Tick,i,function()end);break end
+end
+run(1);visible[3]={{tile={}}};run(2)
+assert(strips==before,'a detached roster retained a moving tile')
 print('PASS: active HoT strips and aura deadlines still wake raid painting')

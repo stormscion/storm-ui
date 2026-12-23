@@ -46,19 +46,11 @@ function HUD.ApplyPowerColor()
   m.auraR,m.auraG,m.auraB,m.auraA=r,g,b,a
   for _,segment in ipairs(m.segments)do segment.bar:SetStatusBarColor(r,g,b,a)end
  end
- if s.textInherit and(selectedPowerType~=0 or not m.spiritTextActive)then
-  local a=s.textColor[4]
-  if m.powerTextR~=r or m.powerTextG~=g or m.powerTextB~=b or m.powerTextA~=a then
-   m.text:SetTextColor(r,g,b,a);m.powerTextR,m.powerTextG,m.powerTextB,m.powerTextA=r,g,b,a
-  end
- end
+ HUD.PaintMeterReadout(m,s)
 end
 function HUD.FormatFormPowerReadout(kind,value,mana)
  if kind~='mana'or not resourceIsDruid or selectedPowerType==0 or db.druidManaReadout==false then return value end
- local col=db.mana.textColor
- if db.statusTextInherit~=false then
-  col=HUD.AuraColors and HUD.AuraColors.Color('storedMana',db.mana.color)or db.mana.color
- end
+ local col=HUD.MeterReadoutColor('storedMana',db.mana)
  local tint=string.format('|cff%02x%02x%02x',math.floor(col[1]*255+.5),math.floor(col[2]*255+.5),math.floor(col[3]*255+.5))
  mana=mana or casterMana();local short=db.mana.abbreviatedOnly~=false
  local formatted=short and AbbreviateNumbers(mana)or tostring(math.floor(mana))

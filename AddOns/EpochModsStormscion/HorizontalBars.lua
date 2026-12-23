@@ -78,14 +78,52 @@ function H.LoadSettings()
    cfg.cast=true;cfg.castWidth=old.castBarWidth;cfg.castHeight=old.castBarHeight
   end
  end
+ -- Keep the old Resources palette and swing spark when two configured
+ -- displays disagreed. New profiles always read the same settings.
+ if cfg.resourceStyleOverride==nil then
+  local manual=resource.lanes and resource.lanes.priorityBuffsV1 and resource.lanes.separateChannelColor
+  if resource.lanes and R.TimerLanes then
+   for _,key in ipairs(R.TimerLanes.keys)do
+    if resource.lanes[key..'Source']==2 and resource.lanes[key..'Custom']then manual=true end
+    for _,item in ipairs(resource.lanes[key..'Items']or{})do if item.source==2 and item.color then manual=true end end
+   end
+  end
+  cfg.resourceStyleOverride=not not (manual or cfg.showCastSpark~=nil and cfg.showCastSpark~=(resource.castSpark~=false)
+    or resource.castSpark==false and cfg.showCastSpark==nil)
+ end
  H.config=cfg;lanes=resource.lanes or defaults
  for source,key in pairs(optionsBySource)do
   local mode=explicit(cfg,key)
   explicitModes[source]=mode
   activeSources[source]=mode==2 or mode==nil and cfg[key]==true
  end
- H.sparkEnabled=resource.castSpark~=false
+ H.sparkEnabled=cfg.resourceStyleOverride and resource.castSpark~=false or not cfg.resourceStyleOverride and cfg.showCastSpark~=false
+ H.sparkPower=math.max(.1,math.min(1,(tonumber(cfg.sparkIntensity)or 100)/100))
  return cfg
+end
+function H.UseSharedStyle()
+ local cfg=H.config or H.LoadSettings()
+ cfg.resourceStyleOverride=false
+ return R.ApplySettings()
+end
+function H.ResourceSpark(db)
+ local cfg=db.horizontalTimers
+ if not cfg or cfg.resourceStyleOverride then return db.castSpark~=false,(db.castSparkOpacity or 90)/100 end
+ return cfg.showCastSpark~=false,H.sparkPower or 1
+end
+function H.TimerText(db,size,flags)
+ local cfg=db.horizontalTimers
+ if cfg and not cfg.resourceStyleOverride then
+  size=cfg.timerFontSize or size
+  if cfg.timerOutline then flags=cfg.timerOutline==1 and ''or cfg.timerOutline==3 and'THICKOUTLINE'or'OUTLINE'end
+  return size,flags,cfg.timerPrecision
+ end
+ return size,flags
+end
+function H.Snap(frame,x)
+ local scale=frame and frame.GetEffectiveScale and frame:GetEffectiveScale()or 1
+ if scale<=0 then return x end
+ return math.floor(x*scale+.5)/scale
 end
 function H.Replaces(source)
  return activeSources[source]==true
@@ -102,6 +140,25 @@ function H.HasConfiguredBars()
 end
 local placementPaths={}
 for source,key in pairs(optionsBySource)do placementPaths['horizontalTimers.'..key..'Placement']=source end
+function H.ResourceOwner(source)
+ if not optionsBySource[source]then return end
+ return hasResourcesTimer(E.Settings('resources'),source)
+end
+-- Invoked only by an explicit Add in Resources. Reuse an existing priority
+-- list when changing its route instead of creating a second cast or swing.
+function H.PlaceInResources(source,side,segment)
+ if InCombatLockdown()then return false,'Change the timer placement outside combat.'end
+ local L=R.TimerLanes
+ local key=H.ResourceOwner(source)
+ if not key then
+  local ok
+  ok,key=L.AddLane(side,segment,source)
+  if not ok then return ok,key end
+ end
+ local ok,msg=R.Set('horizontalTimers.'..optionsBySource[source]..'Placement',3)
+ if ok==false then return ok,msg end
+ return true,key
+end
 local setResource=R.Set
 R.Set=function(path,value,defer)
  local source=placementPaths[path]
@@ -410,15 +467,21 @@ local function layout(bar,id,preview)
  else bar:SetPoint('CENTER',UIParent,'BOTTOM',0,id=='targetSwing'and 159 or id=='playerSwing'and 143 or 90)end
  local size=math.max(7,math.min(15,height-2))
  if storm then size=math.max(7,size-3)end
+ size=math.max(7,math.min(height-2,H.config.timerFontSize or size))
+ bar.outline=H.config.timerOutline==1 and ''or H.config.timerOutline==3 and'THICKOUTLINE'or'OUTLINE'
  bar.labelSize,bar.lastSpell,bar.timerSpace=size,nil,nil
  styleBar(bar,width,height,storm,cast)
- C.Font(bar.name,size,'OUTLINE');C.Font(bar.time,size,'OUTLINE')
+ C.Font(bar.name,size,bar.outline);C.Font(bar.time,size,bar.outline)
  bar.spark:SetTexture(storm and [[Interface\AddOns\EpochModsStormscion\Media\CPA\CastSpark.tga]]or [[Interface\CastingBar\UI-CastingBar-Spark]])
- bar.spark:SetAlpha(1)
+ bar.spark:SetAlpha(H.sparkPower or 1)
+ if bar.trim then bar.trim.edge:SetAlpha(H.sparkPower or 1)end
  bar.spark:SetSize(storm and math.min(7,height*.37)or 9,storm and bar.coreHeight*1.12 or height+5)
 end
 local function write(text,value)if text:GetText()~=value then text:SetText(value)end end
 local function readout(remaining,storm)
+ local precision=H.config and H.config.timerPrecision
+ if precision==2 then return tostring(math.ceil(remaining))end
+ if precision==3 then return string.format('%.1f',math.ceil(math.max(0,remaining)*10)/10)end
  if storm and remaining<=9.9 then return string.format('%.1f',math.ceil(math.max(0,remaining)*10)/10)end
  if remaining<1 then return string.format('%.1f',math.floor(math.max(0,remaining)*10)/10)end
  return tostring(math.ceil(remaining))
@@ -427,7 +490,7 @@ function H.WriteLabels(bar,spell,ready,remaining,rank)
  local clock=ready and ''or readout(remaining,bar.stormStyle)
  write(bar.time,clock)
  -- Reserve the decimal countdown throughout the cast so the name stays still.
- local space=math.ceil(math.max(3,#clock)*bar.labelSize*.56)+3
+ local space=math.ceil(math.max(H.config and H.config.timerPrecision==3 and 4 or 3,#clock)*bar.labelSize*.56)+3
  spell=spell or ''
  rank=(bar.showRank or bar.downrank)and rank or nil
  if bar.lastSpell~=spell or bar.timerSpace~=space or bar.lastRank~=rank then
@@ -440,7 +503,7 @@ function H.WriteLabels(bar,spell,ready,remaining,rank)
   local value=spell
   if E.FitUnitName and spell~=''then
    repeat
-    C.Font(bar.name,size,'OUTLINE')
+    C.Font(bar.name,size,bar.outline)
     value=E.FitUnitName(bar.name,spell,available-(rank and math.ceil((#rank+1)*size*.6)or 0))
     size=size-1
    until value==spell or size<math.max(9,bar.labelSize-2)
@@ -495,7 +558,7 @@ local function paint(bar,value,remaining,duration,spell,channel,ready,color,rank
    if duration>=.8 and not (E.ReducedMotion and E.ReducedMotion())then
     pulse=(.5-.5*math.cos(value*math.pi*2*math.min(3,math.floor(duration+.5))))^2
    end
-   bar.spark:SetAlpha(.62+.24*pulse)
+   bar.spark:SetAlpha((.62+.24*pulse)*(H.sparkPower or 1))
    local radius=bar.shapeVersion.radius-bar.inset
    local depth=math.min(fillWidth-bar.inset,finish-fillWidth)
    local cut=depth<radius and radius-math.sqrt(math.max(0,depth*(2*radius-depth)))or 0
@@ -526,15 +589,21 @@ local function healingSpell(name)
   end
   if E.HealPredictionBackend then add(E.HealPredictionBackend.DirectHealFamilies or {})end
   -- Group heals, healing channels, pet heals and first aid.
-  add({596,32546,1064,740,64843,47540,755,136,746})
+  add({5185,8936,2061,2060,635,19750,331,8004,596,32546,1064,740,64843,47540,755,136,746})
  end
  return healingNames[name]
 end
-local function castColor(channel,name,preview)
- local base=channel and lanes.separateChannelColor and(lanes.channelColor or defaults.channelColor)or(lanes.castColor or defaults.castColor)
- if H.config.contextCastColors~=false then
+function H.CastPalette(channel,name,preview,manual,resource)
+ local cfg=H.config or defaults
+ local palette=lanes or defaults
+ local base=channel and palette.separateChannelColor and(palette.channelColor or defaults.channelColor)or manual or palette.castColor or defaults.castColor
+ if cfg.contextCastColors~=false and not(resource and cfg.resourceStyleOverride)then
   base=(preview or healingSpell(name))and healTint or channel and channelTint or goldTint
  end
+ return base
+end
+local function castColor(channel,name,preview)
+ local base=H.CastPalette(channel,name,preview)
  return R.AuraColors and R.AuraColors.Color('cast',base)or base
 end
 function H.PaintCastPreview(bar,progress,refresh)
@@ -688,16 +757,8 @@ local function settingsSections()
   placement(2,'Player cast bar',{'Native','Horizontal','Resources','Hidden'}),
   {key=prefix..'castStyle',label='Cast bar style',type='select',options={'Native-like','Storm (default)'},default=2,
    visible=function()return H.Placement(2)==2 end,tooltip='Storm uses a rounded frame and a gold countdown in tenths for the last ten seconds.'},
-  {key=prefix..'showCastIcon',label='Show spell icon',type='toggle',default=true,
-   visible=function()return H.Placement(2)==2 and (not H.config or H.config.castStyle~=1)end,tooltip='Show the spell in the rounded end of the Storm bar at sizes of 100 by 12 or larger.'},
-  {key=prefix..'contextCastColors',label='Color by spell type',type='toggle',default=true,
-   visible=function()return H.Placement(2)==2 end,tooltip='Green for known heals, blue for other channels and gold for other spells. Disable to use your configured colors.'},
-  {key=prefix..'showCastSpark',label='Moving spark',type='toggle',default=true,
-   visible=function()return H.Placement(2)==2 end,tooltip='Show a vertical spark along the moving edge of the cast.'},
   {key=prefix..'showLagSpark',label='Lag spark',type='toggle',default=false,
    visible=function()return H.Placement(2)==2 end,tooltip='Mark the estimated latency before a cast or channel ends. The preview uses 150 ms.'},
-  {key=prefix..'showSpellRank',label='Always show spell rank',type='toggle',default=false,
-   visible=function()return H.Placement(2)==2 end,tooltip='Lower ranks always show their number, for example Healing Touch 4. Enable to show your highest learned rank too.'},
   {key=prefix..'showNativeCast',label='Also show native player cast bar',type='toggle',
    getDefault=function()
     local resource=E.Settings('resources')
@@ -721,7 +782,27 @@ local function settingsSections()
  end
  cast[#cast+1]={type='action',label='Arrange horizontal bars',toolbar='module',arrange='horizontalTimers',
   visible=H.HasConfiguredBars,tooltip='Move enabled cast and swing bars. Click a bar to set its size, scale and border.'}
- return {{id='horizontal_timers',title='Cast bars',fields=cast},{id='horizontal_swings',title='Swing bars',fields=swings}}
+ local appearance={
+  {type='action',label='Use shared style',action=H.UseSharedStyle,visible=function()return H.config and H.config.resourceStyleOverride end,
+   tooltip='This profile has a separate Resources look. Use the shared palette, text and spark settings for both displays.'},
+  {key=prefix..'contextCastColors',label='Color by spell type',type='toggle',default=true,tooltip='Healing spells use green, channels blue and other casts gold. Conditional colors take priority.'},
+  {key='lanes.castColor',label='Cast color',type='color',rgbOnly=true,visible=function()return not H.CastOption('contextCastColors')end},
+  {key='lanes.separateChannelColor',label='Separate channel color',type='toggle',visible=function()return not H.CastOption('contextCastColors')end},
+  {key='lanes.channelColor',label='Channel color',type='color',rgbOnly=true,visible=function()return not H.CastOption('contextCastColors')and lanes and lanes.separateChannelColor end},
+  {key='lanes.swingColor',label='Swing color',type='color',rgbOnly=true},
+  {key=prefix..'showCastSpark',label='Moving spark',type='toggle',default=true},
+  {key=prefix..'sparkIntensity',label='Spark intensity (%)',type='range',min=10,max=100,step=5,default=100,applyMode='live',visible=function()return H.CastOption('showCastSpark')end},
+  {key=prefix..'timerPrecision',label='Timer precision',type='select',options={'Automatic','Seconds','Tenths'},default=1},
+  {key=prefix..'timerFontSize',label='Timer text size',type='range',min=7,max=24,step=1,default=12,applyMode='live',tooltip='Horizontal bars cap text at the available height.'},
+  {key=prefix..'timerOutline',label='Timer outline',type='select',options={'None','Outline','Thick outline'},default=2},
+  {key=prefix..'showCastIcon',label='Show spell icon',type='toggle',default=true,
+   visible=function()return H.Placement(2)==2 and (not H.config or H.config.castStyle~=1)end,tooltip='Show spell artwork on Storm bars at least 100 by 12.'},
+  {key=prefix..'showSpellRank',label='Always show spell rank',type='toggle',default=false,
+   visible=function()return H.Placement(2)==2 end,tooltip='Lower ranks always show their number. Enable to show the highest rank too.'},
+ }
+ for _,f in ipairs(appearance)do f.module='resources'end
+ H.appearance={id='cast_swing_appearance',title='Cast & swing appearance',fields=appearance}
+ return {{id='horizontal_timers',title='Cast bars',fields=cast},{id='horizontal_swings',title='Swing bars',fields=swings},H.appearance}
 end
 C.schemas.horizontalBars={title='Horizontal Bars',noMaster=true,hideActions=true,focusSections=true,sections=settingsSections()}
 end

@@ -3,7 +3,7 @@
 do
 local E=EpochModsStormscion;local R=E.Resources;local L=R.TimerLanes
 local base={'otherOutside','otherInside','anchorFree','shared','shieldFree'}
-local suffixes={'Source','Ids','Custom','Color','DisabledSource','Items','Deleted','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','Reveal','IconRing'}
+local suffixes={'Source','Ids','Custom','Color','DisabledSource','Items','Deleted','Opacity','BackdropColor','BackdropOpacity','OocFade','OocOpacity','Reveal','IconRing','TickerStyle','ShowBar','IconMode','IconSpell','Value','Visibility'}
 local EMPTY={}
 local labels={health='Health',mana='Power',shield='Shield'}
 local function clear(t)for k in pairs(t)do t[k]=nil end end
@@ -38,11 +38,20 @@ function L.BarAllowed(source,item,aura,key,preview)
  local horizontal=R.HorizontalTimers
  if horizontal and (horizontal.BlocksResources and horizontal.BlocksResources(source)or horizontal.Replaces(source))then return false end
  if source==9 and R.Swings and R.Swings.PlayerBarHidden and not preview and not API.Preview()and R.Swings.PlayerBarHidden()then return false end
+ if key and not preview and not API.Preview()then
+  local vis=(L.config or L.GetSettings())[key..'Visibility']
+  if vis==2 and not UnitAffectingCombat('player')or vis==3 and UnitAffectingCombat('player')then return false end
+ end
  if key and (L.config or L.GetSettings())[key..'Reveal'] and source~=1 then return true end
  local mode=L.DisplayMode('timer');return mode=='all'or(mode=='essential'and L.IsEssential(source,item,aura))
 end
 function L.IconAllowed(source,item,aura)
  local mode=L.DisplayMode('icon');return mode=='all'or(mode=='essential'and L.IsEssential(source,item,aura))
+end
+function L.ValueWanted(key,fallback)
+ local v=L.config and L.config[key..'Value']
+ if v~=nil then return v end
+ return fallback
 end
 local function definition(c,key)
  for _,d in ipairs(c.extraLanes or{})do if d.key==key then return d end end
@@ -299,14 +308,18 @@ end
 local layout=L.GetLayout
 local textFlags={'','OUTLINE','THICKOUTLINE',none='',outline='OUTLINE',thick='THICKOUTLINE'}
 local previewRoutes={[1]='Native',[2]='Horizontal',[4]='Hidden'}
-local function previewReadout(item,s,db)
- local shield=item.key=='shield'
- local color=db.statusTextInherit~=false and item.color or s.textColor or item.color
- item.previewTextColor=color
+function L.UpdatePreviewMeterReadout(item,db)
+ local kind=item.previewShieldOnly and 'shield'or item.key
+ local s=db[kind]
+ local shield=kind=='shield'
+ local color,alpha=R.MeterReadoutColor(kind,s)
+ item.statusText=item.previewValue
+ if kind=='mana'then item.statusText=R.FormatFormPowerReadout(kind,item.statusText,2900)end
+ item.previewTextColor={color[1],color[2],color[3],alpha}
  item.previewTextSize=shield and s.textFontSize or (s.fontSize or 14)*(s.textScale or 100)/100
  item.previewTextOutline=textFlags[shield and s.textOutline or s.outline]
- if item.mergeMode and item.showStatus and item.statusText and not db.shield.hideText then
-  local tint=db.statusTextInherit~=false and item.shieldColor or db.shield.textColor or item.shieldColor
+ if not item.previewShieldOnly and item.mergeMode and item.showStatus and item.statusText and not db.shield.hideText then
+  local tint=R.MeterReadoutColor('shield',db.shield)
   local value=('|cff%02x%02x%02x635|r'):format(math.floor(tint[1]*255+.5),math.floor(tint[2]*255+.5),math.floor(tint[3]*255+.5))
   if db.shield.stackedReadout~=false then item.statusText=value..'\n'..item.statusText
   else local first,rest=item.statusText:match('^([^\n]*)(.*)$');item.statusText=first..'/'..value..rest end
@@ -332,23 +345,18 @@ function L.GetLayout(useSettings)
     if item.kind=='meter'then
      local power=R.PowerType and R.PowerType()or 0
      if item.key=='shield'then
-      item.statusText='635';item.showStatus=not db.shield.hideText
+      item.previewValue='635';item.showStatus=not db.shield.hideText
      else
       local settings=db[item.key];local mode=R.ReadoutMode(settings)
       local samplePower=power==3 and 65 or(power==1 and 25 or(power==2 and 55 or(power==6 and 40 or 2900)))
       local health=item.key=='health'
-      item.statusText=R.FormatMeterValue(settings,health and 2100 or samplePower,health and 72 or (power==0 and 58 or samplePower),item.key)
-      if R.FormatFormPowerReadout then item.statusText=R.FormatFormPowerReadout(item.key,item.statusText,2900)end
+      item.previewValue=R.FormatMeterValue(settings,health and 2100 or samplePower,health and 72 or (power==0 and 58 or samplePower),item.key)
       item.showStatus=settings.textEnabled and mode~=1
-      if not useSettings and item.mergeMode and not db.shield.hideText then
-       if db.shield.stackedReadout~=false then item.statusText='635\n'..item.statusText
-       else local value,rest=item.statusText:match('^([^\n]*)(.*)$');item.statusText=value..'/635'..rest end
-      end
      end
      item.previewBackdrop=db[item.key].background
+     L.UpdatePreviewMeterReadout(item,db)
      if useSettings then
       local settings=db[item.key]
-      previewReadout(item,settings,db)
       item.previewReverse=settings.reverse
       item.previewFraction=item.key=='health'and .72 or item.key=='mana'and .58 or .36
      end
@@ -360,37 +368,73 @@ function L.GetLayout(useSettings)
      item.role=(labels[item.segment]or'Independent')..' bar'
      item.fillOpacity=L.FillOpacity(item.key);item.background,item.backgroundOpacity=L.Backdrop(item.key)
      local items=L.GetItems(item.key)or{};local first=items[1]
+     if #items>1 then
+      local chosen=L.SelectListItem({key=item.key,items=items},GetTime(),true)
+      if chosen then
+       first=chosen;item.color=L.ItemColor(first);item.label=L.ItemName(first)..' +'..(#items-1)
+       item.combo=first.source==11
+      end
+     end
+     item.previewEntry=first
      local source=first and(first.type=='timer'and first.source or 7)or item.source
      item.previewVisible=item.enabled and L.BarAllowed(source,first,nil,item.key,true)
      local horizontal=R.HorizontalTimers
      if item.enabled and not item.previewVisible and horizontal and horizontal.Placement then
       local placement=horizontal.Placement(source)
       item.previewRoute=previewRoutes[placement]
+      if placement==1 and source~=2 then item.previewRoute='Off'end
+     end
+     if item.enabled and source==9 and not item.previewRoute and R.Swings and R.Swings.PlayerBarHidden and R.Swings.PlayerBarHidden()then
+      item.previewRoute='Hidden in Cat Form';item.previewHint='Turn off Hide player attack bar in Cat Form under Resources → Timer bars.'
+     elseif item.previewRoute then item.previewHint='Live placement is '..item.previewRoute..'. Change it under Cast & Swing.'
+     elseif item.enabled and not item.previewVisible then
+      item.previewRoute='Filtered';item.previewHint='The display filter hides this timer. Enable it here or mark an effect as essential.'
      end
      item.statusText=(source==2 or source==9 or source==10)and'1'or nil
      local owner=item.segment=='shield'and(db.shield.attach==2 and'mana'or'health')or item.segment
      item.showStatus=owner and db[owner].textEnabled
-     if source==2 and c.separateChannelColor then item.color=c.channelColor end
-     if (source==12 or source==13 or c[item.key..'IconRing'])and item.previewVisible then
+     if source==2 then
+      if horizontal and horizontal.CastPalette and horizontal.config then
+       item.color=horizontal.CastPalette(true,nil,true,item.color,true)
+       if R.AuraColors then item.color=R.AuraColors.Color('cast',item.color)end
+      elseif c.separateChannelColor then item.color=c.channelColor end
+     end
+     local mode=c[item.key..'IconMode']
+     if mode~=1 and (source==12 or source==13 or c[item.key..'IconRing'])and item.previewVisible then
       for _,entry in ipairs(items)do
        local auraSource=entry.type=='timer'and entry.source or 7
        if (auraSource==12 or auraSource==13 or auraSource>=4 and auraSource<=7)and entry.icon and L.BarAllowed(auraSource,entry,nil,item.key)then
         item.icon,item.showIcon,item.iconRingWidth=entry.icon,true,L.CurrentWidth(auraSource,c)
         item.tickerGain=auraSource==12 and 20 or auraSource==13 and 45 or nil
+        item.tickerFill=item.tickerGain and c[item.key..'TickerStyle']~=2
+        item.tickerArt=item.tickerGain and (mode==3 or c[item.key..'Value']==false)
         item.iconRingProgress=item.tickerGain and .62 or .65
         item.color=L.ItemColor(entry)
         break
        end
       end
      end
-     if not item.iconRingWidth and item.showStatus and L.IconAllowed(source,first)and(source==4 or source==5 or source==6 or source==7)then
+     if mode~=1 and not item.iconRingWidth and (mode or L.IconAllowed(source,first))and(source==3 or source==4 or source==5 or source==6 or source==7)then
       item.icon=L.DurationIconArt(source,first);item.showIcon=item.icon~=nil
      end
+     if mode==3 and item.showIcon then item.icon=L.CustomIcon(c,item.key,item.icon)end
+     if c[item.key..'Value']==false then item.tickerGain=nil;item.statusText=nil;item.showStatus=false
+     elseif c[item.key..'Value']then
+      if source>=3 and source<=7 then item.statusText='8'end
+      item.showStatus=true
+     end
+     if horizontal and horizontal.TimerText and (source==2 or source==9 or source==10)then
+      local precision
+      item.previewTextSize,item.previewTextOutline,precision=horizontal.TimerText(db,12,'OUTLINE')
+      if item.showStatus and precision==3 then item.statusText='1.5'end
+     end
+     item.showBar=c[item.key..'ShowBar']
     end
     kept[#kept+1]=item
    end
   end
   group.items=kept
+  if L.ReadoutModel then group.readouts=L.ReadoutModel(c,side,kept)end
  end
  return model
 end
@@ -432,6 +476,7 @@ function L.SetSegmentEnabled(kind,wanted,side)
 end
 function L.RemoveSegment(kind)
  if not labels[kind]then return false,'Unknown resource segment.'end
+ if L.DetachReadouts then L.DetachReadouts(kind)end
  local _,db=L.GetSettings();db[kind].previewRemoved=true
  return L.SetSegmentEnabled(kind,false)
 end
@@ -456,6 +501,7 @@ local function forget(c,key)
 end
 function L.RemoveLane(key)
  local c=L.GetSettings();if not valid(key)then return false,'Unknown bar.'end
+ if L.DetachReadouts then L.DetachReadouts(key)end
  forget(c,key)
  local extra=false
  for i=#(c.extraLanes or{}),1,-1 do if c.extraLanes[i].key==key then table.remove(c.extraLanes,i);extra=true end end
@@ -526,6 +572,7 @@ function L.SendLane(key,side,segment)
  local binding=definition(c,key)
  if not binding then c.placements=c.placements or{};binding={};c.placements[key]=binding end
  binding.segment=target.key;binding.edge=side=='left'and-1 or 1;binding.rank=-GetTime()
+ for _,d in ipairs(c.readouts or EMPTY)do if d.anchor==key then d.side=side end end
  local root=ownerRoot(target.key,db);local seq=sequenceFor(c,root,model[side].items)
  local at
  for i,k in ipairs(seq)do if k==target.key then at=i;break end end
@@ -560,6 +607,8 @@ function L.MoveLane(key,step)
 end
 function L.ResetAssignments()
  local c,db=L.GetSettings()
+ for _,d in ipairs(c.readouts or EMPTY)do forget(c,d.key);c[d.key..'Size']=nil;c[d.key..'Gap']=nil end
+ c.readouts=nil
  for _,key in ipairs(L.keys)do
   forget(c,key)
   if E.RemoveResourceSearchSection then E.RemoveResourceSearchSection('lane_'..key)end

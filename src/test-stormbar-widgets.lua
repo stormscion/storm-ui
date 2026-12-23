@@ -327,10 +327,16 @@ expect(value('reputation','progress'),'30%')
 expect(value('reputation'),'Gadgetzan · 30%')
 assert(has(card('reputation'),'Points remaining=4200'))
 expect(value('quests'),'3 in log, 1 ready')
+assert(B.ReadProgress({id='quests'},{})==1/3)
+assert(B.ReadProgress({id='durability'},{})==.5)
+assert(B.widgets.bags.progress(8,20)==.6 and not B.widgets.bags.progress(0,0))
+assert(B.widgets.reputation.progress('Goblin',3,-3000,0,-1500)==.5)
+assert(B.widgets.reputation.progress('Town',8,42000,42000,42000)==1)
 local questTip=card('quests')
 assert(has(questTip,'Ready') and has(questTip,'Tracked') and not has(questTip,'Failed'))
 function GetNumQuestLogEntries() return 2,3 end
 expect(value('quests'),'3 in log, 1+ ready')
+assert(B.ReadProgress({id='quests'},{})==nil,'a collapsed log is not a complete progress sample')
 function GetNumQuestLogEntries() return 1,3 end
 expect(value('quests'),'3 in log')
 expect(value('quests','ready'),nil)
@@ -357,6 +363,46 @@ expect(value('mail'),'Unread')
 assert(has(card('mail'),'Auction House') and has(card('mail'),'Adra'))
 function HasNewMail() return 0 end
 expect(value('mail'),'No new mail')
+do
+    local messages={
+        {'Mira','Supplies',10101,0,3,2,true},
+        {'Auction House','Sold',20400,0,1,0,0},
+        {'Suri','|Tbad|t\nRequest',0,1500,.4,1,1},
+        {'Почта',string.rep('Ж',30),0,0,28,nil,false},
+    }
+    local reads=0
+    function GetInboxNumItems()return #messages,#messages+2 end
+    function GetInboxHeaderInfo(i)reads=reads+1;return nil,nil,unpack(messages[i],1,7)end
+    function GetInboxText()error('hover must never open mail')end
+    B.MailChanged('MAIL_SHOW')
+    B.MailChanged('MAIL_INBOX_UPDATE')
+    local tip=card('mail')
+    local list=table.concat(tip.lines,'\n')
+    assert(has(tip,'Inbox=4/6 loaded')and list:find('Unread · 2') and list:find('Read · 2'))
+    assert(list:find('Sold')<list:find('Supplies')and list:find('1g 1s 1c')and list:find('COD 15s'))
+    assert(list:find('INV_Misc_Bag_10:13:13|t 2')and list:find('<1d')and not list:find('|Tbad'))
+    assert(list:find(string.rep('Ж',25)..'|r') and not list:find(string.rep('Ж',26)))
+    messages[2][7]=1
+    B.MailChanged('MAIL_INBOX_UPDATE')
+    local _,count=B.widgets.mail.data()
+    expect(count,'1+')
+    B.MailChanged('MAIL_CLOSED')
+    local before=reads
+    B.MailChanged('MAIL_INBOX_UPDATE')
+    assert(has(card('mail'),'Last mailbox visit=4/6 loaded')and reads==before)
+    B.MailChanged('UPDATE_PENDING_MAIL')
+    expect(value('mail'),'No new mail')
+    for i=5,30 do messages[i]={'Seller',tostring(i),0,0,10,1,false}end
+    B.MailChanged('MAIL_SHOW')
+    tip=card('mail')
+    assert(#tip.lines==12 and has(tip,'24 more at the mailbox'))
+    messages={}
+    GetInboxNumItems=function()return 0,0 end
+    B.MailChanged('MAIL_INBOX_UPDATE')
+    assert(has(card('mail'),'No new mail')and not table.concat(card('mail').lines):find('Supplies'))
+    B.MailChanged('MAIL_CLOSED')
+    GetInboxText,GetInboxHeaderInfo,GetInboxNumItems=nil,nil,nil
+end
 local queued,opened,scans=true,false,0
 function LFG_Toggle()opened=true end
 leaveQueueButton={IsShown=function()return queued end}

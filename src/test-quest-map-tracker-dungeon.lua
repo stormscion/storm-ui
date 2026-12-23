@@ -236,7 +236,19 @@ do
  canvas:SetSize(700,480);canvas.scripts.OnSizeChanged()
  equal(view.pageCount,1,'larger map refits all items')
  assert(view.bossLayout~=layout,'resize invalidates loot layout')
+ local oldInfo,reads=GetItemInfo,0
+ E.GearRack={config={enabled=true,comparisonEnabled=true}}
+ function GetItemInfo(id)reads=reads+1;return 'Test','item:'..id,3 end
+ function E.PaintGearUpgrade(slot,link)slot.testAdvice=link end
+ view.search:SetText('blade')
+ view.scripts.OnUpdate(view,.08)
  view.search:SetText('blade sword')
+ view.scripts.OnUpdate(view,.08)
+ equal(reads,0,'no equipment scans while editing a loot search')
+ view.scripts.OnUpdate(view,.05)
+ equal(reads,3,'only compare the visible matches once')
+ equal(view.results.rows[1].testAdvice,'item:100','upgrade check receives new link after typing')
+ equal(view.scripts.OnUpdate,nil,'no idle search callback')
  equal(#view.matches,3,'search includes exact, prefix and fuzzy matches for own faction')
  equal(view.matches[1].item.id,100,'exact term ranks first')
  equal(view.matches[2].item.id,101,'prefix ranks above fuzzy')
@@ -252,9 +264,190 @@ do
  view.search:SetText('hard reward')
  equal(view.matches[1].item.id,999,'search index refreshes for hard-mode loot')
  loot.Close()
+ equal(view.scripts.OnUpdate,nil,'closing cancels queued comparisons')
+ GetItemInfo=oldInfo
+ E.GearRack,E.PaintGearUpgrade=nil,nil
  equal(view.bossLayout,nil,'closing releases cached layout')
  loot.Open(canvas,context,'^New Boss|\nR||200|3|1|1|New Reward|Icon||')
  equal(view.bossLayout.items[1].id,200,'reopening uses current pack data')
+end
+
+do
+ methods.RegisterForClicks,methods.SetDesaturated=noop,noop
+ methods.SetScrollChild,methods.SetVerticalScroll=noop,noop
+ function methods:SetPoint(...)self.point={...}end
+ function methods:GetStringHeight()return 72 end
+ function methods:Enable()self.disabled=false end
+ function methods:Disable()self.disabled=true end
+ local packReads,lockoutReads,lootOpen=0,0,nil
+ local area,token,floor=762,'ScarletMonastery',2
+ local enabled,installed=true,true
+ local settings={provider=3}
+ local E={QuestingLoader={art={},IsCommission=noop},Questing={IsDungeonStartTracked=noop,IsDungeonTurnInTracked=noop,
+  SetDungeonPartySharing=noop},
+  ModuleEnabled=function()return enabled end,Settings=function()return settings end,
+  DungeonLootLoader={HasData=function()return installed end,LoadPack=function()
+   packReads=packReads+1;return {scarletmonastery='bosses',glittermurkmines='mines',uldaman='ruins'}
+  end},
+  DungeonLoot={IsOpen=function()return lootOpen~=nil end,Close=function()lootOpen=nil end,
+   SetQuestInsets=noop,Open=function(_,context,data)lootOpen=context;lootOpen.data=data end}}
+ EpochModsStormscion=E
+ function GetCurrentMapAreaID()return area end
+ function GetMapInfo()return token end
+ function GetCurrentMapDungeonLevel()return floor end
+ function GetInstanceInfo()return 'Uldaman','party',2,nil,5 end
+ function GetNumSavedInstances()lockoutReads=lockoutReads+1;return 2 end
+ function GetSavedInstanceInfo(i)
+  if i==1 then return 'Uldaman',21,4000,2,true end
+  return 'Scarlet Monastery: Library',23,3660,1,true
+ end
+ WorldMapFrame=frame();WorldMapButton=frame(WorldMapFrame);WorldMapButton:SetSize(410,265)
+ dofile('epoch-mods-quest-data.lua')
+ dofile('epoch-mods-quest-model.lua')
+ dofile('epoch-mods-quest-views.lua')
+ dofile('epoch-mods-dungeon-loot-index.lua')
+ dofile('epoch-mods-dungeon-loot-map.lua')
+ E.QuestData.provider='Epoch'
+ local lootAnchor
+ E.DungeonLootLoader.QuestControls=function(view,anchor)
+  lootAnchor=anchor
+  E.DungeonLootMap.QuestControls(view,anchor)
+ end
+ E.DungeonLootMap.ApplySettings(true)
+ local V=E.QuestViews
+ local offers={}
+ for i,status in ipairs({'active','ready','available','missing','missing','completed','unavailable','active'})do
+  offers[i]={quest={id=i,title='Quest '..i,level=30},status=status=='missing'and 'unavailable'or status,
+   preparation=status}
+ end
+ V.ShowDungeonMap('Scarlet Monastery',offers,{},true)
+ local view=V.ShowWorldControls(nil,false,false,true,true,false)
+ local panel,toggle=view.dungeonPanel,view.dungeonToggle
+ local card=panel.card
+ local function click(b)b.scripts.OnClick(b,'LeftButton')end
+ assert(lockoutReads==1 and packReads==0 and card:IsVisible())
+ assert(toggle:IsVisible()and toggle:GetHeight()==22 and lootAnchor==toggle and not view.filter:IsShown())
+ click(toggle)
+ assert(settings.dungeonPrepCollapsed and toggle:IsVisible()and not panel:IsShown()and not card.events.UPDATE_INSTANCE_INFO)
+ V.ShowDungeonMap('Scarlet Monastery',offers,{},true)
+ assert(not panel:IsShown()and lockoutReads==1)
+ V.ShowDungeonMap(nil,nil,nil,true)
+ assert(not toggle:IsShown())
+ V.ShowDungeonMap('Scarlet Monastery',offers,{},true)
+ assert(toggle:IsVisible()and not panel:IsShown()and lockoutReads==1)
+ click(toggle)
+ assert(not settings.dungeonPrepCollapsed and card:IsVisible())
+ click(card.all)
+ click(panel.next);assert(panel.page==2)
+ click(panel.prepare)
+ assert(card:IsShown()and not panel.list:IsShown()and card.events.UPDATE_INSTANCE_INFO)
+ assert(card.filters.active.text=='Active  2'and card.filters.ready.text=='Ready  1')
+ assert(card.filters.missing.text=='Missing prerequisites  2'and card.filters.available.text=='Available  1')
+ assert(card.lockout.text=='Saved · Reset in 1h 01m'and card.note.text:find('all wings'))
+ floor=4
+ assert(E.QuestData.DungeonLockout('Scarlet Monastery')=='No saved lockout listed')
+ floor=2
+ assert(E.QuestData.DungeonLockout('Uldaman',1)=='No saved lockout listed')
+ assert(E.QuestData.DungeonLockout('Uldaman',2)=='Saved · Reset in 1h 07m')
+ assert(card.loot.text=='Loot · Epoch'and packReads==0)
+ click(card.loot)
+ assert(lootOpen.key=='scarletmonastery'and lootOpen.floor==2 and lootOpen.data=='bosses'and not lootOpen.difficulty)
+ assert(packReads==1)
+ click(card.filters.missing)
+ assert(panel.list:IsShown()and not card.events.UPDATE_INSTANCE_INFO and panel.page==1)
+ click(toggle);click(toggle)
+ assert(panel.filter=='missing'and panel.list:IsVisible())
+ assert(panel.rows[1].offer.quest.id==4 and panel.rows[2].offer.quest.id==5 and not panel.rows[3].offer)
+ local routed
+ E.Questing.ToggleDungeonMarker=function(offer)routed=offer end
+ panel.rows[2].scripts.OnClick(panel.rows[2],'RightButton')
+ assert(routed==offers[5])
+ click(panel.all);assert(panel.page==2 and panel.rows[1].offer.quest.id==7)
+ click(panel.prepare)
+ GetNumSavedInstances=nil
+ card.scripts.OnEvent(card,'UPDATE_INSTANCE_INFO')
+ assert(card.lockout.text=='Lockout unavailable')
+ function GetNumSavedInstances()return 0 end
+ V.ShowDungeonMap('Scarlet Monastery',{}, {unavailable='Quest index unavailable'},true)
+ assert(card.filters.active.text=='Active  ?'and card.note.text=='Quest index unavailable')
+ assert(card.lockout.text=='No saved lockout listed')
+ click(card.all);assert(panel.all.text=='All · ?');click(panel.prepare)
+ V.ShowDungeonMap('Scarlet Monastery',{}, {},true)
+ assert(card.filters.active.text=='Active  0'and card.all.text=='All quests  0')
+ installed=false
+ V.ShowDungeonMap('Scarlet Monastery',{offers[1]}, {history='Checking quest history…'},true)
+ assert(card.filters.active.text=='Active  1'and card.filters.available.text=='Available  ?')
+ assert(card.loot.text=='No loot data')
+ installed=true;area,token,floor=9000,'GlittermurkMines',1
+ V.ShowDungeonMap('Glittermurk Mines',offers,{},true)
+ assert(card:IsShown()and panel.page==1 and not panel.filter)
+ click(card.loot)
+ assert(lootOpen.key=='glittermurkmines'and lootOpen.data=='mines'and not lootOpen.difficulty)
+ area,token,floor=692,'Uldaman',1
+ V.ShowDungeonMap('Uldaman',offers,{difficulty=2},true)
+ click(card.loot)
+ assert(lootOpen.key=='uldaman'and lootOpen.difficulty==2 and lootOpen.data=='ruins')
+ area,token,floor=17,'Badlands',0
+ function GetInstanceInfo()return 'Uldaman','none' end
+ assert(not E.DungeonLootMap.Preparation('Uldaman',true)and packReads==3)
+ V.ShowDungeonMap(nil,nil,nil,true)
+ assert(not panel:IsShown()and not panel.offers and not card.events.UPDATE_INSTANCE_INFO and not toggle:IsShown())
+ print('PASS: on-demand preparation filters, pagination, saved instances, loot context and lazy packs')
+
+ local party={state='off',peers={},reported=0}
+ E.QuestData.OfferText,E.QuestData.DungeonDetails=noop,noop
+ function E.Questing.DungeonPartyStatus()return party end
+ function E.Questing.SetDungeonPartySharing(enabled)
+  settings.dungeonPartySharing=enabled
+  party=enabled and {state='waiting',peers={{name='Navi'},{name='Alric'}},reported=0}
+   or {state='off',peers={},reported=0}
+  V.RefreshDungeonParty()
+ end
+ E.Questing.RefreshDungeonParty=V.RefreshDungeonParty
+ local partyOnly={{quest={id=100,title='A quest another class can do',level=30,refs={}},
+  status='unavailable',partyOnly=true,mapHidden=true,reason='Unavailable for this character'}}
+ for _,offer in ipairs(offers)do offer.quest.refs={}end
+ area,token=692,'Uldaman'
+ V.ShowDungeonMap('Uldaman',offers,{partyIDs={},partyOffers=partyOnly},true)
+ assert(V.DungeonPartyVisible('Uldaman')and not V.DungeonPartyVisible('Scarlet Monastery'))
+ assert(card.share.text=='Party sharing: Off'and not card.share.disabled and card.partyQuests.disabled)
+ click(card.share)
+ assert(settings.dungeonPartySharing and card.share.text=='Party sharing: On')
+ assert(card.partyStatus.text=='Waiting for party opt-in')
+ assert(card.share.point[4]+card.share:GetWidth()<card.partyQuests.point[4])
+ assert(-card.share.point[5]+card.share:GetHeight()<-card.partyStatus.point[5])
+ assert(-card.lockout.point[5]<panel:GetHeight())
+ click(card.all)
+ assert(panel.rows[1].party.text=='?'and panel.rows[1].party:IsShown())
+ local row=panel.rows[1]
+ assert(row.name.point[4]+row.name:GetWidth()<row:GetWidth()+row.party.point[4]-row.party:GetWidth())
+ click(row)
+ local pane=view.dungeonDetails
+ assert(pane:IsVisible()and pane.body.text:find('Report pending',1,true))
+ party={state='sharing',peers={{name='Navi',rows={[1]={state='a',percent=0},[100]={state='r'}}},
+  {name='Alric',rows={[2]={state='a'}}}},reported=2}
+ V.RefreshDungeonParty()
+ assert(row.party.text=='1A 0R'and panel.rows[3].party.text=='0')
+ assert(pane.body.text:find('Navi',1,true)and pane.body.text:find('Active · 0%',1,true))
+ assert(pane.body.text:find('No active or ready quest',1,true))
+ click(panel.prepare)
+ assert(card.partyStatus.text=='2/2 reported · 2 active · 1 ready'and not card.partyQuests.disabled)
+ click(card.partyQuests)
+ assert(panel.filter=='party'and panel.rows[3].offer==partyOnly[1]and panel.rows[3].party.text=='0A 1R')
+ click(panel.rows[2])
+ assert(pane.body.text:find('Active · progress unknown',1,true))
+ WorldMapButton:SetSize(360,265)
+ V.RefreshDungeonLayout()
+ assert(panel.pageSize==3 and pane.below and pane:IsVisible())
+ assert(-pane.point[5]+pane:GetHeight()+panel:GetHeight()+36<=WorldMapButton:GetHeight())
+ party={state='waiting',peers={{name='Navi'},{name='Alric'}},reported=0}
+ V.RefreshDungeonParty()
+ assert(not panel.rows[1].offer and not pane:IsShown()and panel.status.text=='Party quest reports unavailable')
+ click(panel.prepare);click(card.share)
+ assert(not settings.dungeonPartySharing and card.partyQuests.disabled)
+ click(card.all)
+ assert(not panel.rows[1].party:IsShown()and panel.rows[1].name:GetWidth()==151)
+ print('PASS: party opt-in control, counts, party-only rows, progress detail, expiry and compact map layout')
 end
 
 print('Quest log, map pins, tracker editor and dungeon loot regressions passed')

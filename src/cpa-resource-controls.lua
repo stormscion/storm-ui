@@ -23,6 +23,25 @@ local getters={
  animation=function(d)return d.segmentAnimation~=false end,
 }
 R.Get=function(path)
+ if path:match('^lanes%.%a+TickerStyle$')then return get(path)==2 and 2 or 1 end
+ local track,option=path:match('^lanes%.(%a+)(ShowBar)$')
+ if not track then track,option=path:match('^lanes%.(%a+)(IconMode)$')end
+ if not track then track,option=path:match('^lanes%.(%a+)(Value)$')end
+ if not track then track,option=path:match('^lanes%.(%a+)(Visibility)$')end
+ if track then
+  local c=L.GetSettings()
+  if c[track..option]~=nil then return c[track..option]end
+  if option=='Visibility'then return 1 end
+  local first=(L.GetItems(track)or{})[1]
+  local ticker=first and(first.source==12 or first.source==13)
+  if option=='ShowBar'then return not ticker and not c[track..'IconRing']end
+  if option=='Value'then
+   local slot=L.slots[track]
+   if first and(first.source==2 or first.source==9 or first.source==10)and slot and slot.meter then return R.GetSettings()[slot.meter.kind].textEnabled end
+   return ticker or false
+  end
+  return (ticker or c[track..'IconRing']or first and L.IconAllowed(first.source or 7,first))and 2 or 1
+ end
  if path=='continuousMeters'then local db=data();return db.segmentCount==0 end
  if path=='lanes.comboNative'then local _,c=data();return c.comboStyle~=2 end
  local kind,style=path:match('^(%a+)%.(%a+)$')
@@ -48,6 +67,13 @@ R.Get=function(path)
  return get(path)
 end
 R.Set=function(path,value,defer)
+ local custom=path:match('^lanes%.(%a+)IconSpell$')
+ if custom and value~=''and(not tonumber(value)or not GetSpellInfo(tonumber(value)))then return false,'Enter a valid spell ID for the icon.'end
+ local iconKey=path:match('^lanes%.(%a+)IconMode$')
+ if iconKey and value==1 and not L.IsReadout(iconKey)then
+  local c=L.GetSettings()
+  if c[iconKey..'ShowBar']==nil then c[iconKey..'ShowBar']=true end
+ end
  if path=='continuousMeters'then
   local db=data()
   if value and db.segmentCount~=0 then db.lastSegmentCount=R.SegmentCount(db.segmentCount)end
@@ -163,7 +189,7 @@ format.tooltip='Choose how to show health and mana. Other powers and shields sho
 field(list,'common.abbreviated','Abbreviate values')
 field(list,'common.fontSize','Text size','range',8,32,1)
 field(list,'common.outline','Text outline','select',nil,nil,nil,{'None','Outline','Thick outline'})
-retain(list,'status_text',{'statusTextInherit','health.textColor','mana.textColor','shield.textColor'})
+retain(list,'status_text',{'statusTextInherit','statusTextAuraTint','health.textColor','mana.textColor','shield.textColor'})
 relabel(list,{statusTextInherit='Match meter color',['health.textColor']='Health text color',
  ['mana.textColor']='Power text color',['shield.textColor']='Shield text color'})
 for _,kind in ipairs({'health','mana','shield'})do
@@ -187,21 +213,36 @@ squares.tooltip='Show colored squares for the active debuff types below health.'
 for i=2,#list do list[i].visible=list[i].visible or textVisible end
 field(list,'common.warnings','Low health and mana warnings').tooltip=
  'Pulse the readout and flash the meter when crossing below 25% health or 10% mana.'
+if R.HorizontalTimers and R.HorizontalTimers.appearance then sections[#sections+1]=R.HorizontalTimers.appearance end
 list=section('lane_appearance','Timer bars')
-retain(list,'lane_appearance',{'lanes.width','lanes.castWidth','lanes.swingWidth','lanes.castColor','lanes.swingColor','lanes.hotColor','lanes.powerColor','lanes.debuffColor','lanes.fiveSecondColor','lanes.compact','lanes.timingGuides','lanes.sealTwistGuide','lanes.flashEnabled','lanes.flashRatio'})
+retain(list,'lane_appearance',{'lanes.width','lanes.castWidth','lanes.swingWidth','lanes.hotColor','lanes.powerColor','lanes.debuffColor','lanes.fiveSecondColor','lanes.compact','lanes.timingGuides','lanes.sealTwistGuide','lanes.flashEnabled','lanes.flashRatio'})
 relabel(list,{['lanes.width']='Duration bar width',['lanes.castWidth']='Cast width',['lanes.swingWidth']='Swing width',
  ['lanes.compact']='Move active bars inward',['lanes.flashRatio']='Flash threshold (%)'})
 local catSwing=field(list,'lanes.hideCatSwing','Hide player attack bar in Cat Form')
 catSwing.default=true;catSwing.visible=function()return UnitClass and select(2,UnitClass('player'))=='DRUID'end
-local separate=field(list,'lanes.separateChannelColor','Use a separate channel color');separate.default=false
-local channel=field(list,'lanes.channelColor','Channel color','color');channel.default={.25,.8,1};channel.rgbOnly=true
-channel.visibleWhen={key='lanes.separateChannelColor',equals=true}
+if not (R.HorizontalTimers and R.HorizontalTimers.appearance)then
+ retain(list,'lane_appearance',{'lanes.castColor','lanes.swingColor'})
+ local separate=field(list,'lanes.separateChannelColor','Use a separate channel color');separate.default=false
+ local channel=field(list,'lanes.channelColor','Channel color','color');channel.default={.25,.8,1};channel.rgbOnly=true
+ channel.visibleWhen={key='lanes.separateChannelColor',equals=true}
+end
 local resetBars=field(list,nil,'Reset bar assignments','action');resetBars.method='ResetTimerLanes'
 resetBars.tooltip='Restore the preset bar assignments. This removes custom bars and their priority lists.'
-list=section('combo','Combo points',nil,true)
+list=section('combo','Combo points')
+sections[#sections].visible=function()
+ local c=L.GetSettings()
+ for _,key in ipairs(L.keys)do
+  local source=c[key..'Source']
+  if not c[key..'Deleted']and (source==11 or source==8 and L.HasListCombo(L.GetItems(key)))then return true end
+ end
+ return false
+end
 field(list,'lanes.comboNative','Use native combo points')
 field(list,'lanes.comboCompact','Compact combo points').default=false
 field(list,'lanes.comboSize','Point size','range',6,32,1)
+local comboSpacing=field(list,'lanes.comboSpacing','Extra point spacing','range',0,20,1)
+comboSpacing.default=0;comboSpacing.applyMode='live'
+comboSpacing.tooltip='Adds space between adjacent points. In full mode, the row can extend past the meter ends.'
 local comboColor=field(list,'lanes.comboColor','Filled circles','color');comboColor.visibleWhen={key='lanes.comboStyle',equals=2}
 local comboEmpty=field(list,'lanes.comboEmptyColor','Empty circles','color');comboEmpty.visibleWhen={key='lanes.comboStyle',equals=2}
 list=section('shield','Shields')
@@ -237,11 +278,57 @@ function L.EnsureEditorSection(key)
  local id='lane_'..key
  for _,s in ipairs(sections)do if s.id==id then if E.AddResourceSearchSection then E.AddResourceSearchSection(s)end;return end end
  list=section(id,'Bar settings',nil,true)
+ local bottom=L.IsReadout and L.IsReadout(key)
+ local prefix='lanes.'..key
+ local function supportsIcon()
+  if bottom then return true end
+  for _,item in ipairs(L.GetItems(key)or{})do
+   local s=item.source
+   if item.type=='spell'or s and(s>=3 and s<=6 or s==12 or s==13)then return true end
+  end
+  return false
+ end
+ if not bottom then field(list,prefix..'ShowBar','Show bar').visible=supportsIcon end
+ local icon=field(list,prefix..'IconMode','Show icon','select',nil,nil,nil,{'None','Spell icon','Custom icon'})
+ icon.visible=supportsIcon
+ local art=field(list,prefix..'IconSpell','Icon spell ID','text')
+ art.visible=function()return supportsIcon()and R.Get(prefix..'IconMode')==3 end
+ art.tooltip='Use the artwork from any spell ID. The tracked spell stays the same.'
+ field(list,prefix..'Value','Show value').visible=function()
+  return bottom or supportsIcon()or L.HasListCast(L.GetItems(key))or L.HasListSwing(L.GetItems(key))
+ end
+ field(list,prefix..'Visibility','Visibility','select',nil,nil,nil,{'When active','In combat','Outside combat'}).visible=supportsIcon
+ if bottom then
+  separator(list,'Appearance')
+  field(list,prefix..'Size','Icon size','range',14,48,1).applyMode='live'
+  field(list,prefix..'Gap','Vertical gap','range',0,24,1).applyMode='live'
+  field(list,prefix..'IconRing','Show timer progress')
+ end
+ local style=field(list,prefix..'TickerStyle','Ticker style','select',nil,nil,nil,{'Fill from bottom','Outer ring'})
+ style.default=1
+ style.tooltip='Show the next energy or mana tick as a rising circle or a ring around the icon.'
+ style.visible=function()
+  if bottom and not R.Get(prefix..'IconRing')or not bottom and R.Get(prefix..'IconMode')==1 then return false end
+  for _,entry in ipairs(L.GetItems(key)or{})do
+   if entry.type=='timer'and(entry.source==12 or entry.source==13)then return true end
+  end
+  return false
+ end
+ if bottom then
+  field(list,nil,'Attach to bar','action').action=function()return E.ChooseReadoutAnchor(key)end
+  field(list,nil,'Detach and keep position','action').action=function()return L.SetReadoutAnchor(key,nil,false)end
+  field(list,nil,'Center in row','action').action=function()return L.SetReadoutAnchor(key,nil,true)end
+ end
  separator(list,'Effects and priority')
  local picker=field(list,'lanes.'..key..'Items','Priority list (first active wins)','spelllist');picker.laneKey=key
+ if bottom then
+  picker.noFlash=true;picker.help='The first active effect appears in this position.'
+  if E.AddResourceSearchSection then E.AddResourceSearchSection(sections[#sections])end
+  return
+ end
  list[#list+1]={type='action',label='Apply & edit spells',action=function()return E.OpenResourceSpellEffects(key)end,
   visible=function()return E.SpellEffects and E.OpenResourceSpellEffects end}
- separator(list,'Appearance and visibility')
+ separator(list,'Appearance')
  local ring=field(list,'lanes.'..key..'IconRing','Show timer around icon')
  ring.default=false
  ring.visible=function()
@@ -254,6 +341,7 @@ function L.EnsureEditorSection(key)
  field(list,'lanes.'..key..'Opacity','Fill opacity (%)','range',0,100,5)
  field(list,'lanes.'..key..'BackdropColor','Empty backdrop','color').rgbOnly=true
  field(list,'lanes.'..key..'BackdropOpacity','Backdrop opacity (%)','range',0,100,5)
+ separator(list,'Advanced')
  field(list,'lanes.'..key..'OocFade','Fade outside combat')
  local ooc=field(list,'lanes.'..key..'OocOpacity','Outside combat opacity (%)','range',0,100,5);ooc.visibleWhen={key='lanes.'..key..'OocFade',equals=true}
  if E.AddResourceSearchSection then E.AddResourceSearchSection(sections[#sections])end

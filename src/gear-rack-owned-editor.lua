@@ -714,7 +714,45 @@ local function createOptions(frame)
  tip(button(frame,'Unhide items',122,135,284,function()R.Data().hidden={};R.CloseFlyout()end),'Show all items you previously hid in swap menus.')
  return function()for _,setter in ipairs(setters)do setter()end end
 end
-local builders={createOptions,createSets,createEvents,createQueues,createSlots}
+local function createComparison(frame)
+ local host=E.GearRack
+ local fields={
+  {'comparisonSet','Reference equipment','Choose a saved set or the gear you currently wear.'},
+  {'comparisonRole','Comparison role','Choose which stats to emphasize. Any role shows the changes without an upgrade mark.'},
+ }
+ local toggle=check(frame,'Compare items in tooltips and bags',6,12,286,function(value)
+  host.SetOption('comparisonEnabled',value)
+ end,'Show stat changes in item tooltips and mark clear upgrades in bags.')
+ local update={}
+ for i,field in ipairs(fields)do
+  local key,caption,help=unpack(field)
+  local y=47+(i-1)*62
+  label(frame,caption,286,6,y)
+  local picker=entryMenu(frame,285,6,y+20,'',function()return host.ComparisonOptions(key)end,function(value)
+   local ok,message=host.SetOption(key,value)
+   if not ok and message then note(message)end
+   R.RefreshEditor()
+  end)
+  tip(picker,help)
+  update[i]=function()
+   local value=host.GetOption(key)
+   picker.value=value
+   local shown=key=='comparisonSet'and 'Saved set unavailable'or 'Any role'
+   for _,entry in ipairs(host.ComparisonOptions(key))do
+    if entry.value==value then shown=entry.label;break end
+   end
+   picker:SetText(shown)
+  end
+ end
+ local hint=label(frame,'Tooltips also show currently worn gear when you choose a saved set.',284,6,179)
+ hint:SetHeight(34)
+ if hint.SetWordWrap then hint:SetWordWrap(true)end
+ return function()
+  toggle:SetChecked(host.GetOption('comparisonEnabled'))
+  for _,refresh in ipairs(update)do refresh()end
+ end
+end
+local builders={createOptions,createSets,createEvents,createQueues,createSlots,createComparison}
 function R.GetEditor()
  if R.editor then return R.editor end
  local editor=CreateFrame('Frame','StormUIGearRackEditor',UIParent)

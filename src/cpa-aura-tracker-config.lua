@@ -216,6 +216,13 @@ for _,key in ipairs({'missing','procs','priorityDebuffs','triggers','cooldowns'}
  if key~='priorityDebuffs'then field('visibility','Visibility','select',nil,nil,nil,{'Always','Outside combat'})end
  if key=='missing'then
   field('partyCoverage','Show group buff reminders').tooltip='Counts party or raid members who need a tracked buff. Click to buff an eligible player in range outside combat.'
+  section.fields[#section.fields+1]={type='action',label='Bind auto-buffs',
+   tooltip='Hover a spell in the Auto-buff row and press a key. Delete clears it. Outside combat each press tries that spell, then unbound buffs in tracker order.',
+   action=function()
+    if InCombatLockdown()then return false,'Bind buffs outside combat.'end
+    if not T.BuffBindings()then return false,'Enable the missing buff tracker and add a learned buff first.'end
+    return E.Interface.StartQuickBind()
+   end}
   field('flashEnabled','Flash missing buffs','toggle')
   field('mainHandEnchant','Remind me to enchant my main hand').tooltip='Show a reminder when your main-hand weapon has no temporary enchant.'
   field('offHandEnchant','Remind me to enchant my off hand').tooltip='Show a reminder when your off-hand weapon has no temporary enchant.'

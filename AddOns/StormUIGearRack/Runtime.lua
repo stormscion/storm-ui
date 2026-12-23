@@ -634,16 +634,18 @@ function R.DeleteSet(name)
  R.Paint()
 end
 local cannotDualWield={DRUID=true,MAGE=true,PALADIN=true,PRIEST=true,WARLOCK=true}
-local function wieldingCapabilities()
+local function wieldingCapabilities(strict)
+ local class=UnitClass and select(2,UnitClass('player'))
  local dualWield
  if CanDualWield then dualWield=flag(CanDualWield())
+ elseif strict and IsSpellKnown then dualWield=flag(IsSpellKnown(674))
  else
-  local class=UnitClass and select(2,UnitClass('player'))
-  dualWield=not cannotDualWield[class]
+  if not strict or cannotDualWield[class]then dualWield=not cannotDualWield[class]end
  end
  local titanGrip
  if CanTitanGrip then titanGrip=flag(CanTitanGrip())
- elseif IsSpellKnown then titanGrip=flag(IsSpellKnown(46917))end
+ elseif IsSpellKnown then titanGrip=flag(IsSpellKnown(46917))
+ elseif strict and class and class~='WARRIOR'then titanGrip=false end
  return dualWield,titanGrip
 end
 local function fits(slot,equip,dualWield,titanGrip)
@@ -657,6 +659,603 @@ local function fits(slot,equip,dualWield,titanGrip)
  end
  if kind=='RANGED'then return equip=='INVTYPE_RANGED'or equip=='INVTYPE_RANGEDRIGHT'or equip=='INVTYPE_THROWN'or equip=='INVTYPE_RELIC'end
  return equip=='INVTYPE_'..kind or kind=='CHEST'and equip=='INVTYPE_ROBE'
+end
+local function equipRestriction(id,requiredLevel,source)
+ local level=UnitLevel and UnitLevel('player')
+ if level and requiredLevel and level<requiredLevel then return 'Requires level '..requiredLevel..'.'end
+ if source and C_PlayerInfo and C_PlayerInfo.CanUseItem then
+  local usable=C_PlayerInfo.CanUseItem(R.BaseID(id))
+  if (source=='bag'or usable~=nil)and not flag(usable)then
+   return 'The client reports that your character cannot equip this item.'
+  end
+ end
+end
+
+local titanTypes={[1]=true,[5]=true,[8]=true,['Two-Handed Axes']=true,['Two-Handed Maces']=true,['Two-Handed Swords']=true}
+local function titanWeapon(item)
+ local kind=item.subclassID or item.subclass
+ if kind and kind~=''then
+  if titanTypes[kind]then return true end
+  if type(kind)=='number'or kind=='Staff'or kind=='Staves'or kind=='Polearms'or kind=='Fishing Poles'then return false end
+  if GetItemSubClassInfo then
+   for _,id in ipairs({1,5,8})do if kind==GetItemSubClassInfo(2,id)then return true end end
+  end
+ end
+end
+
+-- Comparison and the swap menu share the same inventory-type, proficiency,
+-- dual wield and level checks. The comparison can also inspect native tooltip
+-- restrictions because its links need not exist in the player's bags.
+function R.ComparisonSlots(item)
+ local dual,titan=wieldingCapabilities(true)
+ local titanType=titan and titanWeapon(item)
+ local allowed={}
+ for slot=1,18 do
+  if slot~=4 and fits(slot,item.where,dual,titanType)then allowed[#allowed+1]=slot end
+ end
+ local reason=item.restriction or equipRestriction(item.id,item.requiredLevel,'link')
+ if #allowed==0 and item.where=='INVTYPE_WEAPONOFFHAND'and dual==false then
+  reason=reason or 'Requires Dual Wield for the off hand.'
+ end
+ local uncertain=(item.where=='INVTYPE_WEAPONOFFHAND'or item.where=='INVTYPE_WEAPON')and dual==nil
+ return allowed,reason,uncertain
+end
+
+-- A two-handed main hand consumes the off hand unless Titan Grip permits
+-- the combination. Staves and polearms never qualify.
+function R.ComparisonWeaponPair(main,off)
+ if not off then return true end
+ local dual,titan=wieldingCapabilities(true)
+ if off.where=='INVTYPE_WEAPON'or off.where=='INVTYPE_WEAPONOFFHAND'or off.where=='INVTYPE_2HWEAPON'then
+  if dual==nil then return nil,'Dual Wield for the off hand could not be verified.'end
+  if not dual then return false,'The reference off-hand weapon requires Dual Wield.'end
+ elseif not fits(17,off.where,dual,titan)then
+  return false,'The reference item does not fit the off hand.'
+ end
+ if not main then return off.where~='INVTYPE_2HWEAPON' end
+ if main.where~='INVTYPE_2HWEAPON'and off.where~='INVTYPE_2HWEAPON'then return true end
+ if dual==false or titan==false then return false end
+ local a,b=true,true
+ if main.where=='INVTYPE_2HWEAPON'then a=titanWeapon(main)end
+ if off.where=='INVTYPE_2HWEAPON'then b=titanWeapon(off)end
+ if a==false or b==false then return false end
+ if not dual or not titan or a==nil or b==nil then return nil end
+ return true
+end
+
+do
+local cache,cacheSize,scanner={},0
+local cacheLimit=384
+local slots={[1]='Head',[2]='Neck',[3]='Shoulders',[5]='Chest',[6]='Waist',[7]='Legs',
+ [8]='Feet',[9]='Wrists',[10]='Hands',[11]='Ring 1',[12]='Ring 2',[13]='Trinket 1',[14]='Trinket 2',
+ [15]='Back',[16]='Main hand',[17]='Off hand',[18]='Ranged'}
+local roles={
+ general={label='Any role'},
+ healing={label='Healing'},
+ tank={label='Tank'},
+ physical={label='Melee DPS'},
+ ranged={label='Ranged DPS'},
+ spell={label='Spell DPS'},
+}
+local groups={
+ all={healing=true,tank=true,physical=true,ranged=true,spell=true},
+ casters={healing=true,spell=true},
+ damage={physical=true,ranged=true,spell=true},
+ melee={tank=true,physical=true},
+ weaponDamage={physical=true,ranged=true},
+}
+local definitions,statByKey={},{}
+local function stat(key,label,role,...)
+ local entry={key=key,label=label,roles=groups[role]or {[role]=true}}
+ definitions[#definitions+1]=entry
+ statByKey[key]=entry
+ for i=1,select('#',...)do statByKey[select(i,...)]=entry end
+end
+stat('ITEM_MOD_STRENGTH_SHORT','Strength','physical')
+stat('ITEM_MOD_AGILITY_SHORT','Agility','weaponDamage')
+stat('ITEM_MOD_STAMINA_SHORT','Stamina','tank')
+stat('ITEM_MOD_INTELLECT_SHORT','Intellect','casters')
+stat('ITEM_MOD_SPIRIT_SHORT','Spirit','healing')
+stat('ITEM_MOD_HEALTH_SHORT','Health','tank')
+stat('ITEM_MOD_MANA_SHORT','Mana','casters')
+stat('RESISTANCE0_NAME','Armor','tank','ITEM_MOD_ARMOR_SHORT')
+stat('ITEM_MOD_DEFENSE_SKILL_RATING_SHORT','Defense rating','tank')
+stat('ITEM_MOD_DODGE_RATING_SHORT','Dodge rating','tank')
+stat('ITEM_MOD_PARRY_RATING_SHORT','Parry rating','tank')
+stat('ITEM_MOD_BLOCK_RATING_SHORT','Block rating','tank')
+stat('ITEM_MOD_BLOCK_VALUE_SHORT','Block value','tank','SHIELD_BLOCK_TEMPLATE')
+stat('ITEM_MOD_RESILIENCE_RATING_SHORT','Resilience','pvp')
+stat('ITEM_MOD_ATTACK_POWER_SHORT','Attack power','weaponDamage')
+stat('ITEM_MOD_RANGED_ATTACK_POWER_SHORT','Ranged attack power','ranged')
+stat('ITEM_MOD_FERAL_ATTACK_POWER_SHORT','Feral attack power','feral')
+stat('ITEM_MOD_EXPERTISE_RATING_SHORT','Expertise rating','physical')
+stat('ITEM_MOD_ARMOR_PENETRATION_RATING_SHORT','Armor penetration','weaponDamage')
+stat('ITEM_MOD_HIT_RATING_SHORT','Hit rating','damage')
+stat('ITEM_MOD_HIT_MELEE_RATING_SHORT','Melee hit rating','physical')
+stat('ITEM_MOD_HIT_RANGED_RATING_SHORT','Ranged hit rating','ranged')
+stat('ITEM_MOD_HIT_SPELL_RATING_SHORT','Spell hit rating','spell')
+stat('ITEM_MOD_CRIT_RATING_SHORT','Critical strike rating','all')
+stat('ITEM_MOD_CRIT_MELEE_RATING_SHORT','Melee critical strike rating','physical')
+stat('ITEM_MOD_CRIT_RANGED_RATING_SHORT','Ranged critical strike rating','ranged')
+stat('ITEM_MOD_CRIT_SPELL_RATING_SHORT','Spell critical strike rating','casters')
+stat('ITEM_MOD_HASTE_RATING_SHORT','Haste rating','all')
+stat('ITEM_MOD_HASTE_MELEE_RATING_SHORT','Melee haste rating','physical')
+stat('ITEM_MOD_HASTE_RANGED_RATING_SHORT','Ranged haste rating','ranged')
+stat('ITEM_MOD_HASTE_SPELL_RATING_SHORT','Spell haste rating','casters')
+stat('ITEM_MOD_SPELL_POWER_SHORT','Spell power','casters')
+stat('ITEM_MOD_SPELL_DAMAGE_DONE_SHORT','Spell damage','spell')
+stat('ITEM_MOD_SPELL_HEALING_DONE_SHORT','Healing power','healing')
+stat('ITEM_MOD_MANA_REGENERATION_SHORT','Mana per 5 sec','healing','ITEM_MOD_POWER_REGEN0_SHORT')
+stat('ITEM_MOD_SPELL_PENETRATION_SHORT','Spell penetration','pvp')
+stat('WEAPON_DPS_16','Main hand weapon DPS','melee')
+stat('WEAPON_DPS_17','Off hand weapon DPS','melee')
+stat('WEAPON_DPS_18','Ranged weapon DPS','ranged')
+for school=1,6 do stat('RESISTANCE'..school..'_NAME','Magic resistance','resistance')end
+
+local strengthClasses={WARRIOR=true,PALADIN=true,DEATHKNIGHT=true,DRUID=true}
+local shieldClasses={WARRIOR=true,PALADIN=true,SHAMAN=true}
+local function conditional(key,class)
+ return key:find('_RATING_SHORT$')~=nil or key=='ITEM_MOD_SPIRIT_SHORT'or
+  key=='ITEM_MOD_STRENGTH_SHORT'and not strengthClasses[class]or
+  key=='ITEM_MOD_BLOCK_VALUE_SHORT'and not shieldClasses[class]
+end
+
+function R.ComparisonRoles()return roles end
+
+local function clean(text)
+ return text and text:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r',''):match('^%s*(.-)%s*$')
+end
+local function starts(text,prefix)
+ return type(prefix)=='string'and prefix~=''and text:sub(1,#prefix)==prefix
+end
+local function prefix(format)
+ return type(format)=='string'and format:match('^([^%%]+)')
+end
+-- Clients supply localized printf templates. The fallback only applies to
+-- lines that match the full English format.
+local function readNumber(text,format,fallback)
+ local function read(template)
+  if type(template)~='string'then return end
+  local a,b=template:find('%%[%d%.]*[dfs]')
+  if not a then return end
+  local head,tail=template:sub(1,a-1),template:sub(b+1)
+  if not starts(text,head)and head~=''or tail~=''and text:sub(-#tail)~=tail then return end
+  local number=text:sub(#head+1,#text-#tail):match('^%s*(%d+[%.,]?%d*)%s*$')
+  return number and tonumber((number:gsub(',','.')))
+ end
+ return read(format)or read(fallback)
+end
+local function plainRating(text,stats)
+ for key,value in pairs(stats)do
+  local entry=statByKey[key]
+  if entry then
+   local description=_G[key:gsub('_SHORT$','')]
+   if type(value)=='number'and readNumber(text,description)==value then return true end
+   local subject,amount=text:match('^Increases (.-) by (%d+)%.$')
+   if not subject then subject,amount=text:match('^Improves (.-) by (%d+)%.$')end
+   if subject and tonumber(amount)==value and subject:gsub('^your ',''):lower()==entry.label:lower()then return true end
+  end
+ end
+end
+local function inspectTooltip(tip,item,stats)
+ local title=_G[tip:GetName()..'TextLeft1']
+ local titleText=title and clean(title:GetText())
+ if not titleText or titleText==''or titleText==RETRIEVING_ITEM_INFO then return end
+ local setSection
+ item.inspected=true
+ for i=2,tip:NumLines()do
+  local line=_G[tip:GetName()..'TextLeft'..i]
+  local right=_G[tip:GetName()..'TextRight'..i]
+  local text=line and clean(line:GetText())
+  local rightText=right and clean(right:GetText())
+  if rightText then
+   item.speed=item.speed or readNumber(rightText,ITEM_SPEED,(SPEED or 'Speed')..' %s')
+    or (rightText:match('^%d+[.,]%d+$')and tonumber((rightText:gsub(',','.'))))
+  end
+  if text and text~=''then
+   local r,g,b=line:GetTextColor()
+   local set=text:match('^(.-)%s*%(%d+/%d+%)$')
+   local unique=prefix(ITEM_UNIQUE_EQUIPPABLE)or 'Unique-Equipped'
+   local equip=ITEM_SPELL_TRIGGER_ONEQUIP or 'Equip:'
+   local use=ITEM_SPELL_TRIGGER_ONUSE or 'Use:'
+   local proc=ITEM_SPELL_TRIGGER_ONPROC or 'Chance on hit:'
+   local dps=readNumber(text,DPS_TEMPLATE,'(%.1f damage per second)')
+   local armor=readNumber(text,'%d '..(RESISTANCE0_NAME or 'Armor'))
+   local block=readNumber(text,SHIELD_BLOCK_TEMPLATE,'%d Block')
+   local pieces,bonus=text:match('^%((%d+)%)%s*(.+)$')
+   local setBonus=prefix(ITEM_SET_BONUS)or 'Set: '
+   if rightText and item.speed then
+    item.damageType=item.damageType or text:match('^%d+%s*%-%s*%d+%s+(.+)$')or text:match('^%d+%s+(.+)$')
+   end
+   if set and set~=''then item.set=set;setSection=true
+   elseif dps then item.dps=dps
+   elseif armor then item.armor=armor
+   elseif block then item.block=block
+   elseif setSection and pieces and starts(bonus,setBonus)then
+    item.bonuses=item.bonuses or {}
+    item.bonuses[tonumber(pieces)]=bonus:sub(#setBonus+1)
+   elseif starts(text,unique)or starts(text,prefix(ITEM_LIMIT_CATEGORY_MULTIPLE))or starts(text,'Unique-Equipped')then
+    local group,limit=text:match(':%s*(.-)%s*%((%d+)%)$')
+    item.unique=group or (text==unique or text=='Unique-Equipped')and item.base
+    item.uniqueLimit=tonumber(limit)or 1
+    if not item.unique then item.unknownUnique=true end
+   elseif starts(text,prefix(ITEM_SOCKET_BONUS))or starts(text,'Socket Bonus:')or text:find(' Socket$')or
+    text==EMPTY_SOCKET_RED or text==EMPTY_SOCKET_BLUE or text==EMPTY_SOCKET_YELLOW or text==EMPTY_SOCKET_META or
+    text==EMPTY_SOCKET_PRISMATIC or text==EMPTY_SOCKET_COGWHEEL or text==EMPTY_SOCKET_HYDRAULIC then
+    item.sockets=true
+   elseif starts(text,use)or starts(text,proc)then
+    item.effect=item.effect or text
+   elseif starts(text,equip)then
+    if not plainRating(text:sub(#equip+1):match('^%s*(.*)'),stats)then item.effect=item.effect or text end
+   elseif r and g and b and r>.75 and g<.42 and b<.42 then
+    local requirement=starts(text,prefix(ITEM_MIN_LEVEL))or starts(text,prefix(ITEM_MIN_SKILL))or
+     starts(text,prefix(ITEM_CLASSES_ALLOWED))or starts(text,prefix(ITEM_RACES_ALLOWED))or
+     starts(text,prefix(ITEM_REQ_SKILL))or starts(text,'Requires ')or starts(text,'Classes:')or starts(text,'Races:')
+    if requirement then item.restriction=item.restriction or text
+    elseif not setSection then item.restrictionsUncertain=true end
+   elseif not setSection and r and g and b and g>.7 and r<.4 and b<.4 and not text:match('^%+%d')then
+    item.effect=item.effect or text
+   end
+   -- The armor/weapon proficiency is sometimes a red right-hand label.
+   if rightText and right and right.GetTextColor then
+    local rr,gg,bb=right:GetTextColor()
+    if rr and gg and bb and rr>.75 and gg<.42 and bb<.42 then
+     item.restriction=item.restriction or ('Requires proficiency: '..rightText..'.')
+    end
+   end
+  end
+ end
+end
+local function inspect(item,stats)
+ if not scanner then
+  local tip=CreateFrame('GameTooltip','StormUIGearRackComparisonScan',UIParent,'GameTooltipTemplate')
+  if tip.SetHyperlink and tip.NumLines and tip.ClearLines and tip.SetOwner then scanner=tip else scanner=false end
+ end
+ if not scanner then return end
+ scanner:SetOwner(UIParent,'ANCHOR_NONE')
+ scanner:ClearLines()
+ if pcall(scanner.SetHyperlink,scanner,item.link)then inspectTooltip(scanner,item,stats)end
+ scanner:Hide()
+end
+
+local function getDetails(link,now)
+ local id=R.ItemID(link)
+ if not id or id==0 then return end
+ local entry=cache[id]
+ if entry and (not entry.retry or now<entry.retry)then return entry end
+ if cacheSize>=cacheLimit then cache,cacheSize={},0 end
+ local base=R.BaseID(id)
+ local exact=R.ItemLink(id)
+ local function info(query)
+  local name,_,_,_,requiredLevel,_,subclass,_,where,_,_,_,subclassID=GetItemInfo(query)
+  return name,where,requiredLevel,subclass,subclassID
+ end
+ local name,where,level,subclass,subclassID=info(exact)
+ if not name or where==nil then name,where,level,subclass,subclassID=info(base)end
+ local item={id=id,base=base,link=exact,name=name,where=where,requiredLevel=level,subclass=subclass,subclassID=subclassID}
+ local _,enchant,g1,g2,g3,g4,suffix,instance=id:match('^(%d+):([%-0-9]+):([%-0-9]+):([%-0-9]+):([%-0-9]+):([%-0-9]+):([%-0-9]+):([%-0-9]+)$')
+ item.enchant=tonumber(enchant)or 0
+ item.gems=table.concat({g1 or '0',g2 or '0',g3 or '0',g4 or '0'},':')
+ item.suffix=tonumber(suffix)or 0
+ item.instance=tonumber(instance)or 0
+ if name and where and where~=''then
+  local getStats=GetItemStats or C_Item and C_Item.GetItemStats
+  local stats
+  if getStats then
+   local ok,reported=pcall(getStats,exact)
+   if ok and type(reported)=='table'then stats=reported end
+  end
+  if type(stats)~='table'then stats=nil end
+  item.stats=stats
+  inspect(item,stats or {})
+  if not item.dps and stats and type(stats.ITEM_MOD_DAMAGE_PER_SECOND_SHORT)=='number'then
+   item.dps=stats.ITEM_MOD_DAMAGE_PER_SECOND_SHORT
+  end
+  if GetItemSpell then item.effect=item.effect or GetItemSpell(base)end
+ end
+ if not name or where==nil or where~=''and (not item.stats or not item.inspected)then item.retry=now+2 end
+ if not cache[id]then cacheSize=cacheSize+1 end
+ cache[id]=item
+ return item
+end
+
+function R.InvalidateComparisonItems(ready)
+ if not ready then cache,cacheSize={},0;return end
+ for id,item in pairs(cache)do
+  if ready[item.base]and item.retry then cache[id]=nil;cacheSize=cacheSize-1 end
+ end
+end
+
+function R.WornComparisonGear()
+ local worn={}
+ for slot in pairs(slots)do worn[slot]=R.GetID(slot)end
+ return worn
+end
+
+local function weapon(item)
+ local where=item and item.where
+ return where and (where:find('^INVTYPE_WEAPON')or where=='INVTYPE_2HWEAPON'or
+  where=='INVTYPE_RANGED'or where=='INVTYPE_RANGEDRIGHT'or where=='INVTYPE_THROWN')
+end
+local function sameItem(a,b)
+ return a and b and a.id==b.id
+end
+local function sameCopy(item,id)
+ return item.instance~=0 and item.base==R.BaseID(id)and item.instance==tonumber(id:match(':([%-0-9]+)$'))
+end
+local function usesTitanGrip(main,off)
+ return not not(main and off and (main.where=='INVTYPE_2HWEAPON'or off.where=='INVTYPE_2HWEAPON'))
+end
+local function addStats(delta,item,slot,sign)
+ if not item then return end
+ for key,value in pairs(item.stats or {})do
+  if type(key)=='string'and key~='ITEM_MOD_DAMAGE_PER_SECOND_SHORT'and
+   not key:find('^EMPTY_SOCKET_')and type(value)=='number'and value==value and math.abs(value)<1e6 then
+   local entry=statByKey[key]
+   local statKey=entry and entry.key or key
+   delta[statKey]=(delta[statKey]or 0)+sign*value
+  end
+ end
+ local stats=item.stats or {}
+ if item.armor and not stats.RESISTANCE0_NAME and not stats.ITEM_MOD_ARMOR_SHORT then
+  delta.RESISTANCE0_NAME=(delta.RESISTANCE0_NAME or 0)+sign*item.armor
+ end
+ if item.block and not stats.ITEM_MOD_BLOCK_VALUE_SHORT and not stats.SHIELD_BLOCK_TEMPLATE then
+  local key='ITEM_MOD_BLOCK_VALUE_SHORT'
+  delta[key]=(delta[key]or 0)+sign*item.block
+ end
+ if weapon(item)and item.dps and slot>=16 then
+  local key='WEAPON_DPS_'..slot
+  delta[key]=(delta[key]or 0)+sign*item.dps
+ end
+end
+local function readableStat(key)
+ local label=_G[key]
+ if type(label)=='string'and not label:find('%%')then return label end
+ return statByKey[key]and statByKey[key].label or key:gsub('^ITEM_MOD_',''):gsub('_SHORT$',''):gsub('_',' '):lower()
+end
+local function changes(delta,role)
+ local out,relevantUp,relevantDown,otherUp,otherDown,unconditionalUp={}
+ local class=UnitClass and select(2,UnitClass('player'))
+ local function entry(key)
+  local value=delta[key]
+  if not value or math.abs(value)<.00001 then return end
+  local relevant=statByKey[key]and statByKey[key].roles[role]or false
+  out[#out+1]={label=readableStat(key),value=value,relevant=relevant}
+  if value>0 then
+   if relevant then
+    relevantUp=true
+    unconditionalUp=unconditionalUp or not conditional(key,class)
+   else otherUp=true end
+  elseif relevant then relevantDown=true else otherDown=true end
+ end
+ for _,definition in ipairs(definitions)do entry(definition.key)end
+ local extras={}
+ for key in pairs(delta)do if not statByKey[key]then extras[#extras+1]=key end end
+ table.sort(extras)
+ for _,key in ipairs(extras)do entry(key)end
+ return out,relevantUp,relevantDown,otherUp,otherDown,unconditionalUp
+end
+
+local function compareSlot(candidate,equip,gear,slot,role,details)
+ local old=equip[slot]
+ local path={slot=slot,label=slots[slot],against=old and old.name,notes={}}
+ local notes=path.notes
+ local function unknown(reason)
+  notes[#notes+1]=reason
+  path.status='unknown'
+  return path
+ end
+ if old and not old.where then return unknown('Waiting for the reference item.')end
+ if sameItem(candidate,old)then path.status='sidegrade';notes[1]='Same item details.';return path end
+ local removed={}
+ if old then removed[slot]=old end
+ local gripChanges
+ if slot==16 or slot==17 then
+  local pairedSlot=slot==16 and 17 or 16
+  local paired=equip[pairedSlot]
+  if gear[pairedSlot]==nil then return unknown('The reference set leaves the '..slots[pairedSlot]:lower()..' unspecified.')end
+  if paired and not paired.where then return unknown('Waiting for '..slots[pairedSlot]:lower()..' item details.')end
+  if slot==17 and not paired and candidate.where~='INVTYPE_SHIELD'and candidate.where~='INVTYPE_HOLDABLE'then
+   return unknown('An off-hand weapon needs a compatible main hand.')
+  end
+  if paired then
+   local main,off=candidate,paired
+   if slot==17 then main,off=paired,candidate end
+   local fitsPair,reason=R.ComparisonWeaponPair(main,off)
+   if reason then return unknown(reason)end
+   if slot==16 and fitsPair then
+    local restriction=off.restriction or equipRestriction(off.id,off.requiredLevel,'link')
+    if restriction or off.restrictionsUncertain then
+     return unknown('The reference off hand cannot be verified. '..(restriction or 'Check its equip requirements.'))
+    end
+   end
+   if fitsPair==nil then return unknown('Two-handed weapon compatibility is unverified.')end
+   if not fitsPair then
+    if slot==17 then return unknown('Needs a compatible main hand. A replacement combination cannot be inferred.')end
+    removed[17]=paired
+    notes[#notes+1]='Also removes '..(paired.name or 'the off hand')..'.'
+   end
+  end
+  local main,off=slot==16 and candidate or equip[16],slot==17 and candidate or equip[17]
+  gripChanges=usesTitanGrip(equip[16],equip[17])~=usesTitanGrip(main,not removed[17]and off)
+ end
+ if candidate.unknownUnique then return unknown('Unique-equipped limit is unverified.')end
+ local pairedSlot=slot>=11 and slot<=14 and (slot%2==0 and slot-1 or slot+1)
+ if candidate.unique and pairedSlot and gear[pairedSlot]==nil then
+  return unknown('Unique-equipped restrictions need a specified '..slots[pairedSlot]:lower()..' slot.')
+ end
+ local copies=1
+ for other,item in pairs(equip)do
+  if other~=slot and not removed[other]then
+   if sameCopy(candidate,item.id)then
+    path.status='ineligible';notes[#notes+1]='This copy already occupies '..slots[other]:lower()..'.';return path
+   end
+   if candidate.unique then
+    if not item.inspected or item.unknownUnique then
+     return unknown('Unique-equipped restrictions cannot be checked against all reference pieces.')
+    end
+    if candidate.base==item.base or candidate.unique==item.unique then copies=copies+1 end
+   elseif sameItem(candidate,item)then
+    return unknown('A separate copy for '..slots[other]:lower()..' cannot be verified.')
+   end
+  end
+ end
+ if candidate.unique and copies>candidate.uniqueLimit then
+  path.status='ineligible';notes[#notes+1]='This placement exceeds the unique-equipped limit.';return path
+ end
+ local delta,setCounts,enchants={},{},{}
+ local complete,tradeoff=true,false
+ local function collect(item,itemSlot,sign)
+  addStats(delta,item,itemSlot,sign)
+  if not item.stats or not item.inspected then complete=false end
+  if item.set then setCounts[item.set]=(setCounts[item.set]or 0)+sign end
+  if item.enchant~=0 then enchants[item.enchant]=(enchants[item.enchant]or 0)+sign end
+ end
+ collect(candidate,slot,1)
+ for itemSlot=1,18 do
+  local item=removed[itemSlot]
+  if item then collect(item,itemSlot,-1)end
+ end
+ local gain,loss=false,false
+ for _,count in pairs(enchants)do gain=gain or count>0;loss=loss or count<0 end
+ local function socketed(item)
+  return item and (item.sockets or item.gems~='0:0:0:0')
+ end
+ local sameSockets=old and old.base==candidate.base and old.gems==candidate.gems and old.sockets==candidate.sockets
+ local sockets=not sameSockets and (socketed(candidate)or socketed(old))
+ if slot~=17 then sockets=sockets or socketed(removed[17])end
+ local changedWeapon=weapon(candidate)and (not candidate.dps or not candidate.speed or not candidate.damageType)
+ local randomAffix=candidate.suffix~=0
+ for itemSlot,item in pairs(removed)do
+  randomAffix=randomAffix or item.suffix~=0
+  if weapon(item)then
+   local sameType=candidate.where==item.where and ((candidate.subclassID and candidate.subclassID==item.subclassID)or
+    (candidate.subclass and candidate.subclass==item.subclass))
+   changedWeapon=changedWeapon or itemSlot~=slot or not sameType or not item.dps or not item.speed or item.speed~=candidate.speed
+   if not item.damageType or not candidate.damageType then
+    changedWeapon=true
+    notes[#notes+1]='Weapon damage type could not be verified.'
+   elseif item.damageType~=candidate.damageType then
+    changedWeapon=true
+    notes[#notes+1]='Weapon damage type differs: '..item.damageType..' → '..candidate.damageType..'.'
+   end
+   if item.speed and candidate.speed and item.speed~=candidate.speed then
+    notes[#notes+1]=('Weapon speed: %.2f → %.2f sec.'):format(item.speed,candidate.speed)
+   end
+  end
+ end
+ local function trade(text)tradeoff=true;notes[#notes+1]=text end
+ if gain or loss then trade(gain and loss and 'Enchant changes. Review both enchant effects.'or
+  gain and 'Adds an enchant. Its effect is unvalued.'or 'Loses an enchant. Its effect is unvalued.')end
+ if sockets then trade('Socket, gem, or socket bonus differences need review.')end
+ if changedWeapon then trade('Weapon type, speed, or hand combination needs review.')end
+ if gripChanges then trade('This changes whether the weapon combination uses Titan Grip.')end
+ if candidate.effect then trade('Candidate effect: '..candidate.effect)end
+ for itemSlot=1,18 do
+  local item=removed[itemSlot]
+  if item and item.effect then trade('Reference effect: '..item.effect)end
+ end
+ local sets={}
+ for name,count in pairs(setCounts)do if count~=0 then sets[#sets+1]=name end end
+ table.sort(sets)
+ for _,name in ipairs(sets)do
+  local count,bonuses=0,{}
+  local function addBonuses(item)
+   for threshold,text in pairs(item.bonuses or {})do bonuses[threshold]=text end
+  end
+  if candidate.set==name then addBonuses(candidate)end
+  for pieceSlot=1,18 do
+   local id=gear[pieceSlot]
+   if slots[pieceSlot]and id and id~=0 then
+    local piece=equip[pieceSlot]or details(id)
+    if piece and piece.set==name then count=count+1;addBonuses(piece)end
+   end
+  end
+  local after=count+setCounts[name]
+  trade(('%+d %s piece count (%d → %d in the reference).'):format(setCounts[name],name,count,after))
+  local thresholds={}
+  for threshold in pairs(bonuses)do
+   if (count>=threshold)~=(after>=threshold)then thresholds[#thresholds+1]=threshold end
+  end
+  table.sort(thresholds)
+  for _,threshold in ipairs(thresholds)do
+   notes[#notes+1]=('%d-piece threshold: %s'):format(threshold,bonuses[threshold])
+  end
+ end
+ if not complete then notes[#notes+1]='Some item stats or tooltip details are unavailable.'end
+ if randomAffix then notes[#notes+1]='The client may omit stats from random affixes.'end
+ if candidate.restrictionsUncertain then notes[#notes+1]='Some equip requirements could not be verified.' end
+ local stats,up,down,otherUp,otherDown,reliableUp=changes(delta,role)
+ path.stats=stats
+ if not complete or candidate.restrictionsUncertain or randomAffix then path.status='unknown'
+ elseif tradeoff or up and (down or otherDown)or down and otherUp then path.status='mixed'
+ elseif reliableUp then path.status='clear_upgrade'
+ elseif up then path.status='unknown';notes[#notes+1]='The gains depend on your build or combat rating caps.'
+ elseif down then path.status='downgrade'
+ else path.status='sidegrade' end
+ if role=='general'and #stats>0 and not tradeoff then
+  path.status='unknown';notes[#notes+1]='Choose a comparison role to interpret the stat changes.'
+ end
+ return path
+end
+
+function R.CompareEquipment(link,gear,role,waiting)
+ local now=GetTime()
+ local function details(id)
+  local item=getDetails(id,now)
+  if waiting and item and item.retry then waiting[item.base]=true end
+  return item
+ end
+ local candidate=details(link)
+ if not candidate then return end
+ if not candidate.where then return {status='unknown',reason='Waiting for item details.'}end
+ if candidate.where==''or candidate.where=='INVTYPE_BAG'or candidate.where=='INVTYPE_QUIVER'or
+  candidate.where=='INVTYPE_AMMO'or candidate.where=='INVTYPE_BODY'or candidate.where=='INVTYPE_TABARD'or
+  candidate.subclassID==20 and candidate.where=='INVTYPE_2HWEAPON'or candidate.subclass=='Fishing Poles' then return end
+ local allowed,reason,uncertain=R.ComparisonSlots(candidate)
+ if reason then return {status='ineligible',reason=reason}end
+ if #allowed==0 and uncertain then return {status='unknown',reason='Dual Wield eligibility could not be verified.'}end
+ if #allowed==0 then return end
+ local equip={}
+ for slot,id in pairs(gear)do
+  if slots[slot]and id~=0 then
+   local normalized=R.ItemID(id)
+   if normalized and (candidate.unique or normalized==candidate.id or
+    type(normalized)=='string'and sameCopy(candidate,normalized))then equip[slot]=details(normalized)end
+  end
+ end
+ for _,slot in ipairs(allowed)do
+  if gear[slot]~=nil then
+   equip[slot]=equip[slot]or details(gear[slot])
+   if slot==16 or slot==17 then
+    local paired=slot==16 and 17 or 16
+    equip[paired]=equip[paired]or details(gear[paired])
+   end
+  end
+ end
+ local result={paths={}}
+ local status,closed
+ for _,slot in ipairs(allowed)do
+  if gear[slot]~=nil then
+   local path=compareSlot(candidate,equip,gear,slot,role,details)
+   result.paths[#result.paths+1]=path
+   if path.status~='ineligible'then
+    if not status then status=path.status
+    elseif status=='unknown'or path.status=='unknown'then status='unknown'
+    elseif status~=path.status then status='mixed'end
+   else closed=true end
+  end
+ end
+ if #result.paths==0 then
+  return {status='unknown',reason='The reference set does not specify a slot for this item.'}
+ end
+ result.status=status or closed and 'ineligible'or 'unknown'
+ if uncertain and result.status=='clear_upgrade'then
+  result.status='unknown';result.reason='Dual Wield eligibility could not be verified.'
+ end
+ return result
+end
 end
 local function offerNativeBagItems(slot,offerBagItem)
  if not (GetInventoryItemsForSlot and EquipmentManager_UnpackLocation)then return false end
@@ -679,15 +1278,13 @@ function R.Choices(slot,includeCurrent,includeEmpty)
  local out,seen={},{}
  local current=R.GetID(slot)
  local saved=R.Data()
- local level=UnitLevel and UnitLevel('player')
  local dualWield,titanGrip
  if slot==17 then dualWield,titanGrip=wieldingCapabilities()end
  local function offer(id,wornSlot,bag,index)
   if id==0 or seen[id]or not includeCurrent and current==id
    or saved.options.AllowHidden and R.IsHidden(id)then return end
   local name,link,quality,where,icon,requiredLevel=R.ItemInfo(id)
-  if not name or not fits(slot,where,dualWield,titanGrip)or (level and requiredLevel and level<requiredLevel)then return end
-  if bag and C_PlayerInfo and C_PlayerInfo.CanUseItem and not flag(C_PlayerInfo.CanUseItem(R.BaseID(id)))then return end
+  if not name or not fits(slot,where,dualWield,titanGrip)or equipRestriction(id,requiredLevel,bag and 'bag')then return end
   if saved.options.HideTradables and bag and C_Item and C_Item.IsBound and ItemLocation then
    if not C_Item.IsBound(ItemLocation:CreateFromBagAndSlot(bag,index))then return end
   end

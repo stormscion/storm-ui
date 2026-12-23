@@ -3,13 +3,14 @@ local settings,models,events={},{}
 local guid={player='P',target='A'}
 local disconnected,failed,vehicle,reduced
 local targetPlayer,targetInvisible,targetModelMissing,targetNative
+local npcPlayer,npcInvisible,npcModelMissing,moduleEnabled
 local function noop()end
 local function frame()
  return {GetFrameLevel=function()return 4 end,GetAlpha=function(self)return self.alpha or 1 end,
   GetWidth=function(self)return self.width or 64 end,GetHeight=function()return 64 end,
   IsVisible=function()return true end,
-  CreateTexture=function(self)
-   local t={SetAllPoints=function(r,region)r.anchor=region end,ClearAllPoints=noop,
+  CreateTexture=function(self,_,layer)
+   local t={layer=layer,SetAllPoints=function(r,region)r.anchor=region end,ClearAllPoints=noop,
     SetTexture=function(r,path)r.texture=path end,SetVertexColor=function(r,...)r.color={...}end,
     Show=function(r)r.shown=true end,Hide=function(r)r.shown=false end,IsShown=function(r)return r.shown end}
    self.backing=t;return t
@@ -30,7 +31,7 @@ function CreateFrame(kind,_,parent)
   parent.fx=f;return f
  end
  if kind=='Frame'and parent then
-  return {SetAllPoints=noop,EnableMouse=noop,CreateTexture=function()
+  return {SetAllPoints=noop,EnableMouse=noop,SetFrameLevel=function(_,level)parent.edgeLevel=level end,CreateTexture=function()
    return {SetAllPoints=noop,SetTexture=function(_,file)assert(file=='media/PortraitEdge.tga');parent.edge=true end}
   end}
  end
@@ -41,7 +42,8 @@ function CreateFrame(kind,_,parent)
   return events
  end
  assert(kind=='PlayerModel')
- local model={EnableMouse=function(_,v)assert(not v)end,SetFrameLevel=noop,ClearAllPoints=noop,
+ local model={EnableMouse=function(_,v)assert(not v)end,SetFrameLevel=function(self,level)self.level=level end,
+  GetFrameLevel=function(self)return self.level end,ClearAllPoints=noop,
   SetPoint=function(self,p,anchor,q,x,y)
    assert(p=='CENTER'and(q=='CENTER'or q=='TOPLEFT'))
    self.anchor,self.x,self.y=anchor,x,y
@@ -55,25 +57,49 @@ function CreateFrame(kind,_,parent)
   GetModel=function(self)return self.guid and 'model.mdx'end,
   SetUnit=function(self,unit)
    self.loads=(self.loads or 0)+1
+   self.lastUnit=unit
    if unit==failed then return 0 end
-   if unit=='target'and targetModelMissing then return end
+   if unit=='target'and targetModelMissing or unit=='npc'and npcModelMissing then return end
    self.guid=guid[unit]
   end}
  models[parent]=model
  return model
 end
 function UnitGUID(unit)return guid[unit]end
-function UnitIsVisible(unit)return guid[unit]and not(unit=='target'and targetInvisible)and 1 or 0 end
+function UnitIsVisible(unit)
+ return guid[unit]and not(unit=='target'and targetInvisible or unit=='npc'and npcInvisible)and 1 or 0
+end
 function UnitIsConnected(unit)return unit==disconnected and 0 or 1 end
 function UnitHasVehicleUI()return vehicle and 1 or 0 end
-function UnitIsPlayer(unit)return (unit=='player'or unit=='target'and targetPlayer)and 1 or 0 end
+function UnitIsPlayer(unit)return (unit=='player'or unit=='target'and targetPlayer or unit=='npc'and npcPlayer)and 1 or 0 end
 function UnitClass()return 'Druid','DRUID'end
 function SetPortraitTexture(texture,unit)
  if unit=='target'then texture.texture=targetNative else texture.texture='native'end
 end
+local hooks={}
+function hooksecurefunc(name,fn)
+ assert(not hooks[name],'hook installed twice: '..name)
+ hooks[name]=fn
+ local original=assert(_G[name])
+ _G[name]=function(...)original(...);fn(...)end
+end
+function AuctionFrame_LoadUI()
+ if AuctionFrame then return end
+ AuctionFrame,AuctionPortraitTexture=frame(),frame()
+ AuctionPortraitTexture.width=58
+ AuctionPortraitTexture.GetHeight=AuctionPortraitTexture.GetWidth
+ function AuctionFrame:HookScript(event,fn)self[event]=fn end
+ function AuctionFrame:IsVisible()return self.shown end
+ function AuctionFrame:Hide()self.shown=false;if self.OnHide then self:OnHide()end end
+ function AuctionFrame_Show()
+  if AuctionFrame.shown then return end
+  AuctionPortraitTexture.texture='portrait of '..(guid.npc or 'unknown')
+  AuctionFrame.shown=true
+ end
+end
 local function clientFlag(v)return v==true or v==1 end
 EpochModsStormscion={CPA={media='media/',schemas={interface={sections={}}},IsClientFlag=clientFlag},
- PlayerFrame={},Interface={},Settings=function()return settings end,ModuleEnabled=function()return true end,
+ PlayerFrame={},Interface={},Settings=function()return settings end,ModuleEnabled=function()return moduleEnabled~=false end,
  ReducedMotion=function()return reduced end}
 dofile('epoch-mods-frame-presentation.lua')
 local P=EpochModsStormscion.PlayerFrame
@@ -291,6 +317,75 @@ assert(not class.Preview(sample,settings)and not preview.shown)
 reduced=false;class.Apply();assert(player.shown and events.UNIT_MODEL_CHANGED)
 settings.portraitEffects=false;class.Apply()
 assert(not events.UNIT_MANA and not events.UPDATE_STEALTH and events.UPDATE_SHAPESHIFT_FORM)
+
+-- Wrath loads Blizzard_AuctionUI before dispatching AuctionFrame_Show.
+guid.npc,guid.target='auctioneer one','different target'
+AuctionFrame_LoadUI();AuctionFrame_Show()
+assert(not models[AuctionFrame]and not events.AUCTION_HOUSE_CLOSED,'player-only leaves the auction portrait static')
+local nativePortrait=AuctionPortraitTexture:GetTexture()
+settings.animatedPortraits=3;class.Apply()
+local auction=models[AuctionFrame]
+local backing=AuctionFrame.backing
+assert(auction.shown and auction.guid=='auctioneer one'and auction.lastUnit=='npc'and auction.camera==0)
+assert(backing.shown and backing.layer=='BORDER'and backing.anchor==AuctionPortraitTexture)
+assert(auction.anchor==AuctionPortraitTexture and AuctionPortraitTexture:GetTexture()==nativePortrait)
+assert(auction.edgeLevel==auction.level+1)
+checkViewport(auction,58,52)
+local auctionLoads=auction.loads
+guid.target='another target';events:OnEvent('PLAYER_TARGET_CHANGED')
+AuctionFrame_LoadUI();AuctionFrame_Show()
+assert(auction.shown and auction.guid=='auctioneer one'and auction.loads==auctionLoads and not events.OnUpdate)
+auction:OnUpdate(.7);assert(not auction.OnUpdate,'auction camera settling stops after loading')
+
+guid.npc='different interaction';events:OnEvent('GOSSIP_SHOW')
+assert(not auction.shown and not backing.shown and not auction.guid and auction.loads==auctionLoads)
+AuctionFrame_Show()
+events:OnEvent('UNIT_PORTRAIT_UPDATE','npc')
+assert(not auction.shown and AuctionPortraitTexture:GetTexture()==nativePortrait)
+guid.npc='auctioneer one';events:OnEvent('UNIT_PORTRAIT_UPDATE','npc')
+assert(auction.shown and backing.shown)
+npcInvisible=true;events:OnEvent('UNIT_PORTRAIT_UPDATE','npc')
+assert(not auction.shown and not backing.shown and not auction.OnUpdate)
+npcInvisible=false;npcModelMissing=true
+events:OnEvent('UNIT_MODEL_CHANGED','npc')
+assert(not auction.shown and not backing.shown and AuctionPortraitTexture:GetTexture()==nativePortrait,
+ 'a nil SetUnit return with an empty model preserves the native portrait')
+npcModelMissing=false;events:OnEvent('UNIT_MODEL_CHANGED','npc')
+assert(auction.shown and backing.shown and auction.guid=='auctioneer one')
+guid.target=guid.npc;auctionLoads=auction.loads
+events:OnEvent('UNIT_MODEL_CHANGED','target')
+assert(auction.loads==auctionLoads+1 and auction.lastUnit=='npc','only the matched target event refreshes the NPC model')
+
+local getAuctionModel=auction.GetModel
+auction.GetModel=nil;events:OnEvent('UNIT_MODEL_CHANGED','npc')
+assert(not auction.shown and not backing.shown)
+auction.GetModel=getAuctionModel;events:OnEvent('UNIT_MODEL_CHANGED','npc')
+assert(auction.shown and backing.shown)
+
+settings.animatedPortraits=4;class.Apply()
+assert(auction.shown and player.shown and target.shown)
+reduced=true;class.Apply()
+assert(not auction.shown and not backing.shown and not auction.OnUpdate and not events.AUCTION_HOUSE_CLOSED)
+reduced=false;class.Apply();assert(auction.shown)
+moduleEnabled=false;class.Apply();assert(not auction.shown and not backing.shown)
+moduleEnabled=true;class.Apply();assert(auction.shown)
+events:OnEvent('AUCTION_HOUSE_CLOSED')
+class.Apply()
+assert(not auction.shown and not backing.shown and not auction.guid)
+AuctionFrame:Hide()
+
+guid.npc=nil;AuctionFrame_Show()
+guid.npc='different interaction';AuctionFrame_Show();events:OnEvent('UNIT_PORTRAIT_UPDATE','npc')
+assert(not auction.shown and not backing.shown,'a session with no opening NPC cannot adopt a later unit')
+AuctionFrame:Hide()
+npcPlayer=true;AuctionFrame_Show()
+assert(not auction.shown and not backing.shown,'the interaction token must identify an NPC')
+AuctionFrame:Hide()
+npcPlayer=false;guid.npc='auctioneer two';AuctionFrame_Show()
+assert(auction.shown and auction.guid=='auctioneer two'and auction.lastUnit=='npc')
+AuctionFrame:Hide()
+assert(not auction.shown and not backing.shown and not auction.OnUpdate and not auction.guid)
+
 local env=setmetatable({E={ApplyClassDefaults=noop},CreateFrame=function()
  return {RegisterEvent=noop,SetScript=noop}
 end},{__index=_G})
@@ -298,4 +393,4 @@ setfenv(assert(loadfile('epoch-mods-setup-policy.lua')),env)()
 for mode,expected in pairs({basic=1,balanced=1,enhanced=4})do
  assert(env.E.SetupPreset(mode).playerframe.animatedPortraits==expected,mode)
 end
-print('PASS: animated portrait modes, target changes, aura priority and restoration')
+print('PASS: animated portrait modes, target changes, auctioneer identity and fallback, aura priority and restoration')

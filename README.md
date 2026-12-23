@@ -8,6 +8,30 @@ enable and arrange the modules you want to use.
 
 [See the illustrated feature overview](docs/overview.md)
 
+## What's new in 9.9.1
+
+**One Bag now covers your bank.** Search a single grid, switch categories
+and right-click a bank bag to replace it. Buy another slot from the header.
+
+<img src="docs/screenshots/bank-991.png" alt="One Bag bank showing profession materials, bag slots and the purchase button" width="520">
+
+- **Plan a dungeon run.** Open **Preparation** on the dungeon map to check
+  quests and prerequisites. Party members who opt into sharing can compare
+  their progress. After a pull, open **Encounter review → Summary** in the meter.
+- **Compare gear.** In **Gear Rack → Item comparison**, choose a role and
+  compare drops, rewards and bag items against worn gear or a saved set.
+- **Shop for a recipe.** **Buy missing mats** saves a shopping list that
+  counts bags, known mail and confirmed purchases in transit. Ctrl-click
+  individual stacks or Shift-click a range and buy with one click per stack.
+- **Customize your HUD.** Add a [StormBar progress line](docs/stormbar.md#progress-displays)
+  for XP, rested XP or reputation. Try standalone resource readouts, adjust
+  combo point spacing and keep a cast in place when another meter disappears.
+- **Bind buffs and revisit settings.** In Bind Mode, assign keys to individual
+  auto-buffs. Each key prioritizes its own buff before checking unbound ones.
+  Type `/sui recent` to reopen settings you visited this session.
+
+[Explore the changes and try them in-game](docs/roadmap.md#where-to-start)
+
 ## What's new in 9.0
 
 **StormBar** puts frequently used controls and live readouts along any screen edge.
@@ -57,9 +81,9 @@ macros that use the old shortcuts.
   interrupts and defensive casts in order.
 - **Lead a group.** **Raid tools & defensives** shows observed cooldown
   estimates, native ready checks and target markers.
-- **Plan a purchase.** In Shopping, set how many items you want in your
-  bags. Check remaining quantities and whole stacks. Crafting shows
-  break-even prices and a profit range when output varies.
+- **Plan a purchase.** Shopping counts items in your bags and known mail
+  toward your target. Select stacks, review the total and click once per
+  stack to buy. Hold **Alt** over an item to see its cached auction price.
 - **Find an item.** Try `#bank #mats silk`, `#bags #spare` or `#set #blue`.
   Clear the search to restore every slot.
 - **Get to a setting.** Use `/sui find mana`, right-click a result to save

@@ -45,17 +45,35 @@ function S.ReviewSummary(section)
  end
  return #lines>0 and table.concat(lines,'\n')or 'Already matches your settings.'
 end
+function S.StormBarPreview(plan,sections)
+ local current=E.Profiles.SetupValues().stormbar or {}
+ local enabled=current.enabled
+ for _,section in ipairs(plan or {})do
+  if section.id=='frames' and sections.frames then
+   for _,change in ipairs(section.changes)do
+    if change.path[1]=='stormbar' and change.path[2]=='enabled' then enabled=change.value end
+   end
+  end
+ end
+ if not enabled then return 'StormBar off · Optional in Frames and layout' end
+ if current.bars then return 'StormBar on · Keeps your saved bars and edges' end
+ return 'StormBar · Compact top edge · Reserve space · Hide in combat',true
+end
 local function showPresetReview(owner,mode)
  local panel=owner.presetReview
  if not panel then
   panel=CreateFrame('Frame',nil,owner);owner.presetReview=panel
-  panel:SetSize(438,334);panel:SetPoint('CENTER',owner,'CENTER',0,-5)
+  panel:SetSize(438,364);panel:SetPoint('CENTER',owner,'CENTER',0,-5)
   panel:SetFrameLevel(owner:GetFrameLevel()+12);panel:EnableMouse(true)
   panel:SetBackdrop({bgFile=[[Interface\Buttons\WHITE8X8]],edgeFile=[[Interface\Tooltips\UI-Tooltip-Border]],edgeSize=12,
    insets={left=3,right=3,top=3,bottom=3}})
   panel:SetBackdropColor(.05,.055,.065,.99);panel:SetBackdropBorderColor(.59,.47,.31,.95)
   panel.title=W.text(panel,'',18,-14,16,400)
-  panel.preserve=W.checkbox(panel,'Keep custom settings',-89,true,function(value)
+  panel.edge=panel:CreateTexture(nil,'BACKGROUND')
+  panel.edge:SetPoint('TOPLEFT',panel,'TOPLEFT',18,-41);panel.edge:SetSize(402,23)
+  panel.edge:SetTexture(.12,.18,.24,1)
+  panel.edgeLabel=W.text(panel,'',23,-46,10,392)
+  panel.preserve=W.checkbox(panel,'Keep custom settings',-119,true,function(value)
    S.preservePreset=value;panel.Refresh()
   end)
   panel.preserve.label:SetWidth(355)
@@ -68,10 +86,10 @@ local function showPresetReview(owner,mode)
    end
    E.ResourceChoiceMenu(anchor,options,S.specialization,function(value)S.specialization=value;panel.Refresh()end)
   end)
-  panel.specialization:SetPoint('TOPLEFT',panel,'TOPLEFT',18,-48)
+  panel.specialization:SetPoint('TOPLEFT',panel,'TOPLEFT',18,-78)
   panel.sectionRows={}
   for index,section in ipairs(S.presetGroups)do
-   local check=W.checkbox(panel,section.label,-123-(index-1)*31,true,function(value)
+   local check=W.checkbox(panel,section.label,-153-(index-1)*31,true,function(value)
     panel.sections[section.id]=value;panel.Refresh()
    end)
    check.label:SetWidth(370);panel.sectionRows[section.id]=check
@@ -84,6 +102,9 @@ local function showPresetReview(owner,mode)
   cancel:SetPoint('BOTTOMLEFT',panel,'BOTTOMLEFT',18,14)
   function panel.Refresh()
    local plan=S.PresetPlan(panel.mode,S.preservePreset)
+   local preview,top=S.StormBarPreview(plan,panel.sections)
+   panel.edgeLabel:SetText(preview)
+   if top then panel.edge:Show()else panel.edge:Hide()end
    local chosen,localized=E.ClassRecommendations and E.ClassRecommendations(S.specialization)
    if S.specialization>0 and GetTalentTabInfo then localized=GetTalentTabInfo(S.specialization)end
    panel.specialization:SetText(localized or chosen and chosen.label or 'General')
@@ -308,6 +329,57 @@ local alignmentChoices={
 local function attachmentName(link)
  return type(link)=='table'and type(link.target)=='string'and link.target or false
 end
+local function comboControls(panel,current)
+ local N=E.NativeLayout
+ local box=CreateFrame('Frame',nil,panel);box:SetSize(198,111)
+ W.text(box,'Combo points',0,0,11,135)
+ local function update()
+  local value=S.MoverComboPoints()
+  for _,choice in ipairs(N.ComboAnchorChoices(value.anchor))do
+   if choice.value==(value.anchor or 'portrait')then box.anchor:SetText(choice.label);break end
+  end
+  box.x:SetText(string.format('%g',value.x or 0));box.y:SetText(string.format('%g',value.y or 0))
+  box.hidden:SetChecked(value.hidden==true)
+ end
+ local function edit(key,value)
+  local owner=current()
+  if not S.CanEditTargetCombo(owner)then return false end
+  local saved=S.MoverComboPoints()
+  local nextValue={anchor=saved.anchor,x=saved.x,y=saved.y,hidden=saved.hidden}
+  nextValue[key]=value
+  if key=='anchor'and saved.anchor=='legacy'and value~='legacy'then nextValue.x,nextValue.y=0,0 end
+  local ok,message=S.SetMoverComboPoints(owner,nextValue)
+  if result(ok,message)then update();return true end
+  return false
+ end
+ box.anchor=W.dropdown(box,'Portrait arc',198,function(self)
+  local owner=current();if not S.CanEditTargetCombo(owner)then return end
+  local value=S.MoverComboPoints()
+  E.ResourceChoiceMenu(self,N.ComboAnchorChoices(value.anchor),value.anchor or 'portrait',function(anchor)
+   if current()==owner then edit('anchor',anchor)end
+  end)
+ end)
+ box.anchor:SetPoint('TOPLEFT',box,'TOPLEFT',0,-18)
+ for index,key in ipairs({'x','y'})do
+  local x=(index-1)*101
+  W.text(box,key:upper()..' offset',x,-52,10,53)
+  local input=W.editBox(box,43,21);box[key]=input
+  input:SetPoint('TOPLEFT',box,'TOPLEFT',x+53,-48)
+  E.UIControls.BindNumber(input,function(value)
+   local limit=N.ComboOffsetLimit
+   return edit(key,math.max(-limit,math.min(limit,value)))
+  end,update)
+ end
+ box.hidden=W.checkbox(box,'Hide combo points',-79,false,function(value)edit('hidden',value)end)
+ box.hidden.label:SetWidth(166)
+ box.reset=W.button(box,'Reset',55,function()
+  local owner=current()
+  if S.CanEditTargetCombo(owner)and result(S.SetMoverComboPoints(owner,{}))then update()end
+ end)
+ box.reset:SetPoint('TOPRIGHT',box,'TOPRIGHT',0,4)
+ box.Refresh=update
+ return box
+end
 local function openLayoutTools(anchor)
  local h=S.ArrangementMover()
  if not h or not E.ResourceChoiceMenu then return end
@@ -396,6 +468,11 @@ local function openLayoutTools(anchor)
   panel.visibility:SetText(N.VisibilityLabel(value.visibilityRule))
  end
  row(panel.attach,canAttach);row(panel.visibility,canSetVisibility)
+ if S.CanEditTargetCombo and S.CanEditTargetCombo(h)then
+  panel.combo=panel.combo or comboControls(panel,current)
+  panel.combo.Refresh()
+  row(panel.combo,true)
+ elseif panel.combo then panel.combo:Hide()end
  panel:SetHeight(-y+7);panel:SetScale(E.GetConfigScale())
  if not panel.userPlaced then panel:ClearAllPoints();panel:SetPoint('TOPRIGHT',anchor,'BOTTOMRIGHT',0,-5)end
  E.CPA.ShowArrangementPanel(panel,h)

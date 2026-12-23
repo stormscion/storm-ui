@@ -208,15 +208,16 @@ end
 local function cachedItem(item)
  if item.id>0 and GetItemInfo then return GetItemInfo(item.id)end
 end
-local function slotTexture(slot,quality,icon)
+local function slotTexture(slot,quality,icon,link)
  local item=slot.item
  local r,g,b=GetItemQualityColor(quality or item.quality)
  slot.rim:SetVertexColor(r,g,b)
  slot.icon:SetTexture(icon or iconPath..item.icon)
+ if E.PaintGearUpgrade then E.PaintGearUpgrade(slot,link,slot.icon)end
 end
 local function cachedSlotTexture(slot)
- local _,_,quality,_,_,_,_,_,_,icon=cachedItem(slot.item)
- slotTexture(slot,quality,icon)
+ local _,link,quality,_,_,_,_,_,_,icon=cachedItem(slot.item)
+ slotTexture(slot,quality,icon,link)
 end
 local function stopTooltipWait(tip)
  if not tip.waitSlot then return end
@@ -238,6 +239,8 @@ local function paintItemTooltip(slot,link,request)
  if slot.source then itemTip:AddLine(slot.source,.78,.80,.84)end
  local chance=dropText(item.rate)
  if chance then itemTip:AddLine(chance,.90,.79,.49)end
+ local rack=E.GearRack
+ if loaded and rack and rack.AppendItemComparison then rack.AppendItemComparison(itemTip,link)end
  itemTip:Show()
  return loaded
 end
@@ -252,7 +255,7 @@ local function refreshItemTooltip(id)
  if id and id~=item.id then return end
  local _,link,quality,_,_,_,_,_,_,icon=cachedItem(item)
  if link and paintItemTooltip(slot,link)then
-  slotTexture(slot,quality,icon)
+  slotTexture(slot,quality,icon,link)
   stopTooltipWait(itemTip)
  end
 end
@@ -272,7 +275,7 @@ local function showTooltip(slot)
  stopTooltipWait(itemTip)
  local _,link,quality,_,_,_,_,_,_,icon=cachedItem(item)
  itemTip:SetOwner(slot,slot.source and 'ANCHOR_LEFT'or 'ANCHOR_RIGHT')
- if link then slotTexture(slot,quality,icon)end
+ if link then slotTexture(slot,quality,icon,link)end
  if paintItemTooltip(slot,link,true)or item.id<=0 or not GetItemInfo then return end
  itemTip.waitSlot,itemTip.waitItem=slot,item
  itemTip.waitStep,itemTip.waitNext=.2,.2
@@ -381,6 +384,14 @@ local function hideResults(view)
 end
 
 local paint
+-- Search draws the pack's item art immediately. Compare just the visible
+-- results once typing pauses, including when the query was cleared.
+local function finishSearch(view,elapsed)
+ view.adviceDelay=view.adviceDelay-elapsed
+ if view.adviceDelay>0 then return end
+ view:SetScript('OnUpdate',nil)
+ if view==panel and view.data then R.RefreshGearAdvice()end
+end
 local controlsHeight,detailsBelow
 function R.SetQuestInsets(inset,listHeight,width,height,controls,below)
  if inset==questInset and listHeight==questHeight and width==detailWidth and height==detailHeight
@@ -430,15 +441,20 @@ local function makePane(canvas)
  view.search=CreateFrame('EditBox','StormUIDungeonLootSearch',view,'InputBoxTemplate')
  view.search:SetPoint('TOPRIGHT',view,'TOPRIGHT',-14,-35)
  view.search:SetHeight(20);view.search:SetAutoFocus(false);view.search:SetMaxLetters(80)
- view.search:SetFontObject(GameFontHighlightSmall);view.search:SetTextInsets(6,19,0,0)
- local hint=text(view.search,10)
- hint:SetPoint('LEFT',view.search,'LEFT',6,0);hint:SetTextColor(.65,.69,.74)
- E.UISearch.Attach(view.search,{placeholder='Search loot',hint=hint,onChange=function(value)
+ view.search:SetFontObject(GameFontHighlightSmall)
+ E.UISearch.Attach(view.search,{native=true,placeholder='Search loot',onChange=function(value)
   value=value:lower()
   if not value:find('%w')then value=''end
   if value~=view.query then
    view.query,view.matches,view.offset=value,nil,0
-   if view:IsVisible()and view.data then paint(view,true)end
+   if view:IsVisible()and view.data then
+    paint(view,true)
+    local config=E.GearRack and E.GearRack.config
+    if config and config.enabled and config.comparisonEnabled then
+     view.adviceDelay=.12
+     view:SetScript('OnUpdate',finishSearch)
+    end
+   end
   end
  end})
  view.bossChoice=CreateFrame('Frame','StormUIDungeonLootBossDropDown',view,'UIDropDownMenuTemplate')
@@ -497,6 +513,7 @@ local function makePane(canvas)
   if view.results then updateCached(view.results.rows,id)end
  end)
  view:SetScript('OnHide',function()
+  view:SetScript('OnUpdate',nil)
   shade:Hide()
   if view.watchItems then view:UnregisterEvent('GET_ITEM_INFO_RECEIVED');view.watchItems=nil end
   view.search:ClearFocus()
@@ -619,6 +636,16 @@ paint=function(view,fromSearchInput)
 end
 
 function R.IsOpen()return panel and panel:IsVisible()end
+function R.RefreshGearAdvice()
+ if not R.IsOpen()then return end
+ local function refresh(slots)
+  for _,slot in ipairs(slots)do
+   if slot.item and slot:IsVisible()then cachedSlotTexture(slot)end
+  end
+ end
+ refresh(panel.slots)
+ if panel.results then refresh(panel.results.rows)end
+end
 function R.Close()
  if panel then panel:Hide();panel.data,panel.context,panel.bosses=nil,nil,nil end
 end

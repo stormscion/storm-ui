@@ -12,6 +12,7 @@ function Frame:GetBottom()return -72 end
 function Frame:GetFrameLevel()return 1 end
 function Frame:GetParent()return self.parent end
 function Frame:GetStringHeight()return 12 end
+function Frame:GetStringWidth()return #(self.text or '')*6 end
 function Frame:SetAlpha(value)self.alpha=value end
 function Frame:GetAlpha()return self.alpha or 1 end
 function Frame:EnableMouse(value)self.mouse=value end
@@ -42,7 +43,7 @@ function Frame:UnregisterEvent(event)self.events[event]=nil end
 function Frame:SetText(value)
  if value==self.text then return end
  self.text=value
- if self.search then self.search.onChange(value)end
+ if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self)end
 end
 function Frame:GetText()return self.text end
 function Frame:SetMinMaxValues(lo,hi)
@@ -67,9 +68,12 @@ function Frame:GetOwner()return self.owner end
 function Frame:ClearLines()self.lines={}end
 function Frame:NumLines()return #self.lines end
 function Frame:AddLine(label)self.lines[#self.lines+1]=label end
+function Frame:AddDoubleLine(left,right)self:AddLine(left..' = '..right)end
+function Frame:SetTexture(texture)self.texture=texture end
 local noop=function()end
+Frame.SetVertexColor=noop
 for _,method in ipairs({
- 'SetPoint','ClearAllPoints','SetAllPoints','SetBackdrop','SetBackdropColor','SetTexture','SetTexCoord',
+ 'SetPoint','ClearAllPoints','SetAllPoints','SetBackdrop','SetBackdropColor','SetTexCoord',
  'SetWordWrap','SetJustifyH','SetJustifyV','SetOrientation','SetValueStep','EnableMouseWheel',
  'SetHighlightTexture','SetNormalTexture','SetPushedTexture','SetDisabledTexture','SetFrameLevel',
  'SetAutoFocus','SetMaxLetters','SetFontObject','SetNormalFontObject','SetTextInsets','ClearFocus','LockHighlight','UnlockHighlight',
@@ -141,19 +145,22 @@ end
 UIParent=CreateFrame('Frame')
 GameTooltip=CreateFrame('GameTooltip')
 ITEM_BIND_ON_PICKUP='Binds when picked up'
+ITEM_BIND_ON_EQUIP='Binds when equipped'
 local function link(id)return '|cffffffff|Hitem:'..id..':0:0:0:0:0:0:0|h[Item '..id..']|h|r'end
 local function itemID(value)return type(value)=='number'and value or tonumber(value:match('item:(%d+)'))end
 local uncached={}
+local itemClasses,itemBindings,bindingScans={},{},{}
 function GetItemInfo(value)
  local id=itemID(value)
- if id and not uncached[id]then return 'Item '..id,link(id)end
+ if id and not uncached[id]then return 'Item '..id,link(id),nil,nil,nil,itemClasses[id]end
 end
 function Frame:SetHyperlink(hyperlink)
  self:ClearLines()
  local id=itemID(hyperlink)
  if not id or uncached[id]then return end
+ if self.name=='StormUIProfessionBindingScanner'then bindingScans[id]=(bindingScans[id]or 0)+1 end
  self:AddLine('Item '..id)
- self:AddLine(id==24 and ITEM_BIND_ON_PICKUP or 'Item stats')
+ self:AddLine(itemBindings[id]or id==24 and ITEM_BIND_ON_PICKUP or 'Item stats')
  if self.name then
   for i,line in ipairs(self.lines)do
    local regionName=self.name..'TextLeft'..i
@@ -169,8 +176,19 @@ function GetItemCount(item,includeBank)
  return bags[itemID(item)]or 0
 end
 function GetCoinTextureString(value)return value..'c'end
-function time()return 1000 end
+local now=1000
+function time()return now end
 function InCombatLockdown()return false end
+function GetRealmName()return 'Epoch' end
+function UnitName()return 'Crafter' end
+local bankOpen,bankStock,bankLocked=false,0,false
+local containers={
+ GetContainerNumSlots=function(bag)return (bag==0 or bag==-1 and bankOpen)and 1 or 0 end,
+ GetContainerItem=function(bag,slot)
+  if bag==0 and slot==1 and bags[10] and bags[10]>0 then return 10,link(10),bags[10],false,true end
+  if bag==-1 and slot==1 and bankOpen and bankStock>0 then return 10,link(10),bankStock,bankLocked,true end
+ end,
+}
 local shift=false
 function IsShiftKeyDown()return shift end
 
@@ -191,9 +209,11 @@ local function rows()
  return result
 end
 function GetNumTradeSkills()return #rows()end
+local craftable=0
+TradeSkillTypeColor={optimal={r=1,g=.5,b=.125}}
 function GetTradeSkillInfo(index)
  local row=rows()[index]
- if row then return row.name,row.spell and 'optimal'or 'header',0,row.open end
+ if row then return row.name,row.spell and 'optimal'or 'header',row==variable and craftable or 0,row.open end
 end
 function GetTradeSkillLine()return 'Engineering',300 end
 function GetTradeSkillRecipeLink(index)
@@ -271,7 +291,8 @@ EpochModsStormscion={
  Interface={Professions={states={professions={owned=true},trainers={owned=true}},ApplySettings=noop},
   ResetProfessions=function()resetCalls=resetCalls+1 end},
  ModuleEnabled=function()return interfaceOn end,Settings=function()return settings end,
- UISearch={Attach=function(frame,options)frame.search=options end},CPA={schemas={interface=schema}},
+ Client=containers,
+ CPA={schemas={interface=schema}},
  MarketPrices=P,ProfessionRecipes={[202]={{3931,202,20,20,8,1,0,0,0,10,3,11,3}}},
  ProfessionMinimumCraftYield={[3931]=1},
  Disenchant={
@@ -287,6 +308,9 @@ EpochModsStormscion={
   OpenShoppingItems=function(items,label)shopping={items=items,label=label};return true end,
  },
 }
+EpochModsStormscionDB={}
+dofile('epoch-mods-ui-search.lua')
+dofile('epoch-mods-toolbar.lua')
 dofile('epoch-mods-profession-browser.lua')
 local E=EpochModsStormscion
 local apply=E.Interface.Professions.ApplySettings
@@ -301,22 +325,55 @@ assert(entries()[2].result.breakEven==184 and entries()[2].result.minProfit==120
 assert(entries()[3].result.saleReason=='Service · sale unknown')
 assert(nativeBar:GetAlpha()==0 and not nativeBar:IsMouseEnabled())
 visibleText(craft,'Est. disenchant value / item 76c · est. AH net')
-visibleText(craft,'Item 10 · 1/3 in bags · AH 100c each')
-visibleText(craft,'Item 11 · 0/3 in bags · Vendor 10c each')
-visibleText(craft,'Est. buy 200c')
+local function hoverSummary()
+ local row=button(craft,'Buy missing mats').parent.summary
+ row.scripts.OnEnter(row)
+ return table.concat(GameTooltip.lines,' ')
+end
+local box
+for _,f in ipairs(frames)do if f.parent==craft and f.searchIcon then box=f end end
+assert(box and box.template=='InputBoxTemplate' and box.height==20 and box.placeholder:IsShown())
+box:SetText('variable');tick();assert(box.clearButton:IsShown()and not box.placeholder:IsShown())
+click(box.clearButton);assert(box:GetText()=='' and box.placeholder:IsShown())
+local panel=button(craft,'Buy missing mats').parent
+assert(panel:GetHeight()<100 and panel.parent.product.statPadding>0,'separate stats card follows a compact summary')
+visibleText(craft,'Materials  0/2 ready')
+visibleText(craft,'AH 200c')
+local info=hoverSummary()
+assert(info:find('Item 10 = 1 / 3')and info:find('AH 100c each')and info:find('Vendor 10c each'))
+assert(not pcall(visibleText,craft,'Required 3')and not pcall(visibleText,craft,'Visit bank'))
+local variableRow=recipeButton('Variable')
+variableRow.scripts.OnEnter(variableRow)
+local short=table.concat(GameTooltip.lines,' ')
+assert(short:find('Est. profit = 570c',1,true)and not short:find('Configured fee',1,true)and not short:find('complete',1,true))
+shift=true;fire('MODIFIER_STATE_CHANGED','LSHIFT')
+local expanded=table.concat(GameTooltip.lines,' ')
+assert(expanded:find('Configured fee',1,true)and expanded:find('Break-even per item',1,true))
+assert(expanded:find(' × ',1,true)and not expanded:find('Shift for price details',1,true))
+shift=false;fire('MODIFIER_STATE_CHANGED','RSHIFT')
+assert(table.concat(GameTooltip.lines,' ')==short,'releasing Shift collapses price details in place')
+variableRow.scripts.OnLeave(variableRow)
+shift=true;fire('MODIFIER_STATE_CHANGED','RSHIFT')
+assert(not GameTooltip:IsShown(),'a recipe left behind does not reopen')
+shift=false
+assert(variableRow.available.text=='')
+craftable=3;fire('BAG_UPDATE',0);assert(recipeButton('Variable').available.text=='[3]')
+local tint=recipeButton('Variable').available.color
+assert(tint[1]==1 and tint[2]==.5 and tint[3]==.125,'the selected recipe count retains its native difficulty color')
+craftable=0;fire('BAG_UPDATE',0);assert(recipeButton('Variable').available.text=='')
 click(button(craft,'Buy missing mats'))
 assert(shopping.label==variable.name and #shopping.items==1 and shopping.items[1].id==10 and shopping.items[1].quantity==2)
 assert(shopping.items[1].targetStock==3)
 TradeSkillInputBox.number=2
 TradeSkillInputBox.scripts.OnTextChanged(TradeSkillInputBox)
 tick()
-visibleText(craft,'2 crafts · Est. buy 500c')
+visibleText(craft,'2 crafts');visibleText(craft,'AH 500c')
 click(button(craft,'Buy missing mats'))
 assert(shopping.items[1].quantity==5)
 assert(shopping.items[1].targetStock==6)
 vendorBundle=10
 notify();tick()
-visibleText(craft,'Vendor bundles to buy 100c')
+visibleText(craft,'Vendor 100c')
 assert(entries()[2].result.cost==330,'replacement cost uses units consumed')
 TradeSkillInputBox.number=1
 TradeSkillInputBox.scripts.OnTextChanged(TradeSkillInputBox);tick()
@@ -335,10 +392,12 @@ assert(not pcall(button,craft,'Refresh prices'))
 assert(tracked[10]and tracked[20]and not tracked[11])
 TradeSkillFrameEditBox:Show()
 assert(not TradeSkillFrameEditBox:IsShown())
+craftable=123;fire('BAG_UPDATE',0)
 click(button(craft,'Sort by estimated material cost'))
 assert(recipes[2].open)
 local sorted=entries()
 assert(sorted[1].recipe.name=='Absent' and sorted[6].recipe.name=='Variable' and sorted[7].recipe.name=='Unknown')
+assert(recipeButton('Variable').available.text=='[123]' and recipeButton('Absent').available.text=='')
 assert(sorted[1].result.saleReason=='No AH listings')
 assert(sorted[2].result.saleReason=='Untradeable')
 assert(sorted[5].result.saleReason=='Stale AH data')
@@ -347,8 +406,8 @@ click(recipeButton('Unknown'))
 assert(sorted[7].costLabel=='' and sorted[7].detail=='')
 assert(sorted[2].costLabel=='' and sorted[2].detail=='' and not tracked[24])
 assert(tracked[12] and tracked[22])
-visibleText(craft,'AH price unknown')
-visibleText(craft,'1 AH prices missing')
+assert(not pcall(visibleText,craft,'AH price unknown')and not pcall(visibleText,craft,'prices missing'))
+assert(hoverSummary():find('Missing prices · 1'))
 click(button(craft,'Buy missing mats'))
 assert(shopping.label==unknown.name and #shopping.items==1 and shopping.items[1].id==12)
 click(recipeButton('Variable'))
@@ -371,16 +430,17 @@ CollapseTradeSkillSubClass(5);TradeSkillFrame_Update();tick()
 local list=recipeButton('Variable').parent
 local height=list:GetHeight()
 list:SetHeight(36);list:Refresh(list.entries)
+assert(list.rows[1].available.text=='' and list.rows[2].available.text=='[123]')
 list.scripts.OnMouseWheel(list,-1)
-assert(list.offset>0)
+assert(list.offset>0 and list.rows[2].available.text=='')
 list.scripts.OnMouseWheel(list,1)
-assert(list.offset==0 and list.rows[1].entry.header)
+assert(list.offset==0 and list.rows[1].entry.header and list.rows[2].available.text=='[123]')
+craftable=0;fire('BAG_UPDATE',0)
 list:SetHeight(height);list:Refresh(list.entries)
 
 -- The catalogue adds just the profit line, only when all inputs are priced.
 function UnitRace()end
 function UnitClass()end
-function Frame:AddDoubleLine(left,right)self:AddLine(left..right)end
 E.CPA.SetPanelAppearance=noop
 E.CPA.RegisterEscapeWindow=noop
 E.ProfessionMinimumCraftYield[9999]=1
@@ -392,6 +452,35 @@ local function hoverPattern()
  GameTooltip.scripts.OnTooltipSetItem(GameTooltip)
  GameTooltip.scripts.OnTooltipSetItem(GameTooltip)
 end
+local spellInfo=GetSpellInfo
+local sourceSpells={[9980]='Delayed plans',[9981]='Unbound plans',[9982]='Reference trainer',
+ [9983]='Live trainer',[9984]='Reused item ID',[9985]='Ambiguous plans',[9986]='Other ambiguous plans',
+ [9987]='Offscreen plans'}
+function GetSpellInfo(id)return sourceSpells[id]or spellInfo(id)end
+function Frame:SetSpellByID(id)self:AddLine(GetSpellInfo(id))end
+local function sourceRecipe(spell,rank,flags,plan)
+ table.insert(E.ProfessionRecipes[202],{spell,202,rank,0,5,flags,plan,0,0})
+end
+sourceRecipe(9980,51,0,8801)
+sourceRecipe(9981,52,8,8802)
+sourceRecipe(9982,53,1,0)
+sourceRecipe(9983,54,0,0)
+sourceRecipe(9984,55,0,8803)
+sourceRecipe(9985,56,0,8804)
+sourceRecipe(9986,57,0,8804)
+sourceRecipe(9987,58,0,8805)
+itemClasses[8800],itemClasses[8801],itemClasses[8802],itemClasses[8804]='Recipe','Recipe','Recipe','Recipe'
+itemClasses[8803],itemClasses[8805]='Weapon','Recipe'
+itemBindings[8800],itemBindings[8801],itemBindings[8803],itemBindings[8804]=
+ ITEM_BIND_ON_PICKUP,ITEM_BIND_ON_EQUIP,ITEM_BIND_ON_PICKUP,ITEM_BIND_ON_EQUIP
+itemBindings[8805]=ITEM_BIND_ON_EQUIP
+uncached[8801],uncached[8805]=true,true
+local trainerInfo,trainerReq=GetTrainerServiceInfo,GetTrainerServiceSkillReq
+function GetTrainerServiceInfo()return 'Live trainer',nil,'available'end
+function GetTrainerServiceSkillReq()return 'Engineering',54 end
+trainer:Show();trainer:Hide()
+GetTrainerServiceInfo,GetTrainerServiceSkillReq=trainerInfo,trainerReq
+
 hoverPattern()
 assert(#GameTooltip.lines==1 and GameTooltip.lines[1]:find('Est. profit 150c',1,true))
 local cached=quotes[20]
@@ -399,23 +488,85 @@ quotes[20]=nil
 hoverPattern()
 assert(#GameTooltip.lines==0)
 quotes[20]=cached
-click(button(craft,'Unlearned recipes'))
-local unlearned
-for _,row in ipairs(frames)do
- if row.entry and row.entry.label=='Unlearned gloves'then unlearned=row end
+
+local function catalogueRow(label)
+ for _,row in ipairs(frames)do
+  if row.entry and row.IsVisible and row:IsVisible()and row.entry.label==label then return row end
+ end
+ error('Missing catalogue row: '..label)
 end
-assert(unlearned);unlearned.scripts.OnEnter(unlearned)
-local tip=table.concat(GameTooltip.lines,' ')
+local function catalogueTip(row)
+ row.scripts.OnEnter(row)
+ return table.concat(GameTooltip.lines,' ')
+end
+local function sourceIcon(row,file)
+ assert(row.sourceIcon:IsShown()and row.sourceIcon.width==12)
+ assert(row.sourceIcon.texture==[[Interface\Icons\]]..file)
+end
+
+local openCatalogue=button(craft,'Unlearned recipes')
+openCatalogue.scripts.OnClick(openCatalogue)
+local unlearned=catalogueRow('Unlearned gloves')
+local catalogue=unlearned.parent
+local catalogueHeight=catalogue:GetHeight()
+catalogue:SetHeight(67);catalogue:Refresh(catalogue.entries)
+assert(not bindingScans[8800],'Rendering rows must defer tooltip scans')
+tick()
+sourceIcon(unlearned,'INV_Scroll_03')
+local delayed=catalogueRow('Delayed plans')
+sourceIcon(delayed,'INV_Misc_QuestionMark')
+local tip=catalogueTip(unlearned)
+assert(tip:find('Recipe item binding: Binds when picked up',1,true))
+assert(tip:find('Trainer (WotLK reference)',1,true))
 assert(tip:find('Est. profit 150c',1,true) and not tip:find('Est. cost',1,true))
 unlearned.scripts.OnLeave(unlearned)
-click(button(craft,'Unlearned recipes'))
+local unknownSource=catalogueRow('Unbound plans')
+sourceIcon(unknownSource,'INV_Misc_QuestionMark')
+assert(catalogueTip(unknownSource):find('Recipe item binding: Unknown',1,true),
+ 'The reference AH flag does not establish Bind on Equip')
+unknownSource.scripts.OnLeave(unknownSource)
+assert(catalogueTip(delayed):find('Recipe item binding: Unknown',1,true))
+fire('GET_ITEM_INFO_RECEIVED',8801,false)
+sourceIcon(delayed,'INV_Misc_QuestionMark')
+uncached[8801]=nil;fire('GET_ITEM_INFO_RECEIVED',8801,true)
+sourceIcon(delayed,'INV_Misc_Note_01')
+assert(table.concat(GameTooltip.lines,' '):find('Recipe item binding: Binds when equipped',1,true))
+
+catalogue.scripts.OnMouseWheel(catalogue,-1);tick()
+assert(not bindingScans[8803]and not bindingScans[8804]and not bindingScans[8805])
+local referenceTrainer=catalogueRow('Reference trainer')
+sourceIcon(referenceTrainer,'INV_Misc_Book_09')
+assert(catalogueTip(referenceTrainer):find('Trainer (WotLK reference)',1,true))
+local liveTrainer=catalogueRow('Live trainer')
+sourceIcon(liveTrainer,'INV_Misc_Book_09')
+assert(catalogueTip(liveTrainer):find('Trainer · verified in game',1,true))
+sourceIcon(catalogueRow('Reused item ID'),'INV_Misc_QuestionMark')
+catalogue.scripts.OnMouseWheel(catalogue,1);tick()
+local header=catalogue.rows[1]
+assert(header.entry.label=='Armor'and header.sourceIcon and not header.sourceIcon:IsShown())
+assert(bindingScans[8800]==1 and bindingScans[8801]==1 and bindingScans[8802]==1)
+
+catalogue:SetHeight(catalogueHeight);catalogue:Refresh(catalogue.entries);tick()
+sourceIcon(catalogueRow('Ambiguous plans'),'INV_Misc_QuestionMark')
+assert(not bindingScans[8804],'An ambiguous catalogue mapping must not supply binding evidence')
+sourceIcon(catalogueRow('Offscreen plans'),'INV_Misc_QuestionMark')
+assert(catalogue.events.GET_ITEM_INFO_RECEIVED and not bindingScans[8805])
+catalogueTip(catalogueRow('Delayed plans'))
+click(openCatalogue)
+assert(not GameTooltip:IsShown()and not catalogue.events.GET_ITEM_INFO_RECEIVED and not catalogue.scripts.OnUpdate)
+uncached[8805]=nil;fire('GET_ITEM_INFO_RECEIVED',8805,true)
+assert(not bindingScans[8805],'A closed catalogue must not scan completed requests')
+click(openCatalogue)
+sourceIcon(catalogueRow('Offscreen plans'),'INV_Misc_Note_01')
+assert(bindingScans[8805]==1)
+click(openCatalogue)
 
 ClassTrainerFrame.selectedService=1
 trainer:Show()
 tick()
 local trainingSearch
 for _,frame in ipairs(frames)do
- if frame.parent==trainer and frame.kind=='EditBox'and frame.search then trainingSearch=frame end
+ if frame.parent==trainer and frame.kind=='EditBox'and frame.searchIcon then trainingSearch=frame end
 end
 assert(trainingSearch and trainingSearch.template=='InputBoxTemplate' and trainingSearch.height==20)
 visibleText(trainer,'Est. profit 570c')
@@ -423,7 +574,7 @@ visibleText(trainer,'Yield 2 · 10.0% AH cut · Configured fee')
 fee=nil
 notify();tick()
 visibleText(trainer,'Est. profit before AH cut 670c')
-visibleText(craft,'AH cut unverified · before cut')
+visibleText(craft,'Est. profit before AH cut 670c')
 assert(entries()[2].detail:find('*6s70c',1,true))
 fee,provenance=.1,'Estimated AH fee'
 quotes[20].unitPrice=100
@@ -456,6 +607,47 @@ for _,frame in ipairs(frames)do
  assert(not frame.events.BAG_UPDATE and not frame.events.TRADE_SKILL_UPDATE and not frame.events.GET_ITEM_INFO_RECEIVED)
 end
 settings.professionPricing=false
+settings.inventoryHistory=false
 E.Interface.ResetProfessions()
-assert(resetCalls==1 and settings.professionPricing==true)
+assert(resetCalls==1 and settings.professionPricing==true and settings.inventoryHistory==false)
+
+settings.inventoryHistory=true
+craft.selectedSkill=2
+TradeSkillInputBox.number=4
+bags[10]=3
+fire('PLAYER_ENTERING_WORLD')
+craft:Show();tick()
+assert(hoverSummary():find('Item 10 = 3 / 12')and hoverSummary():find('Buy 9'))
+bankOpen,bankStock=true,5
+fire('BANKFRAME_OPENED')
+visibleText(craft,'5× Item 10')
+bankOpen=false
+now=now+420
+fire('BANKFRAME_CLOSED')
+visibleText(craft,'5× Item 10')
+assert(hoverSummary():find('Withdraw 5')and hoverSummary():find('Buy 4'))
+click(button(craft,'Buy missing mats'))
+assert(shopping.items[1].quantity==9 and shopping.items[1].targetStock==12,
+ 'The AH target uses the live shortfall until a withdrawal reaches the bags')
+
+bankOpen,bankLocked=true,true
+fire('BANKFRAME_OPENED')
+assert(hoverSummary():find('Buy 9')and not hoverSummary():find('Withdraw'))
+assert(not pcall(visibleText,craft,'Withdraw 5'))
+bankStock,bags[10],bankLocked=3,5,false
+fire('BAG_UPDATE',0)
+fire('ITEM_LOCK_CHANGED')
+assert(hoverSummary():find('Item 10 = 5 / 12')and hoverSummary():find('Withdraw 3')and hoverSummary():find('Buy 4'))
+click(button(craft,'Buy missing mats'))
+assert(shopping.items[1].quantity==7 and shopping.items[1].targetStock==12)
+settings.inventoryHistory=false
+apply()
+visibleText(craft,'3× Item 10')
+bankOpen=false;fire('BANKFRAME_CLOSED')
+assert(hoverSummary():find('Buy 7')and not hoverSummary():find('Withdraw'))
+E.MarketJournal={MailCount=function(item)return item.id==10 and 4 or 0 end}
+fire('BAG_UPDATE',0);assert(hoverSummary():find('Mail 4')and hoverSummary():find('Buy 3'))
+click(button(craft,'Buy missing mats'))
+assert(shopping.items[1].quantity==3 and shopping.items[1].targetStock==12)
+assert(not pcall(visibleText,craft,'Withdraw 3'))
 print('Profession pricing regressions passed')

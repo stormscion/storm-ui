@@ -774,9 +774,9 @@ end
 stackPlates=function()
  local count,base=0,4
  local target=UnitExists('target')and UnitGUID('target')
- for _,rec in pairs(N.plates)do
+ for _,rec in ipairs(shownPlates)do
   local plate=rec.plate
-  if rec.health and plate:IsShown()then
+  if rec.health then
    count=count+1;stackedPlates[count]=rec
    local _,y=plate:GetCenter()
    rec.stackY=y and math.floor(y*plate:GetEffectiveScale()/2)or math.huge

@@ -68,6 +68,13 @@ local function audit(provider,root)
     local text=ref.objectiveText or ref.name or ''
     counts[text]=(counts[text]or 0)+1
     lines[#lines+1]={text=text,kind=kinds[ref.kind],ref=ref}
+    if provider=='Epoch'and ref.kind=='I'then
+     for unit in ref.units:gmatch('%d+')do
+      local rate,found=D.DropRate(ref,tonumber(unit))
+      assert(found,('Quest %d item %d is missing NPC %s from the source lookup'):format(id,ref.id,unit))
+      assert((M.DropChance(rate)~=nil)==(rate~=nil and rate>=5 and rate<100))
+     end
+    end
    end
   end
   if #lines>0 then

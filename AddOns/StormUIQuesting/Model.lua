@@ -14,13 +14,15 @@ local function parse(line)
 end
 local function capture(expanded,itemTooltips)
  local active,order={},{}
+ if not GetNumQuestLogEntries or not GetQuestLogTitle then return active,order,nil,false end
  local entries,total=GetNumQuestLogEntries()
- local collapsed
+ if type(entries)~='number'or entries<0 or entries%1~=0 then return active,order,nil,false end
+ local collapsed,missing
  for index=1,entries do
   local title,level,tag,_,header,closed,complete,daily,id=GetQuestLogTitle(index)
   if header then
    if truth(closed)then collapsed=true end
-  elseif id and id>0 then
+  elseif type(id)=='number'and id>0 and id%1==0 and not active[id]then
    local category=type(tag)=='string'and tag~=''and (tag=='PVP'and 'PvP'or tag)or nil
    local record={id=id,title=title,logIndex=index,logLevel=level,logCategory=category,logDaily=truth(daily),
     done=truth(complete),failed=complete==-1,watched=IsQuestWatched and truth(IsQuestWatched(index)),lines={}}
@@ -28,18 +30,22 @@ local function capture(expanded,itemTooltips)
     local link=GetQuestLogSpecialItemInfo(index)
     record.specialItem=link and tonumber(link:match('item:(%d+)'))
    end
-   for slot=1,GetNumQuestLeaderBoards(index)or 0 do
+   record.objectiveCount=GetNumQuestLeaderBoards and GetQuestLogLeaderBoard and GetNumQuestLeaderBoards(index)
+   if type(record.objectiveCount)~='number'or record.objectiveCount<0 or record.objectiveCount%1~=0 then
+    record.objectiveCount=nil
+   end
+   for slot=1,record.objectiveCount or 0 do
     local text,kind,done=GetQuestLogLeaderBoard(slot,index)
     if text then
      local name,current,count=parse(text)
-     record.lines[#record.lines+1]={name=name,kind=kind,done=truth(done),current=current,count=count,text=text}
+     record.lines[#record.lines+1]={slot=slot,name=name,kind=kind,done=truth(done),current=current,count=count,text=text}
     end
    end
    active[id]=record;order[#order+1]=id
-  end
+  else missing=true end
  end
- if collapsed and not expanded and #order<(total or #order)then return active,order,total end
- return active,order
+ if collapsed and not expanded and #order<(total or #order)then return active,order,total,false end
+ return active,order,nil,not missing and #order==total
 end
 local function expandSnapshot(itemTooltips)
  local closed={}
@@ -49,7 +55,7 @@ local function expandSnapshot(itemTooltips)
   local name,_,_,_,header,collapsed=GetQuestLogTitle(index)
   if name and header and truth(collapsed)then closed[name]=true;ExpandQuestHeader(index)end
  end
- local active,order=capture(true,itemTooltips)
+ local active,order,_,complete=capture(true,itemTooltips)
  for index=GetNumQuestLogEntries(),1,-1 do
   local name,_,_,_,header=GetQuestLogTitle(index)
   if header and closed[name]then CollapseQuestHeader(index)end
@@ -59,7 +65,7 @@ local function expandSnapshot(itemTooltips)
    if select(9,GetQuestLogTitle(index))==selected then SelectQuestLogEntry(index);break end
   end
  end
- return active,order
+ return active,order,complete
 end
 local function append(index,key,row)
  local rows=index[key]
@@ -116,6 +122,14 @@ local function completion(quest)
  end
  if count==0 then return end
  return sum/count
+end
+function M.PartyObjectivePercent(quest)
+ local lines=quest.lines
+ if not lines or not quest.objectiveCount or #lines==0 or #lines~=quest.objectiveCount then return end
+ for _,line in ipairs(lines)do
+  if not line.done and (not line.current or not line.count or line.count<=0)then return end
+ end
+ return math.floor(completion(quest)*100+.5)
 end
 function M.AppendObjectiveProgress(tooltip,quest)
  local shown=0
@@ -247,9 +261,11 @@ function M.AppendOffer(tooltip,quest,source,description,state)
  if description then M.AppendSummary(tooltip,quest)end
 end
 function M.DropChance(rate)
- if not rate or rate<=0 or rate>=100 then return end
- local rounded=math.floor(rate+.5)
- return rounded==0 and '<1%'or rounded..'%'
+ if type(rate)~='number'or not (rate>=5 and rate<100)then return end
+ local tenths=math.floor(rate*10+.5)
+ if tenths>=1000 then return '>99.9%' end
+ if tenths%10==0 then return ('%d%%'):format(tenths/10)end
+ return ('%.1f%%'):format(tenths/10)
 end
 function M.Symbol(detail)
  if detail.style=='handoff'then return 'turnin' end
@@ -728,10 +744,10 @@ local function rememberPrerequisites(quest)
 end
 function M.Snapshot(yield,settings)
  local itemTooltips=not settings or settings.itemTooltips~=false
- local active,order,total=capture(false,itemTooltips)
+ local active,order,total,complete=capture(false,itemTooltips)
  if total and not InCombatLockdown()and not(QuestLogFrame and QuestLogFrame:IsShown())
     and ExpandQuestHeader and CollapseQuestHeader then
-  active,order=expandSnapshot(itemTooltips)
+  active,order,complete=expandSnapshot(itemTooltips)
  elseif total then
   -- Retain the last known state of hidden rows until a full read is possible.
   for _,id in ipairs(M.order)do
@@ -739,11 +755,13 @@ function M.Snapshot(yield,settings)
    if not active[id]then
     local old=M.active[id]
     active[id]={id=id,title=old.title,logLevel=old.logLevel,logCategory=old.logCategory,logDaily=old.logDaily,
-     done=old.done,failed=old.failed,watched=old.watched,lines=old.lines,specialItem=old.specialItem}
+     done=old.done,failed=old.failed,watched=old.watched,lines=old.lines,objectiveCount=old.objectiveCount,specialItem=old.specialItem}
     order[#order+1]=id
    end
   end
  end
+ local nearby=complete and E.Nearby
+ local logRevision=nearby and nearby.QuestLogRevision()
  local units,items,badges,zoneBadges,namedBadges={}, {}, {}, {}, {}
  local objects,itemGoals,componentStock,bagItems={},{},{},{}
  local completionChanged
@@ -807,6 +825,10 @@ function M.Snapshot(yield,settings)
      end
      if not row.failed then indexObjects(objects,detail)end
      local done=not row.done and objectiveDone(ref,line)
+     if nearby and lineDone(line)and ref.role=='A'then
+      row.nearbyCompleted=row.nearbyCompleted or {}
+      row.nearbyCompleted[ref.kind..ref.id]=true
+     end
      if done and ref.role=='A'and ref.kind=='O'then
       finishedObjects=finishedObjects or {};finishedObjects[ref.id]=true
      end
@@ -860,10 +882,12 @@ function M.Snapshot(yield,settings)
   yield()
  end
  M.active,M.order,M.units,M.items=active,order,units,items
+ M.partyLogComplete=complete
  M.bagItems=bagItems
  M.objects,M.itemGoals=objects,itemGoals
  M.componentStock=componentStock
  M.badges,M.zoneBadges,M.namedBadges=badges,zoneBadges,namedBadges
+ if nearby then nearby.QuestSnapshot(active,logRevision)end
  return completionChanged
 end
 
@@ -994,6 +1018,6 @@ function M.Clear()
  M.objects,M.itemGoals={},{}
  M.badges,M.zoneBadges,M.namedBadges={}, {}, {}
  M.inferred,M.componentStock={},{}
- M.complete=nil
+ M.complete,M.partyLogComplete=nil,nil
 end
 end

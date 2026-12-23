@@ -25,8 +25,10 @@ local function missingNow(unit,names,ids,now)
 end
 local function clickUnit(model,learned)
  local selfMissing=model.selfMissing and not T.BuffRecipientIgnored(model,UnitGUID and UnitGUID('player'))
- if not model.coverage then return selfMissing and 'player'or nil end
  local now=GetTime()
+ if not model.coverage then
+  return selfMissing and missingNow('player',model.names,model.auraIDs,now)and 'player'or nil
+ end
  local names,ids=model.partyNames,model.partyAuraIDs
  if selfMissing and missingNow('player',names,ids,now)then return 'player' end
  local fallback
@@ -43,6 +45,94 @@ local function clickUnit(model,learned)
   end
  end
  return nil,fallback
+end
+
+-- Visible reminder slots change owners as auras come and go. Bind a stable
+-- spell ID instead, and choose one eligible recipient on the actual keypress.
+local hotkeys,order={},nil
+local function enabled()
+ local cfg=T.cfg and T.cfg.missing
+ return T.ready and not T.failed and cfg and cfg.enabled and not cfg.hidden
+  and (tonumber(cfg.opacity)or 100)>0 and E.ModuleEnabled('auras')
+end
+local function learnedBuff(model)
+ if model and model.id and not model.weaponSlot and model.item.enabled~=false and model.item.showIcon~=false then
+  return T.learnedSpells[model.name]
+ end
+end
+local function candidate(model)
+ local learned=learnedBuff(model)
+ if not learned or not model.active then return end
+ if IsUsableSpell then
+  local usable,low=IsUsableSpell(learned.index,book)
+  if low==1 or low==true or not usable or usable==0 then return end
+ end
+ if GetSpellCooldown then
+  local start,duration=GetSpellCooldown(learned.index,book)
+  if start and start>0 and duration and duration>1.5 and start+duration>GetTime()then return end
+ end
+ local unit=clickUnit(model,learned)
+ if unit then return learned.name,unit end
+end
+local function chooseBuff(id)
+ if not enabled()or T.previewUntil or E.PlayerAuras.unlocked or UnitIsDeadOrGhost('player')
+  or StormUIQuickBinding and StormUIQuickBinding:IsShown()then return end
+ local preferred=T.models.missing[id]
+ -- A saved binding for a removed or disabled spell must stay inert.
+ if not learnedBuff(preferred)then return end
+ local spell,unit=candidate(preferred)
+ if spell then return spell,unit end
+ for _,model in ipairs(T.order.missing)do
+  local other=hotkeys[model.id]
+  if model~=preferred and model.active and other and not GetBindingKey(other.command)then
+   spell,unit=candidate(model)
+   if spell then return spell,unit end
+  end
+ end
+end
+local function prepareHotkey(button,mouse)
+ if mouse~='LeftButton'or InCombatLockdown()then return end
+ local spell,unit=chooseBuff(button.buffID)
+ -- A secure macro condition also blocks stale actions if combat begins
+ -- between the click and cleanup. No player macro slots are consumed.
+ button:SetAttribute('*macrotext1',spell and ('/cast [nocombat,target='..unit..'] '..spell)or nil)
+end
+local function clearHotkey(button)
+ if not InCombatLockdown()then button:SetAttribute('*macrotext1',nil)end
+end
+local function syncHotkeys()
+ if order==T.order.missing or not GetBindingKey or not enabled()then return end
+ order=T.order.missing
+ for _,model in ipairs(order)do
+  if model.id and not hotkeys[model.id]then
+   local name='StormUIAutoBuff'..model.id
+   local button=CreateFrame('Button',name,UIParent,'SecureActionButtonTemplate')
+   button:EnableMouse(false)
+   button:RegisterForClicks('LeftButtonUp')
+   button.buffID=model.id
+   button.command='CLICK '..name..':LeftButton'
+   -- The modifier belongs to the shortcut, not to the chosen spell.
+   button:SetAttribute('*type1','macro')
+   button:SetScript('PreClick',prepareHotkey)
+   button:SetScript('PostClick',clearHotkey)
+   hotkeys[model.id]=button
+   _G['BINDING_NAME_'..button.command]='Auto-buff · '..(model.name or model.id)
+  end
+ end
+end
+function T.BuffBindings()
+ if not enabled()or not GetBindingKey then return end
+ if not InCombatLockdown()then syncHotkeys()end
+ local result={}
+ for _,model in ipairs(T.order.missing)do
+  if learnedBuff(model)and hotkeys[model.id]then result[#result+1]=model end
+ end
+ if #result>0 then return result end
+end
+function T.BuffBinding(id)
+ local button=hotkeys[id]
+ local model=button and T.models.missing[id]
+ if enabled()and learnedBuff(model)then return button.command,model.name end
 end
 local function prepareClick(button,mouseButton)
  if mouseButton~='LeftButton' or InCombatLockdown()then return end
@@ -82,6 +172,13 @@ function T.ShowTooltip(button,model)
   if #coverage.covered>0 then GameTooltip:AddLine('Has buff: '..table.concat(coverage.covered,', '),.52,.92,.64,true)end
  end
  if learned and model.active then
+  local command=T.BuffBinding(model.id)
+  local key=command and GetBindingKey(command)
+  if key then
+   GameTooltip:AddLine('Auto-buff · '..(GetBindingText and GetBindingText(key,'KEY_',1)or key),.55,1,.65,true)
+  elseif command then
+   GameTooltip:AddLine('Assign a shortcut in Bind Mode.',.72,.76,.82,true)
+  end
   if InCombatLockdown()then
    GameTooltip:AddLine('Click to buff after combat.',.72,.76,.82,true)
   else
@@ -108,11 +205,12 @@ local function hide(button)
  if button.active then
   UnregisterStateDriver(button,'visibility');button:Hide()
   button:SetAttribute('type1',nil);button:SetAttribute('spell1',nil)
-  button.active=false;button.model=nil
+  button.active=false;button.model=nil;button.stormBuffID=nil
  end
 end
 function T.SyncCastButtons()
  if InCombatLockdown()then return end
+ syncHotkeys()
  -- These APIs exist on the original 3.3.5 client. No insecure CastSpell call.
  if not RegisterStateDriver or not UnregisterStateDriver then return end
  local h=T.groups.missing;local shown=T.ready and not T.failed and h and h:IsShown()
@@ -146,7 +244,7 @@ function T.SyncCastButtons()
      -- An unranked spell name asks the secure handler for the highest rank.
      button:SetAttribute('spell1',learned.name);button:SetAttribute('type1','spell');button.spell=learned.name
     end
-    button.model,button.learned=model,learned
+    button.model,button.learned,button.stormBuffID=model,learned,model.id
     if not button.active then RegisterStateDriver(button,'visibility','[combat] hide; show');button.active=true end
    elseif button then hide(button)end
   elseif button then hide(button)end

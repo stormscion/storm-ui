@@ -19,7 +19,8 @@ function Frame:GetName()return self.name end
 function Frame:GetParent()return self.parent end
 function Frame:GetStringWidth()return #self.text*5 end
 function Frame:GetText()return self.text end
-function Frame:SetText(text)self.text=text;if self.search then self.search.onChange(text)end end
+function Frame:SetText(text)self.text=text;if self.scripts.OnTextChanged then self.scripts.OnTextChanged(self)end end
+Frame.SetVertexColor=noop
 function Frame:IsShown()return self.shown end
 function Frame:IsVisible()return self.shown and (not self.parent or self.parent:IsVisible())end
 function Frame:Show()
@@ -62,8 +63,9 @@ end
 function Frame:AddLine(line)self.lines[#self.lines+1]=line end
 function Frame:NumLines()return #self.lines end
 function Frame:GetItem()return nil,self.link end
-function CreateFrame(kind,name,parent)
+function CreateFrame(kind,name,parent,template)
  local frame=setmetatable({kind=kind,name=name,parent=parent,shown=true,scripts={},events={},lines={}},Frame)
+ frame.template=template
  frames[#frames+1]=frame
  if name then _G[name]=frame end
  return frame
@@ -214,10 +216,11 @@ EpochModsStormscion={
  Interface={Professions={states={trainers={}},ApplySettings=noop}},
  Settings=function()return settings end,ModuleEnabled=function()return true end,
  CPA={SetPanelAppearance=noop,RegisterEscapeWindow=noop},
- UISearch={Attach=function(frame,options)frame.search=options end},
 }
 EpochModsStormscionDB={}
 assert(loadfile('epoch-mods-client.lua'))(nil,EpochModsStormscion)
+dofile('epoch-mods-ui-search.lua')
+dofile('epoch-mods-toolbar.lua')
 dofile('epoch-mods-profession-browser.lua')
 local B=EpochModsStormscion.Interface.Professions.Browser
 
@@ -315,6 +318,7 @@ assert(reads==0,'Status changes should reuse the merchant stock snapshot')
 uncached[408]=nil;fire('GET_ITEM_INFO_RECEIVED',408,true);merchantRow('Uncached Pattern','[?]')
 
 local search=control('EditBox');reads=0;search:SetText('tailoring')
+assert(search.template=='InputBoxTemplate'and search.searchIcon and search.clearButton:IsShown())
 merchantRow('Cloth Pattern','[?]');merchantRow('Learned Plans')
 search:SetText('')
 assert(reads==0,'Filtering should reuse the visible stock snapshot')

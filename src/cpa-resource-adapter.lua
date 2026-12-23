@@ -79,7 +79,14 @@ local function segmentUV(c,s,width,height,x,y)
  return .5+(c*x+s*y)/width,.5-(-s*x+c*y)/height
 end
 local function drawSegmentSlice(bar,t,from,to)
- if to<=from then t.resourceSliceSignature=nil;if t:IsShown()then t:Hide()end;return end
+ if to<=from then
+  t.resourceSliceSignature=nil
+  if t:IsShown()then
+   if E.CountSample then E.CountSample('resourceBands')end
+   t:Hide()
+  end
+  return
+ end
  local width,height=bar:GetWidth(),bar:GetHeight()
  local reverse=bar.resourceReverse
  local horizontal=bar.resourceOrientation=='HORIZONTAL'
@@ -97,6 +104,7 @@ local function drawSegmentSlice(bar,t,from,to)
  cache=cache or {};t.resourceSliceCache=cache;t.resourceSliceSignature=true
  cache[1],cache[2],cache[3],cache[4]=from,to,width,height
  cache[5],cache[6],cache[7],cache[8]=angle,horizontal,reverse,generation
+ if E.CountSample then E.CountSample('resourceBands')end
  local c,s=math.cos(angle),math.sin(angle)
  local cx,cy=(left+right)/2,(bottom+top)/2
  local dx,dy=c*cx-s*cy,s*cx+c*cy
@@ -172,6 +180,7 @@ local function scanContainer(f)
  if laneMode then return end
  if not f.resourceEnabled or not f.resourceSlots then return end
  for _,slot in ipairs(f.resourceSlots)do
+  if E.CountSample then E.CountSample('resourceAuraScans')end
   local found,foundDuration,foundExpiration
   for index=1,40 do
    local name,_,_,_,_,duration,expiration,_,_,_,id=UnitBuff(f.resourceUnit or'player',index)
@@ -266,6 +275,7 @@ end
 local function alphaAnimation(frame)
  local group={playing=false,minimum=.65}
  function group:Play()
+  if E.ReducedMotion and E.ReducedMotion()then return end
   self.playing=true;self.started=GetTime();pulses[frame]=self
   if wakeRuntime then wakeRuntime()end
  end
@@ -279,14 +289,71 @@ local function ribbonUV(q,x,y)
  local det=2*q.nx*q.dy-2*q.ny*q.dx
  return (vx*q.dy-vy*q.dx)/det,1-(2*q.nx*vy-2*q.ny*vx)/det
 end
+-- Joined meter quads are ordered along the fill axis. Between two values
+-- only the quads touched by the moving edge can change.
+local function meterBandRange(textures,horizontal,low,high)
+ local first,last=1,#textures
+ while first<last do
+  local mid=math.floor((first+last)/2);local q=textures[mid].resourceQuad
+  if (horizontal and q.right or q.top)<=low then first=mid+1 else last=mid end
+ end
+ local left,right=first,#textures
+ while left<right do
+  local mid=math.ceil((left+right)/2);local q=textures[mid].resourceQuad
+  if (horizontal and q.left or q.bottom)>=high then right=mid-1 else left=mid end
+ end
+ return first,left
+end
+-- Meter caps reach past the end pill centers. Continue the endpoint tangents
+-- across that padding on the existing pixel-snapped mesh. Its axial bounds and
+-- cross-section widths stay fixed, so fill clipping and band lookup still agree.
+local function extendMeterEnds(stroke,g)
+ g.meterEndsExtended=true
+ local tangent=stroke.meterTangent
+ if stroke.meterPadding==0 or tangent==0 then return end
+ local horizontal,halfSpan=g.horizontal,stroke.meterHalfSpan
+ local originalLow,originalHigh=horizontal and g.bottom or g.left,horizontal and g.top or g.right
+ local crossLow,crossHigh=originalLow,originalHigh
+ for _,texture in ipairs(stroke.textures)do
+  local q=texture.resourceQuad
+  if not q.empty then
+   local first,last=q.y1,q.y1+q.dy
+   if horizontal then first,last=q.x1,q.x1+q.dx end
+   local a=math.min(0,halfSpan-math.abs(first))*tangent
+   local b=math.min(0,halfSpan-math.abs(last))*tangent
+   if a~=0 or b~=0 then
+    if horizontal then
+     q.y1,q.dy=q.y1-a,q.dy+a-b
+     local y2=q.y1+q.dy
+     q.bottom,q.top=math.min(q.y1,y2)-q.ny,math.max(q.y1,y2)+q.ny
+     crossLow,crossHigh=math.min(crossLow,q.bottom),math.max(crossHigh,q.top)
+    else
+     q.x1,q.dx=q.x1+a,q.dx+b-a
+     local x2=q.x1+q.dx
+     q.left,q.right=math.min(q.x1,x2)-q.nx,math.max(q.x1,x2)+q.nx
+     crossLow,crossHigh=math.min(crossLow,q.left),math.max(crossHigh,q.right)
+    end
+   end
+  end
+ end
+ if crossLow==originalLow and crossHigh==originalHigh then return end
+ if horizontal then g.bottom,g.top=crossLow,crossHigh else g.left,g.right=crossLow,crossHigh end
+ local gate=stroke.gate
+ gate:ClearAllPoints()
+ gate:SetPoint('CENTER',stroke.root,'CENTER',(g.left+g.right)/2,(g.bottom+g.top)/2)
+ gate:SetSize(g.right-g.left,g.top-g.bottom)
+end
 DrawRibbonStroke=function(stroke)
  local gate=stroke.gate
  local g=stroke.bounds
  if not g then return end
+ if stroke.meterTangent and not g.meterEndsExtended then extendMeterEnds(stroke,g)end
  local lo,hi=gate:GetMinMaxValues()
  local f=math.max(0,math.min(1,((gate.resourceValue or 0)-lo)/math.max(.00001,hi-lo)))
  local from=stroke.lowerFraction or 0
  if stroke.lastFraction==f and stroke.lastFrom==from and stroke.lastBounds==g and stroke.lastReverse==gate.resourceReverse and stroke.lastSparkSize==stroke.sparkSize then return end
+ local previous=stroke.lastBounds==g and stroke.lastReverse==gate.resourceReverse and stroke.lastFraction
+ local previousFrom=stroke.lastFrom
  stroke.lastFrom=from
  stroke.lastFraction=f;stroke.lastBounds=g;stroke.lastReverse=gate.resourceReverse;stroke.lastSparkSize=stroke.sparkSize
  local low,high=g.horizontal and g.left or g.bottom,g.horizontal and g.right or g.top
@@ -301,7 +368,21 @@ DrawRibbonStroke=function(stroke)
   local scale=stroke.root.GetEffectiveScale and stroke.root:GetEffectiveScale()or stroke.root:GetScale()
   bleed=.25/math.max(.01,scale)
  end
- for _,t in ipairs(stroke.textures)do
+ local textures=stroke.textures
+ local first,last=1,#textures
+ if previous and previousFrom and stroke.continuousJoins and stroke.meterOffset~=nil and not stroke.spark
+  and (previousFrom==from or previous==f)then
+  -- During heal handoff the lower edge moves while the upper edge stays
+  -- fixed. Limit that redraw to the swept bands just like the normal fill.
+  local lower=previousFrom~=from
+  local old=lower and previousFrom or previous
+  local edge=gate.resourceReverse and high-(high-low)*old or low+(high-low)*old
+  local target=lower and a or b
+  if gate.resourceReverse then target=lower and b or a end
+  first,last=meterBandRange(textures,g.horizontal,math.min(edge,target),math.max(edge,target))
+ end
+ for i=first,last do
+  local t=textures[i]
   local q=t.resourceQuad
   if q and not q.empty then
    local l,r,bt,tp=q.left,q.right,q.bottom,q.top
@@ -314,7 +395,9 @@ DrawRibbonStroke=function(stroke)
    if g.horizontal then l=math.max(l,a);r=math.min(r,b)else bt=math.max(bt,a);tp=math.min(tp,b)end
    if l<r and bt<tp and (f>0 or stroke.spark)then
     -- Fully filled quads stay fixed: only redraw the moving clipped edge.
-    if t.resourceDrawQuad~=q or t.resourceDrawLeft~=l or t.resourceDrawRight~=r or t.resourceDrawBottom~=bt or t.resourceDrawTop~=tp then
+    local changed=t.resourceDrawQuad~=q or t.resourceDrawLeft~=l or t.resourceDrawRight~=r or t.resourceDrawBottom~=bt or t.resourceDrawTop~=tp
+    if E.CountSample and (changed or not t:IsShown())then E.CountSample('resourceBands')end
+    if changed then
      local aa,bb=ribbonUV(q,l,tp);local c,d=ribbonUV(q,l,bt);local e,ff=ribbonUV(q,r,tp);local h,i=ribbonUV(q,r,bt)
      if stroke.seamGuard then
       -- TimerLine has identical axial rows; sample inside its 8px canvas so
@@ -327,8 +410,14 @@ DrawRibbonStroke=function(stroke)
      t.resourceDrawQuad=q;t.resourceDrawLeft=l;t.resourceDrawRight=r;t.resourceDrawBottom=bt;t.resourceDrawTop=tp
     end
     if not t:IsShown()then t:Show()end
-   elseif t:IsShown()then t:Hide()end
-  elseif t:IsShown()then t:Hide()end
+   elseif t:IsShown()then
+    if E.CountSample then E.CountSample('resourceBands')end
+    t:Hide()
+   end
+  elseif t:IsShown()then
+   if E.CountSample then E.CountSample('resourceBands')end
+   t:Hide()
+  end
  end
 end
 -- Static timing overlays share the fill's mesh and feathered cross-width mask.
@@ -355,13 +444,17 @@ local function drawRibbonBand(stroke,band,from,to,reverse,opacity)
     f=math.max(.0625,math.min(.9375,f));i=math.max(.0625,math.min(.9375,i))
     t:ClearAllPoints();t:SetPoint('BOTTOMLEFT',stroke.root,'CENTER',l,bt);t:SetSize(r-l,tp-bt);t:SetTexCoord(aa,bb,c,d,e,f,h,i)
     t:SetVertexColor(1,.94,.76,opacity)
+    if E.CountSample then E.CountSample('resourceBands')end
     t.resourceDrawLeft,t.resourceDrawRight,t.resourceDrawBottom,t.resourceDrawTop=l,r,bt,tp
     t.bandAlphaStart,t.bandAlphaEnd=opacity,opacity
     if not t:IsShown()then t:Show()end
    end
   end
  end
- for n=count+1,band.count or 0 do local t=band.textures[n];if t:IsShown()then t:Hide()end end
+ for n=count+1,band.count or 0 do local t=band.textures[n];if t:IsShown()then
+  if E.CountSample then E.CountSample('resourceBands')end
+  t:Hide()
+ end end
  band.count=count
 end
 -- Locate the visible cap in the same polyline that the fill actually draws.

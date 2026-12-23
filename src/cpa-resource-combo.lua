@@ -25,27 +25,22 @@ function N.StyleCustomCircleBorder(texture,alpha)
  texture:SetTexCoord(0,1,0,1)
  texture:SetVertexColor(0,0,0,alpha)
 end
-function N.FitSize(size,span,style,horizontal)
- return math.min(size,span/(2*overhang(style,horizontal)))
+function N.PointLayout(size,span,style,horizontal,compact,extra)
+ local edge=overhang(style,horizontal)
+ -- Fit four center intervals and the outer artwork, even on a short meter.
+ size=math.min(size,span/(4+2*edge))
+ local inset=size*edge
+ local pitch=(span/2-inset)/2
+ if compact then pitch=math.min(pitch,size*(style==1 and 1.18 or 1.25))end
+ return size,pitch+(extra or 0)
 end
-function N.PointFraction(index,span,meterSpan,size,style,horizontal,compact)
- if span<=0 then return .5 end
- -- The native highlight can extend farther than the empty dot.
- local inset=size*overhang(style,horizontal)
- local half=math.max(0,math.min(span,meterSpan)*.5-inset)
- if compact then
-  -- Plain circles fill more of their texture than the native point art.
-  local pitch=size*(style==1 and 1.18 or 1.25)
-  half=math.min(half,2*pitch)
- end
- return .5+(index-3)*half/(2*span)
-end
-function N.SegmentBend(along,span,steps,amplitude)
- local t=span>0 and math.min(1,.5+math.abs(along)/span)or .5
- -- Match the closest pill along the meter. A continuous meter has no discrete rows.
- -- Sample one half of the symmetric curve so ties pick the same edge on either end.
- if steps>0 then t=math.floor(t*steps+.5)/steps end
- return math.sin(math.pi*t)*amplitude
+function N.PointBend(along,span,amplitude)
+ local distance=math.abs(along)
+ if span<=0 then return amplitude end
+ -- The resource pills sit on this sine. Keep its tangent when extra spacing
+ -- puts a center beyond the last pill so the outer points keep bending.
+ if distance>span/2 then return -(distance-span/2)*math.pi/span*amplitude end
+ return math.cos(math.pi*distance/span)*amplitude
 end
 local function capable()
  local class=select(2,UnitClass('player'))
@@ -145,29 +140,24 @@ function N.Render(now)
    local bounds=slot.fill.bounds;local horizontal=bounds.horizontal
    local span=horizontal and bounds.right-bounds.left or bounds.top-bounds.bottom
    local g=slot.meter.geometry
-   local steps=R.SegmentCount(L.db.segmentCount)-1
-   local centerSpan=steps*g.spacing
+   local centerSpan=(R.SegmentCount(L.db.segmentCount)-1)*g.spacing
    local meterSpan=centerSpan+2*(slot.meter.segmentEndPadding or L.padding)
-   local rows=L.db.segmentCount==0 and 0 or steps
-   local size=N.FitSize(L.CurrentWidth(11,L.config),math.min(span,meterSpan),style,horizontal)
-   local compact=L.config.comboCompact
+   local size,pitch=N.PointLayout(L.CurrentWidth(11,L.config),math.min(span,meterSpan),style,horizontal,
+    L.config.comboCompact,L.config.comboSpacing)
+   local laneCenter=g.offset+slot.fill.laneOffset
+   local amplitude=16*g.curvature*g.mirror
    local points=slot.selected.points or 0;local color=slot.currentItem and slot.currentItem.color or L.config.comboColor
    local empty=L.config.comboEmptyColor
    for i=1,5 do
     local f=h.cells[i];if not f then f=cell(h);h.cells[i]=f end
     look(f,size,style)
-    if f.bounds~=bounds or f.pointSize~=size or f.pointStyle~=style or f.meterSpan~=meterSpan or f.compact~=compact or f.rows~=rows then
-     local at=N.PointFraction(i,span,meterSpan,size,style,horizontal,compact)
+    if f.pitch~=pitch or f.centerSpan~=centerSpan or f.laneCenter~=laneCenter or f.amplitude~=amplitude or f.horizontal~=horizontal then
+     local along=(i-3)*pitch
+     local cross=laneCenter+N.PointBend(along,centerSpan,amplitude)
      local x,y
-     if compact then
-      local along=(at-.5)*span
-      local cross=g.offset+slot.fill.laneOffset+N.SegmentBend(along,centerSpan,rows,16*g.curvature*g.mirror)
-      if horizontal then x,y=along,-cross else x,y=cross,along end
-     else
-      x,y=API.SparkPoint(slot.fill,at)
-     end
+     if horizontal then x,y=along,-cross else x,y=cross,along end
      if f.x~=x or f.y~=y then f:ClearAllPoints();f:SetPoint('CENTER',slot.host,'CENTER',x,y);f.x,f.y=x,y end
-     f.bounds,f.pointSize,f.pointStyle,f.meterSpan,f.compact,f.rows=bounds,size,style,meterSpan,compact,rows
+     f.pitch,f.centerSpan,f.laneCenter,f.amplitude,f.horizontal=pitch,centerSpan,laneCenter,amplitude,horizontal
     end
     local gained=N.starts[i];local age=gained and now-gained;local glow,fill=0,i<=points and 1 or 0
     if f.filled~=nil and f.filled~=(i<=points)and not API.Preview()then f.fadeStart=now;f.fadeFrom=f.fill or(f.filled and 1 or 0)end

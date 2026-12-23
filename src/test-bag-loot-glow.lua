@@ -24,19 +24,33 @@ function Widget:GetName()return self.name end
 function Widget:GetID()return self.id end
 function Widget:GetParent()return self.parent end
 function Widget:IsShown()return self.shown end
+function Widget:IsVisible()return self.shown~=false end
 function Widget:Show()self.shown=true end
 function Widget:Hide()self.shown=false end
 function Widget:SetAlpha(alpha)self.alpha=alpha end
-function Widget:GetWidth()return self.size or 36 end
-function Widget:GetHeight()return self.size or 36 end
-function Widget:ClearAllPoints()self.anchor=nil end
-function Widget:SetPoint(point,relative,_,x,y)self.anchor=relative;self[point]={x,y}end
+function Widget:GetWidth()self.sizeRead=true;return self.size or 36 end
+function Widget:GetHeight()self.sizeRead=true;return self.size or 36 end
+function Widget:SetScale(scale)self.scale=scale end
+function Widget:ClearAllPoints()self.anchor=nil;self.allPoints=nil end
+function Widget:SetPoint(point,relative,relativePoint,x,y)
+ self.positionWrites=(self.positionWrites or 0)+1
+ self.anchor=relative;self[point]={x,y,relativePoint}
+end
+function Widget:SetAllPoints(relative)
+ self:SetPoint('TOPLEFT',relative,'TOPLEFT',0,0)
+ self:SetPoint('BOTTOMRIGHT',relative,'BOTTOMRIGHT',0,0)
+ self.allPoints=relative
+end
 function Widget:SetVertexColor(r,g,b)self.color={r,g,b}end
 function Widget:SetTexCoord(...)self.crop={...}end
-Widget.SetTexture,Widget.SetBlendMode=noop,noop
+function Widget:SetTexture(texture,tile)self.texture,self.tile=texture,tile end
+Widget.SetBlendMode=noop
 function Widget:CreateTexture()
- self.glow=CreateFrame('Texture',nil,self)
- return self.glow
+ local texture=CreateFrame('Texture',nil,self)
+ self.regions=self.regions or {}
+ self.regions[#self.regions+1]=texture
+ self.glow=self.glow or texture
+ return texture
 end
 function hooksecurefunc(name,fn)
  local original=_G[name]
@@ -84,13 +98,16 @@ local function container(index,bag)
  for slot=1,6 do
   local b=CreateFrame('Button',name..'Item'..slot,frame)
   b.id=slot;buttons[slot]=b
+  local art=CreateFrame('Texture',b:GetName()..'IconTexture',b)
+  art:SetPoint('TOPLEFT',b,'TOPLEFT',3,-2);art:SetPoint('BOTTOMRIGHT',b,'BOTTOMRIGHT',-3,2)
+  art:Show()
  end
  ContainerFrame_GenerateFrame(frame,6,bag)
  return buttons,frame
 end
 local pack,firstFrame=container(1,0)
-local art=CreateFrame('Texture',pack[1]:GetName()..'IconTexture',pack[1])
-art.size=32
+local art=_G[pack[1]:GetName()..'IconTexture']
+art.size=64 -- The reported texture size can differ from its inset on screen.
 local pouch=container(2,1)
 local bank=container(3,5)
 local profile={}
@@ -116,10 +133,11 @@ end
 local function tick(seconds)now=now+(seconds or .15);driver:Run('OnUpdate')end
 local function update(bag)send('BAG_UPDATE',bag or 0)end
 local function lit(button)return button.glow and button.glow:IsShown()end
-local function tint(button,r,g,b)
- local color=button.glow.color
+local function hasColor(texture,r,g,b)
+ local color=texture.color
  return color[1]==r and color[2]==g and color[3]==b
 end
+local function tint(button,r,g,b)return hasColor(button.glow,r,g,b)end
 local function loot(id)send('CHAT_MSG_LOOT',LOOT_ITEM_SELF:format(link(id)))end
 assert(not lit(pack[1]) and not lit(pack[2]) and not lit(bank[1]),'login inventory is the baseline')
 
@@ -137,15 +155,77 @@ send('CHAT_MSG_LOOT','Obtained 3 of '..link(10)..'.');tick()
 assert(lit(pack[1]) and lit(pouch[1]) and not lit(pack[3]),'localized loot fills the existing stack and the overflow slot')
 assert(tint(pack[1],1,.75,.22),'common loot glows warm gold')
 local panel=CreateFrame('Frame','UnifiedPanel')
-pack[1]:SetPoint('TOPLEFT',panel)
+local glow,trail,spark=unpack(pack[1].regions)
+local layers={glow,trail,spark}
+local function checkAnchors(icon)
+ for _,layer in ipairs(layers)do
+  assert(layer.allPoints==icon and layer.parent==pack[1],'each glow layer fills the inset item texture')
+  assert(layer.TOPLEFT[1]==0 and layer.TOPLEFT[2]==0 and layer.TOPLEFT[3]=='TOPLEFT')
+  assert(layer.BOTTOMRIGHT[1]==0 and layer.BOTTOMRIGHT[2]==0 and layer.BOTTOMRIGHT[3]=='BOTTOMRIGHT')
+ end
+end
+checkAnchors(art)
+local writes=glow.positionWrites+trail.positionWrites+spark.positionWrites
+-- One Bag keeps the original container parent and changes only the button's scale and anchors.
+firstFrame:SetScale(.72);panel:SetScale(1.16)
+pack[1]:SetScale(panel.scale/firstFrame.scale);pack[1]:ClearAllPoints()
+pack[1]:SetPoint('TOPLEFT',panel,'TOPLEFT',220,-86)
+tick(.15)
+assert(lit(pack[1]) and pack[1].anchor==panel and pack[1]:GetParent()==firstFrame)
+checkAnchors(art)
+assert(glow.crop[1]==.17 and glow.crop[2]==.83)
+assert(trail:IsShown() and spark:IsShown())
+assert(trail.texture==spark.texture and spark.texture:match('PortraitSpark%.tga$') and trail.tile==false and spark.tile==false)
+assert(spark.crop[1]~=pouch[1].regions[3].crop[1] or spark.crop[3]~=pouch[1].regions[3].crop[3])
+local function sparkPhase(texture,span)
+ local l,r,top,bottom=unpack(texture.crop)
+ assert(math.abs((r-l)*span-1)<.000001 and math.abs((bottom-top)*span-1)<.000001)
+ -- A fixed icon-sized quad samples the glint's center where both UVs equal .5.
+ local x,y=((.5-l)*span-.065)/.87,((.5-top)*span-.065)/.87
+ local epsilon=.000001
+ assert(x>=-epsilon and x<=1+epsilon and y>=-epsilon and y<=1+epsilon,'the glint center stays within the icon')
+ if y<epsilon then return x%4,'top' end
+ if x>1-epsilon then return 1+y,'right' end
+ if y>1-epsilon then return 3-x,'bottom' end
+ assert(x<epsilon,'the glint stays on the perimeter')
+ return 4-y,'left'
+end
+local scans,edges=bagScans,{}
+local previous=sparkPhase(spark,.64)
+for i=1,32 do
+ tick(.15)
+ local phase,edge=sparkPhase(spark,.64)
+ local trailing=sparkPhase(trail,.48)
+ assert(math.abs((phase-previous)%4-.125)<.000001,'the glint makes one clockwise circuit every 4.8 seconds')
+ assert(math.abs((phase-trailing)%4-.115)<.000001,'the trail follows the leading spark')
+ edges[edge]=true;previous=phase
+ checkAnchors(art)
+end
+assert(edges.left and edges.right and edges.top and edges.bottom,'one slow circuit visits all four edges')
+assert(bagScans==scans and #pack[1].regions==3,'animation neither rescans inventory nor creates more textures')
+assert(writes==glow.positionWrites+trail.positionWrites+spark.positionWrites and not art.sizeRead,
+ 'animation has no geometry writes or texture size reads')
+local replacement=CreateFrame('Texture',art:GetName(),pack[1]);replacement:Show()
 ContainerFrame_Update(firstFrame)
-assert(lit(pack[1]) and pack[1].anchor==panel and pack[1].glow.anchor==art,'glow follows inset art in One Bag')
-assert(pack[1].glow.TOPLEFT[1]==0 and pack[1].glow.BOTTOMRIGHT[2]==0)
-assert(pack[1].glow.crop[1]==.17 and pack[1].glow.crop[2]==.83)
+checkAnchors(replacement)
+replacement:Hide();ContainerFrame_Update(firstFrame)
+assert(not lit(pack[1]) and not spark:IsShown() and not trail:IsShown(),'a hidden icon receives no overlay')
+replacement:Show();ContainerFrame_Update(firstFrame)
+assert(lit(pack[1]) and spark:IsShown(),'the visible icon recovers its glow')
+E.ReducedMotion=function()return true end
+E.Bags.RefreshLootMotion();tick()
+assert(lit(pack[1]) and not spark:IsShown() and not trail:IsShown() and not driver.scripts.OnUpdate)
+pack[1]:Hide();pack[1]:Run('OnHide')
+E.ReducedMotion=nil;E.Bags.RefreshLootMotion();ContainerFrame_Update(firstFrame);tick()
+assert(not spark:IsShown() and pouch[1].regions[3]:IsShown(),'closed bags stay idle on repaint')
+pack[1]:Show();pack[1]:Run('OnShow')
+assert(spark:IsShown() and #pack[1].regions==3,'reopening reuses the same glint')
 pack[1]:Run('OnEnter');tick(.14)
+assert(spark.alpha>0 and spark.alpha<1 and trail.alpha<spark.alpha)
 assert(lit(pack[1]) and pack[1].glow.alpha>0 and pack[1].glow.alpha<1 and lit(pouch[1]))
 tick(.16)
 assert(not lit(pack[1]) and lit(pouch[1]),'hover fades just the viewed stack')
+assert(not spark:IsShown() and not trail:IsShown())
 put(1,1);put(0,3,10,3);update(1);update();tick()
 assert(not lit(pouch[1]) and lit(pack[3]) and not lit(pack[1]),'merging carries the unseen loot to the destination')
 put(0,3,10,2);put(1,3,10);update();update(1);tick()
@@ -174,6 +254,7 @@ put(1,4,36);bags[1][4].quality=nil;loot(36)
 update();update(1);tick()
 assert(tint(pack[2],1,.75,.22),'poor loot glows warm gold')
 assert(tint(pack[5],.12,1,0) and tint(pouch[6],0,.44,.87),'uncommon and rare loot use quality colors')
+assert(hasColor(pack[5].regions[2],.12,1,0) and hasColor(pack[5].regions[3],.62+.38*.12,1,.62))
 assert(tint(pouch[4],1,.75,.22),'unknown quality starts with the gold fallback')
 bagScans=0
 send('GET_ITEM_INFO_RECEIVED',999);tick()
@@ -187,10 +268,14 @@ assert(bagScans==0,'resolved quality notifications are ignored')
 local key=CreateFrame('Button',nil,panel);key.id=2
 E.Bags.AttachLootGlow(key,KEYRING_CONTAINER)
 put(-2,2,42);send('CHAT_MSG_LOOT',LOOT_ITEM_PUSHED_SELF:format(link(42)));update(-2);tick()
-assert(lit(key),'the keyring uses the same carried loot state')
+assert(not lit(key),'a slot without identifiable icon art receives no overlay')
+key.art=CreateFrame('Texture',nil,key);key.art:Show()
+E.Bags.AttachLootGlow(key,KEYRING_CONTAINER)
+assert(lit(key) and key.regions[3].allPoints==key.art,'the keyring uses its inset art and the carried loot state')
 profile.newLootGlow=false
 assert(E.Bags.ApplyVisualSetting('newLootGlow'))
 assert(not driver.events.CHAT_MSG_LOOT and not lit(key) and not lit(pack[3]) and not lit(pouch[3]))
+assert(not key.regions[3]:IsShown() and not driver.scripts.OnUpdate,'disable stops all motion')
 profile.newLootGlow=true;E.Bags.ApplyVisualSetting('newLootGlow')
 assert(driver.events.CHAT_MSG_LOOT and not lit(key) and not lit(pack[3]),'reenabling seeds a clean baseline')
-print('PASS: default loot glow, quality colors, native and unified anchors, hover fade, moves, splits, merges, cache filtering and settings')
+print('PASS: loot glow colors, scaled icon bounds, clockwise motion, hover fade, reduced motion, stack changes and settings')

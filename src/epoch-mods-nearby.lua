@@ -6,10 +6,10 @@ E.Nearby=N
 local driver=CreateFrame('Frame')
 local cfg,watch,ignore,stealth
 local recent,rows={},{}
-local questSpawns,questNames={},{}
-local sightingLifetime,questCooldown=30,300
-local nextQuestCleanup=0
+local sightingLifetime=30
 local objectives,ids,names=nil,{},{}
+local notices,character,questLog,completeLog,logReady
+local accepted,logRevision={},0
 local dirty,nextScan,nextNotice=true,0,0
 local preview=false
 local pvp,combatActive,menu
@@ -49,13 +49,105 @@ local function toggle(key,name)
  if menu and menu:IsShown()then menu.refresh()end
 end
 
+local function normalized(name)return name:lower():gsub('^%s+',''):gsub('%s+$',''):gsub('%s+',' ')end
+local function questStorage(create)
+ local db=EpochModsStormscionDB
+ if not db or not character then return end
+ if create then
+  db.nearbyQuestNotices=db.nearbyQuestNotices or {}
+  db.nearbyQuestNotices[character]=db.nearbyQuestNotices[character]or {}
+ end
+ return db.nearbyQuestNotices and db.nearbyQuestNotices[character]
+end
+local function finished(value)return value==true or value==1 end
+-- Use the complete, unfiltered log to retire notices, including for unwatched quests.
+function N.QuestSnapshot(rows,revision)
+ if revision and revision~=logRevision then return end
+ if not next(rows)and not logReady then return end
+ for id in pairs(accepted)do
+  if notices then notices[id]=nil end
+  accepted[id]=nil
+ end
+ if not notices then return end
+ for id,goals in pairs(notices)do
+  local quest=rows[id]
+  if not quest or quest.done then notices[id]=nil
+  else
+   for _,line in pairs(quest.lines)do
+    if line.slot and (line.done or line.current and line.count and line.count>0 and line.current>=line.count)then
+     goals[line.slot]=nil
+    end
+   end
+   for ref in pairs(quest.nearbyCompleted or {})do
+    if type(goals[ref])=='table'then goals[ref]=nil end
+   end
+   for ref,slot in pairs(goals)do
+    if type(slot)=='number'and not goals[slot]then goals[ref]=nil end
+   end
+   if not next(goals)then notices[id]=nil end
+  end
+ end
+end
+function N.QuestLogRevision()return logRevision end
+function N.UsesQuestGoals()return N.active and cfg.quests~=false end
+local function readQuestLog()
+ local rows={}
+ if not GetNumQuestLogEntries then return rows end
+ local entries,total=GetNumQuestLogEntries()
+ local count,complete=0,true
+ for index=1,entries do
+  local title,_,_,_,header,_,done,_,id=GetQuestLogTitle(index)
+  if not finished(header)then
+   if title and id and id>0 and not rows[id]then
+    count=count+1
+    local lines={}
+    for slot=1,GetNumQuestLeaderBoards(index)or 0 do
+     local label,kind,ended=GetQuestLogLeaderBoard(slot,index)
+     local name,current,required
+     if label then name,current,required=label:match('^%s*(.-)%s*:%s*(%d+)%s*/%s*(%d+)%s*$')end
+     current,required=tonumber(current),tonumber(required)
+     local objectiveDone=finished(ended)or required and required>0 and current>=required
+     local target=kind=='monster'and current==0 and required==1 and name:gsub(' slain$',''):gsub(' killed$','')
+     lines[slot]={slot=slot,done=objectiveDone,name=target}
+    end
+    rows[id]={lines=lines,done=finished(done),failed=done==-1,watched=IsQuestWatched and finished(IsQuestWatched(index))}
+   else complete=false end
+  end
+ end
+ if complete and total==count then N.QuestSnapshot(rows)end
+ return rows,complete and total==count
+end
+local function addGoal(id,slot,name,npc,ref)
+ local key=normalized(name)
+ if key==''then return end
+ local goals=notices and notices[id]
+ if goals and ref then
+  local saved=goals[ref]
+  if slot==ref and type(saved)=='number'then slot=saved end
+  if slot~=ref then
+   if type(saved)=='table'then
+    goals[slot]=goals[slot]or {}
+    for source,value in pairs(saved)do goals[slot][source]=value end
+   end
+   if goals[slot]then goals[ref]=slot end
+  end
+ end
+ local goal={quest=id,slot=slot,ref=ref,label=name,name=key,npc=npc}
+ if not names[key]then names[key]={}end
+ names[key][#names[key]+1]=goal
+ if npc then
+  if not ids[npc]then ids[npc]={}end
+  ids[npc][#ids[npc]+1]=goal
+ end
+end
 -- The quest model replaces its index on rebuild. Never load a data pack for detection.
 local function refreshGoals()
  local units=E.QuestModel and E.QuestModel.units
  if units==objectives and not dirty then return end
+ if dirty and (N.UsesQuestGoals()or notices and next(notices))then questLog,completeLog=readQuestLog()end
  objectives,dirty=units,nil
  wipe(ids);wipe(names)
- if cfg.quests==false then syncCombat();return end
+ if not N.UsesQuestGoals()then syncCombat();return end
  local watched
  if GetNumQuestWatches and GetQuestIndexForWatch then
   watched={}
@@ -70,8 +162,12 @@ local function refreshGoals()
   for id,list in pairs(units)do
    for _,d in ipairs(list)do
     local r,line=d.ref,d.line
-    if (watched and watched[d.quest.id]or not watched and d.quest.watched)and d.style=='objective'and r.role=='A'and not d.quest.failed and not d.quest.done
-     and not d.dialogue and not d.observation and not (line and line.done)and (line and line.count or r.count)==1 then
+    local quest=questLog[d.quest.id]
+    local status=line and quest and quest.lines[line.slot]
+    if d.quest.id and (quest or not completeLog)and (not quest or not (quest.done or quest.failed))
+     and (watched and watched[d.quest.id]or not watched and (quest and quest.watched or not quest and d.quest.watched))
+     and d.style=='objective'and r.role=='A'and not d.quest.failed and not d.quest.done and not d.dialogue and not d.observation
+     and not (line and line.done)and not (status and status.done)and (line and line.count or r.count)==1 then
      local name
      if r.kind=='U'then name=r.name
      elseif r.kind=='I'and tonumber(r.units)==id and E.QuestData then
@@ -79,18 +175,18 @@ local function refreshGoals()
        if source.kind=='U'and source.id==id then name=source.name;break end
       end
      end
-     if name and name~=''then ids[id]=true;names[name]=true end
+     if name and name~=''then
+      local ref=r.kind..r.id
+      addGoal(d.quest.id,line and line.slot or ref,name,id,ref)
+     end
     end
    end
   end
- elseif GetNumQuestLogEntries then
-  for i=1,GetNumQuestLogEntries()do
-   local _,_,_,_,header,_,done=GetQuestLogTitle(i)
-   if not header and (not done or done==0)and IsQuestWatched and IsQuestWatched(i)then
-    for j=1,GetNumQuestLeaderBoards(i)or 0 do
-     local text,kind,finished=GetQuestLogLeaderBoard(j,i)
-     local name=kind=='monster'and not finished and text and text:match('^(.+):%s*0%s*/%s*1%s*$')
-     if name then names[name:gsub(' slain$',''):gsub(' killed$','')]=true end
+ else
+  for id,quest in pairs(questLog)do
+   if not quest.done and not quest.failed and (watched and watched[id]or not watched and quest.watched)then
+    for slot,line in pairs(quest.lines)do
+     if line.name and not line.done then addGoal(id,slot,line.name)end
     end
    end
   end
@@ -209,45 +305,68 @@ function N.Preview(on)
  cfg=E.Settings('nearby');preview=on~=false;paint()
 end
 function N.StopPreview()preview=false;paint()end
-local function pruneQuestSpawns(now)
- if now<nextQuestCleanup then return end
- nextQuestCleanup=now+1
- for guid,spawn in pairs(questSpawns)do
-  if now-spawn.time>=sightingLifetime and (not spawn.notice or now-spawn.notice>=questCooldown)then
-   questSpawns[guid]=nil
+local function questNotice(goal,id,save)
+ local name=goal.name
+ local goals=notices and notices[goal.quest]
+ local seen=goals and goals[goal.slot]
+ if seen then
+  if id then
+   if seen[name]then seen[name]=nil;seen[id]=name end
+   if seen[id]then return true end
+  else
+   if seen[name]then return true end
+   for source,label in pairs(seen)do
+    if type(source)=='number'and label==name then return true end
+   end
   end
  end
- for key,notice in pairs(questNames)do
-  if now-notice>=questCooldown then questNames[key]=nil end
+ if not save then return end
+ notices=notices or questStorage(true)
+ if not notices then return end
+ goals=goals or {};notices[goal.quest]=goals
+ seen=seen or {};goals[goal.slot]=seen
+ if goal.ref and goal.ref~=goal.slot then goals[goal.ref]=goal.slot end
+ if id then seen[id]=name else seen[name]=true end
+end
+local function questMatches(name,id)
+ local matched,pending
+ local function visit(goal)
+  matched=true
+  if not questNotice(goal,id)then
+   pending=pending or {};pending[#pending+1]=goal
+  end
+ end
+ if id then for _,goal in ipairs(ids[id]or {})do visit(goal)end end
+ for _,goal in ipairs(names[name]or {})do
+  if not id or not goal.npc then visit(goal)end
+ end
+ return matched,pending
+end
+local function announceQuest(name)
+ local sound=cfg.sound or 1
+ local played,result
+ if sound>1 then played,result=E.AlertEffects.PlaySound(sound-1)end
+ played=played and result~=false
+ if cfg.toast==false then return played end
+ local banners=E.ProgressBanners
+ banners.Warm()
+ local banner=StormUIProgressBanner
+ if played or banner and (not banner:IsShown()or banner.kind=='nearby')then
+  banners.Clear('nearby')
+  -- In banner-only mode, wait for room to display the toast immediately.
+  if played or not banner:IsShown()then banners.Show('nearby',labels.quest,name,'quest')end
+  return played or banner:IsShown()and banner.kind=='nearby'
  end
 end
-local function questSighting(key,guid,row,now)
- pruneQuestSpawns(now)
- if row and (row.kind~='quest'or now-row.time>=sightingLifetime)then row=nil end
- if not guid and row then guid=row.guid end
- if guid then
-  local spawn=questSpawns[guid]
-  local live=spawn and now-spawn.time<sightingLifetime
-  local cooling=spawn and spawn.notice and now-spawn.notice<questCooldown
-  if not spawn then
-   spawn={key=key};questSpawns[guid]=spawn
-  end
-  -- Assign a name-only announcement to the first GUID that can identify it.
-  local notice=questNames[key]
-  if notice and now-notice<questCooldown then
-   if not cooling then spawn.notice=notice end
-   questNames[key]=nil
-   cooling=true
-  end
-  spawn.time=now
-  return guid,spawn,live or cooling or row and not row.guid and row.questNotice
+local function deliverQuestNotice(entry,id,pending,now)
+ entry.pending,entry.pendingId=nil,nil
+ if not pending then return end
+ if now>=nextNotice and announceQuest(entry.name)then
+  nextNotice=now+2;entry.alert=now
+  for _,goal in ipairs(pending)do questNotice(goal,id,true)end
+  return true
  end
- local notice=questNames[key]
- if row or notice and now-notice<questCooldown then return nil,nil,true end
- -- An unidentified sighting could be a spawn that is still on cooldown.
- for _,spawn in pairs(questSpawns)do
-  if spawn.key==key and spawn.notice and now-spawn.notice<questCooldown then return nil,nil,true end
- end
+ if cfg.toast~=false or (cfg.sound or 1)>1 then entry.pending,entry.pendingId=true,id end
 end
 local elapsed=0
 local function tick(self,dt)
@@ -255,10 +374,14 @@ local function tick(self,dt)
  if elapsed<1 then return end
  elapsed=0
  local now=GetTime()
- pruneQuestSpawns(now)
  refreshGoals()
  for key,v in pairs(recent)do
-  if now-v.time>=sightingLifetime or v.kind=='quest'and not (v.id and ids[v.id]or names[v.name])then recent[key]=nil end
+  if now-v.time>=sightingLifetime or v.kind=='quest'and not (v.id and ids[v.id]or names[normalized(v.name)])then recent[key]=nil
+  elseif v.kind=='quest'and v.pending and now>=nextNotice then
+   local id=v.pendingId
+   local _,pending=questMatches(normalized(v.name),id)
+   deliverQuestNotice(v,id,pending,now)
+  end
  end
  if not next(recent)then self:SetScript('OnUpdate',nil)end
  if not preview then paint()end
@@ -268,32 +391,31 @@ local function sight(name,guid,kind,level,class,player)
  if not name or name==''or name==UNKNOWNOBJECT then return end
  if not kind then
   if cfg.quests~=false then refreshGoals()end
-  if not next(watch)and not names[name]then return end
+  if not next(watch)and not next(names)then return end
  end
  local key=name:lower()
  if ignore[key]then return end
- local id
+ local id,pending
  if not kind then
   if watch[key]then kind='watch'
-  elseif cfg.quests~=false and names[name]then
+  elseif cfg.quests~=false then
    if guid==''then guid=nil end
    id=guid and E.QuestModel and E.QuestModel.NPCId(guid)
-   if id and ids[id]or not id and names[name]then kind='quest'end
+   if not id and guid and (guid:find('^0xF13')or guid:find('^0xF15'))then id=tonumber(guid:sub(7,12),16)end
+   local matched
+   matched,pending=questMatches(normalized(name),id)
+   if matched then kind='quest'end
   end
  end
  if not kind then return end
  local now=GetTime()
  local v=recent[key]
- local spawn,suppressed
- if kind=='quest'then guid,spawn,suppressed=questSighting(key,guid,v,now)end
+ local quest=kind=='quest'
+ local repeated=v and v.kind=='quest'and quest
  if v then
-  if kind=='quest'and v.kind=='quest'then
-   if now-v.time>=sightingLifetime or guid then v.questNotice=nil end
-   v.guid,v.id=guid,id or guid and v.guid==guid and v.id or nil
-  end
   v.time=now;v.level=level or v.level
-  if kind=='quest'and v.kind=='quest'then
-   if suppressed then return end
+  if repeated then
+   v.guid,v.id=guid or v.guid,id or not guid and v.id or nil
    level=v.level
   elseif kind~='stealth'or v.kind=='stealth'and now-v.alert<10 then return end
  else
@@ -303,23 +425,24 @@ local function sight(name,guid,kind,level,class,player)
    if not oldest or other.time<oldest.time then oldest=other end
   end
   if count>=64 then recent[oldest.key]=nil end
-  v={name=name,key=key,id=id,guid=kind=='quest'and guid or nil};recent[key]=v
+  v={name=name,key=key,id=id,guid=quest and guid or nil};recent[key]=v
   if count==0 then driver:SetScript('OnUpdate',tick)end
  end
- v.kind,v.level,v.time,v.alert=kind,level,now,suppressed and now-1 or now
+ v.kind,v.level,v.time=kind,level,now
  if not class and guid and (kind=='player'or kind=='stealth')and GetPlayerInfoByGUID then
   class=select(2,GetPlayerInfoByGUID(guid))
  end
  v.class=class or v.class;v.player=player
- if not suppressed and (now>=nextNotice or kind=='stealth')then
+ if quest then
+  if deliverQuestNotice(v,id,pending,now)then repeated=false end
+  v.alert=v.alert or now-1
+ elseif now>=nextNotice or kind=='stealth'then
   nextNotice=now+2
   if cfg.toast~=false then E.ProgressBanners.Clear('nearby');E.ProgressBanners.Show('nearby',labels[kind],name,kind)end
   if (cfg.sound or 1)>1 then E.AlertEffects.PlaySound(cfg.sound-1)end
-  if kind=='quest'and (cfg.toast~=false or (cfg.sound or 1)>1)then
-   if spawn then spawn.notice=now else questNames[key]=now;v.questNotice=true end
-  end
  end
- if not preview then paint()end
+ if not quest then v.alert=now end
+ if not preview and not repeated then paint()end
 end
 function N.CheckPlates()
  local now=GetTime()
@@ -352,14 +475,17 @@ local function combatant(guid,name,flags,hidden)
   if not pvp or band(flags,0x7)~=0 then return end
   if cfg.players==false and not hidden and not watch[name:lower()]then return end
   sight(name,guid,hidden and cfg.stealth~=false and 'stealth'or cfg.players~=false and 'player'or nil,nil,nil,true)
- elseif band(flags,0x800)~=0 and (next(watch)or names[name])then
+ elseif band(flags,0x800)~=0 and (next(watch)or next(names))then
   sight(name,guid)
  end
 end
 local function combat(_,event,src,sname,sflags,dst,dname,dflags,spell)
  if event=='UNIT_DIED'or event=='UNIT_DESTROYED'or event=='PARTY_KILL'then
   local key=dname and dname:lower()
-  if key and recent[key]then recent[key]=nil;if not preview then paint()end end
+  local entry=key and recent[key]
+  if entry and (entry.kind~='quest'or not entry.guid or entry.guid==dst)then
+   recent[key]=nil;if not preview then paint()end
+  end
   return
  end
  local hidden=(event=='SPELL_CAST_SUCCESS'or event=='SPELL_AURA_APPLIED')and stealth[spell]
@@ -371,20 +497,29 @@ function N.ApplySettings(preserve)
  driver:UnregisterAllEvents();driver:SetScript('OnUpdate',nil);combatActive=false
  driver:RegisterEvent('PLAYER_ENTERING_WORLD')
  cfg=E.Settings('nearby')
+ local name,realm=UnitName and UnitName('player'),GetRealmName and GetRealmName()
+ local who=name and realm and name..' - '..realm
+ if who~=character then logReady=nil;wipe(accepted);logRevision=logRevision+1 end
+ character=who;notices=questStorage()
  N.active=E.ModuleEnabled('nearby')and not IsInInstance()
  if not preserve or not N.active then wipe(recent)end
  wipe(names);wipe(ids);dirty=true;nextScan=0;nextNotice=0
  E.ProgressBanners.Clear('nearby')
  watch,ignore=parse(cfg.watch),parse(cfg.ignore)
+ if N.active and cfg.quests~=false or notices and next(notices)then
+  driver:RegisterEvent('QUEST_LOG_UPDATE')
+  driver:RegisterEvent('QUEST_WATCH_UPDATE')
+  driver:RegisterEvent('QUEST_ACCEPTED')
+ end
+ refreshGoals()
  if N.active then
   pvp=playerFlagged()
   driver:RegisterEvent('UNIT_FLAGS');driver:RegisterEvent('UNIT_FACTION');driver:RegisterEvent('ZONE_CHANGED_NEW_AREA')
   stealth={[1784]=true,[1785]=true,[1786]=true,[1787]=true,[1856]=true,[1857]=true,[26889]=true,[5215]=true,[6783]=true,[9913]=true,[58984]=true}
   for event in pairs(events)do driver:RegisterEvent(event)end
-  if cfg.quests~=false then driver:RegisterEvent('QUEST_LOG_UPDATE')end
-  refreshGoals();syncCombat()
+  syncCombat()
   for key,v in pairs(recent)do
-   if ignore[key]or v.kind=='watch'and not watch[key]or v.kind=='quest'and not names[v.name]
+   if ignore[key]or v.kind=='watch'and not watch[key]or v.kind=='quest'and not (v.id and ids[v.id]or names[normalized(v.name)])
     or v.kind=='rare'and cfg.rares==false or v.kind=='player'and cfg.players==false
     or v.kind=='stealth'and cfg.stealth==false then recent[key]=nil end
   end
@@ -394,8 +529,8 @@ function N.ApplySettings(preserve)
  paint()
 end
 local function questsChanged()
- if not N.active or cfg.quests==false then return end
- dirty=true
+ if not (N.active and cfg.quests~=false or notices and next(notices))then return end
+ dirty=true;logRevision=logRevision+1
  driver:SetScript('OnUpdate',tick)
 end
 if hooksecurefunc then
@@ -406,7 +541,13 @@ driver:RegisterEvent('PLAYER_LOGIN')
 driver:SetScript('OnEvent',function(_,event,...)
  if event=='COMBAT_LOG_EVENT_UNFILTERED'then combat(...)
  elseif events[event]then unitSeen(events[event])
- elseif event=='QUEST_LOG_UPDATE'then questsChanged()
+ elseif event=='QUEST_LOG_UPDATE'then logReady=true;questsChanged()
+ elseif event=='QUEST_WATCH_UPDATE'then questsChanged()
+ elseif event=='QUEST_ACCEPTED'then
+  local index,id=...
+  id=id or index and select(9,GetQuestLogTitle(index))
+  if id and notices and notices[id]then accepted[id]=true end
+  questsChanged()
  elseif event=='UNIT_FLAGS'or event=='UNIT_FACTION'or event=='ZONE_CHANGED_NEW_AREA'then
   if event~='ZONE_CHANGED_NEW_AREA'and (...)~='player'then return end
   local flagged=playerFlagged()
@@ -417,7 +558,7 @@ driver:SetScript('OnEvent',function(_,event,...)
     E.ProgressBanners.Clear('nearby');paint()
    end
   end
- else N.ApplySettings()end
+ else logReady=nil;logRevision=logRevision+1;N.ApplySettings()end
 end)
 -- Create controls only on the first use of the minimap shortcut.
 local function makeMenu()
@@ -504,7 +645,7 @@ local function makeMenu()
   for key,b in pairs(buttons)do if key==tab then b:Disable()else b:Enable()end end
   show(input,not auto);show(target,not auto);show(addName,not auto);show(hint,auto)
   local list={}
-  if auto then for name in pairs(names)do list[#list+1]=name end
+  if auto then for _,goals in pairs(names)do list[#list+1]=goals[1].label end
   else for name in (cfg[tab]or ''):gmatch('[^,;]+')do list[#list+1]=name:match('^%s*(.-)%s*$')end end
   table.sort(list);count=#list;offset=math.max(0,math.min(offset,count-6))
   empty:SetText(count==0 and (auto and 'No active single targets.'or 'Add a name or your current target above.')or '')
